@@ -271,7 +271,7 @@ archive material.
 
 Muse Code ACP supports one workspace root only. Pair it with a
 single-repository bundle or one bare project directory, and do not add attached
-directories. The other six supported harnesses, DSH included, accept
+directories. The other seven supported harnesses, DSH included, accept
 multi-root bundles.
 
 Attached directories are not bundle members. They are per-session supplemental
@@ -307,6 +307,14 @@ sandbox is disabled. The startup context gives non-Claude agents its path and
 supplies the first 200 lines or 25 KiB of `MEMORY.md`, so keep that index short
 and link to focused documents there. The `mj-memory` MCP server provides only
 session-history and code-provenance tools.
+
+`search_history` searches indexed top-level sessions across projects by default,
+not just the current project's persistent memory. It uses SQLite FTS5 with
+Porter stemming; use a trailing `*` for prefixes. Pass session IDs to narrow
+the search. `read_session` expands a hit and pages through indexed messages,
+including offsets for long messages. Indexed snapshots may lag live sessions;
+sub-agent transcripts are not indexed. Disable these tools and project memory
+for a session with `mj new --no-project-memory`.
 
 For each non-Claude memory file, keep one fact in a Markdown document with
 frontmatter for `name`, `description`, and `metadata.type`. Add a one-line

@@ -56,7 +56,7 @@ const hammerArt = [...hammerMask]
       <span aria-hidden="true"></span> Mjolnir by <a href="https://brokk.ai" rel="external">Brokk</a>
     </p>
     <h1 id="_top">The session<br /><em>control plane</em> for coding agents.</h1>
-    <p class="hero-tagline">Run long-lived agent sessions across local worktrees, containers, SSH hosts, and EC2 instances. Prompts queue durably, sessions checkpoint and resume, and one dashboard tracks sessions, quotas, and credentials.</p>
+    <p class="hero-tagline">Run long-lived agent sessions across local checkouts or clones, containers, SSH hosts, and EC2 instances. Prompts queue durably, sessions checkpoint and resume, and one dashboard tracks sessions, quotas, and credentials.</p>
     {
       actions.length > 0 && (
         <div class="hero-actions">
@@ -104,7 +104,7 @@ const hammerArt = [...hammerMask]
     <ul class="hero-facts" aria-label="What Mjolnir gives your coding agents">
       <li><span>01 / SESSIONS</span><strong>Durable, resumable sessions</strong></li>
       <li><span>02 / TARGETS</span><strong>Flexible local and remote execution</strong></li>
-      <li><span>03 / SURFACES</span><strong>Terminal dashboard and web viewer</strong></li>
+      <li><span>03 / SURFACES</span><strong>Terminal dashboard and Web UI</strong></li>
     </ul>
   </div>
 
@@ -116,7 +116,7 @@ const hammerArt = [...hammerMask]
       <div
         class="turn-flow"
         role="img"
-        aria-label="Your prompt goes to the session — any of the five supported harnesses — which owns the turn. The session runs on a selected local worktree, container, SSH host, or EC2 instance, and the answer streams back to your dashboard. Managed targets are rebuilt per session; raw local and SSH targets use existing hosts. Review settings can check changed turns or, for Claude Code and Codex, review commits before push."
+        aria-label="Your prompt goes to the session — any of the eight supported harnesses — which owns the turn. The session runs on a selected local checkout or clone, container, SSH host, or EC2 instance, and the answer streams back to your dashboard. Managed targets are rebuilt per session; bare local and SSH targets use existing directories or independent clones. Configured reviewers check committed work before push across supported harnesses."
       >
         <div class="flow-node flow-node--you">
           <div><strong>YOU</strong><span>/ ONE DASHBOARD</span></div>
@@ -129,7 +129,7 @@ const hammerArt = [...hammerMask]
 
         <div class="flow-node flow-node--primary">
           <div><strong>SESSION</strong><span>/ OWNS THE TURN</span></div>
-          <small>any of five harnesses · durable prompt queue · verified checkpoints</small>
+          <small>any of eight harnesses · durable prompt queue · verified checkpoints</small>
         </div>
 
         <div class="flow-link" aria-hidden="true">
@@ -139,14 +139,14 @@ const hammerArt = [...hammerMask]
 
         <div class="flow-node flow-node--target">
           <div><strong>TARGET</strong><span>/ SELECTED</span></div>
-          <small>local worktree · container · SSH host · EC2 instance</small>
+          <small>local checkout or clone · container · SSH host · EC2 instance</small>
         </div>
 
         <aside class="flow-observer">
           <div><strong>CODE REVIEW</strong><span>/ OPT-IN</span></div>
-          <small>a reviewer checks turn changes or commits</small>
+          <small>independent reviewers check committed work</small>
           <small>armed by the [review] config section</small>
-          <b>REVIEWS TURNS OR BEFORE PUSH</b>
+          <b>REVIEWS BEFORE PUSH</b>
           <i class="flow-tap flow-tap--in" aria-hidden="true"></i>
           <i class="flow-tap flow-tap--out" aria-hidden="true"></i>
           <i class="flow-tap flow-tap--forge" aria-hidden="true"></i>
@@ -156,17 +156,17 @@ const hammerArt = [...hammerMask]
     <div class="seat-board">
       <div class="seat-head">
         <span>HARNESSES / PICK ONE PER SESSION</span>
-        <small>FIVE SUPPORTED</small>
+        <small>EIGHT SUPPORTED</small>
       </div>
       <ul class="seat-list">
         <li>
           <b>HARNESS</b>
           <span>the coding agent that owns the session's turns</span>
-          <em class="seat-route" data-seat-rotator data-agents="Codex|Claude Code|Kimi Code|Grok Build|Muse Code" aria-hidden="true">Codex</em>
+          <em class="seat-route" data-seat-rotator data-agents="Codex|Claude Code|Kimi Code|Grok Build|Muse Code|OpenCode|DSH|Antigravity" aria-hidden="true">Codex</em>
         </li>
       </ul>
       <p class="seat-note">
-        Every target runs any of the five. The dashboard and session workflow stay consistent; isolation, approvals, resources, and credentials follow the selected target and profile.
+        Every target runs any of the eight. The dashboard and session workflow stay consistent; isolation, approvals, resources, and credentials follow the selected target and profile.
       </p>
     </div>
   </div>

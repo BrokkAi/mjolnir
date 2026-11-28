@@ -28,8 +28,8 @@ An issue is useful but not mandatory for a well-scoped pull request. Use
 
 Mjolnir is a Rust 2024 workspace using the compiler pinned in
 `rust-toolchain.toml` (also declared in `Cargo.toml`). The default members build the headless `mj`
-controller and its terminal dashboard, without the optional native desktop and
-speech stacks:
+controller and its terminal dashboard. `voice-worker` is a workspace member
+but not a default member, so this build does not include it:
 
 ```bash
 cargo build --release

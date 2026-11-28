@@ -41,7 +41,6 @@ pub(crate) enum UsageControl {
 enum UsageRow {
     Session(String),
     Model(String, Option<String>),
-    Coverage(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +62,9 @@ pub(crate) struct SessionUsageDialog {
     hour_geometry: Cell<(Rect, u16)>,
     hour_press: Option<(usize, KeyModifiers, bool)>,
     expanded_providers: BTreeSet<String>,
-    provider_keys: RefCell<Vec<String>>,
+    provider_keys: RefCell<Vec<Option<String>>>,
+    pace_expanded: bool,
+    expanded_sessions: BTreeSet<String>,
     selected_key: RefCell<Option<UsageRow>>,
     row_keys: RefCell<Vec<UsageRow>>,
     selected_row: Cell<usize>,
@@ -92,6 +93,8 @@ impl DashboardState {
             hour_geometry: Cell::new((Rect::default(), 1)),
             hour_press: None,
             expanded_providers: BTreeSet::new(),
+            pace_expanded: true,
+            expanded_sessions: BTreeSet::new(),
             provider_keys: RefCell::new(Vec::new()),
             selected_key: RefCell::new(None),
             row_keys: RefCell::new(Vec::new()),
@@ -158,7 +161,14 @@ impl DashboardState {
                 if let Some(selected) = &mut dialog.query.hour_starts_ms {
                     let before = selected.len();
                     selected.retain(|hour| graph_hours.contains(hour));
-                    if selected.len() != before {
+                    if selected.is_empty() {
+                        dialog.query.hour_starts_ms = None;
+                        dialog.hour_anchor = None;
+                        dialog.hour_cursor = None;
+                    }
+                    if dialog.query.hour_starts_ms.as_ref().map_or(0, |s| s.len()) != before
+                        || dialog.query.hour_starts_ms.is_none()
+                    {
                         self.usage_request_generation =
                             self.usage_request_generation.wrapping_add(1);
                         dialog.generation = self.usage_request_generation;
@@ -244,6 +254,7 @@ impl DashboardState {
             }
         }
         let hours_focused = dialog.form.get_mut().is_focused(UsageControl::Hours);
+        let rows_focused = dialog.form.get_mut().is_focused(UsageControl::Rows);
         let providers_focused = dialog.form.get_mut().is_focused(UsageControl::Providers);
         let result = dialog.form.get_mut().handle(&event);
         self.last_event_consumed.set(result.consumed);
@@ -286,6 +297,47 @@ impl DashboardState {
             dialog.form.get_mut().focus(UsageControl::Providers);
             action = Some(Interaction::Activate(UsageControl::Providers));
         }
+        let selected_usage_row = dialog.selected_key.borrow().clone();
+        if let Event::Key(key) = event
+            && key.modifiers.is_empty()
+            && rows_focused
+            && matches!(
+                key.code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ')
+            )
+            && let Some(row) = selected_usage_row
+        {
+            let id = match &row {
+                UsageRow::Session(id) | UsageRow::Model(id, _) => id.clone(),
+            };
+            let has_models = dialog
+                .report
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|r| {
+                    r.sessions
+                        .iter()
+                        .any(|s| s.session_id == id && !s.models.is_empty())
+                });
+            if has_models {
+                match key.code {
+                    KeyCode::Left => {
+                        dialog.expanded_sessions.remove(&id);
+                        *dialog.selected_key.borrow_mut() = Some(UsageRow::Session(id));
+                    }
+                    KeyCode::Right => {
+                        dialog.expanded_sessions.insert(id);
+                    }
+                    _ if matches!(row, UsageRow::Session(_))
+                        && !dialog.expanded_sessions.remove(&id) =>
+                    {
+                        dialog.expanded_sessions.insert(id);
+                    }
+                    _ => {}
+                }
+            }
+            action = None;
+        }
         if dragged {
             action = None;
         }
@@ -317,7 +369,17 @@ impl DashboardState {
                     let modifiers = modifiers.unwrap_or(KeyModifiers::NONE);
                     let shift = modifiers.contains(KeyModifiers::SHIFT);
                     let ctrl = modifiers.contains(KeyModifiers::CONTROL);
-                    let selected = if shift {
+                    let single_click = !shift
+                        && !ctrl
+                        && matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::Up(MouseButton::Left)))
+                        && dialog
+                            .query
+                            .hour_starts_ms
+                            .as_ref()
+                            .is_some_and(|s| s.len() == 1 && s.contains(&hour));
+                    let selected = if single_click {
+                        BTreeSet::new()
+                    } else if shift {
                         let anchor = *dialog.hour_anchor.get_or_insert(hour);
                         let range = dialog.hours.iter().filter_map(|bar| {
                             (anchor.min(hour)..=anchor.max(hour))
@@ -349,7 +411,13 @@ impl DashboardState {
                     };
                     dialog.hour_cursor = Some(hour);
                     dialog.query.hour_start_ms = None;
-                    dialog.query.hour_starts_ms = Some(selected);
+                    if selected.is_empty() {
+                        dialog.query.hour_starts_ms = None;
+                        dialog.hour_anchor = None;
+                        dialog.hour_cursor = None;
+                    } else {
+                        dialog.query.hour_starts_ms = Some(selected);
+                    }
                     reload = true;
                 }
             }
@@ -384,16 +452,19 @@ impl DashboardState {
                 {
                     let start = hour_start_ms(change.changed_at_ms);
                     dialog.query.hour_start_ms = None;
-                    dialog.query.hour_starts_ms = Some(
-                        dialog
-                            .hours
-                            .iter()
-                            .filter(|hour| hour.start_ms >= start)
-                            .map(|hour| hour.start_ms)
-                            .collect(),
-                    );
-                    dialog.hour_anchor = Some(start);
-                    dialog.hour_cursor = dialog.hours.last().map(|hour| hour.start_ms);
+                    let selected: BTreeSet<_> = dialog
+                        .hours
+                        .iter()
+                        .filter(|hour| hour.start_ms >= start)
+                        .map(|hour| hour.start_ms)
+                        .collect();
+                    dialog.query.hour_starts_ms = (!selected.is_empty()).then_some(selected);
+                    dialog.hour_anchor = dialog.query.hour_starts_ms.as_ref().map(|_| start);
+                    dialog.hour_cursor = dialog
+                        .query
+                        .hour_starts_ms
+                        .as_ref()
+                        .and_then(|_| dialog.hours.last().map(|hour| hour.start_ms));
                     reload = true;
                 }
             }
@@ -405,21 +476,49 @@ impl DashboardState {
             Some(Interaction::Select(UsageControl::Rows, index)) => {
                 *dialog.selected_key.borrow_mut() = dialog.row_keys.borrow().get(index).cloned();
                 dialog.selected_row.set(index);
-            }
-            Some(Interaction::Select(UsageControl::Providers, index)) => {
                 if matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::Up(MouseButton::Left)))
-                    && let Some(key) = dialog.provider_keys.borrow().get(index).cloned()
-                    && !dialog.expanded_providers.remove(&key)
+                    && let Some(UsageRow::Session(id)) =
+                        dialog.row_keys.borrow().get(index).cloned()
+                    && dialog
+                        .report
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .is_some_and(|r| {
+                            r.sessions
+                                .iter()
+                                .any(|s| s.session_id == id && !s.models.is_empty())
+                        })
+                    && !dialog.expanded_sessions.remove(&id)
                 {
-                    dialog.expanded_providers.insert(key);
+                    dialog.expanded_sessions.insert(id);
+                }
+            }
+            Some(Interaction::Select(UsageControl::Providers, index)) if matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::Up(MouseButton::Left))) => {
+                if let Some(key) = dialog.provider_keys.borrow().get(index).cloned() {
+                    if let Some(key) = key {
+                        if !dialog.expanded_providers.remove(&key) {
+                            dialog.expanded_providers.insert(key);
+                        }
+                    } else {
+                        dialog.pace_expanded = !dialog.pace_expanded;
+                    }
                 }
             }
             Some(Interaction::Activate(UsageControl::Providers)) => {
                 if let Some(index) = dialog.form.get_mut().selected(UsageControl::Providers)
                     && let Some(key) = dialog.provider_keys.borrow().get(index).cloned()
-                    && !dialog.expanded_providers.remove(&key)
                 {
-                    dialog.expanded_providers.insert(key);
+                    if let Some(key) = key {
+                        if !dialog.expanded_providers.remove(&key) {
+                            dialog.expanded_providers.insert(key);
+                        }
+                    } else {
+                        dialog.pace_expanded = match event {
+                            Event::Key(k) if k.code == KeyCode::Left => false,
+                            Event::Key(k) if k.code == KeyCode::Right => true,
+                            _ => !dialog.pace_expanded,
+                        };
+                    }
                 }
             }
             _ => {}
@@ -445,6 +544,190 @@ fn dollars(cost: CostUsdTicks, partial: bool) -> String {
         return format!("<$0.001{plus}");
     }
     format!("${:.3}{plus}", ticks as f64 / 10_000_000_000.0)
+}
+
+/// A token count with thousands separators, e.g. `1,100,000`.
+fn format_tokens(tokens: u64) -> String {
+    let digits = tokens.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// The shared column layout of the pinned sessions-table header, the session
+/// rows, and their model sub-rows, so all three align cell for cell.
+#[derive(Clone, Copy)]
+struct SessionTable {
+    session: usize,
+    profile: Option<usize>,
+    est: usize,
+    tokens: Option<usize>,
+    coverage: Option<usize>,
+}
+
+impl SessionTable {
+    const MIN_EST: usize = 9;
+    const MIN_SESSION: usize = 16;
+    const GAP: usize = 2;
+
+    fn for_sessions(width: u16, sessions: &[mj_core::usage::SessionUsageEstimate]) -> Self {
+        let width = usize::from(width);
+        let mut est = Self::MIN_EST;
+        let mut max_tokens = 11usize;
+        for session in sessions {
+            est = est.max(dollars(session.cost_usd_ticks, session.is_partial()).len());
+            max_tokens = max_tokens.max(session_tokens(session).len());
+            for model in &session.models {
+                est = est.max(dollars(model.cost_usd_ticks, model.unreported_turns > 0).len());
+                if let Some(counter) = model.totals.get("total_tokens") {
+                    max_tokens = max_tokens.max(format_tokens(counter.tokens).len());
+                }
+            }
+        }
+        let fits = |profile: Option<usize>, tokens: Option<usize>, coverage: Option<usize>| {
+            let extra = [profile, tokens, coverage].into_iter().flatten().count();
+            let fixed = est
+                + [profile, tokens, coverage]
+                    .into_iter()
+                    .flatten()
+                    .sum::<usize>()
+                + Self::GAP * (extra + 1);
+            width.saturating_sub(fixed) >= Self::MIN_SESSION
+        };
+        let (profile, tokens, coverage) =
+            if width >= 84 && fits(Some(12), Some(max_tokens.max(12)), Some(18)) {
+                (Some(12), Some(max_tokens.max(12)), Some(18))
+            } else if width >= 72 && fits(Some(9), Some(max_tokens), Some(14)) {
+                // Standard 80-column terminals keep every column including Coverage.
+                (Some(9), Some(max_tokens), Some(14))
+            } else if width >= 58 && fits(Some(9), Some(max_tokens), None) {
+                (Some(9), Some(max_tokens), None)
+            } else {
+                (None, None, None)
+            };
+        let extra = [profile, tokens, coverage].into_iter().flatten().count();
+        let fixed = est
+            + [profile, tokens, coverage]
+                .into_iter()
+                .flatten()
+                .sum::<usize>()
+            + Self::GAP * (extra + 1);
+        Self {
+            session: width.saturating_sub(fixed),
+            profile,
+            est,
+            tokens,
+            coverage,
+        }
+    }
+}
+
+enum CellAlign {
+    Left,
+    Right,
+}
+
+/// One cell of the sessions table, truncated to its column and padded with
+/// cells (not bytes) so wide titles never shift the columns after it.
+fn table_cell(text: &str, width: usize, align: CellAlign, options: Truncate) -> String {
+    let text = truncate_to_cells(text, width, options);
+    let fill = width.saturating_sub(Line::raw(text.as_str()).width());
+    match align {
+        CellAlign::Left => format!("{text}{:fill$}", ""),
+        CellAlign::Right => format!("{:fill$}{text}", ""),
+    }
+}
+
+/// One row of the unified sessions table, as text and styles per column.
+struct TableRow<'a> {
+    name: &'a str,
+    name_style: ratatui::style::Style,
+    rest_style: ratatui::style::Style,
+    profile: &'a str,
+    est: &'a str,
+    tokens: &'a str,
+    coverage: &'a str,
+}
+
+/// One row of the unified sessions table: header, session, or model sub-row.
+/// The name cell is plain-truncated so a model row's tree indent survives.
+fn table_line(table: &SessionTable, row: TableRow<'_>) -> Line<'static> {
+    let gap = || Span::raw(" ".repeat(SessionTable::GAP));
+    let mut spans = vec![Span::styled(
+        table_cell(row.name, table.session, CellAlign::Left, Truncate::PLAIN),
+        row.name_style,
+    )];
+    if let Some(width) = table.profile {
+        spans.push(gap());
+        spans.push(Span::styled(
+            table_cell(row.profile, width, CellAlign::Left, Truncate::PLAIN),
+            row.rest_style,
+        ));
+    }
+    spans.push(gap());
+    spans.push(Span::styled(
+        table_cell(row.est, table.est, CellAlign::Right, Truncate::PLAIN),
+        row.rest_style,
+    ));
+    if let Some(width) = table.tokens {
+        spans.push(gap());
+        spans.push(Span::styled(
+            table_cell(row.tokens, width, CellAlign::Right, Truncate::PLAIN),
+            row.rest_style,
+        ));
+    }
+    if let Some(width) = table.coverage {
+        spans.push(gap());
+        spans.push(Span::styled(
+            table_cell(row.coverage, width, CellAlign::Left, Truncate::PLAIN),
+            row.rest_style,
+        ));
+    }
+    Line::from(spans)
+}
+
+/// The sessions table's pinned header row.
+fn table_header(table: &SessionTable) -> Line<'static> {
+    table_line(
+        table,
+        TableRow {
+            name: "Session / Model",
+            name_style: theme::muted(),
+            rest_style: theme::muted(),
+            profile: "Profile",
+            est: "Est $",
+            tokens: "Tokens",
+            coverage: "Coverage",
+        },
+    )
+}
+
+/// The Tokens cell of a session row: the sum of the models' `total_tokens`,
+/// `+` when any model reported none or has unreported turns, `—` when no
+/// model reported tokens at all.
+fn session_tokens(session: &mj_core::usage::SessionUsageEstimate) -> String {
+    let mut total = 0u64;
+    let mut reported = false;
+    let mut partial = session.is_partial();
+    for model in &session.models {
+        match model.totals.get("total_tokens") {
+            Some(counter) => {
+                reported = true;
+                total = total.saturating_add(counter.tokens);
+                partial |= model.unreported_turns > 0;
+            }
+            None => partial = true,
+        }
+    }
+    if !reported {
+        return "—".into();
+    }
+    format!("{}{}", format_tokens(total), if partial { "+" } else { "" })
 }
 
 #[derive(Default)]
@@ -525,10 +808,21 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
     if !projections.is_empty() {
         let total_weight: f64 = projections.iter().map(|p| p.2).sum();
         if total_weight > 0.0 {
+            let tank: f64 = projections
+                .iter()
+                .map(|&(left, _, weight)| left * weight)
+                .sum::<f64>()
+                / total_weight;
+            let mut actual_unused = 0.0;
             let mut accounts: Vec<_> = projections
                 .iter()
                 .map(|&(left, reset, weight)| {
-                    (left * weight / total_weight, reset, weight / total_weight)
+                    (
+                        left * weight / total_weight,
+                        reset,
+                        weight / total_weight,
+                        false,
+                    )
                 })
                 .collect();
             let rate = pace as f64 / 168.0;
@@ -537,6 +831,10 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
             while t < end as f64 {
                 for account in &mut accounts {
                     while account.1.is_some_and(|reset| reset as f64 <= t) {
+                        if !account.3 {
+                            actual_unused += account.0;
+                            account.3 = true;
+                        }
                         account.0 = 100.0 * account.2;
                         account.1 = account.1.map(|reset| reset + 604_800);
                     }
@@ -578,6 +876,19 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
                 }
                 t = next;
             }
+            for account in &accounts {
+                if !account.3 {
+                    actual_unused += account.0;
+                }
+            }
+            let unused = (actual_unused.round() as u64).min(tank.round() as u64);
+            return if pace > 105 {
+                "tight · safe 7d".into()
+            } else if unused >= 20 || (pace < 80 && unused > 0) {
+                format!("slack · ~{unused}% unused")
+            } else {
+                "on pace · safe".into()
+            };
         }
     }
     if pace < 80 {
@@ -634,7 +945,7 @@ fn provider_rows(
     dialog: &SessionUsageDialog,
     report: &SessionUsageReport,
     width: u16,
-) -> (Vec<Line<'static>>, Vec<Option<usize>>, Vec<String>) {
+) -> (Vec<Line<'static>>, Vec<Option<usize>>, Vec<Option<String>>) {
     let label = |id: &str| {
         dashboard.config.profiles.get(id).map_or_else(
             || format!("{id} (unconfigured)"),
@@ -728,15 +1039,16 @@ fn provider_rows(
     let mut lines = vec![Line::styled(
         format!(
             "{:<26}{scale}   Pace      Tank    Est $   Forecast / Models",
-            "Provider Pace"
+            "▾ Provider Pace"
         ),
         theme::muted(),
     )];
-    let mut map = vec![None];
-    let mut keys = Vec::new();
+    let mut map = vec![Some(0)];
+    let mut keys = vec![None];
+    let mut over = Vec::new();
     for (name, provider) in providers {
         let index = keys.len();
-        keys.push(name.clone());
+        keys.push(Some(name.clone()));
         let mut quota = provider.quota.clone();
         for profile in &provider.profiles {
             if !quota.iter().any(|q| &q.profile == profile) {
@@ -747,6 +1059,9 @@ fn provider_rows(
             }
         }
         let (pct, partial) = pace(&quota, duration);
+        if let Some(p) = pct.filter(|p| *p > 100) {
+            over.push((p, name.clone(), partial));
+        }
         let equal = provider.profiles.iter().any(|profile| {
             provider
                 .quota
@@ -951,6 +1266,36 @@ fn provider_rows(
             }
         }
     }
+    if !dialog.pace_expanded {
+        over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut spans = vec![Span::styled("▸ Provider Pace · ", theme::actionable())];
+        if over.is_empty() {
+            spans.push(Span::styled("No providers over 100%", theme::muted()));
+        } else {
+            spans.push(Span::styled("Over 100%: ", theme::muted()));
+            for (i, (pct, name, partial)) in over.iter().enumerate() {
+                spans.push(Span::styled(
+                    format!(
+                        "{}{name} {}{pct}%",
+                        if i == 0 { "" } else { ", " },
+                        if *partial { "~" } else { "" }
+                    ),
+                    ratatui::style::Style::default().fg(if *pct > 130 {
+                        theme::palette().error
+                    } else {
+                        theme::palette().warning
+                    }),
+                ));
+            }
+        }
+        let mut remaining = usize::from(width);
+        for span in &mut spans {
+            let text = truncate_to_cells(&span.content, remaining, Truncate::PLAIN);
+            remaining = remaining.saturating_sub(Span::raw(text.clone()).width());
+            span.content = text.into();
+        }
+        return (vec![Line::from(spans)], vec![Some(0)], vec![None]);
+    }
     (lines, map, keys)
 }
 
@@ -1018,7 +1363,7 @@ pub(crate) fn render(
     );
     let window = match dialog.query.hour_starts_ms.as_ref() {
         None => "last 24 clock hours".to_owned(),
-        Some(hours) if hours.is_empty() => "no hours selected".to_owned(),
+        Some(hours) if hours.is_empty() => "last 24 clock hours".to_owned(),
         Some(hours) if hours.len() > 1 => format!("{} hours selected", hours.len()),
         Some(hours) => {
             let ms = *hours.first().expect("one selected hour");
@@ -1066,30 +1411,19 @@ pub(crate) fn render(
         Some(Ok(report)) => provider_rows(dashboard, dialog, report, inner.width),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let summary_budget = inner
+    let base_summary_budget = inner
         .height
         .saturating_sub(header_height + bar_rows + row_gap + changes_height + footer_height + 1);
+    let min_pace_rows = provider_lines.len().min(2) as u16;
+    let section_gap = u16::from(!compact && base_summary_budget >= min_pace_rows + 2);
+    let summary_budget = base_summary_budget.saturating_sub(2 * section_gap);
     let provider_height = (provider_lines.len() as u16).min(summary_budget);
-    let chart_y = inner.y + header_height + provider_height;
+    let chart_y = inner.y + header_height - 1;
+    let changes_y = chart_y + bar_rows + row_gap;
+    let total_y = changes_y + changes_height;
+    let provider_y = total_y + 1 + section_gap;
+    let provider_count = provider_keys.len();
     *dialog.provider_keys.borrow_mut() = provider_keys;
-    if provider_height > 0 {
-        let selected = form.selected(UsageControl::Providers).unwrap_or(0);
-        ChoiceList::render_with_rows(
-            frame,
-            Rect::new(
-                inner.x,
-                chart_y - provider_height,
-                inner.width,
-                provider_height,
-            ),
-            &provider_lines,
-            selected,
-            &provider_map,
-            &[],
-            &mut form,
-            UsageControl::Providers,
-        );
-    }
     render_hour_chart(
         frame,
         Rect::new(inner.x, chart_y, inner.width, bar_rows + 2),
@@ -1097,7 +1431,6 @@ pub(crate) fn render(
         bar_rows,
         &mut form,
     );
-    let changes_y = chart_y + bar_rows + row_gap;
     if changes_height > 0 {
         frame.render_widget(
             Paragraph::new("Role changes on timeline").style(theme::title(false)),
@@ -1134,7 +1467,27 @@ pub(crate) fn render(
             UsageControl::Changes,
         );
     }
-    let rows_y = changes_y + changes_height;
+    if provider_height > 0 {
+        let selected = form
+            .selected(UsageControl::Providers)
+            .unwrap_or(0)
+            .min(provider_count.saturating_sub(1));
+        ChoiceList::render_with_rows(
+            frame,
+            Rect::new(inner.x, provider_y, inner.width, provider_height),
+            &provider_lines,
+            selected,
+            &provider_map,
+            &[],
+            &mut form,
+            UsageControl::Providers,
+        );
+    }
+    let rows_y = if provider_height > 0 {
+        provider_y + provider_height + section_gap
+    } else {
+        total_y + 1
+    };
     let rows_area = Rect::new(
         inner.x,
         rows_y,
@@ -1159,112 +1512,161 @@ pub(crate) fn render(
                     "Total {} · {window} · estimated API USD",
                     dollars(report.cost_usd_ticks, partial),
                 )),
-                Rect::new(inner.x, inner.y + header_height - 1, inner.width, 1),
+                Rect::new(inner.x, total_y, inner.width, 1),
             );
-            let mut lines = Vec::new();
-            let mut row_map = Vec::new();
-            let mut row_keys = dialog.row_keys.borrow_mut();
-            row_keys.clear();
-            for session in &report.sessions {
-                let cost = format!(
-                    "{}{}",
-                    dollars(session.cost_usd_ticks, session.is_partial()),
-                    if session.suspended {
-                        " · suspended"
-                    } else {
-                        ""
-                    }
-                );
-                let name = format!("{}  [{}]", session.title, session.profile);
-                let name = truncate_to_cells(
-                    &name,
-                    usize::from(inner.width).saturating_sub(cost.len() + 2),
-                    Truncate::SUMMARY,
-                );
-                lines.push(Line::from(vec![
-                    Span::styled(name, theme::title(false)),
-                    Span::raw(format!("  {cost}")),
-                ]));
-                row_map.push(Some(row_keys.len()));
-                row_keys.push(UsageRow::Session(session.session_id.clone()));
-                for model in &session.models {
-                    let unreported = model.unreported_turns;
-                    let tokens = match (model.totals.get("total_tokens"), unreported) {
-                        (Some(v), 0) => format!("{} tokens", v.tokens),
-                        (Some(v), n) => format!(
-                            "{} tokens · {n} {} unreported",
-                            v.tokens,
-                            if n == 1 { "turn" } else { "turns" }
-                        ),
-                        (None, 0) => "tokens unknown".to_owned(),
-                        (None, n) => {
-                            format!("{n} {} unreported", if n == 1 { "turn" } else { "turns" })
-                        }
-                    };
-                    let detail = format!(
-                        "{}  {tokens}",
-                        dollars(model.cost_usd_ticks, unreported > 0)
-                    );
-                    let name = truncate_to_cells(
-                        model.model.as_deref().unwrap_or("Unknown model"),
-                        usize::from(inner.width)
-                            .saturating_sub(Line::raw(detail.as_str()).width() + 6),
-                        Truncate::PLAIN,
-                    );
-                    lines.push(Line::raw(format!("    {name}  {detail}",)));
-                    row_map.push(Some(row_keys.len()));
-                    row_keys.push(UsageRow::Model(
-                        session.session_id.clone(),
-                        model.model.clone(),
-                    ));
-                }
-                let coverage = &session.coverage;
-                lines.push(Line::styled(
-                    format!(
-                        "    {} sub-agents · {}/{} turns reported{}",
-                        session.subagent_count,
-                        coverage.full_turn_reports,
-                        coverage.recorded_turns,
-                        if coverage.unfinished_turns > 0 {
-                            format!(" · {} unfinished", coverage.unfinished_turns)
-                        } else {
-                            String::new()
-                        }
-                    ),
-                    theme::muted(),
-                ));
-                row_map.push(Some(row_keys.len()));
-                row_keys.push(UsageRow::Coverage(session.session_id.clone()));
-                lines.push(Line::default());
-                row_map.push(None);
-            }
-            let selected = dialog
-                .selected_key
-                .borrow()
-                .as_ref()
-                .and_then(|key| row_keys.iter().position(|row| row == key))
-                .unwrap_or_else(|| {
-                    dialog
-                        .selected_row
-                        .get()
-                        .min(row_keys.len().saturating_sub(1))
-                });
-            dialog.selected_row.set(selected);
-            *dialog.selected_key.borrow_mut() = row_keys.get(selected).cloned();
-            ChoiceList::render_with_rows(
-                frame,
-                rows_area,
-                &lines,
-                selected,
-                &row_map,
-                &[],
-                &mut form,
-                UsageControl::Rows,
-            );
-            if lines.is_empty() {
+            if report.sessions.is_empty() {
                 frame.render_widget(
                     Paragraph::new("No sessions match these filters.").style(theme::muted()),
                     rows_area,
+                );
+            } else {
+                let table = SessionTable::for_sessions(inner.width, &report.sessions);
+                // The column header is pinned above the list; only the
+                // session and model rows scroll under it. A one-row area
+                // keeps the row and drops the header.
+                let list_area = if rows_area.height >= 2 {
+                    frame.render_widget(
+                        Paragraph::new(table_header(&table)),
+                        Rect::new(rows_area.x, rows_area.y, rows_area.width, 1),
+                    );
+                    Rect::new(
+                        rows_area.x,
+                        rows_area.y + 1,
+                        rows_area.width,
+                        rows_area.height - 1,
+                    )
+                } else {
+                    rows_area
+                };
+                let mut lines = Vec::new();
+                let mut row_map = Vec::new();
+                let mut row_keys = dialog.row_keys.borrow_mut();
+                row_keys.clear();
+                for session in &report.sessions {
+                    let mut coverage = format!(
+                        "{} sub · {}/{}",
+                        session.subagent_count,
+                        session.coverage.full_turn_reports,
+                        session.coverage.recorded_turns,
+                    );
+                    if session.coverage.unfinished_turns > 0 {
+                        coverage.push_str(&format!(" +{}", session.coverage.unfinished_turns));
+                    }
+                    let mut title = format!(
+                        "{} {}",
+                        if session.models.is_empty() {
+                            " "
+                        } else if dialog.expanded_sessions.contains(&session.session_id) {
+                            "▾"
+                        } else {
+                            "▸"
+                        },
+                        session.title
+                    );
+                    if table.profile.is_none() {
+                        title.push_str(&format!(" [{}]", session.profile));
+                    }
+                    if session.suspended {
+                        title.push_str(" [suspended]");
+                    }
+                    if table.coverage.is_none() {
+                        title.push_str(&format!(" · {coverage}"));
+                    }
+                    let title = table_cell(&title, table.session, CellAlign::Left, Truncate::PLAIN);
+                    // The title carries the suspended marker; when truncation
+                    // cut it off, the coverage column keeps it visible.
+                    if session.suspended
+                        && table.coverage.is_some()
+                        && !title.trim_end().ends_with("[suspended]")
+                    {
+                        coverage.push_str(" · susp");
+                    }
+                    lines.push(table_line(
+                        &table,
+                        TableRow {
+                            name: &title,
+                            name_style: theme::title(false),
+                            rest_style: ratatui::style::Style::default(),
+                            profile: &session.profile,
+                            est: &dollars(session.cost_usd_ticks, session.is_partial()),
+                            tokens: &session_tokens(session),
+                            coverage: &coverage,
+                        },
+                    ));
+                    row_map.push(Some(row_keys.len()));
+                    row_keys.push(UsageRow::Session(session.session_id.clone()));
+                    let count = session.models.len();
+                    for (model_index, model) in session
+                        .models
+                        .iter()
+                        .enumerate()
+                        .filter(|_| dialog.expanded_sessions.contains(&session.session_id))
+                    {
+                        let branch = if model_index + 1 == count {
+                            "  └─ "
+                        } else {
+                            "  ├─ "
+                        };
+                        let tokens = model
+                            .totals
+                            .get("total_tokens")
+                            .map_or_else(|| "—".to_owned(), |t| format_tokens(t.tokens));
+                        let unreported = if model.unreported_turns > 0 {
+                            format!("{} unreported", model.unreported_turns)
+                        } else {
+                            String::new()
+                        };
+                        let mut name = format!(
+                            "{branch}{}",
+                            model.model.as_deref().unwrap_or("Unknown model")
+                        );
+                        if table.tokens.is_none() && tokens != "—" {
+                            name.push_str(&format!(" · {tokens} tok"));
+                        }
+                        if table.coverage.is_none() && !unreported.is_empty() {
+                            name.push_str(&format!(" · {unreported}"));
+                        }
+                        lines.push(table_line(
+                            &table,
+                            TableRow {
+                                name: &name,
+                                name_style: theme::muted(),
+                                rest_style: ratatui::style::Style::default(),
+                                profile: "",
+                                est: &dollars(model.cost_usd_ticks, model.unreported_turns > 0),
+                                tokens: &tokens,
+                                coverage: &unreported,
+                            },
+                        ));
+                        row_map.push(Some(row_keys.len()));
+                        row_keys.push(UsageRow::Model(
+                            session.session_id.clone(),
+                            model.model.clone(),
+                        ));
+                    }
+                }
+                let selected = dialog
+                    .selected_key
+                    .borrow()
+                    .as_ref()
+                    .and_then(|key| row_keys.iter().position(|row| row == key))
+                    .unwrap_or_else(|| {
+                        dialog
+                            .selected_row
+                            .get()
+                            .min(row_keys.len().saturating_sub(1))
+                    });
+                dialog.selected_row.set(selected);
+                *dialog.selected_key.borrow_mut() = row_keys.get(selected).cloned();
+                ChoiceList::render_with_rows(
+                    frame,
+                    list_area,
+                    &lines,
+                    selected,
+                    &row_map,
+                    &[],
+                    &mut form,
+                    UsageControl::Rows,
                 );
             }
         }
@@ -1560,6 +1962,32 @@ mod tests {
         assert!(!is_weekly_projection(&projection));
         projection.window_label = "Week".into();
         assert!(is_weekly_projection(&projection));
+    }
+
+    #[test]
+    fn usage_forecast_counts_unused_initial_balances() {
+        let staggered: Vec<_> = (1..=6)
+            .map(|day| {
+                (
+                    11.0,
+                    Some(if day == 1 { 112_320 } else { day * 86_400 }),
+                    1.0,
+                )
+            })
+            .collect();
+        assert_eq!(forecast(54, &staggered, 0), "on pace · safe");
+        assert_eq!(
+            forecast(54, &[(11.0, Some(86_400), 1.0)], 0),
+            "slack · ~3% unused"
+        );
+        assert_eq!(
+            forecast(90, &[(90.0, Some(86_400), 1.0)], 0),
+            "slack · ~77% unused"
+        );
+        assert_eq!(
+            forecast(60, &[(100.0, Some(604_800), 1.0)], 0),
+            "slack · ~40% unused"
+        );
     }
 
     #[test]
