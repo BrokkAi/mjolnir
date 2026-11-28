@@ -2641,6 +2641,11 @@ async fn daemon_command(args: DaemonArgs) -> Result<()> {
                 },
                 status.phone_status
             );
+            if matches!(identity.placement, daemon::DaemonPlacement::Host)
+                && let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(status.pid)
+            {
+                println!("{}", mj_core::daemon_ancestry::warning(&worker));
+            }
             // Two builds can report the same version, so the version line
             // cannot answer "is my rebuilt code running?". The build identity
             // the daemon reports can, and it is the question a development
@@ -3004,6 +3009,18 @@ async fn doctor(args: DoctorArgs) -> Result<()> {
                 remediation: None,
             }),
         }
+    }
+    if let Ok(mut daemon) = daemon::connect_management().await
+        && let Ok(status) = daemon.status().await
+        && let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(status.pid)
+    {
+        checks.push(mj_setup::doctor::DoctorCheck {
+            id: "daemon.ancestry".into(),
+            title: "Daemon ancestry".into(),
+            status: mj_setup::doctor::CheckStatus::Warning,
+            detail: mj_core::daemon_ancestry::warning(&worker),
+            remediation: None,
+        });
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&checks)?);

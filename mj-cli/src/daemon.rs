@@ -497,6 +497,7 @@ async fn connect_or_start_prepared(
         // exits without ever publishing an endpoint. That explanation is the
         // answer; the client's own failure to reach the absent endpoint is not.
         StartupOutcome::Exited => {
+            launched.stop_failed_service().await;
             // An engine may still finish an interrupted exec. Keep its credentials.
             format!("Mjolnir daemon {label} exited before it was ready")
         }
@@ -726,14 +727,23 @@ impl PreparedDaemonLaunch {
     }
 }
 
-/// A session is an overlay on the account's login environment. Reconstruct that
-/// base instead of maintaining a second list of target, profile, harness and
-/// shell overrides here. The existing identity also covers older workers.
+/// Detect both session markers and workers whose children cleared them.
+fn client_in_session() -> bool {
+    session_indicators(
+        std::env::var_os("MJ_SESSION_ID").is_some(),
+        std::env::var_os("MJ_SESSION_BASH_ENV").is_some(),
+        || mj_core::daemon_ancestry::worker_ancestor(std::process::id()).is_some(),
+    )
+}
+
+fn session_indicators(id: bool, bash_env: bool, worker: impl FnOnce() -> bool) -> bool {
+    id || bash_env || worker()
+}
+
+/// Restore the account environment beneath a session's profile and shell overlay.
 fn host_daemon_login_environment()
 -> Result<Option<mj_harness_install::login_environment::Environment>> {
-    if std::env::var_os("MJ_SESSION_ID").is_some()
-        || std::env::var_os("MJ_SESSION_BASH_ENV").is_some()
-    {
+    if client_in_session() {
         return mj_harness_install::login_environment::discover()
             .map(Some)
             .context("restore account login environment for the daemon");
@@ -804,6 +814,8 @@ async fn launch_daemon(
                 pid: 0,
                 log_offset: 0,
                 container: Some(launched),
+                service_unit: None,
+                racing_owner: false,
             });
         }
     }
@@ -822,22 +834,61 @@ async fn launch_daemon(
             let log_offset = fs::metadata(&log_path)
                 .map(|metadata| metadata.len())
                 .unwrap_or(0);
-            let mut command = host_daemon_command(login_environment)?;
-            command
-                // This switch makes the invoking development client authoritative. It
-                // has no meaning inside the persistent daemon or its child processes.
-                .env_remove(DEV_RESTART_STALE_DAEMON_ENV);
-            command.env_remove("MJ_UPGRADE_RESUME_FILE");
-            command.env_remove(DAEMON_CONTAINER_ENV);
-            // A host daemon picks its own endpoint and token; only a container
-            // launcher chooses them.
-            command.env_remove("MJ_DAEMON_LISTEN");
-            command.env_remove("MJ_DAEMON_TOKEN");
-            let pid = mj_core::subprocess::spawn_detached(&mut command, &log_path)?;
+            #[cfg(target_os = "linux")]
+            let service = client_in_session()
+                .then(|| daemon_scope_launcher(login_environment.as_ref(), true))
+                .flatten();
+            #[cfg(not(target_os = "linux"))]
+            let service: Option<(PathBuf, PathBuf)> = None;
+            #[cfg(target_os = "linux")]
+            let scope = service
+                .clone()
+                .or_else(|| daemon_scope_launcher(login_environment.as_ref(), false));
+            #[cfg(not(target_os = "linux"))]
+            let scope = None;
+            let mut command = host_daemon_command_with_scope(login_environment.clone(), scope)?;
+            strip_launcher_environment(&mut command);
+            #[cfg(target_os = "linux")]
+            let launched = if let Some((systemd_run, runtime_dir)) = service {
+                match launch_waiter_service(
+                    &command,
+                    login_environment.as_ref(),
+                    &systemd_run,
+                    &runtime_dir,
+                    &log_path,
+                )? {
+                    Some((pid, unit)) => (pid, Some((unit, runtime_dir)), false),
+                    None => {
+                        // systemd may have accepted the unit before the reply was lost.
+                        // The instance store lock chooses the sole daemon owner.
+                        let mut fallback = host_daemon_command(login_environment)?;
+                        strip_launcher_environment(&mut fallback);
+                        (
+                            mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
+                            None,
+                            true,
+                        )
+                    }
+                }
+            } else {
+                (
+                    mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
+                    None,
+                    false,
+                )
+            };
+            #[cfg(not(target_os = "linux"))]
+            let launched = (
+                mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
+                None,
+                false,
+            );
             Ok(LaunchedDaemon {
-                pid,
+                pid: launched.0,
                 log_offset,
                 container: None,
+                service_unit: launched.1,
+                racing_owner: launched.2,
             })
         }
     })
@@ -845,11 +896,39 @@ async fn launch_daemon(
     .context("spawn daemon task failed")?
 }
 
+fn strip_launcher_environment(command: &mut std::process::Command) {
+    // These belong to the invoking client or a container launcher, not the
+    // persistent host daemon, which chooses its own endpoint and token.
+    for name in [
+        DEV_RESTART_STALE_DAEMON_ENV,
+        "MJ_UPGRADE_RESUME_FILE",
+        DAEMON_CONTAINER_ENV,
+        "MJ_DAEMON_LISTEN",
+        "MJ_DAEMON_TOKEN",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn host_daemon_command(
     login_environment: Option<mj_harness_install::login_environment::Environment>,
 ) -> Result<std::process::Command> {
+    #[cfg(target_os = "linux")]
+    let scope = daemon_scope_launcher(login_environment.as_ref(), false);
+    #[cfg(not(target_os = "linux"))]
+    let scope = None;
+    host_daemon_command_with_scope(login_environment, scope)
+}
+
+fn host_daemon_command_with_scope(
+    login_environment: Option<mj_harness_install::login_environment::Environment>,
+    scope: Option<(PathBuf, PathBuf)>,
+) -> Result<std::process::Command> {
     use std::process::Command;
 
+    #[cfg(not(target_os = "linux"))]
+    let _ = scope;
     let executable = daemon_launch_executable()?;
     let exit_dir = std::path::absolute(DataLayout::current().daemon_exits_dir())?;
     let mut command = Command::new(&executable);
@@ -860,9 +939,19 @@ fn host_daemon_command(
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, "mj");
 
-    #[cfg(target_os = "linux")]
-    let scope = daemon_scope_launcher(login_environment.as_ref());
     configure_host_daemon_environment(&mut command, login_environment)?;
+    for name in [
+        "MJ_SESSION_ID",
+        "MJ_SESSION_BASH_ENV",
+        mj_core::worker_launch::SESSION_NITRO_MBX_ENV,
+        mj_core::worker_launch::SESSION_GIT_CONFIG_INCLUDE_PATH,
+        mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV,
+        mj_core::worker_launch::SESSION_RAW_LAUNCH_RECORD_ENV,
+        mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV,
+        mj_core::worker_launch::SESSION_PROJECT_TOOLS_ROOTS,
+    ] {
+        command.env_remove(name);
+    }
 
     #[cfg(target_os = "linux")]
     if let Some((systemd_run, runtime_dir)) = scope {
@@ -885,6 +974,29 @@ fn host_daemon_command(
 #[cfg(target_os = "linux")]
 fn daemon_scope_launcher(
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
+    force_scope: bool,
+) -> Option<(PathBuf, PathBuf)> {
+    // SAFETY: geteuid only reads the caller's effective user ID.
+    let uid = unsafe { libc::geteuid() };
+    let user = mj_harness_install::login_environment::account_name().ok()?;
+    daemon_scope_launcher_at(
+        login_environment,
+        force_scope,
+        uid,
+        &user,
+        Path::new("/proc/self/cgroup"),
+        Path::new("/var/lib/systemd/linger"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn daemon_scope_launcher_at(
+    login_environment: Option<&mj_harness_install::login_environment::Environment>,
+    force_scope: bool,
+    uid: u32,
+    user: &str,
+    cgroup_file: &Path,
+    linger_dir: &Path,
 ) -> Option<(PathBuf, PathBuf)> {
     // Check the environment systemd-run will receive, including when a session
     // client restores the account's login environment.
@@ -892,8 +1004,6 @@ fn daemon_scope_launcher(
         Some(environment) => environment.get(name).map(std::ffi::OsString::from),
         None => std::env::var_os(name),
     };
-    // SAFETY: geteuid only reads the caller's effective user ID.
-    let uid = unsafe { libc::geteuid() };
     // A restored login environment can omit the runtime directory PAM assigns.
     let runtime_dir = variable("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -901,18 +1011,20 @@ fn daemon_scope_launcher(
     if !runtime_dir.join("systemd/private").exists() {
         return None;
     }
-    let user_service = format!("user@{uid}.service");
-    let cgroups = fs::read_to_string("/proc/self/cgroup").ok()?;
-    if cgroups
-        .lines()
-        .filter_map(|line| line.splitn(3, ':').nth(2))
-        .any(|path| {
-            Path::new(path)
-                .iter()
-                .any(|component| component == user_service.as_str())
-        })
-    {
-        return None;
+    if !force_scope {
+        let user_service = format!("user@{uid}.service");
+        let cgroups = fs::read_to_string(cgroup_file).ok()?;
+        if cgroups
+            .lines()
+            .filter_map(|line| line.splitn(3, ':').nth(2))
+            .any(|path| {
+                Path::new(path)
+                    .iter()
+                    .any(|component| component == user_service.as_str())
+            })
+        {
+            return None;
+        }
     }
     // #1584: cgroup v2 checks write access at the common ancestor, so
     // rootless Podman execs need to start inside the delegated user subtree.
@@ -922,17 +1034,112 @@ fn daemon_scope_launcher(
     )?;
     // logind stops the user manager at logout without lingering. Keep the
     // detached daemon and its bare workers in their original cgroup then.
-    let user = mj_harness_install::login_environment::account_name().ok()?;
     // logind C-escapes account names for linger filenames. Check names that
     // appear verbatim there so an escaped filename cannot match another user.
     if !user
         .bytes()
         .all(|byte| (b' '..=b'~').contains(&byte) && !matches!(byte, b'/' | b'\\' | b'\'' | b'"'))
-        || !Path::new("/var/lib/systemd/linger").join(user).is_file()
+        || !linger_dir.join(user).is_file()
     {
         return None;
     }
     Some((systemd_run, runtime_dir))
+}
+
+#[cfg(target_os = "linux")]
+fn launch_waiter_service(
+    waiter: &std::process::Command,
+    login_environment: Option<&mj_harness_install::login_environment::Environment>,
+    systemd_run: &Path,
+    runtime_dir: &Path,
+    log_path: &Path,
+) -> Result<Option<(u32, String)>> {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::process::Command;
+
+    let mut environment: BTreeMap<OsString, OsString> = match login_environment {
+        Some(login) => login.iter().map(|(k, v)| (k.into(), v.into())).collect(),
+        None => std::env::vars_os().collect(),
+    };
+    let mut removed = Vec::new();
+    for (name, value) in waiter.get_envs() {
+        if let Some(value) = value {
+            environment.insert(name.to_owned(), value.to_owned());
+        } else {
+            environment.remove(name);
+            removed.push(name.to_owned());
+        }
+    }
+    environment.insert("XDG_RUNTIME_DIR".into(), runtime_dir.as_os_str().to_owned());
+    environment.insert(
+        "DBUS_SESSION_BUS_ADDRESS".into(),
+        format!("unix:path={}/bus", runtime_dir.display()).into(),
+    );
+    if !environment.contains_key(std::ffi::OsStr::new("MJ_INSTANCE")) {
+        removed.push("MJ_INSTANCE".into());
+    }
+    let unit = format!("mj-daemon-{}", random_token()?);
+    tracing::info!(unit, "launching daemon waiter service");
+    let instance = mj_core::config::instance_name().unwrap_or_else(|| "default".to_owned());
+    let mut command = Command::new(systemd_run);
+    command.env_clear().envs(&environment);
+    command
+        .args(["--user", "--collect", "--quiet"])
+        .arg(format!("--unit={unit}"))
+        .arg(format!("--description=Mjolnir daemon waiter ({instance})"))
+        .args(["-p", "KillMode=process", "-p", "Type=exec"]);
+    // The service also receives the user manager's environment. Pass values
+    // only via our environment, never in world-readable process arguments.
+    for name in environment.keys() {
+        let mut arg = OsString::from("--setenv=");
+        arg.push(name);
+        command.arg(arg);
+    }
+    for name in removed {
+        let mut property = OsString::from("UnsetEnvironment=");
+        property.push(name);
+        command.arg("-p").arg(property);
+    }
+    let directory = waiter
+        .get_current_dir()
+        .context("daemon waiter has no working directory")?;
+    let mut directory_arg = OsString::from("--working-directory=");
+    directory_arg.push(directory);
+    command.arg(directory_arg);
+    let log_path = std::path::absolute(log_path)?;
+    for name in ["StandardOutput=append:", "StandardError=append:"] {
+        let mut property = OsString::from(name);
+        property.push(&log_path);
+        command.arg("-p").arg(property);
+    }
+    command
+        .arg("--")
+        .arg(format!("/proc/{}/exe", std::process::id()))
+        .args(waiter.get_args());
+    let result = mj_core::subprocess::run_with_input(&mut command, b"")?;
+    if !result.status.success() {
+        tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "could not launch daemon waiter service; trying detached launch");
+        return Ok(None);
+    }
+    let mut query = Command::new("systemctl");
+    query
+        .env_clear()
+        .envs(environment)
+        .args(["--user", "show", "--value", "--property=MainPID"])
+        .arg(&unit);
+    let output = mj_core::subprocess::run_with_input(&mut query, b"")?;
+    // A collected unit may have already exited; report PID zero via the normal
+    // startup failure path, including the daemon log.
+    let pid = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(Some((pid, unit)))
 }
 
 /// Releases 2.66.0 through 2.70.x started an `mj node` beside every host
@@ -1801,6 +2008,8 @@ struct LaunchedDaemon {
     pid: u32,
     log_offset: u64,
     container: Option<container::ContainerLaunch>,
+    service_unit: Option<(String, PathBuf)>,
+    racing_owner: bool,
 }
 
 impl LaunchedDaemon {
@@ -1816,7 +2025,59 @@ impl LaunchedDaemon {
             Some(container) => {
                 container_daemon_may_be_alive(container.runtime, &container.container_id).await
             }
-            None => process_is_alive(self.pid),
+            None => {
+                if process_is_alive(self.pid) {
+                    return true;
+                }
+                if !self.racing_owner {
+                    return false;
+                }
+                match mj_core::runtime::spawn_blocking(ControllerStoreGuard::try_acquire).await {
+                    Ok(Ok(None)) => true,
+                    Ok(Ok(Some(_))) => false,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "could not check daemon store ownership");
+                        false
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "daemon store ownership check failed");
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stop_failed_service(&self) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = &self.service_unit;
+        #[cfg(target_os = "linux")]
+        if let Some((unit, runtime_dir)) = &self.service_unit {
+            let unit = unit.clone();
+            let runtime_dir = runtime_dir.clone();
+            let result = mj_core::runtime::spawn_blocking(move || {
+                let mut stop = std::process::Command::new("systemctl");
+                stop.env("XDG_RUNTIME_DIR", &runtime_dir)
+                    .env(
+                        "DBUS_SESSION_BUS_ADDRESS",
+                        format!("unix:path={}/bus", runtime_dir.display()),
+                    )
+                    .args(["--user", "stop", &unit]);
+                mj_core::subprocess::run_with_input(&mut stop, b"")
+            })
+            .await;
+            match result {
+                Ok(Ok(output)) if output.status.success() => {}
+                Ok(Ok(output)) => {
+                    tracing::warn!(stderr = %String::from_utf8_lossy(&output.stderr), "could not stop failed daemon waiter service")
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not stop failed daemon waiter service")
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed daemon waiter service stop task failed")
+                }
+            }
         }
     }
 
@@ -4446,6 +4707,183 @@ esac
         }));
     }
 
+    #[test]
+    fn session_indicators_accept_each_marker_and_worker_ancestor() {
+        assert!(session_indicators(true, false, || panic!(
+            "marker suffices"
+        )));
+        assert!(session_indicators(false, true, || panic!(
+            "marker suffices"
+        )));
+        assert!(session_indicators(false, false, || true));
+        assert!(!session_indicators(false, false, || false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scope_selection_checks_manager_program_linger_and_cgroup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let programs = dir.path().join("bin");
+        let linger = dir.path().join("linger");
+        let cgroup = dir.path().join("cgroup");
+        fs::create_dir_all(runtime.join("systemd")).unwrap();
+        fs::create_dir_all(&programs).unwrap();
+        fs::create_dir_all(&linger).unwrap();
+        fs::write(&cgroup, "0::/user.slice/user@42.service/app.slice\n").unwrap();
+        let mut env = mj_harness_install::login_environment::Environment::new();
+        env.insert("PATH".into(), programs.to_string_lossy().into_owned());
+        env.insert(
+            "XDG_RUNTIME_DIR".into(),
+            runtime.to_string_lossy().into_owned(),
+        );
+        let choose =
+            |force| daemon_scope_launcher_at(Some(&env), force, 42, "tester", &cgroup, &linger);
+        assert!(choose(true).is_none(), "missing manager socket");
+        fs::write(runtime.join("systemd/private"), "").unwrap();
+        assert!(choose(true).is_none(), "missing systemd-run");
+        let program = programs.join("systemd-run");
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(choose(true).is_none(), "missing linger");
+        fs::write(linger.join("tester"), "").unwrap();
+        assert!(choose(false).is_none(), "already in user manager");
+        assert!(choose(true).is_some(), "service must force its own scope");
+        fs::write(&cgroup, "0::/user.slice/session-42.scope\n").unwrap();
+        assert!(choose(false).is_some(), "outside user manager");
+        fs::remove_file(&cgroup).unwrap();
+        assert!(
+            choose(true).is_some(),
+            "forced scope does not depend on client cgroup"
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_waits_for_the_instance_store_owner_after_its_waiter_exits() {
+        if crate::test_support::rerun_in_isolated_child(
+            "MJ_TEST_FALLBACK_STORE_OWNER",
+            "daemon::tests::fallback_waits_for_the_instance_store_owner_after_its_waiter_exits",
+        ) {
+            return;
+        }
+        let owner = ControllerStoreGuard::acquire().unwrap();
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            racing_owner: true,
+        };
+        assert!(launched.is_alive().await);
+        drop(owner);
+        assert!(!launched.is_alive().await);
+    }
+
+    #[test]
+    fn host_daemon_command_removes_session_environment_even_from_login() {
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        for name in [
+            "MJ_SESSION_ID",
+            "MJ_SESSION_BASH_ENV",
+            mj_core::worker_launch::SESSION_NITRO_MBX_ENV,
+            mj_core::worker_launch::SESSION_GIT_CONFIG_INCLUDE_PATH,
+            mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV,
+            mj_core::worker_launch::SESSION_RAW_LAUNCH_RECORD_ENV,
+            mj_core::worker_launch::SESSION_MESSAGE_MCP_ENV,
+            mj_core::worker_launch::SESSION_PROJECT_TOOLS_ROOTS,
+        ] {
+            environment.insert(name.into(), "session".into());
+        }
+        let command = host_daemon_command(Some(environment)).unwrap();
+        for (name, value) in command.get_envs() {
+            if name.to_string_lossy().starts_with("MJ_SESSION_") {
+                assert!(value.is_none(), "session variable {name:?} survived");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiter_service_keeps_values_out_of_arguments_and_uses_client_inode() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let capture = directory.path().join("args");
+        let systemd_run = directory.path().join("systemd-run");
+        let systemctl = directory.path().join("systemctl");
+        fs::write(
+            &systemd_run,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MJ_TEST_CAPTURE\"\n",
+        )
+        .unwrap();
+        fs::write(&systemctl, "#!/bin/sh\nprintf '123\\n'\n").unwrap();
+        for path in [&systemd_run, &systemctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert(
+            "PATH".into(),
+            directory.path().to_string_lossy().into_owned(),
+        );
+        environment.insert(
+            "MJ_TEST_CAPTURE".into(),
+            capture.to_string_lossy().into_owned(),
+        );
+        environment.insert("MJ_TEST_SECRET".into(), "secret value".into());
+        let waiter = host_daemon_command_with_scope(
+            Some(environment.clone()),
+            Some((systemd_run.clone(), directory.path().to_path_buf())),
+        )
+        .unwrap();
+        assert!(waiter.get_args().any(|arg| arg == "--scope"));
+        let log = directory.path().join("daemon.log");
+        let result = launch_waiter_service(
+            &waiter,
+            Some(&environment),
+            &systemd_run,
+            directory.path(),
+            &log,
+        )
+        .unwrap();
+        assert_eq!(result.unwrap().0, 123);
+        let args = fs::read_to_string(capture).unwrap();
+        assert!(args.lines().any(|arg| arg == "--setenv=MJ_TEST_SECRET"));
+        assert!(!args.contains("secret value"));
+        assert!(args.lines().any(|arg| arg == "Type=exec"));
+        assert!(
+            args.lines()
+                .any(|arg| arg == format!("/proc/{}/exe", std::process::id()))
+        );
+        assert!(args.lines().any(|arg| arg
+            == format!(
+                "--working-directory={}",
+                waiter.get_current_dir().unwrap().display()
+            )));
+        assert!(
+            args.lines()
+                .any(|arg| arg == format!("StandardOutput=append:{}", log.display()))
+        );
+        assert!(
+            args.lines()
+                .any(|arg| arg == format!("StandardError=append:{}", log.display()))
+        );
+        for name in ["MJ_CONFIG_DIR", "MJ_DATA_DIR"] {
+            assert!(args.lines().any(|arg| arg == format!("--setenv={name}")));
+        }
+        fs::write(&systemctl, "#!/bin/sh\nprintf '0\\n'\n").unwrap();
+        let (pid, _) = launch_waiter_service(
+            &waiter,
+            Some(&environment),
+            &systemd_run,
+            directory.path(),
+            &log,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(pid, 0, "an exited service reports MainPID zero");
+        assert!(!process_is_alive(pid));
+    }
+
     // Hard-won: #1524: a session-launched daemon inherited staged profile homes.
     #[cfg(unix)]
     #[test]
@@ -4479,7 +4917,9 @@ esac
                 };
                 assert_eq!(environment.get(name).copied(), Some(expected.as_str()));
             }
-            if mode == "session" {
+            if mode == "session"
+                || mj_core::daemon_ancestry::worker_ancestor(std::process::id()).is_some()
+            {
                 for name in [
                     "MJ_SESSION_ID",
                     "MJ_SESSION_BASH_ENV",
@@ -4909,6 +5349,8 @@ esac
             pid: 7,
             log_offset: old.len() as u64,
             container: None,
+            service_unit: None,
+            racing_owner: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, diagnostics);
@@ -4942,6 +5384,8 @@ esac
             pid: std::process::id(),
             log_offset: 0,
             container: None,
+            service_unit: None,
+            racing_owner: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         child.kill().unwrap();
@@ -4959,6 +5403,8 @@ esac
             pid: 7,
             log_offset: 0,
             container: None,
+            service_unit: None,
+            racing_owner: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, stderr);
