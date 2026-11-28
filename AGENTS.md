@@ -413,7 +413,7 @@ the test its own `MJ_DATA_DIR`); do not work around the refusal.
 Session shells export `MJ_CONFIG_DIR` and `MJ_DATA_DIR` for the default
 instance, which override `--instance`/`MJ_INSTANCE` and can hit the live default
 daemon; run instance-scoped lifecycle commands with those overrides cleared
-(for example `env -i HOME=$HOME USER=$USER bash -lc 'mj --instance <name> ...'`)
+directly on the `mj` invocation (for example `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance <name> ...`)
 and verify the target PID exited. Never run long `.backup` or `VACUUM INTO`
 against a write-active live store; for probes, copy only the needed tables plus
 `schema_migrations` and `user_version`. Manual live SQLite edits are invisible
