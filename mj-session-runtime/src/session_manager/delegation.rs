@@ -19,6 +19,12 @@ pub struct DelegationObservation {
     /// child's park waits for its report to leave this list, so its change is
     /// an observation of the parent.
     pub undelivered_mailbox_event_keys: Vec<String>,
+    /// When a background task settled and a harness turn of the session's own
+    /// may be about to open (see [`mj_core::activity::turn_imminent`]). While
+    /// this is in the future, a held child's "processes exited" wake waits for
+    /// that turn instead of racing it with a prompt. `None` when no such turn
+    /// is expected.
+    pub turn_imminent_until_ms: Option<i64>,
 }
 
 impl DelegationObservation {
@@ -39,6 +45,21 @@ impl DelegationObservation {
 
     pub fn from_view(view: &ManagedSessionView) -> Option<Self> {
         let snapshot = view.snapshot.as_ref()?;
+        let operational = &snapshot.operational;
+        // The worker's own answer, so a delayed harness notification turn is
+        // held under the same rule the worker uses for park and upgrade. One
+        // millisecond past the window, so the recheck sees it as over.
+        let imminent =
+            mj_core::activity::turn_imminent(&operational.facts(), mj_core::clock::epoch_millis());
+        let turn_imminent_until_ms =
+            operational
+                .task_settled_at_ms
+                .filter(|_| imminent)
+                .map(|settled| {
+                    settled
+                        .saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+                        .saturating_add(1)
+                });
         Some(Self {
             requests: snapshot.subagent_requests.clone(),
             completed: snapshot
@@ -73,6 +94,7 @@ impl DelegationObservation {
                 .operational
                 .undelivered_mailbox_event_keys
                 .clone(),
+            turn_imminent_until_ms,
         })
     }
 }

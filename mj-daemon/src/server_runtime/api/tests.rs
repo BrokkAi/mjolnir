@@ -2373,7 +2373,8 @@ async fn a_child_without_the_tool_or_with_queued_work_is_not_reminded() {
                 false,
                 &turn,
                 &mj_core::subagent::Liveness::Known(None),
-                &[]
+                &[],
+                None,
             )
             .await
             .unwrap(),
@@ -2386,7 +2387,8 @@ async fn a_child_without_the_tool_or_with_queued_work_is_not_reminded() {
                 true,
                 &turn,
                 &mj_core::subagent::Liveness::Known(None),
-                &["api-next".into()]
+                &["api-next".into()],
+                None,
             )
             .await
             .unwrap(),
@@ -2439,7 +2441,8 @@ async fn a_child_that_owes_its_report_is_reminded_once() {
                 true,
                 &turn,
                 &mj_core::subagent::Liveness::Known(None),
-                &[]
+                &[],
+                None,
             )
             .await
             .unwrap(),
@@ -2474,7 +2477,8 @@ async fn a_child_that_owes_its_report_is_reminded_once() {
                 true,
                 &turn,
                 &mj_core::subagent::Liveness::Known(None),
-                &[]
+                &[],
+                None,
             )
             .await
             .unwrap(),
@@ -7882,6 +7886,7 @@ async fn a_reminder_after_an_autonomous_turn_names_the_running_processes() {
             &turn,
             &mj_core::subagent::Liveness::Known(None),
             &[],
+            None,
         )
         .await
         .unwrap();

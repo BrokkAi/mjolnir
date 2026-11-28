@@ -256,12 +256,25 @@ Running clocks read `43m36s`, not `00:43:36` (`format_clock`).
   trailing chunks after a prompt completes and never settles it, so it keeps
   today's behaviour: the policy stays `Disabled` and the projection's idle-time
   coalescing path handles those chunks.
-- **Kimi's follow-up turn is invisible to Hel.** Kimi injects a notification and
-  starts a new agent turn when a background task finishes, but its ACP server
-  forwards events only for a turn owned by an open prompt, and skips the settle
-  `usage_update` for driverless turns. Enabling this policy for Kimi needs a
-  fix in `kimi-code` first: forward driverless turns and emit the settle marker
-  with an origin.
+- **Kimi reports background-task follow-up turns through its native journal.**
+  In three fake-provider runs with Kimi Code 2.6.3 (#1705), the ACP client
+  received no updates during the notification turn, including one that ran a
+  tool and streamed assistant text. At the original `prompt.completed`,
+  `wire.jsonl` already contained `task.started` for the outstanding Bash
+  task. Roughly four seconds later the journal recorded `task.terminated`,
+  followed by a `turn.prompt` with `trigger=notify` and `origin.kind=task`.
+  The journal also recorded the tool output, assistant text, and `turn.ended`.
+  In three collision runs a mailbox wake received an empty ACP `EndTurn`
+  while the notification turn was running. In the primary run its opener
+  was already on disk four milliseconds before the response. Kimi later
+  journaled the wake text as a separate normal turn, six to eight seconds
+  after ACP had returned. A control wake sent before task termination
+  received two assistant chunks and completed normally.
+  Once the worker observes a task terminate, the existing 60-second
+  imminent-turn guard defers parking and the held child's processes-exited
+  follow-up. A wake already submitted before that observation can still
+  receive an empty response. A successor that starts after the guard
+  expires can also race a wake. The empty-wake fallback covers these cases.
 - **Codex does not re-invoke itself** when a background process finishes
   (openai/codex#29865), so it needs no harness turn.
 - **A periodic re-evaluation in the recovery coordinator is still missing.** It

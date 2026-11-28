@@ -72,6 +72,54 @@ pub enum KimiWireRefresh {
     RescanRequired,
 }
 
+/// Identity of one main-agent turn in Kimi's native journal.
+///
+/// Kimi writes a `turnId` on turns it starts itself, as a number or a string.
+/// An earlier build wrote none on the prompt record, so the journal time that
+/// opened the turn identifies those turns instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KimiNativeTurnId {
+    /// A numeric `turnId`.
+    Number(u64),
+    /// A `turnId` written as a string.
+    Text(String),
+}
+
+/// One main-agent turn as the native journal states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KimiNativeTurn {
+    /// The `turnId` the opener carried, when it carried one.
+    pub id: Option<KimiNativeTurnId>,
+    /// The opening record's journal time in epoch milliseconds.  Also the
+    /// identity when `id` is `None`.
+    pub started_at_ms: i64,
+    /// Whether Kimi journalled this turn's closing record.
+    pub ended: bool,
+    /// The closing record said `reason: "failed"`, even when no error parsed.
+    pub failed: bool,
+    /// The provider failure the closing record carried.
+    pub diagnostic: Option<mj_core::diagnostic::TurnDiagnostic>,
+    /// The opener was materialized by a complete scan (`open`/`rescan`)
+    /// rather than parsed from an incremental append.
+    pub baseline: bool,
+    /// The opener was Kimi's own notification turn: `trigger: "notify"` or
+    /// `origin.kind: "task"`.
+    pub notification: bool,
+}
+
+impl KimiNativeTurn {
+    /// Whether two observations describe the same journalled turn.
+    ///
+    /// Equal `turnId`s identify the turn.  A turn Kimi opened without writing
+    /// one is identified by the journal time of its opener.
+    pub fn is_same_turn(&self, other: &Self) -> bool {
+        match (&self.id, &other.id) {
+            (Some(left), Some(right)) => left == right,
+            _ => self.started_at_ms == other.started_at_ms,
+        }
+    }
+}
+
 /// Incrementally follows one Kimi main-agent wire stream.
 #[derive(Debug)]
 pub struct KimiWireFollower {
@@ -80,6 +128,7 @@ pub struct KimiWireFollower {
     next_line_number: u64,
     partial: Vec<u8>,
     tracker: TaskTracker,
+    turn_changes: Vec<KimiNativeTurn>,
     stamp: Option<FileStamp>,
 }
 
@@ -95,6 +144,7 @@ impl KimiWireFollower {
             next_line_number: 0,
             partial: Vec::new(),
             tracker: TaskTracker::default(),
+            turn_changes: Vec::new(),
             stamp: None,
         }
     }
@@ -113,6 +163,22 @@ impl KimiWireFollower {
     /// Return the latest materialized level without touching the filesystem.
     pub fn snapshot(&self) -> KimiTaskSnapshot {
         self.tracker.snapshot()
+    }
+
+    /// The main-agent turn the latest scan reports.
+    pub fn current_turn(&self) -> Option<KimiNativeTurn> {
+        self.tracker.turn.as_ref().map(NativeTurn::view)
+    }
+
+    /// Drain the main-agent turn changes materialized since the previous call.
+    ///
+    /// Oldest first, in journal order.  A replacement in one append batch
+    /// reports the superseded turn with its final state followed by the turn
+    /// that replaced it, so a relay can settle and restart in one locked step.
+    /// A failed refresh reports nothing, and a scan that changed no turn state
+    /// (usage-only appends included) reports nothing.
+    pub fn take_turn_batch(&mut self) -> Vec<KimiNativeTurn> {
+        std::mem::take(&mut self.turn_changes)
     }
 
     /// The current main-agent turn only; older failures cannot describe a new prompt.
@@ -185,12 +251,22 @@ impl KimiWireFollower {
         let mut candidate = self.tracker.clone();
         let mut candidate_partial = self.partial.clone();
         let mut candidate_line_number = self.next_line_number;
+        let mut changes = TurnChanges {
+            reported_ended: self
+                .tracker
+                .turn
+                .as_ref()
+                .filter(|turn| turn.ended)
+                .cloned(),
+            ..TurnChanges::default()
+        };
         parse_append(
             &mut candidate,
             &mut candidate_partial,
             &mut candidate_line_number,
             &appended,
             &self.wire_path,
+            &mut changes,
         )?;
 
         let offset = self
@@ -206,6 +282,17 @@ impl KimiWireFollower {
         self.next_line_number = candidate_line_number;
         self.offset = offset;
         self.stamp = Some(updated_stamp);
+        if changes.changed
+            && let Some(turn) = self.tracker.turn.as_ref()
+            && changes
+                .turns
+                .last()
+                .is_none_or(|last| !last.same_turn(turn))
+        {
+            changes.turns.push(turn.clone());
+        }
+        self.turn_changes
+            .extend(changes.turns.iter().map(NativeTurn::view));
         Ok(KimiWireRefresh::Updated(self.snapshot()))
     }
 
@@ -226,13 +313,30 @@ impl KimiWireFollower {
             &mut line_count,
             &bytes,
             &self.wire_path,
+            &mut TurnChanges::default(),
         )?;
+        // A turn whose opener was already observed live keeps that provenance.
+        // Everything else a complete scan materializes is history.
+        if let Some(turn) = tracker.turn.as_mut() {
+            turn.baseline = true;
+            if self
+                .tracker
+                .turn
+                .as_ref()
+                .is_some_and(|previous| !previous.baseline && previous.same_turn(turn))
+            {
+                turn.baseline = false;
+            }
+        }
         let stamp = file_stamp(&self.wire_path)?;
         self.tracker = tracker;
         self.next_line_number = line_count;
         self.partial = partial;
         self.offset = bytes.len() as u64;
         self.stamp = Some(stamp);
+        if let Some(turn) = self.tracker.turn.as_ref() {
+            self.turn_changes.push(turn.view());
+        }
         Ok(self.snapshot())
     }
 }
@@ -366,15 +470,42 @@ struct TaskTracker {
 #[derive(Debug, Clone)]
 struct NativeTurn {
     /// The turn's `turnId`, when the record that opened it had one.
-    id: Option<Value>,
+    id: Option<KimiNativeTurnId>,
     started_at_ms: i64,
     ended: bool,
+    /// The closing record said `reason: "failed"`.
+    failed: bool,
     diagnostic: Option<mj_core::diagnostic::TurnDiagnostic>,
+    /// This turn's opener was materialized by a complete scan.
+    baseline: bool,
+    /// This turn's opener was Kimi's own notification turn.
+    notification: bool,
     /// Turn-scoped consumption per model, as Kimi journalled it.
     usage: BTreeMap<String, NativeUsage>,
     /// A usage record this build cannot read; the turn total is then a floor,
     /// not a whole-turn report, and must not enter session totals.
     usage_unreadable: bool,
+}
+
+impl NativeTurn {
+    fn view(&self) -> KimiNativeTurn {
+        KimiNativeTurn {
+            id: self.id.clone(),
+            started_at_ms: self.started_at_ms,
+            ended: self.ended,
+            failed: self.failed,
+            diagnostic: self.diagnostic.clone(),
+            baseline: self.baseline,
+            notification: self.notification,
+        }
+    }
+
+    fn same_turn(&self, other: &Self) -> bool {
+        match (&self.id, &other.id) {
+            (Some(left), Some(right)) => left == right,
+            _ => self.started_at_ms == other.started_at_ms,
+        }
+    }
 }
 
 /// One Kimi `usage.record` payload.
@@ -600,7 +731,13 @@ fn parse_complete(bytes: &[u8], path: &Path) -> Result<(TaskTracker, u64)> {
     let mut tracker = TaskTracker::default();
     let mut line_count = 0;
     for (line_number, line) in complete_lines(bytes, path)? {
-        parse_line(&mut tracker, line, line_number, path)?;
+        parse_line(
+            &mut tracker,
+            line,
+            line_number,
+            path,
+            &mut TurnChanges::default(),
+        )?;
         line_count = line_number + 1;
     }
     Ok((tracker, line_count))
@@ -628,12 +765,40 @@ fn complete_lines<'a>(bytes: &'a [u8], path: &Path) -> Result<Vec<(u64, &'a [u8]
     Ok(lines)
 }
 
+/// The main-agent turn changes one append materialized.
+///
+/// Kept as `NativeTurn` (rather than the public view) until the scan commits,
+/// so a turn's final state is the one reported even when it ends later in the
+/// same append.
+#[derive(Debug, Default)]
+struct TurnChanges {
+    turns: Vec<NativeTurn>,
+    changed: bool,
+    /// The turn already reported as current ended by an earlier scan.
+    reported_ended: Option<NativeTurn>,
+}
+
+impl TurnChanges {
+    fn push(&mut self, turn: &NativeTurn) {
+        if self.turns.last().is_none_or(|last| !last.same_turn(turn)) {
+            self.turns.push(turn.clone());
+        }
+    }
+
+    fn was_reported_ended(&self, turn: &NativeTurn) -> bool {
+        self.reported_ended
+            .as_ref()
+            .is_some_and(|reported| reported.same_turn(turn))
+    }
+}
+
 fn parse_append(
     tracker: &mut TaskTracker,
     partial: &mut Vec<u8>,
     next_line_number: &mut u64,
     appended: &[u8],
     path: &Path,
+    changes: &mut TurnChanges,
 ) -> Result<()> {
     partial.extend_from_slice(appended);
     let mut start = 0;
@@ -645,7 +810,7 @@ fn parse_append(
         let line = &partial[start..index];
         ensure_line_size(line, path, line_number)?;
         let line = trim_cr(line);
-        parse_line(tracker, line, line_number, path)?;
+        parse_line(tracker, line, line_number, path, changes)?;
         line_number += 1;
         start = index + 1;
     }
@@ -675,7 +840,31 @@ fn trim_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-fn parse_line(tracker: &mut TaskTracker, line: &[u8], line_number: u64, path: &Path) -> Result<()> {
+fn native_turn_id(value: &Value) -> Option<KimiNativeTurnId> {
+    match value {
+        Value::Number(number) => number.as_u64().map(KimiNativeTurnId::Number),
+        Value::String(text) => Some(KimiNativeTurnId::Text(text.clone())),
+        _ => None,
+    }
+}
+
+/// Kimi marks a turn it started for a task notification instead of a prompt.
+fn is_notification_turn(record: &Value) -> bool {
+    record.get("trigger").and_then(Value::as_str) == Some("notify")
+        || record
+            .get("origin")
+            .and_then(|origin| origin.get("kind"))
+            .and_then(Value::as_str)
+            == Some("task")
+}
+
+fn parse_line(
+    tracker: &mut TaskTracker,
+    line: &[u8],
+    line_number: u64,
+    path: &Path,
+    changes: &mut TurnChanges,
+) -> Result<()> {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(());
     }
@@ -703,22 +892,39 @@ fn parse_line(tracker: &mut TaskTracker, line: &[u8], line_number: u64, path: &P
             return Ok(());
         }
         // An earlier Kimi wrote no `turnId` on the prompt record either.
-        let id = record
-            .get("turnId")
-            .filter(|id| id.is_u64() || id.is_string())
-            .cloned();
+        let id = record.get("turnId").and_then(native_turn_id);
+        let notification = is_notification_turn(&record);
         if event_type != "turn.ended" {
-            // A second opener of the turn already open adds nothing.
+            // A second opener of the turn already open adds nothing, but a
+            // later record may carry the notification origin the first one
+            // lacked.  The turn stays current, so the scan's end reports its
+            // final state.
             if id.is_some()
                 && tracker
                     .turn
                     .as_ref()
                     .is_some_and(|turn| !turn.ended && turn.id == id)
             {
+                if let Some(turn) = tracker.turn.as_mut()
+                    && notification
+                    && !turn.notification
+                {
+                    turn.notification = true;
+                    changes.changed = true;
+                }
                 return Ok(());
             }
+            changes.changed = true;
             // An opener always invalidates the preceding failure, even if
-            // malformed.
+            // malformed.  Retain an ended or replaced predecessor for this
+            // scan so a relay can settle it before starting its successor.  A
+            // turn already reported as current ended by an earlier scan is not
+            // repeated.
+            if let Some(previous) = tracker.turn.as_ref()
+                && !changes.was_reported_ended(previous)
+            {
+                changes.push(previous);
+            }
             tracker.turn = record
                 .get("time")
                 .and_then(Value::as_i64)
@@ -726,7 +932,10 @@ fn parse_line(tracker: &mut TaskTracker, line: &[u8], line_number: u64, path: &P
                     id,
                     started_at_ms: time,
                     ended: false,
+                    failed: false,
                     diagnostic: None,
+                    baseline: false,
+                    notification,
                     usage: BTreeMap::new(),
                     usage_unreadable: false,
                 });
@@ -734,15 +943,19 @@ fn parse_line(tracker: &mut TaskTracker, line: &[u8], line_number: u64, path: &P
             .turn
             .as_mut()
             .filter(|turn| turn.id.is_none() || id.is_none() || turn.id == id)
+            && !turn.ended
         {
             turn.ended = true;
-            turn.diagnostic = if record.get("reason").and_then(Value::as_str) == Some("failed") {
+            turn.failed = record.get("reason").and_then(Value::as_str) == Some("failed");
+            turn.diagnostic = if turn.failed {
                 record
                     .get("error")
                     .and_then(mj_core::diagnostic::TurnDiagnostic::from_provider)
             } else {
                 None
             };
+            changes.changed = true;
+            changes.push(turn);
         }
         return Ok(());
     }
@@ -982,6 +1195,18 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    fn append_records(path: &Path, records: &[Value]) {
+        use std::io::Write;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+
     /// Records captured from a real Kimi session wire stream.
     // Hard-won: 59191cd: Kimi usage stayed empty because the bridge emits turn usage in journal records.
     #[test]
@@ -1185,6 +1410,340 @@ mod tests {
         assert_eq!(follower.turn_settled_since(3000), Some(false));
         assert!(follower.turn_diagnostic_since(3000).is_none());
     }
+
+    /// The record order #1705 reports: the prompt's turn ends, its prompt
+    /// completes, and Kimi's own notification turn opens and later ends.
+    #[test]
+    fn current_turn_reports_the_issue_turn_sequence_and_its_notification_successor() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_0","turnId":0,"time":1000}),
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}),
+                json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","durationMs":2,"time":1002}),
+                json!({"type":"prompt.completed","agentId":"main","promptId":"msg_0","reason":"completed","time":1003}),
+            ],
+        );
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        let turn = follower.current_turn().expect("the prompt turn");
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(0)));
+        assert_eq!(turn.started_at_ms, 1000);
+        assert!(turn.ended);
+        assert!(!turn.failed);
+        assert_eq!(turn.diagnostic, None);
+        assert!(turn.baseline, "a complete scan materialized this turn");
+        assert!(!turn.notification);
+        assert_eq!(
+            follower.turn_usage_since(1000).unwrap().output_tokens,
+            5,
+            "usage attribution is unchanged"
+        );
+        let update = follower.take_turn_batch();
+        assert_eq!(
+            update,
+            vec![turn.clone()],
+            "the baseline scan reports its turn"
+        );
+
+        // The notification opener carries the origin that tells the relay this
+        // turn is Kimi's own, not one of Mjolnir's prompts.
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-r5ae","status":"completed","notificationId":"task:bash-r5ae:completed"},"trigger":"notify","promptId":"task:bash-r5ae:completed","turnId":1,"time":1019}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let turn = follower.current_turn().expect("the notification turn");
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(1)));
+        assert_eq!(turn.started_at_ms, 1019);
+        assert!(!turn.ended);
+        assert!(turn.notification);
+        assert!(!turn.baseline, "an incremental append opened this turn");
+        assert!(follower.turn_usage_since(1019).is_none());
+        assert_eq!(follower.take_turn_batch(), vec![turn.clone()]);
+
+        append_records(
+            &path,
+            &[
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":7,"output":3,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1030}),
+                json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"quota exhausted"},"time":1031}),
+                json!({"type":"prompt.completed","agentId":"main","promptId":"task:bash-r5ae:completed","reason":"failed","time":1032}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let turn = follower.current_turn().unwrap();
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(1)));
+        assert!(turn.ended);
+        assert!(turn.failed);
+        assert_eq!(turn.diagnostic.clone().unwrap().message, "quota exhausted");
+        assert_eq!(follower.turn_usage_since(1019).unwrap().output_tokens, 3);
+        assert_eq!(follower.take_turn_batch(), vec![turn]);
+
+        // `failed` stays true even when the closing record carries no error
+        // this build can parse.
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":2,"time":1040}),
+                json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"failed","time":1041}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let turn = follower.current_turn().unwrap();
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(2)));
+        assert!(turn.ended);
+        assert!(turn.failed);
+        assert_eq!(turn.diagnostic, None);
+        assert_eq!(follower.take_turn_batch(), vec![turn]);
+    }
+
+    /// One append can close a notification turn and open the wake prompt it
+    /// deferred.  Both must be reported together so a relay can settle the old
+    /// turn and start the new one under one lock hold, before the queue is
+    /// promoted.
+    #[test]
+    fn batch_keeps_the_ended_turn_before_its_deferred_wake_successor() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        fs::write(&path, "").unwrap();
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        assert!(follower.current_turn().is_none());
+        assert!(follower.take_turn_batch().is_empty());
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-681xsupq","status":"completed","notificationId":"task:bash-681xsupq:completed"},"trigger":"notify","promptId":"task:bash-681xsupq:completed","turnId":1,"time":1000}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","durationMs":8025,"time":1005}),
+                json!({"type":"prompt.completed","agentId":"main","promptId":"task:bash-681xsupq:completed","reason":"completed","time":1006}),
+                // The wake prompt Kimi deferred, now running as an ordinary
+                // user turn.
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"trigger":"normal","promptId":"msg_wake","turnId":2,"time":1007}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(
+            batch.len(),
+            2,
+            "the replaced turn is preserved before its successor"
+        );
+        let settled = &batch[0];
+        assert_eq!(settled.id, Some(KimiNativeTurnId::Number(1)));
+        assert_eq!(settled.started_at_ms, 1000);
+        assert!(settled.ended);
+        assert!(!settled.failed);
+        assert_eq!(settled.diagnostic, None);
+        assert!(settled.notification);
+        assert!(!settled.baseline);
+        let current = &batch[1];
+        assert_eq!(current.id, Some(KimiNativeTurnId::Number(2)));
+        assert_eq!(current.started_at_ms, 1007);
+        assert!(!current.ended);
+        assert!(!current.notification);
+        assert!(!settled.is_same_turn(current));
+        assert_eq!(follower.current_turn().unwrap(), *current);
+
+        // A poll with no new records reports no change.
+        follower.refresh().unwrap();
+        assert!(follower.take_turn_batch().is_empty());
+        assert_eq!(
+            follower.current_turn().unwrap().id,
+            Some(KimiNativeTurnId::Number(2))
+        );
+
+        // A second settle-then-start batch behaves the same way.
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"completed","time":1010}),
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":3,"time":1011}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].id, Some(KimiNativeTurnId::Number(2)));
+        assert!(batch[0].ended);
+        assert_eq!(batch[1].id, Some(KimiNativeTurnId::Number(3)));
+        assert!(!batch[1].ended);
+    }
+
+    /// A turn that opens and closes between two polls is still reported, and
+    /// stays current until a newer opener replaces it so a consumer can settle
+    /// it exactly once.
+    #[test]
+    fn turn_opened_and_closed_between_polls_is_reported_until_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        fs::write(&path, "").unwrap();
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","turnId":7,"time":2000}),
+                json!({"type":"turn.ended","agentId":"main","turnId":7,"reason":"completed","time":2001}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let turn = follower.current_turn().expect("the between-polls turn");
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(7)));
+        assert!(turn.ended);
+        assert!(!turn.baseline);
+        assert_eq!(follower.take_turn_batch(), vec![turn.clone()]);
+
+        follower.refresh().unwrap();
+        let again = follower.current_turn().unwrap();
+        assert_eq!(again.id, Some(KimiNativeTurnId::Number(7)));
+        assert!(again.ended, "the ended turn stays current across polls");
+        assert!(follower.take_turn_batch().is_empty());
+
+        // The ended turn was already reported, so its later replacement does
+        // not settle it a second time.
+        append_records(
+            &path,
+            &[json!({"type":"turn.prompt","agentId":"main","turnId":8,"time":2010})],
+        );
+        follower.refresh().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, Some(KimiNativeTurnId::Number(8)));
+        assert!(!batch[0].ended);
+        assert_eq!(
+            follower.current_turn().unwrap().id,
+            Some(KimiNativeTurnId::Number(8))
+        );
+    }
+
+    #[test]
+    fn baseline_marks_scan_history_and_preserves_a_live_turn_across_rescan() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","turnId":0,"time":100}),
+                json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":101}),
+            ],
+        );
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        assert!(follower.current_turn().unwrap().baseline);
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        append_records(
+            &path,
+            &[json!({"type":"turn.prompt","agentId":"main","turnId":1,"time":200})],
+        );
+        follower.refresh().unwrap();
+        assert!(!follower.current_turn().unwrap().baseline);
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        // A rescan preserves the live provenance of a turn it has seen open.
+        follower.rescan().unwrap();
+        assert!(!follower.current_turn().unwrap().baseline);
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":201}),
+                json!({"type":"turn.prompt","agentId":"main","turnId":2,"time":202}),
+            ],
+        );
+        follower.refresh().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].id, Some(KimiNativeTurnId::Number(1)));
+        assert!(batch[0].ended);
+        assert_eq!(batch[1].id, Some(KimiNativeTurnId::Number(2)));
+        assert!(!batch[1].baseline);
+
+        // A different turn materialized by a complete scan is history again.
+        append_jsonl(
+            &path,
+            &[json!({"type":"turn.prompt","agentId":"main","turnId":9,"time":300})],
+        );
+        follower.rescan().unwrap();
+        let turn = follower.current_turn().unwrap();
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Number(9)));
+        assert!(turn.baseline);
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 1);
+        assert!(batch[0].baseline);
+    }
+
+    #[test]
+    fn a_turn_without_a_turn_id_uses_its_opener_time_as_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.prompt","input":[],"origin":{"kind":"user"},"time":2000}),
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":2001}),
+                json!({"type":"turn.ended","turnId":1,"reason":"completed","durationMs":1,"time":2002}),
+            ],
+        );
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        let first = follower.current_turn().unwrap();
+        assert_eq!(
+            first.id, None,
+            "the closing record's id is not the opener's"
+        );
+        assert_eq!(first.started_at_ms, 2000);
+        assert!(first.ended);
+        assert!(first.baseline);
+        assert_eq!(follower.take_turn_batch(), vec![first.clone()]);
+
+        append_records(
+            &path,
+            &[json!({"type":"turn.prompt","input":[],"origin":{"kind":"user"},"time":3000})],
+        );
+        follower.refresh().unwrap();
+        let second = follower.current_turn().unwrap();
+        assert_eq!(second.id, None);
+        assert_eq!(second.started_at_ms, 3000);
+        assert!(!first.is_same_turn(&second));
+        assert_eq!(follower.take_turn_batch(), vec![second]);
+    }
+
+    #[test]
+    fn repeated_string_turn_id_keeps_the_turn_and_merges_the_notification() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.started","agentId":"main","turnId":"turn-a","time":100}),
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":101}),
+                // A later opener for the same turn adds the notification
+                // origin the first record did not carry.
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-r5ae"},"trigger":"notify","promptId":"task:bash-r5ae:completed","turnId":"turn-a","time":102}),
+            ],
+        );
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        let turn = follower.current_turn().unwrap();
+        assert_eq!(turn.id, Some(KimiNativeTurnId::Text("turn-a".to_owned())));
+        assert_eq!(
+            turn.started_at_ms, 100,
+            "the repeated opener does not restart it"
+        );
+        assert!(!turn.ended);
+        assert!(turn.notification);
+        assert_eq!(follower.turn_usage_since(100).unwrap().output_tokens, 5);
+        assert_eq!(follower.take_turn_batch(), vec![turn]);
+    }
+
     #[test]
     fn resolve_uses_last_matching_index_row_and_validates_state() {
         let (temp, session_id, session_dir) = session_fixture();

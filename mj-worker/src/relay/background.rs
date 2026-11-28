@@ -553,8 +553,13 @@ impl DurableRelay {
         })
     }
 
+    /// Whether any harness has a successor turn held for the prompt boundary.
+    pub(super) fn has_held_harness_turn(&self) -> bool {
+        self.kimi_held_native_turn.is_some() || self.has_held_claude_turn()
+    }
+
     /// Restore adapter order before queue promotion, under the relay's owner lock.
-    pub(super) fn promote_held_claude_turn(&mut self) -> Result<()> {
+    pub(super) fn promote_held_harness_turn(&mut self) -> Result<()> {
         if self.snapshot.active_prompt.is_some() {
             return Ok(());
         }
@@ -575,6 +580,23 @@ impl DurableRelay {
                     .get_mut(&key)
                     .expect("held task exists")
                     .state = AirTaskState::Turn(Some(turn.first_ordinal));
+            }
+        }
+        // Kimi's successor was observed while its prompt still owned the
+        // boundary. The prompt's terminal event is now journaled, so opening
+        // the successor here keeps the durable order Completion -> start and
+        // holds queued work until the successor settles.
+        if self.harness_turns == HarnessTurnPolicy::KimiNative {
+            self.consume_kimi_prompt_turn();
+            if let Some(turn) = self.kimi_held_native_turn.take() {
+                self.apply_kimi_native_turn(&turn)?;
+                // A successor that already ended settled inside the apply.
+                self.kimi_task_settled_pending = false;
+            } else {
+                // A task settled while the prompt ran and nothing covers the
+                // notification turn it promises: publish the gap at the
+                // boundary now that no prompt is in flight.
+                self.apply_pending_kimi_task_settle();
             }
         }
         Ok(())
@@ -653,6 +675,26 @@ impl DurableRelay {
             )
         {
             return Ok(());
+        }
+        // Kimi answers a finishing background task with a turn of its own. The
+        // first level of a scan is not evidence of a termination, so only a task
+        // that was active in the previous level and is gone now counts. Agents
+        // are included: Kimi notifies for both detached agents and processes.
+        let active_task_ids: BTreeSet<String> =
+            tasks.iter().map(|task| task.task_id.clone()).collect();
+        let terminated = !self.kimi_active_task_ids.is_subset(&active_task_ids);
+        self.kimi_active_task_ids = active_task_ids;
+        if terminated && self.harness_turns == HarnessTurnPolicy::KimiNative {
+            if self.snapshot.active_prompt.is_some() {
+                // The prompt owns the boundary. A held successor already covers
+                // the turn the termination promises; otherwise the prompt
+                // boundary applies the settle.
+                if self.kimi_held_native_turn.is_none() {
+                    self.kimi_task_settled_pending = true;
+                }
+            } else {
+                self.note_task_settled();
+            }
         }
         self.kimi_observed_task_ids = observed_task_ids;
         self.kimi_observed_tool_ids = observed_tool_call_ids;
@@ -1177,6 +1219,10 @@ impl DurableRelay {
         self.kimi_provisional_tasks.clear();
         self.kimi_observed_task_ids.clear();
         self.kimi_observed_tool_ids.clear();
+        self.kimi_native_turn = None;
+        self.kimi_held_native_turn = None;
+        self.kimi_task_settled_pending = false;
+        self.kimi_active_task_ids.clear();
         self.agent_terminal_tool_calls.clear();
         self.foreground_tools.clear();
         if self.background_work == BackgroundWorkPolicy::KimiTasks {

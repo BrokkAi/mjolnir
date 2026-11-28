@@ -2904,7 +2904,7 @@ impl DurableRelay {
         }
         if finishes_turn {
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
         self.promote_next_queued_command()?;
         Ok(ordinal)
@@ -2931,7 +2931,7 @@ impl DurableRelay {
         if command == RelayCommandKind::Prompt {
             self.persist_activity_transition()?;
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
         self.promote_next_queued_command()?;
@@ -3013,7 +3013,7 @@ impl DurableRelay {
         if command == RelayCommandKind::Prompt {
             self.persist_activity_transition()?;
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
         if reason != mj_core::event_outcome::OutcomeReason::WorkerRestarted || self.is_acp_ready() {

@@ -31,10 +31,14 @@ impl KimiTaskMonitor {
         }
     }
 
-    /// Whether Kimi has closed the turn that belongs to a prompt started at
-    /// `started_at_ms`; `None` when no such turn is journalled.
-    fn turn_settled_since(&self, started_at_ms: i64) -> Option<bool> {
-        self.follower.as_ref()?.turn_settled_since(started_at_ms)
+    /// The prompt-owned main-agent turn that started at or after
+    /// `started_at_ms`. Kimi's own notification turns are never prompt-owned:
+    /// one opening while a prompt waits is a successor, not that prompt's turn.
+    fn prompt_turn_since(&self, started_at_ms: i64) -> Option<acp::KimiNativeTurn> {
+        self.follower
+            .as_ref()?
+            .current_turn()
+            .filter(|turn| turn.started_at_ms >= started_at_ms && !turn.notification)
     }
 
     fn detach(&mut self) {
@@ -90,23 +94,28 @@ impl KimiTaskMonitor {
         })
         .await;
         match scanned {
-            Ok(Ok((follower, snapshot))) => {
+            Ok(Ok((mut follower, snapshot))) => {
+                // One scan can replace a turn and open the next one (Kimi
+                // journals `turn.ended` and the deferred prompt's `turn.prompt`
+                // together). The batch is what proves the new turn opened even
+                // when it has already ended by the time this scan runs.
+                let native_turns = follower.take_turn_batch();
                 self.follower = Some(follower);
                 self.consecutive_failures = 0;
                 self.retry_at = tokio::time::Instant::now() + KIMI_TASK_POLL_INTERVAL;
                 self.last_warning = None;
-                relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .kimi_native_agents_changed(&snapshot.native_agents)?;
-                relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .kimi_background_tasks_changed(
-                        snapshot.tasks,
-                        snapshot.provider_tool_ids,
-                        snapshot.observed_task_ids,
-                    )
+                // Published under one relay lock, turn changes before the task
+                // level: a driverless opener and the task termination that
+                // caused it can be in one snapshot, and no reader may observe
+                // "background tasks empty, no turn" between them.
+                let mut state = relay.lock().expect("relay state lock poisoned");
+                state.kimi_native_turns_changed(&native_turns)?;
+                state.kimi_native_agents_changed(&snapshot.native_agents)?;
+                state.kimi_background_tasks_changed(
+                    snapshot.tasks,
+                    snapshot.provider_tool_ids,
+                    snapshot.observed_task_ids,
+                )
             }
             Ok(Err(error)) => self.record_failure(relay, error),
             Err(error) => self.record_failure(
@@ -149,14 +158,28 @@ impl KimiTaskMonitor {
 /// no session updates also waits for a turn not journalled yet: an early
 /// failure, such as a refused login, is exactly when the whole turn can still
 /// be in flight (#1132).
+///
+/// `prompt_turn` is the turn an earlier poll already saw this prompt open.
+/// Once a different turn replaces it the prompt's turn ended, and a successor
+/// is already visible; there is deliberately no wait for a successor that has
+/// not appeared, because Kimi opens it only after the background task ends.
 async fn await_turn_end(
     monitor: &mut KimiTaskMonitor,
     relay: &Arc<RelayCell>,
     started: i64,
     even_if_unjournalled: bool,
+    prompt_turn: Option<&acp::KimiNativeTurn>,
 ) -> Result<()> {
     for _ in 0..KIMI_TURN_END_POLLS {
-        match monitor.turn_settled_since(started) {
+        let current = monitor.prompt_turn_since(started);
+        if prompt_turn.is_some_and(|prompt| {
+            !current
+                .as_ref()
+                .is_some_and(|turn| prompt.is_same_turn(turn))
+        }) {
+            break;
+        }
+        match current.as_ref().map(|turn| turn.ended) {
             Some(true) => break,
             None if !even_if_unjournalled => break,
             _ => {}
@@ -164,7 +187,10 @@ async fn await_turn_end(
         tokio::time::sleep(KIMI_TURN_END_POLL_INTERVAL).await;
         monitor.refresh(relay, true).await?;
     }
-    Ok(())
+    // Ingest records that are already visible at the boundary (a held
+    // successor opener, a replacement batch, a failure). This reads only; it
+    // never waits for a successor turn to be written.
+    monitor.refresh(relay, true).await
 }
 
 pub(crate) async fn prepare_kimi_runtime_event(
@@ -196,8 +222,12 @@ pub(crate) async fn prepare_kimi_runtime_event(
             let Some(started) = started else {
                 return Ok(());
             };
+            // The turn this prompt opened, when an earlier poll already saw
+            // it; captured before the boundary refresh so an opener that
+            // replaces it there is recognized as the successor.
+            let prompt_turn = monitor.prompt_turn_since(started);
             monitor.refresh(relay, true).await?;
-            await_turn_end(monitor, relay, started, true).await?;
+            await_turn_end(monitor, relay, started, true, prompt_turn.as_ref()).await?;
             if let Some(native) = monitor
                 .follower
                 .as_ref()
@@ -220,12 +250,16 @@ pub(crate) async fn prepare_kimi_runtime_event(
                 .active_prompt
                 .filter(|prompt| prompt.command_id == *request_id)
                 .map(|prompt| prompt.started_at_ms);
+            // The turn this prompt opened, when an earlier poll already saw
+            // it; captured before the boundary refresh so an opener that
+            // replaces it there is recognized as the successor.
+            let prompt_turn = started.and_then(|started| monitor.prompt_turn_since(started));
             monitor.refresh(relay, true).await?;
             // The last step's usage can still be in flight when the prompt
             // response arrives; the turn end follows every record of the turn.
             if let Some(started) = started {
                 let unanswered = stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON;
-                await_turn_end(monitor, relay, started, unanswered).await?;
+                await_turn_end(monitor, relay, started, unanswered, prompt_turn.as_ref()).await?;
             }
             // The ACP prompt response carries no usage, so the native records
             // are the only report of what the turn spent (#1064).

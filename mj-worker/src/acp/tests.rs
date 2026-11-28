@@ -10499,3 +10499,396 @@ async fn kimi_fake_acp_preserves_turn_boundaries_around_an_empty_mailbox_wake() 
     driver.await.unwrap().unwrap();
     assert_eq!(peer.await.unwrap(), 3);
 }
+
+#[cfg(unix)]
+const KIMI_FAKE_NATIVE_SESSION: &str = "kimi-native";
+
+#[cfg(unix)]
+fn append_kimi_wire(path: &Path, records: &[serde_json::Value]) {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    for record in records {
+        writeln!(file, "{record}").unwrap();
+    }
+}
+
+#[cfg(unix)]
+async fn send_kimi_agent_text(write: &mut (impl tokio::io::AsyncWrite + Unpin), text: &str) {
+    use tokio::io::AsyncWriteExt;
+    let update = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": KIMI_FAKE_NATIVE_SESSION,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    });
+    write
+        .write_all(format!("{update}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+async fn next_kimi_prompt(observed: &mut mpsc::UnboundedReceiver<u32>) -> u32 {
+    crate::test_support::wait_for("a Kimi bridge prompt", observed.recv())
+        .await
+        .expect("the Kimi bridge must stay running")
+}
+
+#[cfg(unix)]
+async fn wait_for_kimi_relay(
+    relay: &Arc<crate::relay::RelayCell>,
+    description: &str,
+    mut ready: impl FnMut(&crate::relay::DurableRelay) -> bool,
+) {
+    crate::test_support::wait_for(description, async {
+        loop {
+            let ready_now = {
+                let state = relay.lock().expect("relay state lock poisoned");
+                ready(&state)
+            };
+            if ready_now {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// #1705: while a mailbox wake's ACP prompt is in flight, Kimi journals and
+/// starts its own notification turn, then answers the wake with an empty
+/// `EndTurn`. The wake must not finish the child: the notification turn holds
+/// queued work until the deferred wake runs as a normal turn and ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
+    use crate::relay::test_support::submit_relay;
+    use crate::relay::{
+        BackgroundWorkPolicy, DurableRelay, HarnessTurnPolicy, RELAY_EVENT_GENESIS_DIGEST,
+        RelayCell, RelayCommand, RelayEvent, RelayExecutionState, RelayObservation,
+    };
+    use crate::worker_runtime::KimiTaskMonitor;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("kimi-home");
+    let session_dir = home
+        .join("sessions/workspace")
+        .join(KIMI_FAKE_NATIVE_SESSION);
+    let wire = session_dir.join("agents/main/wire.jsonl");
+    std::fs::create_dir_all(wire.parent().unwrap()).unwrap();
+    std::fs::write(
+        session_dir.join("state.json"),
+        serde_json::json!({"id": KIMI_FAKE_NATIVE_SESSION}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("session_index.jsonl"),
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "sessionId": KIMI_FAKE_NATIVE_SESSION,
+                "sessionDir": session_dir,
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(&wire, "").unwrap();
+
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let peer_wire = wire.clone();
+    let peer = mj_core::runtime::spawn(async move {
+        let (read, mut write) = tokio::io::split(server);
+        let mut lines = BufReader::new(read).lines();
+        let mut prompts = 0;
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let Some(method) = request["method"].as_str() else {
+                continue;
+            };
+            let id = request["id"].clone();
+            let result = match method {
+                "initialize" => serde_json::json!({"protocolVersion": 1}),
+                "session/new" => serde_json::json!({"sessionId": KIMI_FAKE_NATIVE_SESSION}),
+                "session/prompt" => {
+                    prompts += 1;
+                    match prompts {
+                        1 => {
+                            append_kimi_wire(
+                                &peer_wire,
+                                &[
+                                    serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_1","turnId":0,"trigger":"normal","time":mj_core::clock::epoch_millis()}),
+                                    serde_json::json!({"type":"task.started","agentId":"main","info":{"taskId":"bash-1","description":"background work","status":"running","detached":true,"startedAt":mj_core::clock::epoch_millis(),"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":mj_core::clock::epoch_millis()}),
+                                    serde_json::json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":mj_core::clock::epoch_millis()}),
+                                    serde_json::json!({"type":"prompt.completed","agentId":"main","promptId":"msg_1","reason":"completed","time":mj_core::clock::epoch_millis()}),
+                                ],
+                            );
+                            send_kimi_agent_text(&mut write, "child report").await;
+                        }
+                        2 => {
+                            // The notification turn is on disk *before* the
+                            // empty EndTurn of the wake that was in flight.
+                            append_kimi_wire(
+                                &peer_wire,
+                                &[
+                                    serde_json::json!({"type":"task.terminated","agentId":"main","info":{"taskId":"bash-1","status":"completed","detached":true,"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":mj_core::clock::epoch_millis()}),
+                                    serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":1,"trigger":"notify","time":mj_core::clock::epoch_millis()}),
+                                ],
+                            );
+                            // Kimi forwards no updates for its own turn.
+                        }
+                        3 => send_kimi_agent_text(&mut write, "next report").await,
+                        _ => {}
+                    }
+                    if observed_tx.send(prompts).is_err() {
+                        break;
+                    }
+                    serde_json::json!({"stopReason": "end_turn"})
+                }
+                _ => continue,
+            };
+            let response = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+            if write
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        prompts
+    });
+
+    let mut durable =
+        DurableRelay::open(temp.path().join("relay"), KIMI_FAKE_NATIVE_SESSION, "1.0.0").unwrap();
+    durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+    durable.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+    submit_relay(
+        &mut durable,
+        "kimi-initial",
+        RelayCommand::Prompt {
+            prompt: vec![ContentBlock::Text(TextContent::new("initial"))],
+        },
+    );
+    let relay = Arc::new(RelayCell::new(durable));
+
+    let (commands, requests) = mpsc::channel(4);
+    let (events, received) = mpsc::channel(64);
+    let (_wake, wakes) = mpsc::channel(1);
+    let (shell_events, _shell_received) = mpsc::channel(1);
+    let shells = crate::user_shell::UserShellRegistry::new(
+        temp.path().to_path_buf(),
+        BTreeMap::new(),
+        shell_events,
+    );
+    let mut spec = reload_fallback_spec(HarnessKind::Kimi);
+    spec.resume_session = None;
+    let mut requests = requests;
+    let (client_read, client_write) = tokio::io::split(client);
+    let transport = ByteStreams::new(client_write.compat_write(), client_read.compat());
+    let driver = mj_core::runtime::spawn(async move {
+        drive(
+            transport,
+            spec,
+            &mut requests,
+            events,
+            Arc::new(Mutex::new(None)),
+            false,
+        )
+        .await
+    });
+    let coordinator =
+        mj_core::runtime::spawn(crate::worker_runtime::run_relay_coordinator_with_verdict(
+            relay.clone(),
+            received,
+            wakes,
+            commands,
+            shells,
+            Some(KimiTaskMonitor::new(Ok(home))),
+            None,
+            None,
+        ));
+
+    let events_of = |state: &DurableRelay| -> Vec<RelayEvent> {
+        state
+            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+            .expect("read relay journal")
+    };
+
+    // The spawn turn finishes normally; no harness turn may be opened for it.
+    assert_eq!(next_kimi_prompt(&mut observed_rx).await, 1);
+    wait_for_kimi_relay(&relay, "the initial prompt completes", |state| {
+        events_of(state).iter().any(|event| {
+            matches!(
+                &event.observation,
+                RelayObservation::CommandCompleted { command_id, .. } if command_id == "kimi-initial"
+            )
+        })
+    })
+    .await;
+
+    // A mailbox wake starts a prompt; Kimi journals its own notification turn
+    // while that prompt is in flight and answers the prompt empty.
+    relay
+        .lock()
+        .expect("relay state lock poisoned")
+        .deliver_agent_wake("parent", "note-1", "status please".into())
+        .unwrap();
+    assert_eq!(next_kimi_prompt(&mut observed_rx).await, 2);
+    wait_for_kimi_relay(&relay, "the notification turn is held open", |state| {
+        events_of(state)
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.observation,
+                    RelayObservation::HarnessTurnStarted { .. }
+                )
+            })
+            .count()
+            == 1
+    })
+    .await;
+    {
+        let state = relay.lock().expect("relay state lock poisoned");
+        let operational = state.operational_state();
+        assert!(operational.active_prompt.is_none());
+        assert!(operational.harness_turn.is_some());
+        assert_eq!(operational.execution, RelayExecutionState::Running);
+    }
+
+    // A prompt queued during Kimi's own turn may not reach the bridge yet.
+    submit_relay(
+        &mut relay.lock().expect("relay state lock poisoned"),
+        "kimi-next",
+        RelayCommand::Prompt {
+            prompt: vec![ContentBlock::Text(TextContent::new("next"))],
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    if let Ok(prompt) = observed_rx.try_recv() {
+        panic!("prompt {prompt} reached the bridge while the notification turn was open");
+    }
+
+    // `turn.ended(1)` and the deferred wake's normal `turn.prompt(2)` are one
+    // batch: settle the notification turn and open the deferred turn before
+    // any queued prompt can be promoted.
+    append_kimi_wire(
+        &wire,
+        &[
+            serde_json::json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":mj_core::clock::epoch_millis()}),
+            serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_deferred","turnId":2,"trigger":"normal","time":mj_core::clock::epoch_millis()}),
+        ],
+    );
+    wait_for_kimi_relay(&relay, "the deferred turn opens", |state| {
+        events_of(state)
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.observation,
+                    RelayObservation::HarnessTurnStarted { .. }
+                )
+            })
+            .count()
+            == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    if let Ok(prompt) = observed_rx.try_recv() {
+        panic!("prompt {prompt} reached the bridge while the deferred turn was open");
+    }
+
+    append_kimi_wire(
+        &wire,
+        &[
+            serde_json::json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"completed","time":mj_core::clock::epoch_millis()}),
+            serde_json::json!({"type":"prompt.completed","agentId":"main","promptId":"msg_deferred","reason":"completed","time":mj_core::clock::epoch_millis()}),
+        ],
+    );
+    assert_eq!(next_kimi_prompt(&mut observed_rx).await, 3);
+
+    let journal = events_of(&relay.lock().expect("relay state lock poisoned"));
+    let wake_completed = journal
+        .iter()
+        .find(|event| {
+            matches!(
+                &event.observation,
+                RelayObservation::CommandCompleted { command_id, .. }
+                    if command_id.starts_with("mailbox-wake-")
+            )
+        })
+        .expect("the wake prompt completed")
+        .ordinal;
+    let starts: Vec<u64> = journal
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.observation,
+                RelayObservation::HarnessTurnStarted { .. }
+            )
+        })
+        .map(|event| event.ordinal)
+        .collect();
+    let settles: Vec<&RelayEvent> = journal
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.observation,
+                RelayObservation::HarnessTurnSettled { .. }
+            )
+        })
+        .collect();
+    let next_started = journal
+        .iter()
+        .find(|event| {
+            matches!(
+                &event.observation,
+                RelayObservation::CommandStarted { command_id, .. } if command_id == "kimi-next"
+            )
+        })
+        .expect("the queued prompt was promoted")
+        .ordinal;
+    assert_eq!(
+        starts.len(),
+        2,
+        "one notification turn and one deferred turn"
+    );
+    assert_eq!(settles.len(), 2);
+    for (event, start_ordinal) in settles.iter().zip(&starts) {
+        assert!(matches!(
+            &event.observation,
+            RelayObservation::HarnessTurnSettled {
+                autonomous: Some(turn),
+                origin: Some(origin),
+                prompt_in_flight: false,
+            } if origin == "kimi"
+                && turn.stop_reason == "end_turn"
+                && turn.start_ordinal == *start_ordinal
+        ));
+    }
+    assert!(
+        wake_completed < starts[0]
+            && starts[0] < settles[0].ordinal
+            && settles[0].ordinal < starts[1]
+            && starts[1] < settles[1].ordinal
+            && settles[1].ordinal < next_started,
+        "journal order: wake completed {wake_completed}, starts {starts:?}, settles {:?}, next started {next_started}",
+        settles
+            .iter()
+            .map(|event| event.ordinal)
+            .collect::<Vec<_>>(),
+    );
+
+    peer.abort();
+    driver.abort();
+    coordinator.abort();
+}

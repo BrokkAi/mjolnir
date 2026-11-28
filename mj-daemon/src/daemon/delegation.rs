@@ -30,10 +30,11 @@ enum ChildCompletion {
     /// the next daemon settles the child.
     Draining,
     /// The child ended its reminder turn waiting for processes it started: no
-    /// report, no park. Judged again at `give_up_at_ms`, or sooner when the
-    /// worker publishes that the processes exited.
+    /// report, no park. Judged again at `recheck_at_ms` (the give-up deadline,
+    /// or sooner while a harness turn of the child's own may be about to
+    /// open), or when the worker publishes a change.
     Held {
-        give_up_at_ms: i64,
+        recheck_at_ms: i64,
     },
     /// The reviewer's turn ended while its worker still holds a handback the
     /// daemon has not executed. The worker's queue owns that request, so the
@@ -593,8 +594,8 @@ async fn run(
                         Ok(ChildCompletion::AwaitingHandback | ChildCompletion::FollowUpSent) => {
                             retry.insert(id, CompletionRetry::waiting(ordinal, None));
                         }
-                        Ok(ChildCompletion::Held { give_up_at_ms }) => {
-                            let remaining = u64::try_from(give_up_at_ms.saturating_sub(mj_core::clock::epoch_millis())).unwrap_or(0);
+                        Ok(ChildCompletion::Held { recheck_at_ms }) => {
+                            let remaining = u64::try_from(recheck_at_ms.saturating_sub(mj_core::clock::epoch_millis())).unwrap_or(0);
                             retry.insert(id, CompletionRetry::waiting(ordinal, Some(Instant::now() + Duration::from_millis(remaining))));
                         }
                         Ok(ChildCompletion::ParkAfterParentTurn { parent }) => {
@@ -696,6 +697,7 @@ async fn complete_child(
             handback_queued,
             in_flight: observation.in_flight,
             liveness: observation.work_liveness,
+            turn_imminent_until_ms: observation.turn_imminent_until_ms,
         },
         outcome,
         review_open,
@@ -737,6 +739,9 @@ struct ChildSeen {
     in_flight: Vec<String>,
     /// Whether the processes the turn left running are still alive.
     liveness: Option<mj_core::work_facts::WorkLiveness>,
+    /// When a harness turn of the child's own may be about to open. A held
+    /// child's "processes exited" wake waits for it rather than racing it.
+    turn_imminent_until_ms: Option<i64>,
 }
 
 async fn settle_child(
@@ -752,6 +757,7 @@ async fn settle_child(
         handback_queued,
         in_flight,
         liveness,
+        turn_imminent_until_ms,
     } = seen;
     let child_id = relation.child_session_id.clone();
     if relation.kind == mj_core::subagent::SubagentKind::Reviewer {
@@ -839,13 +845,14 @@ async fn settle_child(
                 &outcome,
                 &mj_core::subagent::Liveness::Known(liveness.clone()),
                 &in_flight,
+                turn_imminent_until_ms,
             )
             .await?;
         if nudge == crate::server_runtime::api::ReportNudge::FollowUpSent {
             return Ok(ChildCompletion::FollowUpSent);
         }
-        if let crate::server_runtime::api::ReportNudge::Holding { give_up_at_ms } = nudge {
-            return Ok(ChildCompletion::Held { give_up_at_ms });
+        if let crate::server_runtime::api::ReportNudge::Holding { recheck_at_ms } = nudge {
+            return Ok(ChildCompletion::Held { recheck_at_ms });
         }
         let id = child_id.clone();
         mj_core::runtime::spawn_blocking(move || {
@@ -1335,6 +1342,7 @@ mod tests {
             credential_signal: None,
             work_liveness: None,
             undelivered_mailbox_event_keys: Vec::new(),
+            turn_imminent_until_ms: None,
             outcome: Some(turn),
         };
         assert!(matches!(
@@ -1422,6 +1430,7 @@ mod tests {
                     handback_queued: true,
                     in_flight: Vec::new(),
                     liveness: None,
+                    turn_imminent_until_ms: None,
                 },
                 outcome,
                 false,
@@ -1490,6 +1499,7 @@ mod tests {
                     handback_queued,
                     in_flight: Vec::new(),
                     liveness: None,
+                    turn_imminent_until_ms: None,
                 },
                 outcome.clone(),
                 review_open,
@@ -1609,6 +1619,7 @@ mod tests {
             credential_signal: None,
             work_liveness: None,
             undelivered_mailbox_event_keys: Vec::new(),
+            turn_imminent_until_ms: None,
             outcome: Some(newer),
         };
         let complete = || {
@@ -1752,6 +1763,7 @@ mod tests {
                 credential_signal: None,
                 work_liveness: None,
                 undelivered_mailbox_event_keys: Vec::new(),
+                turn_imminent_until_ms: None,
                 outcome: Some(mj_core::state::MaterializedTurnOutcome {
                     work_facts: None,
                     answered_through: None,
@@ -1938,7 +1950,23 @@ mod tests {
             ChildCompletion,
             Vec<(String, String, mj_core::relay::RelayCommand)>,
         ) {
-            let (done, sent) = self.settle_failing(liveness, outcome, Vec::new()).await;
+            self.settle_imminent(liveness, outcome, None).await
+        }
+
+        /// [`Self::settle`] with the harness turn the worker may be about to
+        /// open, as its observation reports it.
+        async fn settle_imminent(
+            &mut self,
+            liveness: Option<mj_core::work_facts::WorkLiveness>,
+            outcome: &mj_core::state::MaterializedTurnOutcome,
+            turn_imminent_until_ms: Option<i64>,
+        ) -> (
+            ChildCompletion,
+            Vec<(String, String, mj_core::relay::RelayCommand)>,
+        ) {
+            let (done, sent) = self
+                .settle_failing(liveness, outcome, turn_imminent_until_ms, Vec::new())
+                .await;
             (done.unwrap(), sent)
         }
 
@@ -1947,6 +1975,7 @@ mod tests {
             &mut self,
             liveness: Option<mj_core::work_facts::WorkLiveness>,
             outcome: &mj_core::state::MaterializedTurnOutcome,
+            turn_imminent_until_ms: Option<i64>,
             failures: Vec<mj_client::session::SubmitFailure>,
         ) -> (
             Result<ChildCompletion>,
@@ -1965,6 +1994,7 @@ mod tests {
                         handback_queued: false,
                         in_flight: Vec::new(),
                         liveness,
+                        turn_imminent_until_ms,
                     },
                     outcome.clone(),
                     false,
@@ -2121,7 +2151,7 @@ mod tests {
         for _ in 0..2 {
             let (done, sent) = held.settle(liveness(20, 2), &turn).await;
             assert!(
-                matches!(done, ChildCompletion::Held { give_up_at_ms } if give_up_at_ms == now + mj_core::subagent::HOLD_GIVE_UP_MS)
+                matches!(done, ChildCompletion::Held { recheck_at_ms } if recheck_at_ms == now + mj_core::subagent::HOLD_GIVE_UP_MS)
             );
             assert!(sent.is_empty(), "{sent:?}");
         }
@@ -2214,6 +2244,58 @@ mod tests {
         assert_eq!(held.parks.parks.load(Ordering::SeqCst), 1);
     }
 
+    // A background task that settles while the child is idle means the harness
+    // is about to start a turn of its own; Kimi answers the wake prompt with an
+    // empty ACP EndTurn and runs its text only after that turn. The hold must
+    // wait for the notification turn instead of racing it, and still wake the
+    // child when no such turn ever opens.
+    #[tokio::test]
+    async fn a_held_child_waits_out_an_imminent_harness_turn_before_its_wake() {
+        if !isolated(
+            "a_held_child_waits_out_an_imminent_harness_turn_before_its_wake",
+            "delegation-held-imminent",
+        ) {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let mut held = HeldChild::new("held imminent child").await;
+        let now = mj_core::clock::epoch_millis();
+        let reminder = mj_core::subagent::handback_reminder_command_id(10);
+        let turn = turn_at(&reminder, 20, now, Some(one_running_process()));
+        held.child_ended(&turn).await;
+        let reopen_at = now
+            .saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+            .saturating_add(1);
+
+        // The processes exited, but the worker says a settlement it answers
+        // with a turn of its own is still recent. No prompt may race that turn.
+        let (done, sent) = held
+            .settle_imminent(liveness(20, 0), &turn, Some(reopen_at))
+            .await;
+        assert!(
+            matches!(done, ChildCompletion::Held { recheck_at_ms } if recheck_at_ms == reopen_at),
+            "the hold must be judged again when the turn window ends"
+        );
+        assert!(
+            sent.is_empty(),
+            "no prompt may race the notification turn: {sent:?}"
+        );
+        assert_eq!(held.parks.parks.load(Ordering::SeqCst), 0);
+        assert_eq!(held.told(), 0);
+
+        // No turn opened. Once the window is over the wake goes out as before.
+        let (done, sent) = held.settle(liveness(20, 0), &turn).await;
+        assert!(matches!(done, ChildCompletion::FollowUpSent));
+        assert_eq!(
+            sent.iter()
+                .map(|(_, id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["hold-wake-20"]
+        );
+        assert_eq!(held.parks.parks.load(Ordering::SeqCst), 0);
+        assert_eq!(held.told(), 0);
+    }
+
     fn failure(unconfirmed: bool, refused: bool) -> mj_client::session::SubmitFailure {
         mj_client::session::SubmitFailure {
             message: "the worker said no".into(),
@@ -2247,7 +2329,7 @@ mod tests {
         // with the same id, nothing marked, no report, no park.
         for failing in [failure(false, false), failure(true, false)] {
             let (done, sent) = held
-                .settle_failing(liveness(20, 0), &turn, vec![failing])
+                .settle_failing(liveness(20, 0), &turn, None, vec![failing])
                 .await;
             assert!(done.is_err(), "the loop must retry with backoff");
             assert_eq!(sent.len(), 1);
@@ -2268,7 +2350,7 @@ mod tests {
         // The retry succeeds once; the child is waiting on its follow-up and is
         // judged again at its next observation.
         let (done, sent) = held
-            .settle_failing(liveness(20, 0), &turn, Vec::new())
+            .settle_failing(liveness(20, 0), &turn, None, Vec::new())
             .await;
         assert!(matches!(done.unwrap(), ChildCompletion::FollowUpSent));
         assert_eq!(sent.len(), 1);
@@ -2277,7 +2359,7 @@ mod tests {
         // The worker refuses it as stale: the child moved on, so its last
         // message is reported once and nothing is sent again.
         let (done, sent) = held
-            .settle_failing(liveness(20, 0), &turn, vec![failure(false, true)])
+            .settle_failing(liveness(20, 0), &turn, None, vec![failure(false, true)])
             .await;
         assert!(matches!(done.unwrap(), ChildCompletion::Settled));
         assert_eq!(sent.len(), 1);

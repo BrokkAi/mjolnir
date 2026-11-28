@@ -4995,6 +4995,528 @@ fn kimi_relay_with_prompt_in_flight(root: &Path) -> DurableRelay {
     relay
 }
 
+/// A relay whose Kimi harness-turn policy and native task level are ready.
+fn kimi_native_relay(root: &Path) -> DurableRelay {
+    let mut relay = DurableRelay::open(root, SESSION, "1.0.0").unwrap();
+    relay.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+    relay.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+    relay.set_turn_verdict_harness(HarnessKind::Kimi);
+    relay.set_acp_ready(true);
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(Vec::new(), BTreeSet::new(), BTreeSet::new())
+        .unwrap();
+    relay
+}
+
+fn kimi_native_turn(
+    id: Option<u64>,
+    started_at_ms: i64,
+    ended: bool,
+    notification: bool,
+    baseline: bool,
+) -> crate::acp::KimiNativeTurn {
+    crate::acp::KimiNativeTurn {
+        id: id.map(crate::acp::KimiNativeTurnId::Number),
+        started_at_ms,
+        ended,
+        failed: false,
+        diagnostic: None,
+        baseline,
+        notification,
+    }
+}
+
+fn kimi_notification_turn(id: u64, started_at_ms: i64, ended: bool) -> crate::acp::KimiNativeTurn {
+    kimi_native_turn(Some(id), started_at_ms, ended, true, false)
+}
+
+fn kimi_prompt_turn(id: u64, started_at_ms: i64, ended: bool) -> crate::acp::KimiNativeTurn {
+    kimi_native_turn(Some(id), started_at_ms, ended, false, false)
+}
+
+fn kimi_harness_turn_events(relay: &DurableRelay) -> Vec<(u64, RelayObservation)> {
+    relay
+        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.observation,
+                RelayObservation::HarnessTurnStarted { .. }
+                    | RelayObservation::HarnessTurnSettled { .. }
+            )
+        })
+        .map(|event| (event.ordinal, event.observation))
+        .collect()
+}
+
+#[test]
+fn kimi_native_driverless_turn_blocks_replacement_and_settles_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    let start = relay.snapshot.latest_ordinal + 1;
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    let turn = relay
+        .snapshot
+        .autonomous_harness_turn()
+        .expect("the notification turn is a harness turn");
+    assert_eq!(turn.first_ordinal, start);
+    assert!(relay.turn_in_progress());
+    let facts = relay.activity_facts();
+    assert_eq!(facts.harness_turn_started_at_ms, Some(turn.started_at_ms));
+    assert!(matches!(
+        mj_core::activity::classify(&facts),
+        mj_core::activity::ActivityState::Turn { .. }
+    ));
+    assert!(!relay.operational_state().safe_to_replace(HarnessKind::Kimi));
+    let response = relay.handle(relay_request(
+        "reserve",
+        RelayRequest::ReserveIdle {
+            command_id: "upgrade".into(),
+        },
+    ));
+    assert!(
+        matches!(
+            response.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::IdleReservation { ordinal: None }
+            }
+        ),
+        "an open Kimi harness turn must refuse an idle reservation: {:?}",
+        response.body
+    );
+
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    assert_eq!(relay.snapshot.execution, RelayExecutionState::Idle);
+    let completion = relay
+        .snapshot
+        .turn_completion
+        .clone()
+        .expect("the settled turn records its outcome");
+    assert_eq!(
+        completion.command_id,
+        mj_core::continuation::harness_turn_id(start)
+    );
+    let settled: Vec<_> = kimi_harness_turn_events(&relay)
+        .into_iter()
+        .filter(|(_, observation)| {
+            matches!(
+                observation,
+                RelayObservation::HarnessTurnSettled {
+                    origin: Some(origin),
+                    autonomous: Some(turn),
+                    ..
+                } if origin == "kimi"
+                    && turn.stop_reason == "end_turn"
+                    && turn.start_ordinal == start
+            )
+        })
+        .collect();
+    assert_eq!(settled.len(), 1);
+    assert!(relay.activity_facts().harness_turn_started_at_ms.is_none());
+
+    // The follower retains the ended turn until a newer opener replaces it.
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, true)])
+        .unwrap();
+    assert_eq!(
+        kimi_harness_turn_events(&relay)
+            .into_iter()
+            .filter(|(_, observation)| matches!(
+                observation,
+                RelayObservation::HarnessTurnSettled { .. }
+            ))
+            .count(),
+        1,
+        "a retained ended turn must not settle twice"
+    );
+}
+
+#[test]
+fn kimi_native_failed_turn_uses_the_existing_stop_reasons() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    let mut failed = kimi_notification_turn(1, 1_000, true);
+    failed.failed = true;
+    failed.diagnostic = mj_core::diagnostic::TurnDiagnostic::from_provider(
+        &serde_json::json!({"message":"provider refused the request","code":"internal"}),
+    );
+    relay.kimi_native_turns_changed(&[failed]).unwrap();
+    let reasons: Vec<String> = kimi_harness_turn_events(&relay)
+        .into_iter()
+        .filter_map(|(_, observation)| match observation {
+            RelayObservation::HarnessTurnSettled {
+                autonomous: Some(turn),
+                ..
+            } => Some(turn.stop_reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["error"]);
+
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(2, 2_000, false)])
+        .unwrap();
+    let mut quota = kimi_notification_turn(2, 2_000, true);
+    quota.failed = true;
+    quota.diagnostic = mj_core::diagnostic::TurnDiagnostic::from_provider(
+        &serde_json::json!({"message":"Five-hour usage limit exceeded","code":"provider.auth_error","details":{"statusCode":403}}),
+    );
+    relay.kimi_native_turns_changed(&[quota]).unwrap();
+    let reasons: Vec<String> = kimi_harness_turn_events(&relay)
+        .into_iter()
+        .filter_map(|(_, observation)| match observation {
+            RelayObservation::HarnessTurnSettled {
+                autonomous: Some(turn),
+                ..
+            } => Some(turn.stop_reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["error", mj_core::diagnostic::QUOTA_STOP_REASON]);
+}
+
+#[test]
+fn kimi_native_held_successor_starts_after_the_prompt_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "wake-prompt", prompt("wake"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, false)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    // The prompt turn ends and Kimi's own successor opens in one append batch.
+    relay
+        .kimi_native_turns_changed(&[
+            kimi_prompt_turn(1, 1_000, true),
+            kimi_notification_turn(2, 2_000, false),
+        ])
+        .unwrap();
+    assert!(
+        relay.snapshot.harness_turn.is_none(),
+        "the successor must wait for the prompt boundary"
+    );
+    assert!(relay.has_held_harness_turn());
+    submit_relay(&mut relay, "queued-followup", prompt("next"));
+    let completed = relay.snapshot.latest_ordinal;
+    finish_prompt(&mut relay, "wake-prompt");
+    let start = relay
+        .snapshot
+        .autonomous_harness_turn()
+        .expect("the held successor opens at the boundary")
+        .first_ordinal;
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, start);
+    assert!(events[0].0 > completed);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(!relay.has_held_harness_turn());
+    assert_eq!(queued_command_ids(&relay), ["queued-followup"]);
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(2, 2_000, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].command_id, "queued-followup");
+}
+
+#[test]
+fn kimi_native_first_scan_baseline_open_successor_is_held_at_the_prompt_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "wake-prompt", prompt("wake"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    // The monitor's first scan can already find Kimi's notification turn open,
+    // so the turn is baseline. It is still an opener and must be held for the
+    // prompt boundary; offering it to the harness-turn admission would refuse
+    // it because the prompt owns the turn, losing the successor.
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(1), 1_000, false, true, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    assert!(relay.has_held_harness_turn());
+    assert!(kimi_harness_turn_events(&relay).is_empty());
+
+    finish_prompt(&mut relay, "wake-prompt");
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(!relay.has_held_harness_turn());
+}
+
+#[test]
+fn kimi_native_baseline_ended_turn_during_a_prompt_stays_consumed() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "wake-prompt", prompt("wake"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    // An already-ended turn in the first scan is history, never a boundary.
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(1), 1_000, true, false, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    assert!(!relay.has_held_harness_turn());
+    finish_prompt(&mut relay, "wake-prompt");
+    assert!(kimi_harness_turn_events(&relay).is_empty());
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(1), 1_000, true, false, true)])
+        .unwrap();
+    assert!(
+        kimi_harness_turn_events(&relay).is_empty(),
+        "a retained baseline ended turn stays history"
+    );
+}
+
+#[test]
+fn kimi_native_deferred_wake_turn_settles_and_reopens_in_one_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    let first = relay.snapshot.harness_turn.unwrap().first_ordinal;
+    submit_relay(&mut relay, "queued-followup", prompt("next"));
+    // Kimi ends its notification turn and starts the deferred mailbox-wake
+    // input's own turn in one append. The start must be journaled in the same
+    // lock hold so queued work never sees an idle gap.
+    relay
+        .kimi_native_turns_changed(&[
+            kimi_notification_turn(1, 1_000, true),
+            kimi_prompt_turn(2, 2_000, false),
+        ])
+        .unwrap();
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(matches!(
+        &events[1].1,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == first
+    ));
+    assert!(matches!(
+        events[2].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    let second = relay.snapshot.harness_turn.unwrap().first_ordinal;
+    assert_eq!(second, events[2].0);
+    assert_eq!(queued_command_ids(&relay), ["queued-followup"]);
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(2, 2_000, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed[0].command_id, "queued-followup");
+}
+
+#[test]
+fn kimi_native_successor_that_ends_in_the_same_batch_publishes_its_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    let first = relay.snapshot.harness_turn.unwrap().first_ordinal;
+    relay
+        .kimi_native_turns_changed(&[
+            kimi_notification_turn(1, 1_000, true),
+            kimi_prompt_turn(2, 2_000, true),
+        ])
+        .unwrap();
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 4);
+    let second_start = events[2].0;
+    let completion = relay
+        .snapshot
+        .turn_completion
+        .clone()
+        .expect("the deferred turn's own outcome is recorded");
+    assert_eq!(
+        completion.command_id,
+        mj_core::continuation::harness_turn_id(second_start)
+    );
+    assert!(relay.snapshot.harness_turn.is_none());
+    assert_eq!(relay.snapshot.execution, RelayExecutionState::Idle);
+    assert!(events.iter().any(|(_, observation)| matches!(
+        observation,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == first
+    )));
+}
+
+#[test]
+fn kimi_native_baseline_turn_is_history_but_baseline_open_still_opens() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    let historical = kimi_native_turn(Some(1), 1_000, true, true, true);
+    relay
+        .kimi_native_turns_changed(std::slice::from_ref(&historical))
+        .unwrap();
+    assert!(kimi_harness_turn_events(&relay).is_empty());
+    relay.kimi_native_turns_changed(&[historical]).unwrap();
+    assert!(
+        kimi_harness_turn_events(&relay).is_empty(),
+        "a retained baseline turned must stay history"
+    );
+
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(2), 2_000, false, true, true)])
+        .unwrap();
+    assert!(
+        relay.snapshot.harness_turn.is_some(),
+        "an open baseline turn re-opens after a restart"
+    );
+}
+
+#[test]
+fn kimi_native_prompt_turn_ending_before_its_response_is_not_a_harness_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "work-prompt", prompt("task"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    // Kimi journals turn.ended a few milliseconds before the ACP response; the
+    // prompt still owns the boundary.
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, true)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    finish_prompt(&mut relay, "work-prompt");
+    assert!(kimi_harness_turn_events(&relay).is_empty());
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, true)])
+        .unwrap();
+    assert!(
+        kimi_harness_turn_events(&relay).is_empty(),
+        "the prompt's own ended turn must not open later"
+    );
+}
+
+#[test]
+fn kimi_task_termination_marks_the_notification_gap_until_it_expires_or_the_turn_opens() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    let task = crate::acp::KimiBackgroundTask {
+        is_agent: false,
+        task_id: "bash-gap".into(),
+        description: "background build".into(),
+        started_at_ms: 500,
+        parent_tool_call_id: None,
+    };
+    relay
+        .kimi_background_tasks_changed(
+            vec![task],
+            BTreeSet::new(),
+            BTreeSet::from(["bash-gap".into()]),
+        )
+        .unwrap();
+    assert!(relay.activity_facts().task_settled_at_ms.is_none());
+    relay
+        .kimi_background_tasks_changed(
+            Vec::new(),
+            BTreeSet::from(["tool-gap".into()]),
+            BTreeSet::from(["bash-gap".into()]),
+        )
+        .unwrap();
+    let facts = relay.activity_facts();
+    let settled = facts
+        .task_settled_at_ms
+        .expect("a termination records when it settled");
+    // The notification turn may arrive later than one poll: the gap stays
+    // covered, and it expires deterministically when no turn ever opens.
+    assert!(mj_core::activity::turn_imminent(&facts, settled + 600));
+    assert!(matches!(
+        mj_core::activity::quiet_at(&facts, settled + 600),
+        mj_core::activity::Quiet::No(
+            "background task settled; its notification turn is about to start"
+        )
+    ));
+    assert!(!mj_core::activity::turn_imminent(
+        &facts,
+        settled + mj_core::activity::IMMINENT_TURN_WINDOW_MS + 1
+    ));
+    assert!(
+        mj_core::activity::quiet_at(
+            &facts,
+            settled + mj_core::activity::IMMINENT_TURN_WINDOW_MS + 1
+        )
+        .is_yes()
+    );
+
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 2_000, false)])
+        .unwrap();
+    assert!(
+        relay.activity_facts().task_settled_at_ms.is_none(),
+        "the promised turn opening ends the gap"
+    );
+    assert!(relay.snapshot.harness_turn.is_some());
+}
+
+#[test]
+fn kimi_task_termination_during_a_prompt_waits_for_the_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "work-prompt", prompt("task"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    let task = crate::acp::KimiBackgroundTask {
+        is_agent: false,
+        task_id: "bash-boundary".into(),
+        description: "background build".into(),
+        started_at_ms: 500,
+        parent_tool_call_id: None,
+    };
+    relay
+        .kimi_background_tasks_changed(
+            vec![task],
+            BTreeSet::new(),
+            BTreeSet::from(["bash-boundary".into()]),
+        )
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::from(["bash-boundary".into()]),
+        )
+        .unwrap();
+    assert!(
+        relay.activity_facts().task_settled_at_ms.is_none(),
+        "a prompt owns the boundary, so the gap cannot publish yet"
+    );
+    finish_prompt(&mut relay, "work-prompt");
+    assert!(
+        relay.activity_facts().task_settled_at_ms.is_some(),
+        "the prompt boundary applies the deferred settle"
+    );
+}
+
 // Hard-won: 492a4bd: Kimi detached Bash work disappeared from the background task list.
 #[test]
 fn kimi_detached_shell_is_listed_once_as_its_hosted_terminal_during_the_turn() {

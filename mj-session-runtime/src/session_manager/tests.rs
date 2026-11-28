@@ -1587,6 +1587,39 @@ fn publishing_relay_state_that_moved_without_the_frontier_notifies_watchers() {
     assert!(updates_rx.try_recv().is_ok());
 }
 
+// A background task settling while nothing runs means the harness will open a
+// turn of its own. A held child's wake waits for that turn, so the observation
+// carries the end of the window in which it can still open; once the window
+// has passed without one, nothing is imminent and the wake may go out.
+#[test]
+fn a_settled_background_task_publishes_the_turn_it_can_still_open() {
+    let now = mj_core::clock::epoch_millis();
+    let mut view = view_at_ordinal(7);
+    view.snapshot
+        .as_mut()
+        .expect("snapshot present")
+        .operational
+        .task_settled_at_ms = Some(now);
+    assert_eq!(
+        DelegationObservation::from_view(&view)
+            .expect("observation")
+            .turn_imminent_until_ms,
+        Some(now + mj_core::activity::IMMINENT_TURN_WINDOW_MS + 1)
+    );
+
+    view.snapshot
+        .as_mut()
+        .expect("snapshot present")
+        .operational
+        .task_settled_at_ms = Some(now - mj_core::activity::IMMINENT_TURN_WINDOW_MS - 2);
+    assert_eq!(
+        DelegationObservation::from_view(&view)
+            .expect("observation")
+            .turn_imminent_until_ms,
+        None
+    );
+}
+
 #[test]
 fn losing_the_relay_republishes_the_same_snapshot_as_disconnected() {
     let (view_tx, mut view_rx) = watch::channel(ManagedSessionView::default());
