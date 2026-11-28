@@ -71,8 +71,10 @@ pub trait GithubWatchHost: Send + Sync + 'static {
     /// Check the live setting so disabling delivery stops an in-flight poll.
     fn github_events_enabled(&self) -> bool;
 
-    fn github_token_for_session(
+    fn github_token_for_repository(
         &self,
+        owner: &str,
+        repo: &str,
         session_id: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
 }
@@ -128,13 +130,14 @@ async fn poll_cycle(
             let config = config.clone();
             let stop = stop.clone();
             async move {
-                let result: Result<i64> = async {
-                    let token = host.github_token_for_session(&sessions[0].id).await?;
+                let result: Result<()> = async {
+                    let token = host
+                        .github_token_for_repository(&owner, &repo, &sessions[0].id)
+                        .await?;
                     let api = GithubApi::new_with_control(&config.api_base, token, control)?;
                     let o = owner.clone();
                     let r = repo.clone();
                     let cursor = blocking_db(move || database::github_repo_cursor(&o, &r)).await?;
-                    let started_ms = mj_core::clock::epoch_millis();
                     record_repository(&owner, &repo, &cursor, &api, &stop).await?;
                     if let Err(e) =
                         reconcile_repository(&owner, &repo, &api, &stop, Utc::now()).await
@@ -144,7 +147,7 @@ async fn poll_cycle(
                         }
                         tracing::warn!(error=%format!("{e:#}"), "GitHub reconciliation failed");
                     }
-                    Ok(started_ms)
+                    Ok(())
                 }
                 .await;
                 ((owner.clone(), repo.clone()), result)
@@ -153,12 +156,9 @@ async fn poll_cycle(
         .buffer_unordered(REPOSITORY_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-    let mut stage1_observed_at = HashMap::new();
-    for (repo, result) in results {
+    for (_repo, result) in results {
         match result {
-            Ok(started_ms) => {
-                stage1_observed_at.insert(repo, started_ms);
-            }
+            Ok(()) => {}
             Err(e) if is_github_events_disabled(&e) => return Err(e),
             Err(e) => tracing::warn!(error=%format!("{e:#}"), "GitHub feed failed"),
         }
@@ -173,16 +173,7 @@ async fn poll_cycle(
         let Some(owner) = resolve_subscription_owner(&state, &actor.id) else {
             continue;
         };
-        if let Err(e) = scan_actor(
-            &host,
-            &config,
-            control.clone(),
-            actor,
-            &owner,
-            &stage1_observed_at,
-        )
-        .await
-        {
+        if let Err(e) = scan_actor(&host, &config, control.clone(), actor, &owner).await {
             if is_github_events_disabled(&e) {
                 return Err(e);
             }
@@ -198,7 +189,7 @@ async fn poll_cycle(
                 let o=owner.clone(); let r=repo.clone(); blocking_db(move || database::first_github_watch_subscribed_session(&o,&r)).await?
             };
             let Some(session)=session else { return Ok(()); };
-            let token=host.github_token_for_session(&session).await?;
+            let token=host.github_token_for_repository(&owner, &repo, &session).await?;
             let api=GithubApi::new_with_control(&config.api_base,token,control)?;
             if !repos.contains_key(&key) {
                 let o=owner.clone(); let r=repo.clone();
@@ -286,7 +277,6 @@ async fn scan_actor(
     control: PollControl,
     actor: &SessionRecord,
     owner: &SessionRecord,
-    stage1_observed_at: &HashMap<(String, String), i64>,
 ) -> Result<()> {
     let id = owner.id.clone();
     let Some(clear) = blocking_db(move || database::load_session_clear_state(&id)).await? else {
@@ -306,13 +296,13 @@ async fn scan_actor(
     } else {
         None
     };
-    let mut api: Option<GithubApi> = None;
+    let mut apis: HashMap<(String, String), GithubApi> = HashMap::new();
     let mut deferred: Option<i64> = None;
     for tool in &batch.tools {
         if actor.id != owner.id
             && clear
                 .clear_boundary_ms
-                .is_some_and(|b| tool.last_changed_at_ms < b)
+                .is_some_and(|b| tool.created_at_ms < b)
         {
             continue;
         }
@@ -329,20 +319,26 @@ async fn scan_actor(
             let item = if let Some(item) = seen {
                 item
             } else {
-                if api.is_none() {
-                    api = make_actor_api(host, config, control.clone(), actor, owner).await?;
-                }
-                let Some(client) = api.as_ref() else {
-                    deferred = Some(
-                        deferred
-                            .map_or(tool.update_ordinal - 1, |d| d.min(tool.update_ordinal - 1)),
+                let key = (action.owner.clone(), action.repo.clone());
+                if !apis.contains_key(&key) {
+                    apis.insert(
+                        key.clone(),
+                        make_repo_api(
+                            host,
+                            config,
+                            control.clone(),
+                            &action.owner,
+                            &action.repo,
+                            owner,
+                        )
+                        .await?,
                     );
-                    break;
-                };
+                }
+                let client = &apis[&key];
                 match hydrate_item(client, &action.owner, &action.repo, n).await {
                     Ok(item) => item,
                     Err(e) if is_gone(&e) => {
-                        tracing::debug!(error=%e,"GitHub item disappeared");
+                        tracing::warn!(error=%e, owner=%action.owner, repo=%action.repo, number=n, "GitHub item missing or inaccessible; check credential scope");
                         continue;
                     }
                     Err(e) if is_github_events_disabled(&e) => return Err(e),
@@ -363,9 +359,18 @@ async fn scan_actor(
             let subscribed_at = if role == database::GithubSubscriptionRole::Creator {
                 item.created_at.clone()
             } else {
-                DateTime::from_timestamp_millis(tool.last_changed_at_ms.div_euclid(1000) * 1000)
-                    .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
-                    .unwrap_or_else(|| item.created_at.clone())
+                DateTime::from_timestamp_millis(
+                    tool.created_at_ms
+                        .min(tool.last_changed_at_ms)
+                        .div_euclid(1000)
+                        * 1000,
+                )
+                .filter(|t| {
+                    timestamp_millis(&item.created_at)
+                        .is_none_or(|created| t.timestamp_millis() >= created)
+                })
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+                .unwrap_or_else(|| item.created_at.clone())
             };
             let reg = registration(
                 &action.owner,
@@ -377,6 +382,7 @@ async fn scan_actor(
                 subscribed_at,
                 Some(database::GithubSelfAction {
                     tool_stable_id: tool.stable_id.clone(),
+                    github_event_kind: action.github_event_kind,
                     github_event_id: action.github_event_id,
                     started_at_ms: tool.created_at_ms,
                     completed_at_ms: tool.last_changed_at_ms,
@@ -390,56 +396,73 @@ async fn scan_actor(
             let r = candidate.repo.clone();
             let n = candidate.number as i64;
             let seen = blocking_db(move || database::load_github_seen_item(&o, &r, n)).await?;
-            if let Some(item) = seen {
-                if !timestamp_millis(&item.created_at).is_some_and(|t| {
-                    t >= tool.created_at_ms.saturating_sub(1000)
-                        && t <= tool.last_changed_at_ms.saturating_add(1000)
-                }) {
-                    continue;
-                }
-                if api.is_none() {
-                    api = make_actor_api(host, config, control.clone(), actor, owner).await?;
-                }
-                let login = if let Some(api) = api.as_ref() {
-                    api.credential_login().await?
-                } else {
-                    None
-                };
-                if login
-                    .as_ref()
-                    .is_some_and(|l| !l.eq_ignore_ascii_case(&item.author))
-                {
-                    continue;
-                }
-                let o = candidate.owner.clone();
-                let r = candidate.repo.clone();
-                if blocking_db(move || database::has_github_creator_subscription(&o, &r, n)).await?
-                {
-                    continue;
-                }
-                let at = item.created_at.clone();
-                let reg = registration(
-                    &candidate.owner,
-                    &candidate.repo,
-                    owner,
-                    clear.clear_ordinal,
-                    item,
-                    database::GithubSubscriptionRole::Creator,
-                    at,
-                    None,
-                );
-                control.check_enabled()?;
-                blocking_db(move || database::commit_github_watch_registration(reg)).await?;
-            } else if (actor_repos.contains(&(candidate.owner.clone(), candidate.repo.clone()))
-                || owner_repos.contains(&(candidate.owner.clone(), candidate.repo.clone())))
-                && stage1_observed_at
-                    .get(&(candidate.owner.clone(), candidate.repo.clone()))
-                    .is_none_or(|observed| tool.last_changed_at_ms > *observed)
-            {
-                deferred = Some(
-                    deferred.map_or(tool.update_ordinal - 1, |d| d.min(tool.update_ordinal - 1)),
+            let key = (candidate.owner.clone(), candidate.repo.clone());
+            if !apis.contains_key(&key) {
+                apis.insert(
+                    key.clone(),
+                    make_repo_api(
+                        host,
+                        config,
+                        control.clone(),
+                        &candidate.owner,
+                        &candidate.repo,
+                        owner,
+                    )
+                    .await?,
                 );
             }
+            let api = &apis[&key];
+            let item = if let Some(item) = seen {
+                item
+            } else {
+                match hydrate_item(api, &candidate.owner, &candidate.repo, n).await {
+                    Ok(item) => item,
+                    Err(e) if is_gone(&e) => {
+                        tracing::debug!(error=%e, "opaque GitHub item missing");
+                        continue;
+                    }
+                    Err(e) if is_github_events_disabled(&e) => return Err(e),
+                    Err(e) => {
+                        tracing::warn!(error=%format!("{e:#}"), "opaque GitHub item hydration deferred");
+                        deferred =
+                            Some(deferred.map_or(tool.update_ordinal - 1, |d| {
+                                d.min(tool.update_ordinal - 1)
+                            }));
+                        continue;
+                    }
+                }
+            };
+            if !timestamp_millis(&item.created_at).is_some_and(|t| {
+                t >= tool.created_at_ms.saturating_sub(1000)
+                    && t <= tool.last_changed_at_ms.saturating_add(1000)
+            }) {
+                continue;
+            }
+            let login = api.credential_login().await?;
+            if login
+                .as_ref()
+                .is_some_and(|l| !l.eq_ignore_ascii_case(&item.author))
+            {
+                continue;
+            }
+            let o = candidate.owner.clone();
+            let r = candidate.repo.clone();
+            if blocking_db(move || database::has_github_creator_subscription(&o, &r, n)).await? {
+                continue;
+            }
+            let at = item.created_at.clone();
+            let reg = registration(
+                &candidate.owner,
+                &candidate.repo,
+                owner,
+                clear.clear_ordinal,
+                item,
+                database::GithubSubscriptionRole::Creator,
+                at,
+                None,
+            );
+            control.check_enabled()?;
+            blocking_db(move || database::commit_github_watch_registration(reg)).await?;
         }
     }
     let final_cursor = deferred.map_or(batch.next_cursor_ordinal, |d| {
@@ -450,25 +473,18 @@ async fn scan_actor(
         .await
 }
 
-async fn make_actor_api(
+async fn make_repo_api(
     host: &Arc<impl GithubWatchHost>,
     config: &GithubWatchConfig,
     control: PollControl,
-    actor: &SessionRecord,
-    owner: &SessionRecord,
-) -> Result<Option<GithubApi>> {
-    let mut token = host.github_token_for_session(&owner.id).await?;
-    if token.is_none() && owner.id != actor.id {
-        token = host.github_token_for_session(&actor.id).await?;
-    }
-    match token {
-        Some(token) => Ok(Some(GithubApi::new_with_control(
-            &config.api_base,
-            Some(token),
-            control,
-        )?)),
-        None => Ok(None),
-    }
+    owner: &str,
+    repo: &str,
+    session: &SessionRecord,
+) -> Result<GithubApi> {
+    let token = host
+        .github_token_for_repository(owner, repo, &session.id)
+        .await?;
+    GithubApi::new_with_control(&config.api_base, token, control)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1059,6 +1075,12 @@ fn map_timeline(
                     watch.owner, watch.repo, watch.number
                 ),
                 timestamp: timestamp.to_owned(),
+                github_event_kind: match event_type {
+                    "commented" => Some(mj_core::github_item::GithubEventKind::Comment),
+                    "reviewed" => Some(mj_core::github_item::GithubEventKind::Review),
+                    "line-commented" => Some(mj_core::github_item::GithubEventKind::ReviewComment),
+                    _ => None,
+                },
                 github_id: Some(id),
                 author: filter_author,
                 body,
@@ -2035,18 +2057,60 @@ mod tests {
         fn github_events_enabled(&self) -> bool {
             true
         }
-        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+        async fn github_token_for_repository(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
             Ok(Some("test-token".into()))
         }
     }
 
+    #[derive(Default)]
+    struct ScopedHost(std::sync::Mutex<Vec<(String, String)>>);
+    impl GithubWatchHost for ScopedHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            TestHost.github_watch_snapshot()
+        }
+        fn github_events_enabled(&self) -> bool {
+            true
+        }
+        async fn github_token_for_repository(
+            &self,
+            owner: &str,
+            repo: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            self.0.lock().unwrap().push((owner.into(), repo.into()));
+            Ok(Some(
+                if (owner, repo) == ("acme", "backend") {
+                    "test-token"
+                } else {
+                    "wrong-token"
+                }
+                .into(),
+            ))
+        }
+    }
+
     fn save_tool(session_id: &str, command: &str, output: &str, status: &str) {
+        save_tool_at(session_id, command, output, status, 1_767_225_601_000);
+    }
+
+    fn save_tool_at(
+        session_id: &str,
+        command: &str,
+        output: &str,
+        status: &str,
+        completed_at: i64,
+    ) {
         use mj_core::state::{
             MaterializedExecutionState, MaterializedSession, TranscriptBody, TranscriptItem,
         };
         let tool = TranscriptItem {
             stable_id: "tool:1".into(), position: 1, latest_content_event_ordinal: None,
-            created_at_ms: 1_767_225_600_000, last_changed_at_ms: 1_767_225_601_000,
+            created_at_ms: 1_767_225_600_000, last_changed_at_ms: completed_at,
             body: TranscriptBody::Tool {
                 call: json!({"toolCallId":"call-1", "title":"Run command", "kind":"execute", "status":status, "rawInput":{"command":command}}).into(),
                 terminal_outputs: vec![mj_core::transcript::TerminalOutputRecord { terminal_id: "call-1".into(), output: output.into(), truncated: false, exit_code: Some(0), signal: None }],
@@ -2154,7 +2218,6 @@ mod tests {
                 PollControl::always_enabled(),
                 &actor,
                 &owner,
-                &HashMap::new(),
             )
             .await
             .unwrap();
@@ -2189,8 +2252,11 @@ mod tests {
         ))
         .unwrap();
         item.author = "watcher-bot".into();
-        database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
-        let (api, server) = start_fake_github(FakeGithub::default()).await;
+        let fake = FakeGithub::default();
+        let mut response = github_item(20, 20, "item", "2026-01-01T00:00:00Z".into(), false);
+        response["user"]["login"] = json!(item.author);
+        fake.data.lock().await.items.push(response);
+        let (api, server) = start_fake_github(fake.clone()).await;
         let config = GithubWatchConfig {
             api_base: api.base.clone(),
             ..Default::default()
@@ -2201,7 +2267,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2210,6 +2275,29 @@ mod tests {
         assert_eq!(
             subscriptions[0].role,
             database::GithubSubscriptionRole::Creator
+        );
+        assert_eq!(fake.data.lock().await.item_requests, vec![20]);
+        let bogus = database::test_session("opaque-bogus", "project");
+        database::save_session(&bogus).unwrap();
+        save_tool(
+            &bogus.id,
+            "python open.py",
+            "https://github.com/acme/repo/issues/999",
+            "completed",
+        );
+        scan_actor(
+            &Arc::new(TestHost),
+            &config,
+            PollControl::always_enabled(),
+            &bogus,
+            &bogus,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_session_tool_batch(&bogus.id)
+                .unwrap()
+                .is_none()
         );
         server.abort();
     }
@@ -2241,7 +2329,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2257,7 +2344,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2292,58 +2378,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opaque_missing_item_defers_until_a_later_feed_observation() {
-        if !run_isolated_child("opaque_missing_item_defers_until_a_later_feed_observation") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let mut session = database::test_session("opaque-pending", "project");
-        with_project_repo(&mut session, "acme", "repo");
-        database::save_session(&session).unwrap();
-        save_tool(
-            &session.id,
-            "python open.py",
-            "https://github.com/acme/repo/issues/20",
-            "completed",
-        );
-        let host = Arc::new(TestHost);
-        let config = GithubWatchConfig::default();
-        let key = ("acme".to_owned(), "repo".to_owned());
-        let mut observations = HashMap::from([(key.clone(), 1_767_225_600_000)]);
-        scan_actor(
-            &host,
-            &config,
-            PollControl::always_enabled(),
-            &session,
-            &session,
-            &observations,
-        )
-        .await
-        .unwrap();
-        assert!(
-            database::load_github_session_tool_batch(&session.id)
-                .unwrap()
-                .is_some()
-        );
-        observations.insert(key, 1_767_225_601_000);
-        scan_actor(
-            &host,
-            &config,
-            PollControl::always_enabled(),
-            &session,
-            &session,
-            &observations,
-        )
-        .await
-        .unwrap();
-        assert!(
-            database::load_github_session_tool_batch(&session.id)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
     async fn cross_repo_comment_hydrates_only_the_item_and_delivers_replies() {
         if !run_isolated_child("cross_repo_comment_hydrates_only_the_item_and_delivers_replies") {
             return;
@@ -2371,21 +2405,20 @@ mod tests {
             api_base: api.base.clone(),
             ..GithubWatchConfig::default()
         };
-        let host = Arc::new(TestHost);
+        let host = Arc::new(ScopedHost::default());
         scan_actor(
             &host,
             &config,
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
         let mut state = mj_core::state::State::default();
         state.sessions.insert(session.id.clone(), session);
         poll_cycle(
-            host,
+            host.clone(),
             GithubWatchSnapshot {
                 enabled: true,
                 config,
@@ -2401,6 +2434,14 @@ mod tests {
         assert_eq!(data.timeline_requests, vec![77]);
         drop(data);
         assert_eq!(database::pending_mailbox_events(100).unwrap().len(), 1);
+        let calls = host.0.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .filter(|(o, r)| o == "acme" && r == "backend")
+                .count()
+                >= 2
+        );
         server.abort();
     }
 
@@ -2450,7 +2491,6 @@ mod tests {
             PollControl::always_enabled(),
             &b,
             &b,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2466,7 +2506,6 @@ mod tests {
             PollControl::always_enabled(),
             &worker,
             &a,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2511,6 +2550,58 @@ mod tests {
         server.abort();
     }
 
+    // Hard-won: review round 1: replies and same-ID reviews must survive a long comment tool.
+    #[tokio::test]
+    async fn long_comment_keeps_reply_and_same_id_review() {
+        if !run_isolated_child("long_comment_keeps_reply_and_same_id_review") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("long-comment", "project");
+        database::save_session(&session).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "PR",
+            "2025-01-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:10Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
+        save_tool_at(
+            &session.id,
+            "gh pr comment 10 -R acme/repo --body hello",
+            "https://github.com/acme/repo/pull/10#issuecomment-42",
+            "completed",
+            1_767_225_630_000,
+        );
+        scan_actor(
+            &Arc::new(TestHost),
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        let fake = FakeGithub::default();
+        fake.data.lock().await.timelines.insert(10, vec![
+            json!({"event":"commented", "id":42, "created_at":"2026-01-01T00:00:01Z", "user":{"login":"watcher-bot"}, "body":"own"}),
+            json!({"event":"commented", "id":43, "created_at":"2026-01-01T00:00:10Z", "user":{"login":"other"}, "body":"reply"}),
+            json!({"event":"reviewed", "id":42, "submitted_at":"2026-01-01T00:00:10Z", "user":{"login":"watcher-bot"}, "body":"review", "state":"APPROVED"}),
+        ]);
+        let (api, server) = start_fake_github(fake).await;
+        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
+            .await
+            .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert!(!rows.iter().any(|r| r.event_key.contains("comment:42")));
+        assert!(rows.iter().any(|r| r.event_key.contains("comment:43")));
+        assert!(rows.iter().any(|r| r.event_key.contains("review:42")));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn clear_fences_inflight_registration_and_old_worker_action() {
         use mj_core::state::{TranscriptBody, TranscriptItem};
@@ -2523,11 +2614,12 @@ mod tests {
         let worker = database::test_session("old-worker", "project");
         database::save_session(&owner).unwrap();
         database::save_session(&worker).unwrap();
-        save_tool(
+        save_tool_at(
             &worker.id,
             "gh issue comment 10 -R acme/repo --body old",
             "https://github.com/acme/repo/issues/10#issuecomment-1",
             "completed",
+            1_767_225_630_000,
         );
         let item = parse_github_item(&github_item(
             10,
@@ -2570,7 +2662,6 @@ mod tests {
             PollControl::always_enabled(),
             &worker,
             &owner,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2619,7 +2710,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2635,7 +2725,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2674,7 +2763,6 @@ mod tests {
             PollControl::always_enabled(),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap();
@@ -2746,7 +2834,6 @@ mod tests {
             PollControl::new(|| false),
             &session,
             &session,
-            &HashMap::new(),
         )
         .await
         .unwrap_err();

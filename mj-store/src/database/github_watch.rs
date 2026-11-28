@@ -1,6 +1,7 @@
 //! Durable GitHub polling cursors and per-session watches.
 
 use super::*;
+use mj_core::github_item::GithubEventKind;
 use mj_core::mailbox::{LifecycleRecipient, MailboxEvent, MailboxEventBody};
 
 pub(super) fn clear_github_subscriptions_with(
@@ -88,6 +89,7 @@ pub struct GithubItemWatch {
 #[derive(Debug, Clone)]
 pub struct GithubSelfAction {
     pub tool_stable_id: String,
+    pub github_event_kind: Option<GithubEventKind>,
     pub github_event_id: Option<i64>,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
@@ -616,31 +618,39 @@ pub fn commit_github_watch_registration(reg: GithubWatchRegistration) -> Result<
         reg.kind
     );
     submit_database_write("commit_github_watch_registration", move |c| {
-        let tx = c.transaction()?;
-        if github_clear_frontier_with(&tx, &reg.session_id)? != Some(reg.clear_ordinal) {
-            return Ok(false);
-        }
-        let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')",[&reg.session_id],|r|r.get(0))?;
-        if !live {
-            return Ok(false);
-        }
-        let role = match reg.role {
-            GithubSubscriptionRole::Creator => "creator",
-            GithubSubscriptionRole::Participant => "participant",
-        };
-        tx.execute("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",params![reg.owner,reg.repo,reg.number,reg.session_id,role,reg.subscribed_at])?;
-        tx.execute("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",params![reg.owner,reg.repo,reg.number,reg.kind,reg.title,reg.url,reg.created_at,reg.subscribed_at])?;
-        if let Some(a) = reg.self_action {
-            tx.execute("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_id=COALESCE(excluded.github_event_id,github_watch_self_actions.github_event_id),started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",params![reg.owner,reg.repo,reg.number,reg.session_id,a.tool_stable_id,a.github_event_id,a.started_at_ms,a.completed_at_ms])?;
-        }
-        tx.commit()?;
-        Ok(true)
+        commit_github_watch_registration_with(c, reg)
     })
+}
+
+fn commit_github_watch_registration_with(
+    c: &mut Connection,
+    reg: GithubWatchRegistration,
+) -> Result<bool> {
+    let tx = c.transaction()?;
+    if github_clear_frontier_with(&tx, &reg.session_id)? != Some(reg.clear_ordinal) {
+        return Ok(false);
+    }
+    let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')",[&reg.session_id],|r|r.get(0))?;
+    if !live {
+        return Ok(false);
+    }
+    let role = match reg.role {
+        GithubSubscriptionRole::Creator => "creator",
+        GithubSubscriptionRole::Participant => "participant",
+    };
+    tx.execute("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",params![reg.owner,reg.repo,reg.number,reg.session_id,role,reg.subscribed_at])?;
+    tx.execute("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",params![reg.owner,reg.repo,reg.number,reg.kind,reg.title,reg.url,reg.created_at,reg.subscribed_at])?;
+    if let Some(a) = reg.self_action {
+        tx.execute("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",params![reg.owner,reg.repo,reg.number,reg.session_id,a.tool_stable_id,a.github_event_kind.map(GithubEventKind::as_str),a.github_event_id,a.started_at_ms,a.completed_at_ms])?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 pub struct MappedGithubEvent {
     pub key: String,
     pub github_id: Option<i64>,
+    pub github_event_kind: Option<GithubEventKind>,
     pub body: MailboxEventBody,
     pub author: Option<String>,
     pub timestamp: String,
@@ -682,104 +692,123 @@ pub fn commit_github_timeline(
     credential_login: Option<String>,
 ) -> Result<bool> {
     let (committed, enqueued) = submit_database_write("commit_github_timeline", move |c| {
-        let tx = c.transaction()?;
-        let subscribers = {
-            let mut st=tx.prepare("SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id")?;
-            st.query_map(params![watch.owner, watch.repo, watch.number], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if subscribers.is_empty() {
-            tx.execute(
-                "DELETE FROM github_watch_items WHERE owner=?1 AND repo=?2 AND number=?3",
-                params![watch.owner, watch.repo, watch.number],
-            )?;
-            tx.commit()?;
-            return Ok((false, false));
-        }
-        let actions = {
-            let mut st=tx.prepare("SELECT session_id,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=?1 AND repo=?2 AND number=?3")?;
-            st.query_map(params![watch.owner, watch.repo, watch.number], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let mut windows = TurnWindows::new();
-        let mut enqueued = false;
-        for event in &events {
-            let mut attributed = actions
-                .iter()
-                .filter(|a| event.github_id.is_some() && a.1 == event.github_id)
-                .map(|a| a.0.as_str())
-                .collect::<BTreeSet<_>>();
-            if attributed.is_empty()
-                && credential_login
-                    .as_deref()
-                    .zip(event.author.as_deref())
-                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                && let Ok(at) = chrono::DateTime::parse_from_rfc3339(&event.timestamp)
-            {
-                let ms = at.timestamp_millis();
-                attributed.extend(
-                    actions
-                        .iter()
-                        .filter(|a| {
-                            a.1.is_none()
-                                && ms >= floor_to_second(a.2).saturating_sub(1000)
-                                && ms <= ceil_to_second(a.3).saturating_add(1000)
-                        })
-                        .map(|a| a.0.as_str()),
-                );
-            }
-            for (session, role, subscribed_at) in &subscribers {
-                if earlier(&event.timestamp, subscribed_at) {
-                    continue;
-                }
-                if if attributed.is_empty() {
-                    authored_during_session_turn(
-                        &tx,
-                        &mut windows,
-                        credential_login.as_deref(),
-                        event.author.as_deref(),
-                        Some(&event.timestamp),
-                        session,
-                    )
-                } else {
-                    attributed.contains(session.as_str())
-                } {
-                    continue;
-                }
-                let role = match role.as_str() {
-                    "creator" => GithubSubscriptionRole::Creator,
-                    "participant" => GithubSubscriptionRole::Participant,
-                    _ => bail!("unknown GitHub subscription role {role}"),
-                };
-                if role==GithubSubscriptionRole::Creator && tx.query_row("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)",params![event.key,session],|r|r.get::<_,bool>(0))? {continue}
-                let key = format!("{}:{}", event.key, session);
-                let mut body = event.body.clone();
-                set_recipient(&mut body, role);
-                let json = github_mailbox_event_json(&key, body, true, &event.timestamp)?;
-                enqueued |= enqueue_github_event(&tx, &key, session, &json, true)?;
-            }
-        }
-        tx.execute("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",params![watch.owner,watch.repo,watch.number,progress.timeline_at,progress.timeline_id,progress.review_comments_at,progress.review_comments_id,progress.processed_at,watch.timeline_at,watch.timeline_id,watch.review_comments_at,watch.review_comments_id,watch.processed_at])?;
-        tx.commit()?;
-        Ok((true, enqueued))
+        commit_github_timeline_with(c, watch, progress, events, credential_login)
     })?;
     if enqueued {
         crate::mailbox_outbox::notify_mailbox_outbox_changed();
     }
     Ok(committed)
+}
+
+fn commit_github_timeline_with(
+    c: &mut Connection,
+    watch: GithubItemWatch,
+    progress: GithubItemProgress,
+    events: Vec<MappedGithubEvent>,
+    credential_login: Option<String>,
+) -> Result<(bool, bool)> {
+    let tx = c.transaction()?;
+    let subscribers = {
+        let mut st=tx.prepare("SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id")?;
+        st.query_map(params![watch.owner, watch.repo, watch.number], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if subscribers.is_empty() {
+        tx.execute(
+            "DELETE FROM github_watch_items WHERE owner=?1 AND repo=?2 AND number=?3",
+            params![watch.owner, watch.repo, watch.number],
+        )?;
+        tx.commit()?;
+        return Ok((false, false));
+    }
+    let actions = {
+        let mut st=tx.prepare("SELECT session_id,github_event_kind,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=?1 AND repo=?2 AND number=?3")?;
+        st.query_map(params![watch.owner, watch.repo, watch.number], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut windows = TurnWindows::new();
+    let mut enqueued = false;
+    for event in &events {
+        let mut attributed = actions
+            .iter()
+            .filter(|a| {
+                event.github_id.is_some()
+                    && event.github_event_kind.is_some()
+                    && a.2 == event.github_id
+                    && a.1.as_deref().and_then(GithubEventKind::parse) == event.github_event_kind
+            })
+            .map(|a| a.0.as_str())
+            .collect::<BTreeSet<_>>();
+        if attributed.is_empty()
+            && credential_login
+                .as_deref()
+                .zip(event.author.as_deref())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            && let Ok(at) = chrono::DateTime::parse_from_rfc3339(&event.timestamp)
+        {
+            let ms = at.timestamp_millis();
+            attributed.extend(
+                actions
+                    .iter()
+                    .filter(|a| {
+                        a.2.is_none()
+                            && (a.1.is_none()
+                                || a.1.as_deref().and_then(GithubEventKind::parse)
+                                    == event.github_event_kind)
+                            && ms >= floor_to_second(a.3).saturating_sub(1000)
+                            && ms <= ceil_to_second(a.4).saturating_add(1000)
+                    })
+                    .map(|a| a.0.as_str()),
+            );
+        }
+        for (session, role, subscribed_at) in &subscribers {
+            if earlier(&event.timestamp, subscribed_at) {
+                continue;
+            }
+            if if attributed.is_empty() {
+                authored_during_session_turn(
+                    &tx,
+                    &mut windows,
+                    credential_login.as_deref(),
+                    event.author.as_deref(),
+                    Some(&event.timestamp),
+                    session,
+                )
+            } else {
+                attributed.contains(session.as_str())
+            } {
+                continue;
+            }
+            let role = match role.as_str() {
+                "creator" => GithubSubscriptionRole::Creator,
+                "participant" => GithubSubscriptionRole::Participant,
+                _ => bail!("unknown GitHub subscription role {role}"),
+            };
+            if role==GithubSubscriptionRole::Creator && tx.query_row("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)",params![event.key,session],|r|r.get::<_,bool>(0))? {continue}
+            let key = format!("{}:{}", event.key, session);
+            let mut body = event.body.clone();
+            set_recipient(&mut body, role);
+            let json = github_mailbox_event_json(&key, body, true, &event.timestamp)?;
+            enqueued |= enqueue_github_event(&tx, &key, session, &json, true)?;
+        }
+    }
+    tx.execute("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",params![watch.owner,watch.repo,watch.number,progress.timeline_at,progress.timeline_id,progress.review_comments_at,progress.review_comments_id,progress.processed_at,watch.timeline_at,watch.timeline_id,watch.review_comments_at,watch.review_comments_id,watch.processed_at])?;
+    tx.commit()?;
+    Ok((true, enqueued))
 }
 
 pub struct SessionClearState {
@@ -1039,6 +1068,98 @@ mod tests {
     };
     use mj_core::relay::{RelayEvent, RelayObservation, relay_event_digest};
     use mj_transcript::projection::{apply_committed_projection_event, project_relay_event};
+    #[test]
+    fn self_action_exact_id_is_scoped_to_event_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("github-watch.sqlite");
+        save_session_to(
+            &path,
+            &super::super::tests::session("session-1", "project-1"),
+        )
+        .unwrap();
+        let mut connection = crate::database::schema::open_writer(&path).unwrap();
+        let timestamp = "2026-01-01T00:00:00Z";
+        let reg = GithubWatchRegistration {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            number: 1,
+            session_id: "session-1".into(),
+            clear_ordinal: 0,
+            role: GithubSubscriptionRole::Participant,
+            subscribed_at: timestamp.into(),
+            kind: "pull_request".into(),
+            title: "title".into(),
+            url: "url".into(),
+            created_at: timestamp.into(),
+            self_action: Some(GithubSelfAction {
+                tool_stable_id: "tool".into(),
+                github_event_kind: Some(GithubEventKind::Comment),
+                github_event_id: Some(42),
+                started_at_ms: 0,
+                completed_at_ms: 1,
+            }),
+        };
+        assert!(commit_github_watch_registration_with(&mut connection, reg).unwrap());
+        let watch = GithubItemWatch {
+            owner: "owner".into(),
+            repo: "repo".into(),
+            number: 1,
+            kind: "pull_request".into(),
+            title: "title".into(),
+            url: "url".into(),
+            created_at: timestamp.into(),
+            timeline_at: timestamp.into(),
+            timeline_id: 0,
+            review_comments_at: timestamp.into(),
+            review_comments_id: 0,
+            processed_at: timestamp.into(),
+            recorded_updated_at: None,
+        };
+        let progress = GithubItemProgress {
+            timeline_at: timestamp.into(),
+            timeline_id: 42,
+            review_comments_at: timestamp.into(),
+            review_comments_id: 42,
+            processed_at: timestamp.into(),
+        };
+        let events = [
+            ("comment", Some(GithubEventKind::Comment)),
+            ("review", Some(GithubEventKind::Review)),
+            ("review_comment", Some(GithubEventKind::ReviewComment)),
+            ("lifecycle", None),
+        ]
+        .into_iter()
+        .map(|(key, kind)| MappedGithubEvent {
+            key: key.into(),
+            github_id: Some(42),
+            github_event_kind: kind,
+            body: MailboxEventBody::PlainText { text: key.into() },
+            author: Some("author".into()),
+            timestamp: timestamp.into(),
+            lifecycle: kind.is_none(),
+        })
+        .collect();
+        assert_eq!(
+            commit_github_timeline_with(&mut connection, watch, progress, events, None).unwrap(),
+            (true, true)
+        );
+        let mut statement = connection
+            .prepare("SELECT event_key FROM mailbox_outbox ORDER BY event_key")
+            .unwrap();
+        let keys = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            keys,
+            [
+                "lifecycle:session-1",
+                "review:session-1",
+                "review_comment:session-1"
+            ]
+        );
+    }
     fn agent_message(text: &str, message_id: &str) -> RelayObservation {
         RelayObservation::SessionUpdate {
             update: Box::new(SessionUpdate::AgentMessageChunk(

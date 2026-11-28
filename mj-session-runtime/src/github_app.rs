@@ -746,6 +746,58 @@ pub async fn token_for_session(
     app_token_for_session(config, state, session_id).await
 }
 
+/// Resolve a credential scoped to the repository being watched.
+pub async fn token_for_repository(
+    config: &Config,
+    state: &State,
+    owner: &str,
+    repo: &str,
+    fallback_session_id: &str,
+) -> Result<Option<String>> {
+    if let Some(token) = session_token_override(&config.github).await? {
+        return Ok(Some(token));
+    }
+    let Some(app) = config.github.app.as_ref() else {
+        return Ok(controller_github_token().await);
+    };
+    let provider = GithubAppTokenProvider::shared(app)?;
+    if let Some(token) = repository_app_token(&provider, app, owner, repo).await {
+        return Ok(Some(token));
+    }
+    if let Some(token) = controller_github_token().await {
+        return Ok(Some(token));
+    }
+    app_token_for_session(config, state, fallback_session_id).await
+}
+
+async fn repository_app_token(
+    provider: &GithubAppTokenProvider,
+    app: &GithubAppConfig,
+    owner: &str,
+    repo: &str,
+) -> Option<String> {
+    match provider.installation_for_repo(owner, repo).await {
+        Ok(id) => match provider
+            .token_for_installation(
+                id,
+                &[repo.to_ascii_lowercase()],
+                app.session_permissions.as_ref(),
+            )
+            .await
+        {
+            Ok(token) => Some(token),
+            Err(error) => {
+                tracing::debug!(%error, %owner, %repo, "GitHub repository token unavailable");
+                None
+            }
+        },
+        Err(error) => {
+            tracing::debug!(%error, %owner, %repo, "GitHub repository installation unavailable");
+            None
+        }
+    }
+}
+
 /// Repository source preflight only needs a token when the accepted bundle
 /// contains a GitHub repository. Preserve the legacy path's lazy lookup so
 /// unrelated resumes do not spawn `gh auth token`.
@@ -1319,6 +1371,34 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains(path.to_str().unwrap()));
         assert!(message.contains("chmod 600"));
+    }
+
+    // Hard-won: review round 1: cross-repository watches need target-scoped App tokens.
+    #[tokio::test]
+    async fn repository_app_token_scopes_the_target_repository() {
+        let fake = fake_github(1_800_000_000);
+        let (api_base, server) = test_server(fake.clone()).await;
+        let app = test_config();
+        let provider = GithubAppTokenProvider::with_test_transport(
+            app.clone(),
+            reqwest::Client::new(),
+            api_base,
+            Arc::new(|| UNIX_EPOCH + Duration::from_secs(1_800_000_000)),
+        );
+        assert!(
+            provider
+                .signing_key
+                .set(Arc::new(parse_private_key(TEST_KEY).unwrap()))
+                .is_ok()
+        );
+        assert_eq!(
+            repository_app_token(&provider, &app, "acme", "BACKEND")
+                .await
+                .as_deref(),
+            Some("test-installation-token-1")
+        );
+        assert_eq!(*fake.scopes.lock().unwrap(), [vec!["backend".to_owned()]]);
+        server.abort();
     }
 
     #[tokio::test]

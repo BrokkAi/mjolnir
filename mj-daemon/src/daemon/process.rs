@@ -20,12 +20,17 @@ impl GithubWatchHost for RuntimeState {
         self.with_config(Config::github_events_enabled)
     }
 
-    async fn github_token_for_session(&self, session_id: &str) -> Result<Option<String>> {
+    async fn github_token_for_repository(
+        &self,
+        owner: &str,
+        repo: &str,
+        session_id: &str,
+    ) -> Result<Option<String>> {
         let controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
             .context("load controller for GitHub watch credentials")??;
         controller
-            .github_token_for_session(session_id)
+            .github_token_for_repository(owner, repo, session_id)
             .await
             .context("resolve GitHub watch credential")
     }
