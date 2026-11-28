@@ -130,6 +130,9 @@ fn parse_api_listen_address(
 }
 
 pub async fn run_daemon_process() -> Result<()> {
+    if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
+        tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
+    }
     // Checked before the store is locked so a bad value fails fast and leaves
     // no daemon state behind.
     let owner_pid = owner_pid_to_watch()?;
