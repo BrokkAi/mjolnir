@@ -28,6 +28,13 @@ Diagnostics go to logs, not the UI. Each decision is recorded with its exact evi
 
 Simplicity over bulletproofing. Where a person retries, a notice is enough. Durability is spent only where a program would otherwise double-execute (retries, quota resume).
 
+Attention labeling and evaluation rules (Jonathan's standing rulings):
+- Keep automatic `Continue` disabled, and target at most a 3% false-alert rate for glyphs and notifications.
+- For held requests, hold then always show: keep an open request until the user answers or dismisses it, and do not hold for background Bash work.
+- Use `?` when requested work stays undelivered until the user answers or acts (including a proposed next step after an answer, a fix offer after diagnosing a user-reported bug, an action only the user can take, a requested answer/recommendation/analysis/opinion even without a question mark, and redundant permission questions while automatic continuation is off). Use `!` for an extra offer after delivery or a decision with a workable default that needs no user input.
+- Whenever an input-classification rule changes, keep the question locator aligned with it because alerts can refer to unanswered requests in earlier replies.
+- Mine classifier corpora, stuck-turn examples, and activity evidence from Mjolnir records (`mj sessions`, `mj transcript`, `mj events`, daemon `api_events`, `jev-decisions` logs)—never native harness session files—because the classifier sees Mjolnir's recorded evidence. Check child-mined labels against every reply since the last user message.
+
 ## The contract today: turn-verdict-v7
 
 Constants: `mj_core::assessment::PROTOCOL` = 25, `AUTOMATION_CONFIDENCE` = 0.90, `REQUIRED_INPUT_PROBABILITY` = 0.50, `REQUIRED_INPUT_RATIO` = 2.5, `FINISHED_WORK_PROBABILITY` = 0.80; `mj_core::activity::verdict::ACT_CONFIDENCE` = 0.85, `NO_INPUT_CONFIDENCE` = 0.15, `SERVER_RETRY_CONFIDENCE` = 0.90, `STALE_FINISHED_SILENCE` = 40 minutes, `STALE_FAILURE_PROBABILITY` = 0.90, `STALE_REPLY_PROBABILITY` = 0.80. The Jev question files (`verdict_questions.json` for v7, `_v1` to `_v6` frozen for released workers) live in `services/jev-proxy/src/`; no Rust code embeds them, and the legacy `turn-verdict-v7` decision record no longer lists the questions.
