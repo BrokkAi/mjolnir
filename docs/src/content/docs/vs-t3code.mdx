@@ -224,13 +224,15 @@ input requested) and routes remote mobile push through its hosted T3 Connect
 relay. Mjolnir goes further for high-concurrency unattended work
 ([Notifications](/notifications/)):
 
-- **Semantic attention and GitHub classification (Jev / GLiDE):** Beyond
-  explicit forms and failures, Mjolnir runs a hosted classifier (Fastino's
-  GLiDE, provided free through a Brokk proxy, with optional local filtering for
-  GitHub Watch) that distinguishes a turn that is genuinely waiting on your
-  decision or produced an important finding from ordinary finished output—and
-  routes relevant team GitHub issues and PR activity straight into the matching
-  session's mailbox ([GitHub Watch](/github-watch/)).
+- **Semantic attention classification (Jev / GLiDE) + automatic GitHub Watch:**
+  Beyond explicit forms and failures, Mjolnir runs a hosted attention
+  classifier (Fastino's GLiDE, provided free through a Brokk proxy) that
+  distinguishes a turn that is genuinely waiting on your decision or produced
+  an important finding from ordinary finished output. Separately,
+  [GitHub Watch](/github-watch/) automatically subscribes sessions to GitHub
+  issues and PRs they create, comment on, or review and delivers follow-up
+  activity straight to the owning session's durable mailbox—without needing any
+  relevance classifier.
 - **One Inbox, no Brokk push relay:** Review and answer open forms in the
   terminal **Notifications** pane or the **Web UI Inbox** (`/#notifications`),
   jump straight to the most urgent session across workspaces with `prefix+o` or
@@ -288,7 +290,7 @@ without brittle scraping:
 | **Multiple subscriptions** | Manual selection or external proxy (`CLIProxyAPI`); reset waits stay on the same account | Built-in quota-aware load balancing, 429 fault probes, in-place automove, Usage Dashboard, and cross-harness tool/memory parity |
 | **Sub-agents** | Provider-native subagents + `delegate_task` with explicit provider/model choice | Semantic `straightforward` / `subtle` / `oracle` roles with automatic quota routing, parking/mailboxes, and `spawn_orchestrator` across hosts |
 | **Code review** | Interactive PR/diff UI + on-demand review guide | BYOK parallel cross-provider reviewers (up to 3) enforced by Git pre-push hook (`mj-review`) |
-| **High-concurrency triage** | Explicit provider states + mobile alerts via T3 Connect | GLiDE attention & GitHub relevance classifier, unified Inbox, persisted AFK auto-continue, encrypted Web Push |
+| **High-concurrency triage** | Explicit provider states + mobile alerts via T3 Connect | GLiDE attention classifier, automatic [GitHub Watch](/github-watch/), unified Inbox, persisted AFK auto-continue, encrypted Web Push |
 | **Programmatic API** | OAuth MCP + local `t3 thread` CLI + task webhooks; no documented REST API or outbound ACP server | Documented bearer-token REST `/api/v1` + thin `mj` CLI (`--json`, diffs/exports/files) + outbound `mj acp` server |
 | **License** | MIT | GPL-3.0-only |
 
