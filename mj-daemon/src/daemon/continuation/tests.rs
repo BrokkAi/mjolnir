@@ -939,6 +939,7 @@ fn quota_move_candidates_filter_model_health_and_keep_usage_priced_last() {
         Some("primary"),
         &telemetry,
         power_ranking,
+        None,
     )
     .unwrap();
     let ids: Vec<&str> = ordered.iter().map(|c| c.profile_id.as_str()).collect();
@@ -3154,6 +3155,7 @@ fn quota_move_prefers_unreserved_peers_and_keeps_reserved_peers_drawable() {
         Some("subtle"),
         &telemetry,
         power_ranking,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -3183,12 +3185,151 @@ fn quota_move_prefers_unreserved_peers_and_keeps_reserved_peers_drawable() {
         Some("subtle"),
         &reserved_only,
         power_ranking,
+        None,
     )
     .unwrap();
     assert_eq!(
         ordered.len(),
         2,
         "Option B: a reserved-only peer set still completes the Move"
+    );
+}
+
+#[test]
+fn quota_move_uses_a_pinned_sessions_own_reserve() {
+    use crate::server::api::{CandidateQuota, SubagentCandidate};
+    use mj_controller::profile_scheduler::Placement;
+    use mj_controller::quota_telemetry::QuotaTelemetrySnapshot;
+    use mj_controller::weekly_reserve::{
+        CrossRoleReservePlan, PoolIdentity, PoolReserveAllocation, ProtectedGroupKey,
+        RoleReserveMembership,
+    };
+    use mj_core::config::{Config, HarnessKind, HarnessProfile};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let now = 1_000_000;
+    let pinned_pool = PoolIdentity {
+        account_key: "profile:gemini-pinned".into(),
+        model_scope: None,
+    };
+    let primary_pool = PoolIdentity {
+        account_key: "profile:codex".into(),
+        model_scope: None,
+    };
+    let pinned_group: ProtectedGroupKey = BTreeSet::from([pinned_pool.clone()]);
+    let mut plan = CrossRoleReservePlan::default();
+    plan.role_membership.insert(
+        "orchestrator".into(),
+        RoleReserveMembership::Protected(BTreeSet::from([primary_pool])),
+    );
+    plan.pinned_session_membership.insert(
+        "pinned-gemini".into(),
+        RoleReserveMembership::Protected(pinned_group.clone()),
+    );
+    plan.profile_to_pool
+        .insert(("gemini-pinned".into(), None), pinned_pool.clone());
+    plan.pools.insert(
+        pinned_pool,
+        PoolReserveAllocation {
+            total_reserved_pct: 100.0,
+            by_group_pct: BTreeMap::from([(pinned_group, 100.0)]),
+        },
+    );
+    let telemetry = QuotaTelemetrySnapshot {
+        weekly_reserves: Arc::new(plan),
+        ..Default::default()
+    };
+    let mut config = Config::default();
+    for id in ["source", "gemini-pinned", "gemini-paid"] {
+        config.profiles.insert(
+            id.into(),
+            HarnessProfile::new(HarnessKind::Antigravity, format!("/home/{id}")),
+        );
+    }
+    let candidate = |id: &str, quota: CandidateQuota| SubagentCandidate {
+        profile_id: id.into(),
+        harness: HarnessKind::Antigravity,
+        choices: mj_core::worker_launch::ProfileConfig {
+            model: Some("gemini-4-neon".into()),
+            models: vec![mj_core::acp::SessionConfigChoice {
+                value: "gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+                description: None,
+            }],
+            efforts: Vec::new(),
+            observed_at: 1,
+        },
+        may_consume_credits: false,
+        quota,
+        unhealthy: Default::default(),
+        cache_identity: None,
+    };
+    let subscription = || CandidateQuota::Subscription {
+        monthly_price_usd: Some(200),
+        refreshed_at_epoch_seconds: now as u64,
+        paid_credits: None,
+        windows: vec![mj_controller::quota::QuotaWindow {
+            label: "Week".into(),
+            remaining_percent: Some(80),
+            duration_seconds: Some(7 * 86_400),
+            model_scope: None,
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: Some(now + 5 * 86_400),
+        }],
+    };
+    let candidates = || {
+        vec![
+            candidate("gemini-pinned", subscription()),
+            candidate("gemini-paid", CandidateQuota::UsagePriced),
+        ]
+    };
+    let power_ranking = mj_controller::power_ranking::PowerRankingSnapshot::baseline();
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Antigravity,
+        "gemini-4-neon",
+        candidates(),
+        now,
+        Placement::Orchestrator,
+        Some("orchestrator"),
+        &telemetry,
+        power_ranking,
+        Some("pinned-gemini"),
+    )
+    .unwrap();
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|candidate| candidate.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-pinned", "gemini-paid"],
+        "a pinned orchestrator draws Tier 0 against its own reserved Gemini peer"
+    );
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Antigravity,
+        "gemini-4-neon",
+        candidates(),
+        now,
+        Placement::Orchestrator,
+        Some("orchestrator"),
+        &telemetry,
+        power_ranking,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|candidate| candidate.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-paid", "gemini-pinned"],
+        "without the session id the same peer is demoted behind its own reserve"
     );
 }
 

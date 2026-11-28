@@ -349,31 +349,41 @@ impl QuotaTelemetrySnapshot {
     }
 
     /// The caller role's protection status, decided at refresh time and looked
-    /// up by role (and configured model for split reviewer legs). Never derived
-    /// from the candidates that survived this draw: a cooled peer must not make
-    /// a flexible role look protected or a protected reviewer look flexible.
+    /// up by pinned session, then role (and configured model for split
+    /// reviewer legs). Never derived from the candidates that survived this
+    /// draw: a cooled peer must not make a flexible role look protected or a
+    /// protected reviewer look flexible.
     pub fn resolve_caller_membership(
         &self,
         category: &str,
         candidate_models: &[&str],
+        session_id: Option<&str>,
     ) -> crate::weekly_reserve::RoleReserveMembership {
         use crate::weekly_reserve::RoleReserveMembership;
+        if let Some(session_id) = session_id
+            && let Some(membership) = self
+                .weekly_reserves
+                .pinned_session_membership
+                .get(session_id)
+        {
+            return membership.clone();
+        }
         let canonical = canonical_observed_category(category).unwrap_or(category);
         if canonical == "reviewer" {
-            for model in candidate_models {
-                if let Some(membership) = self
-                    .weekly_reserves
+            let lookup = |model: &str| {
+                if let Some(membership) = self.weekly_reserves.reviewer_leg_membership.get(model) {
+                    return Some(membership.clone());
+                }
+                let wanted = mj_core::model_catalog::normalize_model(model);
+                self.weekly_reserves
                     .reviewer_leg_membership
-                    .get(*model)
-                    .or_else(|| {
-                        self.weekly_reserves
-                            .reviewer_leg_membership
-                            .iter()
-                            .find(|(leg, _)| leg.eq_ignore_ascii_case(model))
-                            .map(|(_, membership)| membership)
-                    })
-                {
-                    return membership.clone();
+                    .iter()
+                    .find(|(leg, _)| mj_core::model_catalog::normalize_model(leg) == wanted)
+                    .map(|(_, membership)| membership.clone())
+            };
+            for model in candidate_models {
+                if let Some(membership) = lookup(model) {
+                    return membership;
                 }
             }
             return self
@@ -904,13 +914,15 @@ fn consumption_with_coverage(
 
 /// Rolling 168-hour in-memory cache of hourly role-demand buckets, refreshed
 /// incrementally off the telemetry write lock. The first refresh loads the
-/// trailing seven days; later refreshes reload only the trailing two hours
-/// (the previous clock hour and the in-progress one, where late-arriving
-/// turns still land) and replace those hour keys.
+/// trailing seven days; later refreshes reload from the previous clock hour
+/// through now, which also backfills any missed refresh gap, and replace
+/// those hour keys.
 #[derive(Debug, Clone, Default)]
 pub struct RoleDemandCache {
     pub hours: BTreeMap<i64, Vec<HourlyRoleDemandBucket>>,
     pub last_full_load_epoch_seconds: Option<i64>,
+    /// When the last successful refresh finished; `None` until the first one.
+    pub last_refresh_epoch_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1056,12 +1068,10 @@ fn check_censored_hours(
     censored
 }
 
-/// The configured roles the reserve planner classifies, with each model choice
-/// resolved to the harness that offers it.
-fn reserve_roles(
-    config: &mj_core::config::Config,
-    profiles: &[crate::weekly_reserve::ReserveProfileInput],
-) -> Vec<crate::weekly_reserve::ReserveRoleInput> {
+/// The configured roles the reserve planner classifies. A configured model
+/// choice carries no harness: every harness offering that model participates,
+/// so classification sees all eligible pools and paid fallbacks.
+fn reserve_roles(config: &mj_core::config::Config) -> Vec<crate::weekly_reserve::ReserveRoleInput> {
     use crate::weekly_reserve::{ReserveRoleChoice, ReserveRoleInput};
     let mut roles = Vec::new();
     let mut push = |role: &str, choices: &[mj_core::config::SubagentChoice]| {
@@ -1072,9 +1082,8 @@ fn reserve_roles(
                 if model.is_empty() {
                     return None;
                 }
-                let harness = harness_for_role_model(model, profiles)?;
                 Some(ReserveRoleChoice {
-                    harness,
+                    harness: None,
                     model: model.to_owned(),
                 })
             })
@@ -1102,55 +1111,6 @@ fn reserve_roles(
     roles
 }
 
-/// The harness a configured model choice runs on: the harness the profiles
-/// offering it use when that agrees with the model's provider, else the
-/// provider's default harness, else any profile that advertises it.
-fn harness_for_role_model(
-    model: &str,
-    profiles: &[crate::weekly_reserve::ReserveProfileInput],
-) -> Option<mj_core::config::HarnessKind> {
-    let offered: BTreeSet<mj_core::config::HarnessKind> = profiles
-        .iter()
-        .filter(|profile| {
-            profile
-                .models
-                .iter()
-                .any(|advertised| advertised.eq_ignore_ascii_case(model))
-        })
-        .map(|profile| profile.harness)
-        .collect();
-    let provider = mj_core::model_catalog::model_provider(model);
-    if let Some(provider) = provider.as_ref()
-        && let Some(harness) = offered
-            .iter()
-            .find(|harness| harness_for_provider(provider) == Some(**harness))
-    {
-        return Some(*harness);
-    }
-    // Prefer a harness that actually advertises the model (Antigravity serves
-    // some GPT and Claude models through its third-party pool); the provider's
-    // default harness only answers when discovery knows nothing yet.
-    offered
-        .into_iter()
-        .next()
-        .or_else(|| provider.as_ref().and_then(harness_for_provider))
-}
-
-fn harness_for_provider(
-    provider: &mj_core::config::QuotaProvider,
-) -> Option<mj_core::config::HarnessKind> {
-    use mj_core::config::{HarnessKind, QuotaProvider};
-    match provider {
-        QuotaProvider::Anthropic => Some(HarnessKind::Claude),
-        QuotaProvider::OpenAI => Some(HarnessKind::Codex),
-        QuotaProvider::Google => Some(HarnessKind::Antigravity),
-        QuotaProvider::XAI => Some(HarnessKind::Grok),
-        QuotaProvider::Moonshot => Some(HarnessKind::Kimi),
-        QuotaProvider::DeepSeek => Some(HarnessKind::Dsh),
-        QuotaProvider::Zai | QuotaProvider::Meta | QuotaProvider::Other(_) => None,
-    }
-}
-
 /// Enabled profiles with the model lists and live reports the planner reads.
 fn reserve_profiles(
     config: &mj_core::config::Config,
@@ -1169,23 +1129,31 @@ fn reserve_profiles(
             // Discovery is authoritative once it exists; before that the
             // profile's configured allow-list stands in. Both honor the
             // profile's own offer restrictions (Antigravity's third-party
-            // toggle and model scope exclusions).
+            // toggle and model scope exclusions). Preserve the advertised
+            // choice so aliases resolve through the shared model catalog.
             let offer = profile.model_offer();
-            let mut models: Vec<String> = match advertised_models.get(profile_id) {
-                Some(choices) => choices
-                    .iter()
-                    .filter(|choice| offer.allows(&choice.value))
-                    .map(|choice| choice.value.clone())
-                    .collect(),
-                None => profile
-                    .models
-                    .iter()
-                    .filter(|model| offer.allows(model))
-                    .cloned()
-                    .collect(),
-            };
-            models.sort();
-            models.dedup();
+            let mut models: Vec<mj_core::acp::SessionConfigChoice> =
+                match advertised_models.get(profile_id) {
+                    Some(choices) => choices
+                        .iter()
+                        .filter(|choice| offer.allows(&choice.value))
+                        .cloned()
+                        .collect(),
+                    None => profile
+                        .models
+                        .iter()
+                        .filter(|model| offer.allows(model))
+                        .map(|model| mj_core::acp::SessionConfigChoice {
+                            value: model.clone(),
+                            name: model.clone(),
+                            description: None,
+                        })
+                        .collect(),
+                };
+            models.sort_by(|a, b| {
+                (a.value.as_str(), a.name.as_str()).cmp(&(b.value.as_str(), b.name.as_str()))
+            });
+            models.dedup_by(|a, b| a.value == b.value && a.name == b.name);
             crate::weekly_reserve::ReserveProfileInput {
                 profile_id: profile_id.clone(),
                 harness: profile.kind,
@@ -1301,7 +1269,7 @@ fn compute_cross_role_reserve_plan(
         .map(|(key, calibration)| (key, calibration.empirical_weekly_budget_usd))
         .collect();
     let censored_hours = check_censored_hours(&resolution, histories, now);
-    let roles = reserve_roles(request.config, &profiles);
+    let roles = reserve_roles(request.config);
     build_cross_role_reserve_plan(
         &roles,
         &profiles,
@@ -1666,6 +1634,52 @@ impl QuotaTelemetryStore {
         power_ranking: &crate::power_ranking::PowerRankingSnapshot,
         now_seconds: i64,
     ) -> anyhow::Result<Option<PlacementReservation>> {
+        self.draw_and_reserve_inner(
+            candidates,
+            placement,
+            category,
+            ranking_anchor,
+            power_ranking,
+            now_seconds,
+            None,
+        )
+    }
+
+    /// Draw and reserve for a known session, so a pinned session's own
+    /// synthetic reserve group applies to its quota Move.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_and_reserve_for_session<T: AsRef<crate::profile_scheduler::ScheduledCandidate>>(
+        &self,
+        candidates: &mut Vec<T>,
+        placement: crate::profile_scheduler::Placement,
+        category: Option<&str>,
+        ranking_anchor: Option<&str>,
+        power_ranking: &crate::power_ranking::PowerRankingSnapshot,
+        now_seconds: i64,
+        session_id: &str,
+    ) -> anyhow::Result<Option<PlacementReservation>> {
+        self.draw_and_reserve_inner(
+            candidates,
+            placement,
+            category,
+            ranking_anchor,
+            power_ranking,
+            now_seconds,
+            Some(session_id),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_and_reserve_inner<T: AsRef<crate::profile_scheduler::ScheduledCandidate>>(
+        &self,
+        candidates: &mut Vec<T>,
+        placement: crate::profile_scheduler::Placement,
+        category: Option<&str>,
+        ranking_anchor: Option<&str>,
+        power_ranking: &crate::power_ranking::PowerRankingSnapshot,
+        now_seconds: i64,
+        session_id: Option<&str>,
+    ) -> anyhow::Result<Option<PlacementReservation>> {
         let mut guard = self
             .inner
             .write()
@@ -1678,6 +1692,7 @@ impl QuotaTelemetryStore {
             telemetry: &snapshot,
             power_ranking,
             now_seconds,
+            session_id,
         };
         let decision =
             crate::profile_scheduler::draw_scheduled_candidates_with_decision(candidates, &ctx)?;
@@ -2186,9 +2201,8 @@ impl QuotaTelemetryStore {
     /// Refresh the rolling 168-hour role-demand cache from SQLite. The SQLite
     /// load runs outside the telemetry write lock; only the hour-key swap
     /// takes it. The first refresh loads `[now - 168h, now]`; later refreshes
-    /// reload only `[hour_start(now) - 1h, now]`, replace those hour keys
-    /// (catching late-arriving turns in the previous hour), and evict hours
-    /// older than `hour_start(now) - 168h`.
+    /// reload from the previous successful refresh's clock hour through now,
+    /// replacing those hour keys and so backfilling a failed-refresh gap.
     pub fn refresh_role_demand_buckets(
         &self,
         catalogs: &ModelCatalogs,
@@ -2207,22 +2221,33 @@ impl QuotaTelemetryStore {
         now_seconds: i64,
         mut load: impl FnMut(i64, i64, &ModelCatalogs) -> anyhow::Result<Vec<HourlyRoleDemandBucket>>,
     ) -> anyhow::Result<()> {
-        let needs_full_load = {
+        let last_refresh = {
             let guard = self
                 .inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.role_demand.last_full_load_epoch_seconds.is_none()
+            guard.role_demand.last_refresh_epoch_seconds
         };
         let now_ms = now_seconds.saturating_mul(1000);
         let current_hour = hour_start_ms(now_ms);
-        let (since_ms, tail_hours) = if needs_full_load {
-            (now_ms.saturating_sub(168 * HOUR_MS), Vec::new())
+        let horizon_start = current_hour.saturating_sub(168 * HOUR_MS);
+        // A missing clock (first run), a clock that stepped backwards, or a
+        // gap reaching the 168-hour horizon cannot be repaired by a tail
+        // reload; reload the whole window instead.
+        let full_load = last_refresh.is_none_or(|last_ts| {
+            now_seconds < last_ts
+                || hour_start_ms(last_ts.saturating_mul(1000)).saturating_sub(HOUR_MS)
+                    <= horizon_start
+        });
+        let tail_start = last_refresh.map(|last_ts| {
+            hour_start_ms(last_ts.saturating_mul(1000))
+                .saturating_sub(HOUR_MS)
+                .min(current_hour.saturating_sub(HOUR_MS))
+        });
+        let since_ms = if full_load {
+            now_ms.saturating_sub(168 * HOUR_MS)
         } else {
-            (
-                current_hour.saturating_sub(HOUR_MS),
-                vec![current_hour.saturating_sub(HOUR_MS), current_hour],
-            )
+            tail_start.unwrap_or_else(|| current_hour.saturating_sub(HOUR_MS))
         };
         let buckets = load(since_ms, now_ms, catalogs)?;
         let mut guard = self
@@ -2230,15 +2255,17 @@ impl QuotaTelemetryStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache = &mut guard.role_demand;
-        if needs_full_load {
+        if full_load {
             cache.hours.clear();
             cache.last_full_load_epoch_seconds = Some(now_seconds);
         } else {
-            // Replace the reloaded tail hours wholesale so a retracted or
-            // repriced turn never lingers beside its correction.
-            for hour in tail_hours {
-                cache.hours.remove(&hour);
-            }
+            // Replace every reloaded hour wholesale so a retracted or
+            // repriced turn never lingers beside its correction, and insert
+            // the gap hours a failed refresh missed.
+            let tail_start = tail_start.unwrap_or_else(|| current_hour.saturating_sub(HOUR_MS));
+            cache
+                .hours
+                .retain(|hour, _| *hour < tail_start || *hour > current_hour);
         }
         for bucket in buckets {
             cache
@@ -2247,8 +2274,8 @@ impl QuotaTelemetryStore {
                 .or_default()
                 .push(bucket);
         }
-        let cutoff = current_hour.saturating_sub(168 * HOUR_MS);
-        cache.hours.retain(|hour, _| *hour >= cutoff);
+        cache.hours.retain(|hour, _| *hour >= horizon_start);
+        cache.last_refresh_epoch_seconds = Some(now_seconds);
         Ok(())
     }
 
@@ -3998,6 +4025,190 @@ mod tests {
             plan.role_membership.get("subtle"),
             Some(&RoleReserveMembership::Flexible),
             "an API-billed profile with empty windows is still a paid fallback"
+        );
+    }
+
+    // Hard-won: ac0842d: a reviewer configured by display name or identity
+    // resolved for planning but not for the draw's membership lookup.
+    #[test]
+    fn reviewer_alias_membership_matches_identity_and_launch_values() {
+        use crate::weekly_reserve::RoleReserveMembership;
+        use std::sync::Arc;
+
+        let now = 1_700_000_000i64;
+        let reset = now + 5 * 86_400;
+        let mut config = mj_core::config::Config::default();
+        for (id, kind) in [
+            ("claude", HarnessKind::Claude),
+            ("agy", HarnessKind::Antigravity),
+        ] {
+            let mut profile = mj_core::config::HarnessProfile::new(kind, format!("/home/{id}"));
+            profile.enabled = true;
+            config.profiles.insert(id.into(), profile);
+        }
+        config.review.reviewers = vec![mj_core::config::SubagentChoice {
+            model: "Claude Opus 5.5".into(),
+            effort: None,
+        }];
+        let advertised: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>> =
+            BTreeMap::from([
+                (
+                    "claude".to_owned(),
+                    vec![mj_core::acp::SessionConfigChoice {
+                        value: "opus".into(),
+                        name: "Claude Opus 5.5".into(),
+                        description: None,
+                    }],
+                ),
+                (
+                    "agy".to_owned(),
+                    vec![mj_core::acp::SessionConfigChoice {
+                        value: "claude-opus-5-5".into(),
+                        name: "Claude Opus 5.5".into(),
+                        description: None,
+                    }],
+                ),
+            ]);
+        let reports = vec![
+            (
+                "claude".to_owned(),
+                "identity-claude".to_owned(),
+                reserve_refresh_report(
+                    "claude",
+                    HarnessKind::Claude,
+                    80,
+                    reset,
+                    Some(200),
+                    None,
+                    now,
+                ),
+            ),
+            (
+                "agy".to_owned(),
+                "identity-agy".to_owned(),
+                reserve_refresh_report("agy", HarnessKind::Antigravity, 80, reset, None, None, now),
+            ),
+        ];
+        let power_ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let pinned = BTreeMap::new();
+        let plan = compute_cross_role_reserve_plan(
+            &reports,
+            &BTreeMap::new(),
+            &[],
+            ReserveRefreshInputs {
+                config: &config,
+                advertised_models: &advertised,
+                power_ranking,
+                pinned_sessions: &pinned,
+                reserve_reports: &reports,
+            },
+            &QuotaTelemetrySnapshot::default(),
+            now,
+        );
+        let both = crate::weekly_reserve::ProtectedGroupKey::from([
+            plan.profile_to_pool[&("claude".to_owned(), None)].clone(),
+            plan.profile_to_pool[&("agy".to_owned(), None)].clone(),
+        ]);
+        assert_eq!(
+            plan.reviewer_leg_membership.get("Claude Opus 5.5"),
+            Some(&RoleReserveMembership::Protected(both.clone()))
+        );
+        let snapshot = QuotaTelemetrySnapshot {
+            weekly_reserves: Arc::new(plan),
+            ..Default::default()
+        };
+        for model in ["opus", "claude-opus-5-5", "Claude Opus 5.5"] {
+            assert_eq!(
+                snapshot.resolve_caller_membership("reviewer", &[model], None),
+                RoleReserveMembership::Protected(both.clone()),
+                "{model}"
+            );
+        }
+    }
+
+    // Hard-won: ac0842d: a failed demand refresh left a permanent hole because
+    // the next refresh reloaded only the trailing two hours.
+    #[test]
+    fn role_demand_cache_backfills_a_failed_refresh_gap() {
+        use std::cell::{Cell, RefCell};
+
+        let catalogs = ModelCatalogs::default();
+        let hour = HOUR_MS * 500_000;
+        let first_seconds = hour / 1000 + 600;
+        let store = QuotaTelemetryStore::new();
+        let calls: RefCell<Vec<(i64, i64)>> = RefCell::new(Vec::new());
+        let fail = Cell::new(false);
+        let mut load = |since: i64, until: i64, _: &ModelCatalogs| {
+            calls.borrow_mut().push((since, until));
+            if fail.get() {
+                anyhow::bail!("simulated SQLite failure");
+            }
+            let mut buckets = Vec::new();
+            let mut current = hour_start_ms(since);
+            while current <= until {
+                buckets.push(demand_bucket(current, "subtle", 5.0, 1));
+                current = current.saturating_add(HOUR_MS);
+            }
+            Ok(buckets)
+        };
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, first_seconds, &mut load)
+            .unwrap();
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(
+            store.role_demand_cache().last_refresh_epoch_seconds,
+            Some(first_seconds)
+        );
+
+        let failed_seconds = first_seconds + 2 * 3600;
+        fail.set(true);
+        assert!(
+            store
+                .refresh_role_demand_buckets_with_loader(&catalogs, failed_seconds, &mut load)
+                .is_err(),
+            "the simulated load must fail"
+        );
+        assert_eq!(
+            store.role_demand_cache().last_refresh_epoch_seconds,
+            Some(first_seconds),
+            "a failed refresh must not advance the clock"
+        );
+
+        let recovered_seconds = first_seconds + 6 * 3600;
+        fail.set(false);
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, recovered_seconds, &mut load)
+            .unwrap();
+        assert_eq!(
+            calls.borrow().last(),
+            Some(&(
+                hour_start_ms(first_seconds * 1000).saturating_sub(HOUR_MS),
+                recovered_seconds * 1000,
+            )),
+            "recovery reloads from the last successful hour through now"
+        );
+        let cache = store.role_demand_cache();
+        assert_eq!(cache.last_refresh_epoch_seconds, Some(recovered_seconds));
+        let recovered_hour = hour_start_ms(recovered_seconds * 1000);
+        for back in 0..=6 {
+            let expected = recovered_hour.saturating_sub(back * HOUR_MS);
+            assert!(
+                cache.hours.contains_key(&expected),
+                "missing backfilled hour {back}: {expected}"
+            );
+        }
+
+        // A steady-state poll only reloads the previous hour and now.
+        let steady_seconds = recovered_seconds + 600;
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, steady_seconds, &mut load)
+            .unwrap();
+        assert_eq!(
+            calls.borrow().last(),
+            Some(&(
+                recovered_hour.saturating_sub(HOUR_MS),
+                steady_seconds * 1000,
+            ))
         );
     }
 }

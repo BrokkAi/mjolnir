@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mj_client::quota::{PaidCredits, ProfileQuota, QuotaBilling};
+use mj_core::acp::SessionConfigChoice;
 use mj_core::config::{HarnessKind, model_matches_scope};
+use mj_core::model_catalog::{self, ModelOffer};
 use mj_core::usage::{HOUR_MS, hour_start_ms};
 
 use crate::database::HourlyRoleDemandBucket;
@@ -72,6 +74,10 @@ pub struct CrossRoleReservePlan {
     pub profile_to_pool: BTreeMap<(String, Option<String>), PoolIdentity>,
     pub role_membership: BTreeMap<String, RoleReserveMembership>,
     pub reviewer_leg_membership: BTreeMap<String, RoleReserveMembership>,
+    /// The synthetic membership of each active pinned session, keyed by
+    /// session id. A draw for that session uses it before its role's entry so
+    /// a Move onto a peer stays inside the session's own pinned reserve.
+    pub pinned_session_membership: BTreeMap<String, RoleReserveMembership>,
     pub pools: BTreeMap<PoolIdentity, PoolReserveAllocation>,
     pub empirical_budgets: BTreeMap<(String, Option<u32>), f64>,
     pub connected_shortfalls_usd: Vec<(Vec<ProtectedGroupKey>, f64)>,
@@ -137,11 +143,12 @@ pub const MAX_SIMPLEX_PIVOTS: usize = 20_000;
 /// index, which cannot cycle.
 const DEGENERATE_BLAND_THRESHOLD: usize = 16;
 
-/// A configured model choice for one role, with the harness the choice runs
-/// on already resolved by the caller.
+/// A configured model choice for one role. `harness` is `None` when the
+/// choice may run on any harness that offers the model, so every eligible
+/// pool participates in classification and paid-fallback checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReserveRoleChoice {
-    pub harness: HarnessKind,
+    pub harness: Option<HarnessKind>,
     pub model: String,
 }
 
@@ -160,8 +167,9 @@ pub struct ReserveProfileInput {
     pub profile_id: String,
     pub harness: HarnessKind,
     pub may_consume_credits: bool,
-    /// Advertised model ids from profile discovery.
-    pub models: Vec<String>,
+    /// Advertised model choices from profile discovery, preserving launch
+    /// values and display names so aliases resolve through `model_catalog`.
+    pub models: Vec<SessionConfigChoice>,
     /// The latest quota report, when the daemon has one.
     pub report: Option<ProfileQuota>,
 }
@@ -174,8 +182,9 @@ pub struct PhysicalPool {
     /// The configured profiles sharing this account, sorted.
     pub member_profiles: Vec<String>,
     pub harness: HarnessKind,
-    /// Union of the member profiles' advertised models, sorted.
-    pub models: Vec<String>,
+    /// Union of the member profiles' advertised choices, deduplicated by
+    /// `(value, name)`.
+    pub models: Vec<SessionConfigChoice>,
     pub monthly_price_usd: Option<u32>,
     /// Hours until the weekly reset, cycle-aligned into `(0, 168]`.
     pub reset_hours: f64,
@@ -223,7 +232,7 @@ struct PoolReading {
     reset_hours: f64,
     has_known_future_reset: bool,
     monthly_price_usd: Option<u32>,
-    models: Vec<String>,
+    models: Vec<SessionConfigChoice>,
 }
 
 /// Map every enabled subscription profile's `(profile_id, model_scope)` with
@@ -407,7 +416,11 @@ pub fn resolve_physical_pools(
         let pool = &mut resolution.pools[pool_index_value];
         pool.member_profiles.push(reading.profile_id.clone());
         for model in &reading.models {
-            if !pool.models.contains(model) {
+            if !pool
+                .models
+                .iter()
+                .any(|existing| existing.value == model.value && existing.name == model.name)
+            {
                 pool.models.push(model.clone());
             }
         }
@@ -431,7 +444,9 @@ pub fn resolve_physical_pools(
     }
     for pool in &mut resolution.pools {
         pool.member_profiles.sort();
-        pool.models.sort();
+        pool.models.sort_by(|a, b| {
+            (a.value.as_str(), a.name.as_str()).cmp(&(b.value.as_str(), b.name.as_str()))
+        });
     }
     // Unknown-supply windows still resolve to an identity (the hashed account
     // when known, else the profile itself) without entering the LP pools.
@@ -1502,30 +1517,43 @@ fn profile_is_paid_fallback(profile: &ReserveProfileInput) -> bool {
     }
 }
 
-/// A pool offers a role choice when it runs the choice's harness, one of its
-/// member profiles advertises the model, and its scoped weekly window (when
-/// it has one) covers that model.
-fn pool_matches_choice(pool: &PhysicalPool, choice: &ReserveRoleChoice) -> bool {
-    pool.harness == choice.harness
-        && pool
-            .models
-            .iter()
-            .any(|model| model.eq_ignore_ascii_case(&choice.model))
-        && pool
-            .identity
-            .model_scope
-            .as_deref()
-            .is_none_or(|scope| model_matches_scope(&choice.model, scope))
+/// A choice without an explicit harness applies to every harness offering it.
+fn choice_matches_harness(harness: HarnessKind, choice: &ReserveRoleChoice) -> bool {
+    choice.harness.is_none_or(|wanted| wanted == harness)
 }
 
-/// A profile is eligible for a role choice when it runs the choice's harness
-/// and advertises the model.
-fn profile_matches_choice(profile: &ReserveProfileInput, choice: &ReserveRoleChoice) -> bool {
-    profile.harness == choice.harness
-        && profile
-            .models
-            .iter()
-            .any(|model| model.eq_ignore_ascii_case(&choice.model))
+/// One pool's launch value for an already resolved choice identity, when the
+/// pool runs an allowed harness, advertises the model, and its scoped weekly
+/// window covers either the identity or the launch value.
+fn pool_offers_choice(
+    pool: &PhysicalPool,
+    choice: &ReserveRoleChoice,
+    identity: &str,
+) -> Option<ModelOffer> {
+    if !choice_matches_harness(pool.harness, choice) {
+        return None;
+    }
+    let offer = model_catalog::offer(&pool.models, identity, &choice.model)?;
+    let scope_matches = pool.identity.model_scope.as_deref().is_none_or(|scope| {
+        model_matches_scope(identity, scope) || model_matches_scope(&offer.value, scope)
+    });
+    scope_matches.then_some(offer)
+}
+
+fn pool_matches_choice(pool: &PhysicalPool, choice: &ReserveRoleChoice, identity: &str) -> bool {
+    pool_offers_choice(pool, choice, identity).is_some()
+}
+
+/// A profile is eligible for a role choice when it runs an allowed harness and
+/// advertises the resolved model identity.
+fn profile_offers_choice(
+    profile: &ReserveProfileInput,
+    choice: &ReserveRoleChoice,
+    identity: &str,
+) -> Option<ModelOffer> {
+    choice_matches_harness(profile.harness, choice)
+        .then(|| model_catalog::offer(&profile.models, identity, &choice.model))
+        .flatten()
 }
 
 /// The API-USD one account buys with 100% of a pool's weekly allowance:
@@ -1545,8 +1573,11 @@ fn pool_weekly_budget_usd(
         return Some(*budget);
     }
     let positive = |v: &f64| v.is_finite() && *v > 0.0;
-    let model = pool.models.first()?;
-    let lookup = power_ranking.lookup(model, None, pool.harness)?;
+    // A pool may advertise aliases whose launch values have no benchmark, so
+    // fall back across its choices to the first priced identity.
+    let lookup = pool.models.iter().find_map(|choice| {
+        power_ranking.lookup(&model_catalog::choice_model_id(choice), None, pool.harness)
+    })?;
     let p_eff = pool
         .monthly_price_usd
         .filter(|price| *price > 0)
@@ -1572,22 +1603,27 @@ struct RoleResolution {
 fn resolve_role(
     role: &str,
     choices: &[ReserveRoleChoice],
+    all_choices: &[SessionConfigChoice],
     pools: &[PhysicalPool],
     profiles: &[ReserveProfileInput],
 ) -> RoleResolution {
+    let resolved: Vec<(String, &ReserveRoleChoice)> = choices
+        .iter()
+        .map(|choice| (model_catalog::model_id(all_choices, &choice.model), choice))
+        .collect();
     let eligible: ProtectedGroupKey = pools
         .iter()
         .filter(|pool| {
-            choices
+            resolved
                 .iter()
-                .any(|choice| pool_matches_choice(pool, choice))
+                .any(|(identity, choice)| pool_matches_choice(pool, choice, identity))
         })
         .map(|pool| pool.identity.clone())
         .collect();
     let has_paid_fallback = profiles.iter().any(|profile| {
-        choices
+        resolved
             .iter()
-            .any(|choice| profile_matches_choice(profile, choice))
+            .any(|(identity, choice)| profile_offers_choice(profile, choice, identity).is_some())
             && profile_is_paid_fallback(profile)
     });
     let membership = if !eligible.is_empty() && !has_paid_fallback {
@@ -1595,11 +1631,27 @@ fn resolve_role(
     } else {
         RoleReserveMembership::Flexible
     };
+    let target_harness = resolved.first().and_then(|(identity, choice)| {
+        choice
+            .harness
+            .or_else(|| {
+                pools
+                    .iter()
+                    .find(|pool| pool_matches_choice(pool, choice, identity))
+                    .map(|pool| pool.harness)
+            })
+            .or_else(|| {
+                profiles
+                    .iter()
+                    .find(|profile| profile_offers_choice(profile, choice, identity).is_some())
+                    .map(|profile| profile.harness)
+            })
+    });
     RoleResolution {
         role: role.to_owned(),
         membership,
-        target_harness: choices.first().map(|choice| choice.harness),
-        target_model: choices.first().map(|choice| choice.model.clone()),
+        target_harness,
+        target_model: resolved.first().map(|(identity, _)| identity.clone()),
     }
 }
 
@@ -1660,6 +1712,12 @@ pub fn build_cross_role_reserve_plan(
     fallback_mean_turn_usd: f64,
     now_seconds: i64,
 ) -> CrossRoleReservePlan {
+    // Every resolution below uses the same catalog the server uses to pick a
+    // subagent model, so an alias advertised by discovery names one identity.
+    let all_choices: Vec<SessionConfigChoice> = profiles
+        .iter()
+        .flat_map(|profile| profile.models.iter().cloned())
+        .collect();
     let resolution = resolve_physical_pools(profiles, now_seconds);
     let pools = &resolution.pools;
     let pool_by_identity: BTreeMap<&PoolIdentity, usize> = pools
@@ -1688,12 +1746,29 @@ pub fn build_cross_role_reserve_plan(
                 .choices
                 .iter()
                 .map(|choice| {
-                    resolve_role("reviewer", std::slice::from_ref(choice), pools, profiles)
+                    resolve_role(
+                        "reviewer",
+                        std::slice::from_ref(choice),
+                        &all_choices,
+                        pools,
+                        profiles,
+                    )
                 })
                 .collect();
-            for (choice, leg) in input.choices.iter().zip(legs.iter_mut()) {
-                leg.target_model = Some(choice.model.clone());
+            for (choice, leg) in input.choices.iter().zip(legs.iter()) {
+                let Some(identity) = leg.target_model.clone() else {
+                    continue;
+                };
+                // A draw may name the leg by its resolved identity, its
+                // configured spelling, or the launch value of any profile
+                // offering it; all must find this leg.
+                reviewer_leg_membership.insert(identity.clone(), leg.membership.clone());
                 reviewer_leg_membership.insert(choice.model.clone(), leg.membership.clone());
+                for profile in profiles {
+                    if let Some(offer) = profile_offers_choice(profile, choice, &identity) {
+                        reviewer_leg_membership.insert(offer.value, leg.membership.clone());
+                    }
+                }
             }
             // With one leg (or identical legs) the role-level membership is
             // that leg's; otherwise draws look legs up by configured model.
@@ -1706,7 +1781,7 @@ pub fn build_cross_role_reserve_plan(
             }
             resolutions.append(&mut legs);
         } else {
-            let resolved = resolve_role(&input.role, &input.choices, pools, profiles);
+            let resolved = resolve_role(&input.role, &input.choices, &all_choices, pools, profiles);
             if input.role == "primary" {
                 // `orchestrator` uses `[subagents].primary` (config.rs).
                 role_membership.insert("orchestrator".to_owned(), resolved.membership.clone());
@@ -1739,39 +1814,48 @@ pub fn build_cross_role_reserve_plan(
         else {
             continue;
         };
-        let model = model.clone().or_else(|| profile.models.first().cloned());
+        let model = model
+            .clone()
+            .or_else(|| profile.models.first().map(model_catalog::choice_model_id));
         let Some(session_model) = model else {
             continue;
         };
-        let profile_pools: BTreeSet<PoolIdentity> = pools
-            .iter()
-            .filter(|pool| pool.member_profiles.contains(profile_id))
-            .map(|pool| pool.identity.clone())
-            .collect();
-        if profile_pools.is_empty() || !profile_pools.is_disjoint(&primary_pools) {
-            continue;
-        }
-        let peer_set: ProtectedGroupKey = pools
+        let session_identity = model_catalog::model_id(&all_choices, &session_model);
+        // Only the pools scoped to the pinned session's own model can hold its
+        // reserve. A profile serving several scoped pools (Antigravity's
+        // Gemini and Claude/GPT allowances) must not hide a pinned model
+        // behind a pool that belongs to the current primary role.
+        let session_profile_pools: BTreeSet<PoolIdentity> = pools
             .iter()
             .filter(|pool| {
-                pool_matches_choice(
-                    pool,
-                    &ReserveRoleChoice {
-                        harness: profile.harness,
-                        model: session_model.clone(),
-                    },
-                )
+                pool.member_profiles.contains(profile_id)
+                    && pool.identity.model_scope.as_deref().is_none_or(|scope| {
+                        model_matches_scope(&session_identity, scope)
+                            || model_matches_scope(&session_model, scope)
+                    })
             })
             .map(|pool| pool.identity.clone())
             .collect();
+        if session_profile_pools.is_empty() || !session_profile_pools.is_disjoint(&primary_pools) {
+            continue;
+        }
+        let session_choice = ReserveRoleChoice {
+            harness: Some(profile.harness),
+            model: session_model.clone(),
+        };
+        let peer_set: ProtectedGroupKey = pools
+            .iter()
+            .filter(|pool| pool_matches_choice(pool, &session_choice, &session_identity))
+            .map(|pool| pool.identity.clone())
+            .collect();
         let peer_set = if peer_set.is_empty() {
-            profile_pools
+            session_profile_pools
         } else {
             peer_set
         };
         pinned_groups.insert(
             session_id.clone(),
-            (peer_set, Some(session_model), Some(profile.harness)),
+            (peer_set, Some(session_identity), Some(profile.harness)),
         );
     }
 
@@ -1822,71 +1906,97 @@ pub fn build_cross_role_reserve_plan(
                 }
             }
             "reviewer" => {
-                let leg_keys: BTreeSet<ProtectedGroupKey> = reviewer_leg_membership
-                    .values()
-                    .filter_map(|membership| match membership {
-                        RoleReserveMembership::Protected(key) => Some(key.clone()),
-                        RoleReserveMembership::Flexible => None,
-                    })
+                // Every configured reviewer leg participates, paid or
+                // subscription: demand that belongs to a usage-priced leg
+                // must never inflate a subscription leg's reserve.
+                let reviewer_legs: Vec<&RoleResolution> = resolutions
+                    .iter()
+                    .filter(|resolution| resolution.role == "reviewer")
                     .collect();
-                if leg_keys.len() <= 1 {
-                    if let Some(key) = leg_keys.iter().next() {
-                        let target = resolutions
-                            .iter()
-                            .find(|resolution| resolution.role == "reviewer")
-                            .and_then(|resolution| {
-                                resolution
-                                    .target_model
-                                    .as_deref()
-                                    .zip(resolution.target_harness)
-                            });
-                        attribute(key, target, bucket);
+                // The target model to scale by, keyed by protected group so a
+                // turn is attributed at most once even when two legs share a
+                // provider or pool group.
+                let mut matched_targets: BTreeMap<
+                    ProtectedGroupKey,
+                    (Option<String>, Option<HarnessKind>),
+                > = BTreeMap::new();
+                if reviewer_legs.len() == 1 {
+                    let leg = reviewer_legs[0];
+                    if let RoleReserveMembership::Protected(key) = &leg.membership {
+                        matched_targets
+                            .insert(key.clone(), (leg.target_model.clone(), leg.target_harness));
                     }
-                } else {
-                    // Split legs: attribute by the model provider the turn
-                    // ran on; a turn that matches no leg's provider is
-                    // counted against every leg (conservative).
-                    let bucket_provider = bucket
+                } else if !reviewer_legs.is_empty() {
+                    let bucket_identity = bucket
                         .model
                         .as_deref()
-                        .and_then(mj_core::model_catalog::model_provider);
-                    let mut matched = false;
-                    for resolution in resolutions
-                        .iter()
-                        .filter(|resolution| resolution.role == "reviewer")
-                    {
-                        let RoleReserveMembership::Protected(key) = &resolution.membership else {
-                            continue;
+                        .map(|model| model_catalog::model_id(&all_choices, model));
+                    let matches_model = |leg: &RoleResolution| {
+                        let (Some(identity), Some(target)) =
+                            (bucket_identity.as_deref(), leg.target_model.as_deref())
+                        else {
+                            return false;
                         };
-                        let leg_provider = resolution
-                            .target_model
-                            .as_deref()
-                            .and_then(mj_core::model_catalog::model_provider);
-                        if leg_provider.is_some() && leg_provider == bucket_provider {
-                            let target = resolution
-                                .target_model
+                        target == identity
+                            || model_catalog::normalize_model(target)
+                                == model_catalog::normalize_model(identity)
+                            || bucket
+                                .model
                                 .as_deref()
-                                .zip(resolution.target_harness);
-                            attribute(key, target, bucket);
-                            matched = true;
+                                .is_some_and(|raw| target.eq_ignore_ascii_case(raw))
+                    };
+                    let mut matching: Vec<&RoleResolution> = reviewer_legs
+                        .iter()
+                        .copied()
+                        .filter(|leg| matches_model(leg))
+                        .collect();
+                    if matching.is_empty() {
+                        // No leg matched by model: split by provider, across
+                        // paid and protected legs alike.
+                        let bucket_provider = bucket
+                            .model
+                            .as_deref()
+                            .and_then(model_catalog::model_provider);
+                        if let Some(provider) = bucket_provider {
+                            matching = reviewer_legs
+                                .iter()
+                                .copied()
+                                .filter(|leg| {
+                                    leg.target_model
+                                        .as_deref()
+                                        .and_then(model_catalog::model_provider)
+                                        .as_ref()
+                                        == Some(&provider)
+                                })
+                                .collect();
+                        }
+                    }
+                    // A turn matching only flexible leg(s) is paid demand and
+                    // adds nothing to any protected group; a turn whose
+                    // provider matches both a flexible and a protected leg
+                    // conservatively attributes to the protected leg.
+                    let matched = !matching.is_empty();
+                    for leg in matching {
+                        if let RoleReserveMembership::Protected(key) = &leg.membership {
+                            matched_targets
+                                .entry(key.clone())
+                                .or_insert_with(|| (leg.target_model.clone(), leg.target_harness));
                         }
                     }
                     if !matched {
-                        for resolution in resolutions
-                            .iter()
-                            .filter(|resolution| resolution.role == "reviewer")
-                        {
-                            let RoleReserveMembership::Protected(key) = &resolution.membership
-                            else {
-                                continue;
-                            };
-                            let target = resolution
-                                .target_model
-                                .as_deref()
-                                .zip(resolution.target_harness);
-                            attribute(key, target, bucket);
+                        // A turn that matches no configured leg at all is
+                        // conservatively attributed to every protected leg.
+                        for leg in &reviewer_legs {
+                            if let RoleReserveMembership::Protected(key) = &leg.membership {
+                                matched_targets.entry(key.clone()).or_insert_with(|| {
+                                    (leg.target_model.clone(), leg.target_harness)
+                                });
+                            }
                         }
                     }
+                }
+                for (key, (model, harness)) in &matched_targets {
+                    attribute(key, model.as_deref().zip(*harness), bucket);
                 }
             }
             role => {
@@ -2017,6 +2127,15 @@ pub fn build_cross_role_reserve_plan(
         profile_to_pool: resolution.profile_to_pool.clone(),
         role_membership,
         reviewer_leg_membership,
+        pinned_session_membership: pinned_groups
+            .iter()
+            .map(|(session_id, (key, _, _))| {
+                (
+                    session_id.clone(),
+                    RoleReserveMembership::Protected(key.clone()),
+                )
+            })
+            .collect(),
         pools: BTreeMap::new(),
         empirical_budgets: empirical_budgets.clone(),
         connected_shortfalls_usd: Vec::new(),
@@ -2323,6 +2442,14 @@ mod reserve_lp_tests {
         }
     }
 
+    fn choice(value: &str, name: &str) -> SessionConfigChoice {
+        SessionConfigChoice {
+            value: value.into(),
+            name: name.into(),
+            description: None,
+        }
+    }
+
     fn sub_profile(
         profile_id: &str,
         harness: HarnessKind,
@@ -2335,7 +2462,7 @@ mod reserve_lp_tests {
             profile_id: profile_id.into(),
             harness,
             may_consume_credits: false,
-            models: models.iter().map(|m| m.to_string()).collect(),
+            models: models.iter().map(|m| choice(m, m)).collect(),
             report: Some(report(profile_id, harness, windows, identity_hash, price)),
         }
     }
@@ -2352,8 +2479,22 @@ mod reserve_lp_tests {
             choices: choices
                 .iter()
                 .map(|&(model, harness)| ReserveRoleChoice {
-                    harness,
+                    harness: Some(harness),
                     model: model.into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A role whose configured model may run on any harness offering it.
+    fn role_any(name: &str, models: &[&str]) -> ReserveRoleInput {
+        ReserveRoleInput {
+            role: name.into(),
+            choices: models
+                .iter()
+                .map(|model| ReserveRoleChoice {
+                    harness: None,
+                    model: (*model).into(),
                 })
                 .collect(),
         }
@@ -2843,6 +2984,249 @@ mod reserve_lp_tests {
             "codex5 reserves {reserved}"
         );
         profiles.clear();
+    }
+
+    // Hard-won: ac0842d: a configured model was pinned to one harness, so an
+    // alias offered by two harnesses left one of its pools unprotected and a
+    // paid fallback on another harness looked subscription-only.
+    #[test]
+    fn aliases_resolve_across_harnesses_and_paid_fallbacks_stay_flexible() {
+        let reset = TEST_NOW + 144 * 3600;
+        let profiles = vec![
+            ReserveProfileInput {
+                profile_id: "claude".into(),
+                harness: HarnessKind::Claude,
+                may_consume_credits: false,
+                models: vec![choice("opus", "Claude Opus 5.5")],
+                report: Some(report(
+                    "claude",
+                    HarnessKind::Claude,
+                    vec![week_window(Some(80), Some(reset), None)],
+                    Some("hash-claude"),
+                    Some(200),
+                )),
+            },
+            ReserveProfileInput {
+                profile_id: "agy".into(),
+                harness: HarnessKind::Antigravity,
+                may_consume_credits: false,
+                models: vec![choice("claude-opus-5-5", "Claude Opus 5.5")],
+                report: Some(report(
+                    "agy",
+                    HarnessKind::Antigravity,
+                    vec![week_window(Some(80), Some(reset), None)],
+                    Some("hash-agy"),
+                    None,
+                )),
+            },
+            sub_profile(
+                "codex",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(80), Some(reset), None)],
+                Some("hash-codex"),
+                Some(200),
+            ),
+            api_profile("opencode", HarnessKind::OpenCode, &["gpt-6.1-terra"]),
+        ];
+        let roles = vec![
+            role_any("subtle", &["gpt-6.1-terra"]),
+            role_any("oracle", &["claude-opus-5-5"]),
+            ReserveRoleInput {
+                role: "reviewer".into(),
+                choices: vec![ReserveRoleChoice {
+                    harness: None,
+                    model: "Claude Opus 5.5".into(),
+                }],
+            },
+        ];
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &[],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        let both: ProtectedGroupKey = BTreeSet::from([
+            PoolIdentity {
+                account_key: "acct:hash-claude".into(),
+                model_scope: None,
+            },
+            PoolIdentity {
+                account_key: "acct:hash-agy".into(),
+                model_scope: None,
+            },
+        ]);
+        assert_eq!(
+            plan.role_membership["oracle"],
+            RoleReserveMembership::Protected(both.clone())
+        );
+        for key in ["Claude Opus 5.5", "claude-opus-5-5", "opus"] {
+            assert_eq!(
+                plan.reviewer_leg_membership.get(key),
+                Some(&RoleReserveMembership::Protected(both.clone())),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            plan.role_membership["subtle"],
+            RoleReserveMembership::Flexible,
+            "an OpenCode paid fallback must make the role flexible"
+        );
+    }
+
+    // Hard-won: ac0842d: a usage-priced reviewer leg's turns were added to the
+    // only protected reviewer leg because that leg was the sole protected key.
+    #[test]
+    fn paid_reviewer_legs_do_not_inflate_protected_reviewer_reserves() {
+        let profiles = vec![
+            sub_profile(
+                "codex",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(80), Some(TEST_NOW + 144 * 3600), None)],
+                Some("hash-codex"),
+                Some(200),
+            ),
+            api_profile("dsh", HarnessKind::Dsh, &["deepseek-flash"]),
+        ];
+        let roles = vec![role(
+            "reviewer",
+            &[
+                ("gpt-6.1-terra", HarnessKind::Codex),
+                ("deepseek-flash", HarnessKind::Dsh),
+            ],
+        )];
+        let build = |buckets: &[HourlyRoleDemandBucket]| {
+            build_cross_role_reserve_plan(
+                &roles,
+                &profiles,
+                PowerRankingSnapshot::baseline(),
+                buckets,
+                &BTreeMap::new(),
+                &budgets(&[("OpenAI", Some(200), 1000.0)]),
+                &BTreeMap::new(),
+                0.5,
+                TEST_NOW,
+            )
+        };
+        let codex_pool = PoolIdentity {
+            account_key: "acct:hash-codex".into(),
+            model_scope: None,
+        };
+        let paid_turns = spread_buckets("reviewer", "dsh", "deepseek-flash", 100.0, 168, None);
+        let plan = build(&paid_turns);
+        assert!(
+            plan.pools
+                .get(&codex_pool)
+                .is_none_or(|allocation| allocation.total_reserved_pct == 0.0),
+            "paid reviewer demand must not reserve the Codex reviewer pool: {:?}",
+            plan.pools.get(&codex_pool)
+        );
+        let protected_turns =
+            spread_buckets("reviewer", "codex", "gpt-6.1-terra", 100.0, 168, None);
+        let plan = build(&protected_turns);
+        assert!(
+            plan.pools[&codex_pool].total_reserved_pct > 0.0,
+            "Codex reviewer demand must still reserve its own pool"
+        );
+    }
+
+    // Hard-won: ac0842d: a pinned orchestrator was excluded whenever any pool
+    // of its profile overlapped the current primary, dropping its own reserve.
+    #[test]
+    fn pinned_session_scopes_select_only_its_own_model_pools() {
+        let reset = TEST_NOW + 144 * 3600;
+        let profiles = vec![ReserveProfileInput {
+            profile_id: "agy".into(),
+            harness: HarnessKind::Antigravity,
+            may_consume_credits: false,
+            models: vec![
+                choice("gpt-6.1-sol", "GPT-6.1 Sol"),
+                choice("gemini-4-neon", "Gemini 4 Neon"),
+            ],
+            report: Some(report(
+                "agy",
+                HarnessKind::Antigravity,
+                vec![
+                    week_window(Some(80), Some(reset), Some("claude,gpt")),
+                    week_window(Some(80), Some(reset), Some("gemini,!argon")),
+                ],
+                Some("hash-agy"),
+                None,
+            )),
+        }];
+        let roles = vec![role_any("primary", &["gpt-6.1-sol"])];
+        let pinned = BTreeMap::from([(
+            "session-gemini".to_owned(),
+            ("agy".to_owned(), Some("gemini-4-neon".to_owned())),
+        )]);
+        let mut buckets = spread_buckets(
+            "orchestrator",
+            "agy",
+            "gemini-4-neon",
+            200.0 / 168.0,
+            168,
+            Some("session-gemini"),
+        );
+        buckets.extend(spread_buckets(
+            "primary",
+            "agy",
+            "gpt-6.1-sol",
+            100.0 / 168.0,
+            168,
+            None,
+        ));
+        let build = |buckets: &[HourlyRoleDemandBucket], pinned| {
+            build_cross_role_reserve_plan(
+                &roles,
+                &profiles,
+                PowerRankingSnapshot::baseline(),
+                buckets,
+                &BTreeMap::new(),
+                &budgets(&[("Google", None, 1000.0)]),
+                pinned,
+                0.5,
+                TEST_NOW,
+            )
+        };
+        let plan = build(&buckets, &pinned);
+        let gpt_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: Some("claude,gpt".into()),
+        };
+        let gemini_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: Some("gemini,!argon".into()),
+        };
+        assert_eq!(
+            plan.role_membership["primary"],
+            RoleReserveMembership::Protected(BTreeSet::from([gpt_pool.clone()])),
+            "only the claude,gpt scope offers the configured primary model"
+        );
+        assert_eq!(
+            plan.pinned_session_membership["session-gemini"],
+            RoleReserveMembership::Protected(BTreeSet::from([gemini_pool.clone()])),
+            "the pinned Gemini orchestrator reserves its own scoped pool"
+        );
+        assert!(
+            plan.pools[&gemini_pool].total_reserved_pct > 0.0,
+            "the pinned session's Gemini turns reserve the Gemini scope"
+        );
+        let primary_only =
+            spread_buckets("primary", "agy", "gpt-6.1-sol", 100.0 / 168.0, 168, None);
+        let baseline = build(&primary_only, &BTreeMap::new());
+        assert!(
+            (plan.pools[&gpt_pool].total_reserved_pct
+                - baseline.pools[&gpt_pool].total_reserved_pct)
+                .abs()
+                < 1e-9,
+            "the pinned orchestrator's turns must not be folded into primary"
+        );
     }
 
     #[test]

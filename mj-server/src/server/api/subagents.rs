@@ -1294,6 +1294,7 @@ pub(crate) fn merge_same_models(
         telemetry: &telemetry,
         power_ranking,
         now_seconds,
+        session_id: None,
     };
     let mut wrapped: Vec<Wrapped> = candidates
         .into_iter()
@@ -1553,6 +1554,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking,
             now_seconds,
+            session_id: None,
         };
         let mut wrapped: Vec<Wrapped> = std::mem::take(candidates)
             .into_iter()
@@ -1594,6 +1596,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking,
             now_seconds,
+            session_id: None,
         };
         let mut wrapped: Vec<Wrapped> = std::mem::take(candidates)
             .into_iter()

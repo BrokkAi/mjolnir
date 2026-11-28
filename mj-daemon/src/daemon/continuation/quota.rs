@@ -43,6 +43,7 @@ pub(super) fn destinations(
     category: Option<&str>,
     telemetry: &mj_controller::quota_telemetry::QuotaTelemetrySnapshot,
     power_ranking: &mj_controller::power_ranking::PowerRankingSnapshot,
+    session_id: Option<&str>,
 ) -> Result<Vec<SubagentCandidate>> {
     let mut wrapped = wrap_destinations(
         eligible_destinations(config, source, harness, model, candidates, now),
@@ -55,6 +56,7 @@ pub(super) fn destinations(
         telemetry,
         power_ranking,
         now_seconds: now,
+        session_id,
     };
     mj_controller::profile_scheduler::draw_scheduled_candidates(&mut wrapped, &ctx)?;
     Ok(wrapped.into_iter().map(|w| w.candidate).collect())
@@ -479,13 +481,14 @@ pub(super) async fn prepare(
                     &model,
                 );
                 while !remaining.is_empty() {
-                    let reservation = state.quota_telemetry.draw_and_reserve(
+                    let reservation = state.quota_telemetry.draw_and_reserve_for_session(
                         &mut remaining,
                         placement,
                         Some(category.as_str()),
                         None,
                         &power_ranking,
                         now_ms / 1000,
+                        id,
                     )?;
                     let Some(reservation) = reservation else {
                         break;

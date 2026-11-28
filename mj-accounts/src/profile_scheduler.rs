@@ -315,6 +315,9 @@ pub struct SchedulingContext<'a> {
     pub telemetry: &'a crate::quota_telemetry::QuotaTelemetrySnapshot,
     pub power_ranking: &'a crate::power_ranking::PowerRankingSnapshot,
     pub now_seconds: i64,
+    /// The session this draw is for, when known. Pinned sessions resolve
+    /// their own synthetic reserve group instead of their role's.
+    pub session_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -798,9 +801,11 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
     candidate_models.sort();
     candidate_models.dedup();
     let candidate_models: Vec<&str> = candidate_models.iter().map(String::as_str).collect();
-    let caller_membership = ctx
-        .telemetry
-        .resolve_caller_membership(canonical_category, &candidate_models);
+    let caller_membership = ctx.telemetry.resolve_caller_membership(
+        canonical_category,
+        &candidate_models,
+        ctx.session_id,
+    );
 
     // 1. Price every eligible candidate before pool-first deduplication so
     // live cost observations can beat benchmark throughput on paid pools.
@@ -1595,6 +1600,7 @@ mod tests {
             telemetry: &QuotaTelemetrySnapshot::default(),
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let ctx = SchedulingContext {
             telemetry: &telemetry,
@@ -1763,6 +1769,7 @@ mod tests {
                     telemetry,
                     power_ranking,
                     now_seconds: now,
+                    session_id: None,
                 },
             )
         };
@@ -1907,6 +1914,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -1999,6 +2007,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -2083,6 +2092,7 @@ mod tests {
                     telemetry,
                     power_ranking: ranking,
                     now_seconds: now,
+                    session_id: None,
                 },
             )[0]
             .tier
@@ -2104,6 +2114,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![cand.clone(), paid.clone()];
         let decision =
@@ -2204,6 +2215,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![sub, paid];
         let decision =
@@ -2262,6 +2274,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: &ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             ScheduledCandidate {
@@ -2366,6 +2379,7 @@ mod tests {
             telemetry: &learned_telemetry,
             power_ranking: &ranking,
             now_seconds: now,
+            session_id: None,
         };
         let paid_entry = |model: &str| ScheduledCandidate {
             profile_id: "dsh".into(),
@@ -2394,6 +2408,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -2556,6 +2571,7 @@ mod tests {
             telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         draw_scheduled_candidates_with_decision(candidates, &ctx)
             .unwrap()
@@ -2818,6 +2834,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
         let weight = |id: &str| {
@@ -2942,6 +2959,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
         let tier = |model: &str| {
