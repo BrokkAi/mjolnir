@@ -1038,7 +1038,8 @@ fn disinherit_standard_handles() {
 /// grandchild's PID down a pipe and `_exit`s at once, while the fork's child
 /// takes a session of its own and goes on to exec the real program. The
 /// intermediate is waited for here, which returns immediately, so this process
-/// has nothing left to reap and the grandchild is reparented to init.
+/// has nothing left to reap and the grandchild is reparented to the nearest
+/// child subreaper, or to init if there is none.
 /// Both descendants inherit Rust's exec-status writer: the intermediate's exit
 /// cannot produce EOF while the grandchild still holds it. `Command::spawn`
 /// therefore waits for the grandchild's exec or receives its exec error.
