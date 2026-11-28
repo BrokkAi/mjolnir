@@ -63,6 +63,11 @@ def main():
     if args.instance == "default":
         parser.error("use an isolated instance")
     lab = reliability_lab.Lab(args.mj, "daemon-ancestry", 1718)
+    # Exercise systemd argument expansion with a real instance data directory.
+    literal_parent = lab.runtime_root / "${HOME}" / "%h"
+    literal_parent.mkdir(parents=True)
+    lab.data.rename(literal_parent / "data")
+    lab.data = literal_parent / "data"
     sessions, started_pids, product_units = [], set(), set()
     def capture_units():
         logs = lab.data / "logs"
@@ -173,18 +178,19 @@ def main():
                 logs = lab.data / "logs"
                 assert any("the daemon is a descendant of session" in log.read_text(errors="replace") for log in logs.iterdir() if log.is_file())
         if manager:
-            before = daemon_pid()
-            cli("daemon", "restart")
-            pid = wait_for(lambda: (p if (p := daemon_pid()) != before else None), "outside restart")
-            started_pids.add(pid)
-            assert reliability_lab.process_is_running(worker_b)
+            session_daemon = daemon_pid()
             cli("destroy", "--session", a)
             sessions.remove(a)
-            assert reliability_lab.process_is_running(pid)
+            assert daemon_pid() == session_daemon
+            assert reliability_lab.process_is_running(session_daemon)
             assert reliability_lab.process_is_running(worker_b)
             prompt = "ancestry regression reply"
             cli("message", "--session", b, prompt)
             wait_for(lambda: f"reliability reply: {prompt}" in cli("transcript", "--session", b, "--json").stdout, "B reply")
+            cli("daemon", "restart")
+            pid = wait_for(lambda: (p if (p := daemon_pid()) != session_daemon else None), "outside restart")
+            started_pids.add(pid)
+            assert reliability_lab.process_is_running(worker_b)
     finally:
         if "cli" in locals():
             for session in sessions:

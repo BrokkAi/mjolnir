@@ -816,6 +816,7 @@ async fn launch_daemon(
                 container: Some(launched),
                 service_unit: None,
                 racing_owner: false,
+                service_pid_unknown: false,
             });
         }
     }
@@ -857,7 +858,12 @@ async fn launch_daemon(
                     &runtime_dir,
                     &log_path,
                 )? {
-                    Some((pid, unit)) => (pid, Some((unit, runtime_dir)), false),
+                    Some((pid, unit)) => (
+                        pid.unwrap_or(0),
+                        Some((unit, runtime_dir)),
+                        false,
+                        pid.is_none(),
+                    ),
                     None => {
                         // systemd may have accepted the unit before the reply was lost.
                         // The instance store lock chooses the sole daemon owner.
@@ -867,6 +873,7 @@ async fn launch_daemon(
                             mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
                             None,
                             true,
+                            false,
                         )
                     }
                 }
@@ -875,12 +882,14 @@ async fn launch_daemon(
                     mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
                     None,
                     false,
+                    false,
                 )
             };
             #[cfg(not(target_os = "linux"))]
             let launched = (
                 mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
                 None,
+                false,
                 false,
             );
             Ok(LaunchedDaemon {
@@ -889,6 +898,7 @@ async fn launch_daemon(
                 container: None,
                 service_unit: launched.1,
                 racing_owner: launched.2,
+                service_pid_unknown: launched.3,
             })
         }
     })
@@ -1053,7 +1063,7 @@ fn launch_waiter_service(
     systemd_run: &Path,
     runtime_dir: &Path,
     log_path: &Path,
-) -> Result<Option<(u32, String)>> {
+) -> Result<Option<(Option<u32>, String)>> {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::process::Command;
@@ -1116,11 +1126,18 @@ fn launch_waiter_service(
     command
         .arg("--")
         .arg(format!("/proc/{}/exe", std::process::id()))
-        .args(waiter.get_args());
+        .args(waiter.get_args().map(escape_systemd_argument));
     let result = mj_core::subprocess::run_with_input(&mut command, b"")?;
     if !result.status.success() {
-        tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "could not launch daemon waiter service; trying detached launch");
-        return Ok(None);
+        let state = query_service_state(&environment, &unit);
+        if matches!(state, Some(false)) {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service was not accepted; trying detached launch");
+            return Ok(None);
+        }
+        // A failed or ambiguous acknowledgement cannot prove that systemd did
+        // not accept the launch. Keep waiting without racing an adopted waiter.
+        tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service start was ambiguous; waiting for the instance owner");
+        return Ok(Some((None, unit)));
     }
     let mut query = Command::new("systemctl");
     query
@@ -1128,18 +1145,89 @@ fn launch_waiter_service(
         .envs(environment)
         .args(["--user", "show", "--value", "--property=MainPID"])
         .arg(&unit);
-    let output = mj_core::subprocess::run_with_input(&mut query, b"")?;
-    // A collected unit may have already exited; report PID zero via the normal
-    // startup failure path, including the daemon log.
-    let pid = if output.status.success() {
-        String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0)
-    } else {
-        0
+    let pid = match mj_core::subprocess::run_with_input(&mut query, b"") {
+        Ok(output) if output.status.success() => {
+            let value = String::from_utf8_lossy(&output.stdout);
+            match value.trim().parse() {
+                Ok(pid) => Some(pid),
+                Err(error) => {
+                    tracing::warn!(%error, value = %value.trim(), "invalid daemon waiter MainPID");
+                    None
+                }
+            }
+        }
+        Ok(output) => {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&output.stderr), "could not query daemon waiter MainPID");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not query daemon waiter MainPID");
+            None
+        }
     };
     Ok(Some((pid, unit)))
+}
+
+#[cfg(target_os = "linux")]
+fn query_service_state(
+    environment: &std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    unit: &str,
+) -> Option<bool> {
+    let mut query = std::process::Command::new("systemctl");
+    query
+        .env_clear()
+        .envs(environment)
+        .args(["--user", "show", "--property=LoadState,ActiveState,Job"])
+        .arg(unit);
+    let output = match mj_core::subprocess::run_with_input(&mut query, b"") {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            tracing::warn!(stderr = %String::from_utf8_lossy(&output.stderr), "could not query daemon waiter service state");
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not query daemon waiter service state");
+            return None;
+        }
+    };
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let mut load = None;
+    let mut active = None;
+    let mut job = None;
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once('=') {
+            match name {
+                "LoadState" => load = Some(value),
+                "ActiveState" => active = Some(value),
+                "Job" => job = Some(value),
+                _ => {}
+            }
+        }
+    }
+    let (load, active, job) = (load?, active?, job?);
+    let pending = !job.is_empty() && job != "0" && job != "0 /";
+    if pending {
+        return Some(true);
+    }
+    match (load, active) {
+        ("not-found", _) => Some(false),
+        ("loaded", "inactive" | "failed") => Some(false),
+        ("loaded", "activating" | "active" | "reloading") => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn escape_systemd_argument(argument: &std::ffi::OsStr) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut escaped = Vec::with_capacity(argument.len());
+    for &byte in argument.as_bytes() {
+        escaped.push(byte);
+        if matches!(byte, b'$' | b'%') {
+            escaped.push(byte);
+        }
+    }
+    std::ffi::OsString::from_vec(escaped)
 }
 
 /// Releases 2.66.0 through 2.70.x started an `mj node` beside every host
@@ -2010,12 +2098,17 @@ struct LaunchedDaemon {
     container: Option<container::ContainerLaunch>,
     service_unit: Option<(String, PathBuf)>,
     racing_owner: bool,
+    service_pid_unknown: bool,
 }
 
 impl LaunchedDaemon {
     fn label(&self) -> String {
         match &self.container {
             Some(container) => format!("container {}", container.container_name),
+            None if self.service_pid_unknown => match &self.service_unit {
+                Some((unit, _)) => format!("(waiter unit {unit}, PID unknown)"),
+                None => "(waiter PID unknown)".to_owned(),
+            },
             None => format!("(waiter PID {})", self.pid),
         }
     }
@@ -2026,6 +2119,9 @@ impl LaunchedDaemon {
                 container_daemon_may_be_alive(container.runtime, &container.container_id).await
             }
             None => {
+                if self.service_pid_unknown {
+                    return true;
+                }
                 if process_is_alive(self.pid) {
                     return true;
                 }
@@ -4774,6 +4870,7 @@ esac
             container: None,
             service_unit: None,
             racing_owner: true,
+            service_pid_unknown: false,
         };
         assert!(launched.is_alive().await);
         drop(owner);
@@ -4845,7 +4942,7 @@ esac
             &log,
         )
         .unwrap();
-        assert_eq!(result.unwrap().0, 123);
+        assert_eq!(result.unwrap().0, Some(123));
         let args = fs::read_to_string(capture).unwrap();
         assert!(args.lines().any(|arg| arg == "--setenv=MJ_TEST_SECRET"));
         assert!(!args.contains("secret value"));
@@ -4880,8 +4977,187 @@ esac
         )
         .unwrap()
         .unwrap();
-        assert_eq!(pid, 0, "an exited service reports MainPID zero");
-        assert!(!process_is_alive(pid));
+        assert_eq!(pid, Some(0), "an exited service reports MainPID zero");
+        assert!(!process_is_alive(pid.unwrap()));
+    }
+
+    // Hard-won: #1718: an ambiguous service start raced an adopted fallback.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ambiguous_systemd_start_only_falls_back_for_inactive_or_missing_unit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        let state = dir.path().join("state");
+        fs::write(&run, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::write(&ctl, "#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n").unwrap();
+        for path in [&run, &ctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut env = mj_harness_install::login_environment::Environment::new();
+        env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        env.insert(
+            "MJ_TEST_UNIT_STATE".into(),
+            state.to_string_lossy().into_owned(),
+        );
+        let waiter = host_daemon_command_with_scope(
+            Some(env.clone()),
+            Some((run.clone(), dir.path().into())),
+        )
+        .unwrap();
+        for (reply, accepted) in [
+            ("LoadState=loaded\nActiveState=active\nJob=\n", true),
+            ("LoadState=loaded\nActiveState=activating\nJob=\n", true),
+            ("LoadState=loaded\nActiveState=reloading\nJob=\n", true),
+            (
+                "LoadState=loaded\nActiveState=inactive\nJob=7 /job/7\n",
+                true,
+            ),
+            ("LoadState=loaded\nActiveState=inactive\nJob=\n", false),
+            ("LoadState=loaded\nActiveState=failed\nJob=\n", false),
+            ("LoadState=not-found\nActiveState=inactive\nJob=\n", false),
+            ("unparseable\n", true),
+        ] {
+            fs::write(&state, reply).unwrap();
+            let result = launch_waiter_service(
+                &waiter,
+                Some(&env),
+                &run,
+                dir.path(),
+                &dir.path().join("log"),
+            )
+            .unwrap();
+            assert_eq!(result.is_some(), accepted, "{reply}");
+            if let Some((pid, _)) = result {
+                assert_eq!(pid, None);
+            }
+        }
+        fs::write(&ctl, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(
+            launch_waiter_service(
+                &waiter,
+                Some(&env),
+                &run,
+                dir.path(),
+                &dir.path().join("log")
+            )
+            .unwrap()
+            .is_some(),
+            "failed query must stay accepted"
+        );
+        fs::remove_file(&ctl).unwrap();
+        assert!(
+            launch_waiter_service(
+                &waiter,
+                Some(&env),
+                &run,
+                dir.path(),
+                &dir.path().join("log")
+            )
+            .unwrap()
+            .is_some(),
+            "query spawn failure must stay accepted"
+        );
+    }
+
+    // Hard-won: #1718: failed or malformed MainPID queries were mistaken for exit.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unknown_systemd_main_pid_keeps_waiting_without_stopping_the_unit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = mj_harness_install::login_environment::Environment::new();
+        env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        let waiter = host_daemon_command_with_scope(
+            Some(env.clone()),
+            Some((run.clone(), dir.path().into())),
+        )
+        .unwrap();
+        for script in [
+            Some("#!/bin/sh\nprintf 'invalid\\n'\n"),
+            Some("#!/bin/sh\nexit 1\n"),
+            None,
+        ] {
+            if let Some(script) = script {
+                fs::write(&ctl, script).unwrap();
+                fs::set_permissions(&ctl, fs::Permissions::from_mode(0o755)).unwrap();
+            } else {
+                fs::remove_file(&ctl).unwrap();
+            }
+            let (pid, unit) = launch_waiter_service(
+                &waiter,
+                Some(&env),
+                &run,
+                dir.path(),
+                &dir.path().join("log"),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(pid, None);
+            let launched = LaunchedDaemon {
+                pid: 0,
+                log_offset: 0,
+                container: None,
+                service_unit: Some((unit, dir.path().into())),
+                racing_owner: false,
+                service_pid_unknown: true,
+            };
+            assert!(launched.is_alive().await);
+        }
+    }
+
+    // Hard-won: #1718: systemd expanded literal path components in waiter arguments.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiter_service_escapes_literal_data_directory_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        let capture = dir.path().join("args");
+        fs::write(
+            &run,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MJ_TEST_CAPTURE\"\n",
+        )
+        .unwrap();
+        fs::write(&ctl, "#!/bin/sh\nprintf '123\\n'\n").unwrap();
+        for path in [&run, &ctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut env = mj_harness_install::login_environment::Environment::new();
+        env.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        env.insert(
+            "MJ_TEST_CAPTURE".into(),
+            capture.to_string_lossy().into_owned(),
+        );
+        let data = dir.path().join("${HOME}").join("%h");
+        env.insert("MJ_DATA_DIR".into(), data.to_string_lossy().into_owned());
+        let mut waiter = std::process::Command::new("/bin/true");
+        waiter
+            .args(["daemon-wait-exit", "--exit-dir"])
+            .arg(data.join("daemon-exits"))
+            .current_dir(dir.path());
+        launch_waiter_service(
+            &waiter,
+            Some(&env),
+            &run,
+            dir.path(),
+            &dir.path().join("log"),
+        )
+        .unwrap();
+        let args = fs::read_to_string(capture).unwrap();
+        assert!(args.lines().any(|line| {
+            line == data
+                .join("daemon-exits")
+                .to_string_lossy()
+                .replace('$', "$$")
+                .replace('%', "%%")
+        }));
     }
 
     // Hard-won: #1524: a session-launched daemon inherited staged profile homes.
@@ -5351,6 +5627,7 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
+            service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, diagnostics);
@@ -5386,6 +5663,7 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
+            service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         child.kill().unwrap();
@@ -5405,6 +5683,7 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
+            service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, stderr);
