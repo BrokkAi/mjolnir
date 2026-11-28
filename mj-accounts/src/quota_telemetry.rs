@@ -5,9 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use mj_client::quota::{ProfileQuota, QuotaWindow, WEEKLY_PERIOD_SECONDS};
+use mj_core::usage::model_catalog::ModelCatalogs;
 use mj_core::usage::pricing::normalize_model;
+use mj_core::usage::{HOUR_MS, hour_start_ms};
 
-use crate::database::{CellCostKey, CellCostObservation, canonical_observed_category};
+use crate::database::{
+    CellCostKey, CellCostObservation, HourlyRoleDemandBucket, canonical_observed_category,
+    load_hourly_role_demand_buckets,
+};
 use crate::profile_scheduler::{
     benchmark_task_usd, calibrated_prior_scale, cell_prior_usd, shrink_cell_cost_usd,
 };
@@ -820,6 +825,17 @@ fn consumption_with_coverage(
     })
 }
 
+/// Rolling 168-hour in-memory cache of hourly role-demand buckets, refreshed
+/// incrementally off the telemetry write lock. The first refresh loads the
+/// trailing seven days; later refreshes reload only the trailing two hours
+/// (the previous clock hour and the in-progress one, where late-arriving
+/// turns still land) and replace those hour keys.
+#[derive(Debug, Clone, Default)]
+pub struct RoleDemandCache {
+    pub hours: BTreeMap<i64, Vec<HourlyRoleDemandBucket>>,
+    pub last_full_load_epoch_seconds: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct RatioLedger {
     sums_by_scope: BTreeMap<Option<String>, (f64, f64)>,
@@ -864,6 +880,7 @@ struct QuotaTelemetryStoreInner {
     durable_placements: BTreeMap<String, Vec<RecentPlacement>>,
     category_stats: BTreeMap<String, CategoryBurnStats>,
     cell_costs: BTreeMap<CellCostKey, CellCostObservation>,
+    role_demand: RoleDemandCache,
     next_reservation_id: u64,
     in_flight: BTreeMap<u64, PendingReservation>,
     committed_pending: BTreeMap<(String, String), (String, RecentPlacement)>,
@@ -1520,6 +1537,84 @@ impl QuotaTelemetryStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.category_stats = stats;
         guard.cell_costs = cell_costs;
+        Ok(())
+    }
+
+    /// A snapshot of the rolling hourly role-demand cache.
+    pub fn role_demand_cache(&self) -> RoleDemandCache {
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .role_demand
+            .clone()
+    }
+
+    /// Refresh the rolling 168-hour role-demand cache from SQLite. The SQLite
+    /// load runs outside the telemetry write lock; only the hour-key swap
+    /// takes it. The first refresh loads `[now - 168h, now]`; later refreshes
+    /// reload only `[hour_start(now) - 1h, now]`, replace those hour keys
+    /// (catching late-arriving turns in the previous hour), and evict hours
+    /// older than `hour_start(now) - 168h`.
+    pub fn refresh_role_demand_buckets(
+        &self,
+        catalogs: &ModelCatalogs,
+        now_seconds: i64,
+    ) -> anyhow::Result<()> {
+        self.refresh_role_demand_buckets_with_loader(
+            catalogs,
+            now_seconds,
+            load_hourly_role_demand_buckets,
+        )
+    }
+
+    pub fn refresh_role_demand_buckets_with_loader(
+        &self,
+        catalogs: &ModelCatalogs,
+        now_seconds: i64,
+        mut load: impl FnMut(i64, i64, &ModelCatalogs) -> anyhow::Result<Vec<HourlyRoleDemandBucket>>,
+    ) -> anyhow::Result<()> {
+        let needs_full_load = {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.role_demand.last_full_load_epoch_seconds.is_none()
+        };
+        let now_ms = now_seconds.saturating_mul(1000);
+        let current_hour = hour_start_ms(now_ms);
+        let (since_ms, tail_hours) = if needs_full_load {
+            (now_ms.saturating_sub(168 * HOUR_MS), Vec::new())
+        } else {
+            (
+                current_hour.saturating_sub(HOUR_MS),
+                vec![current_hour.saturating_sub(HOUR_MS), current_hour],
+            )
+        };
+        let buckets = load(since_ms, now_ms, catalogs)?;
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = &mut guard.role_demand;
+        if needs_full_load {
+            cache.hours.clear();
+            cache.last_full_load_epoch_seconds = Some(now_seconds);
+        } else {
+            // Replace the reloaded tail hours wholesale so a retracted or
+            // repriced turn never lingers beside its correction.
+            for hour in tail_hours {
+                cache.hours.remove(&hour);
+            }
+        }
+        for bucket in buckets {
+            cache
+                .hours
+                .entry(bucket.hour_start_ms)
+                .or_default()
+                .push(bucket);
+        }
+        let cutoff = current_hour.saturating_sub(168 * HOUR_MS);
+        cache.hours.retain(|hour, _| *hour >= cutoff);
         Ok(())
     }
 
@@ -2528,5 +2623,98 @@ mod tests {
             assert_eq!(claude_week.is_weekly_window, Some(false));
             assert_eq!(gemini_5h.is_weekly_window, Some(false));
         }
+    }
+
+    fn demand_bucket(
+        hour_start_ms: i64,
+        role: &str,
+        priced_usd: f64,
+        priced_turns: u64,
+    ) -> HourlyRoleDemandBucket {
+        HourlyRoleDemandBucket {
+            hour_start_ms,
+            profile_id: Some("codex".into()),
+            role: role.into(),
+            model: Some("gpt-6.2-sol".into()),
+            pinned_session_id: None,
+            priced_usd,
+            priced_turns,
+            unpriced_turns: 0,
+        }
+    }
+
+    #[test]
+    fn role_demand_cache_full_load_tail_refresh_and_eviction() {
+        let catalogs = ModelCatalogs::default();
+        let hour = HOUR_MS * 500_000; // an exact clock-hour boundary, in ms
+        let now_seconds = hour / 1000 + 600; // ten minutes into the hour
+        let store = QuotaTelemetryStore::new();
+        let mut calls: Vec<(i64, i64)> = Vec::new();
+
+        // The first refresh loads the whole trailing 168 hours.
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, now_seconds, |since, until, _| {
+                calls.push((since, until));
+                Ok(vec![
+                    demand_bucket(hour - 200 * HOUR_MS, "subtle", 5.0, 1), // too old: evicted
+                    demand_bucket(hour - 167 * HOUR_MS, "subtle", 3.0, 1),
+                    demand_bucket(hour - HOUR_MS, "subtle", 2.0, 1),
+                ])
+            })
+            .unwrap();
+        assert_eq!(
+            calls,
+            [(now_seconds * 1000 - 168 * HOUR_MS, now_seconds * 1000)]
+        );
+        let cache = store.role_demand_cache();
+        assert!(cache.last_full_load_epoch_seconds.is_some());
+        assert_eq!(
+            cache.hours.keys().copied().collect::<Vec<_>>(),
+            [hour - 167 * HOUR_MS, hour - HOUR_MS]
+        );
+
+        // A later refresh reloads only the trailing two hours, replacing the
+        // previous hour when a late turn lands in it.
+        let later_seconds = now_seconds + 600;
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, later_seconds, |since, until, _| {
+                calls.push((since, until));
+                Ok(vec![
+                    demand_bucket(hour - HOUR_MS, "subtle", 2.0, 1),
+                    demand_bucket(hour - HOUR_MS, "reviewer", 1.0, 1), // the late turn
+                    demand_bucket(hour, "subtle", 0.5, 1),
+                ])
+            })
+            .unwrap();
+        assert_eq!(calls[1], (hour - HOUR_MS, later_seconds * 1000));
+        let cache = store.role_demand_cache();
+        assert_eq!(
+            cache.hours.keys().copied().collect::<Vec<_>>(),
+            [hour - 167 * HOUR_MS, hour - HOUR_MS, hour]
+        );
+        let previous_hour = &cache.hours[&(hour - HOUR_MS)];
+        assert_eq!(previous_hour.len(), 2);
+        assert!(
+            previous_hour
+                .iter()
+                .any(|bucket| bucket.role == "reviewer" && bucket.priced_turns == 1)
+        );
+
+        // Once the hour 167 hours back ages past the 168-hour cutoff, it is
+        // evicted while newer hours stay.
+        let evict_seconds = (hour - 167 * HOUR_MS) / 1000 + 169 * 3600;
+        store
+            .refresh_role_demand_buckets_with_loader(&catalogs, evict_seconds, |_, _, _| {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        let cache = store.role_demand_cache();
+        assert!(!cache.hours.contains_key(&(hour - 167 * HOUR_MS)));
+        assert!(
+            cache
+                .hours
+                .keys()
+                .all(|key| *key >= hour_start_ms(evict_seconds * 1000) - 168 * HOUR_MS)
+        );
     }
 }
