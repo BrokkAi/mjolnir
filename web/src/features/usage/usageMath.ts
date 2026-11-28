@@ -103,6 +103,8 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
       let remaining = tank;
       let last = 0;
       let dry: number | null = null;
+      let actualUnused = 0;
+      const seenReset = new Set<string>();
       const balances = new Map(selected.map(p => [p.profile_id, p.remaining_percent * weight(p.profile_id) / totalWeight]));
       const events = selected.flatMap(p => {
         if (p.resets_at_epoch_seconds == null || p.resets_at_epoch_seconds <= now) return [];
@@ -133,6 +135,10 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
         }
         if (event.id) {
           const balance = balances.get(event.id)!;
+          if (!seenReset.has(event.id)) {
+            actualUnused += balance;
+            seenReset.add(event.id);
+          }
           remaining += event.cap - balance;
           balances.set(event.id, event.cap);
         }
@@ -143,8 +149,14 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
         forecast = minutes === 0 ? 'dry now' : minutes >= 1440
           ? `dry in ${Math.floor(minutes / 1440)}d ${Math.floor(minutes % 1440 / 60)}h`
           : `dry in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-      } else if (pace > 105) {
-        forecast = 'tight · safe 7d';
+      } else {
+        for (const p of selected) {
+          if (!seenReset.has(p.profile_id)) actualUnused += balances.get(p.profile_id) ?? 0;
+        }
+        const unused = Math.min(Math.round(actualUnused), Math.round(tank));
+        forecast = pace > 105 ? 'tight · safe 7d'
+          : (unused >= 20 || (pace < 80 && unused > 0)) ? `slack · ~${unused}% unused`
+            : 'on pace · safe';
       }
     }
     const profileUsage = (report.profile_usage ?? []).filter(p => p.profile && members.includes(p.profile));

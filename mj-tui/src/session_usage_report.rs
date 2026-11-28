@@ -808,10 +808,21 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
     if !projections.is_empty() {
         let total_weight: f64 = projections.iter().map(|p| p.2).sum();
         if total_weight > 0.0 {
+            let tank: f64 = projections
+                .iter()
+                .map(|&(left, _, weight)| left * weight)
+                .sum::<f64>()
+                / total_weight;
+            let mut actual_unused = 0.0;
             let mut accounts: Vec<_> = projections
                 .iter()
                 .map(|&(left, reset, weight)| {
-                    (left * weight / total_weight, reset, weight / total_weight)
+                    (
+                        left * weight / total_weight,
+                        reset,
+                        weight / total_weight,
+                        false,
+                    )
                 })
                 .collect();
             let rate = pace as f64 / 168.0;
@@ -820,6 +831,10 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
             while t < end as f64 {
                 for account in &mut accounts {
                     while account.1.is_some_and(|reset| reset as f64 <= t) {
+                        if !account.3 {
+                            actual_unused += account.0;
+                            account.3 = true;
+                        }
                         account.0 = 100.0 * account.2;
                         account.1 = account.1.map(|reset| reset + 604_800);
                     }
@@ -861,6 +876,19 @@ fn forecast(pace: u64, projections: &[(f64, Option<i64>, f64)], now: i64) -> Str
                 }
                 t = next;
             }
+            for account in &accounts {
+                if !account.3 {
+                    actual_unused += account.0;
+                }
+            }
+            let unused = (actual_unused.round() as u64).min(tank.round() as u64);
+            return if pace > 105 {
+                "tight · safe 7d".into()
+            } else if unused >= 20 || (pace < 80 && unused > 0) {
+                format!("slack · ~{unused}% unused")
+            } else {
+                "on pace · safe".into()
+            };
         }
     }
     if pace < 80 {
@@ -1383,12 +1411,15 @@ pub(crate) fn render(
         Some(Ok(report)) => provider_rows(dashboard, dialog, report, inner.width),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let summary_budget = inner
-        .height
-        .saturating_sub(header_height + bar_rows + row_gap + changes_height + footer_height + 1);
+    let section_gap = if compact { 0 } else { 1 };
+    let summary_budget = inner.height.saturating_sub(
+        header_height + bar_rows + row_gap + changes_height + footer_height + 2 * section_gap + 1,
+    );
     let provider_height = (provider_lines.len() as u16).min(summary_budget);
     let chart_y = inner.y + header_height - 1;
-    let provider_y = chart_y + bar_rows + row_gap + changes_height + 1;
+    let changes_y = chart_y + bar_rows + row_gap;
+    let total_y = changes_y + changes_height;
+    let provider_y = total_y + 1 + section_gap;
     let provider_count = provider_keys.len();
     *dialog.provider_keys.borrow_mut() = provider_keys;
     render_hour_chart(
@@ -1398,7 +1429,6 @@ pub(crate) fn render(
         bar_rows,
         &mut form,
     );
-    let changes_y = chart_y + bar_rows + row_gap;
     if changes_height > 0 {
         frame.render_widget(
             Paragraph::new("Role changes on timeline").style(theme::title(false)),
@@ -1451,7 +1481,11 @@ pub(crate) fn render(
             UsageControl::Providers,
         );
     }
-    let rows_y = provider_y + provider_height;
+    let rows_y = if provider_height > 0 {
+        provider_y + provider_height + section_gap
+    } else {
+        total_y + 1
+    };
     let rows_area = Rect::new(
         inner.x,
         rows_y,
@@ -1476,7 +1510,7 @@ pub(crate) fn render(
                     "Total {} · {window} · estimated API USD",
                     dollars(report.cost_usd_ticks, partial),
                 )),
-                Rect::new(inner.x, changes_y + changes_height, inner.width, 1),
+                Rect::new(inner.x, total_y, inner.width, 1),
             );
             if report.sessions.is_empty() {
                 frame.render_widget(
@@ -1926,6 +1960,32 @@ mod tests {
         assert!(!is_weekly_projection(&projection));
         projection.window_label = "Week".into();
         assert!(is_weekly_projection(&projection));
+    }
+
+    #[test]
+    fn usage_forecast_counts_unused_initial_balances() {
+        let staggered: Vec<_> = (1..=6)
+            .map(|day| {
+                (
+                    11.0,
+                    Some(if day == 1 { 112_320 } else { day * 86_400 }),
+                    1.0,
+                )
+            })
+            .collect();
+        assert_eq!(forecast(54, &staggered, 0), "on pace · safe");
+        assert_eq!(
+            forecast(54, &[(11.0, Some(86_400), 1.0)], 0),
+            "slack · ~3% unused"
+        );
+        assert_eq!(
+            forecast(90, &[(90.0, Some(86_400), 1.0)], 0),
+            "slack · ~77% unused"
+        );
+        assert_eq!(
+            forecast(60, &[(100.0, Some(604_800), 1.0)], 0),
+            "slack · ~40% unused"
+        );
     }
 
     #[test]

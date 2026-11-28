@@ -2784,6 +2784,21 @@ fn usage_timeline_range_and_provider_interactions() {
     usage.apply_session_usage_result(first, Ok(report.clone()));
     let screen = drawn(&mut usage, 120, 36);
     assert!(screen.iter().any(|line| line.contains("▲①")));
+    let total_y = screen
+        .iter()
+        .position(|line| line.contains("Total "))
+        .unwrap();
+    let pace_y = screen
+        .iter()
+        .position(|line| line.contains("Provider Pace"))
+        .unwrap();
+    let sessions_y = screen
+        .iter()
+        .position(|line| line.contains("No sessions match"))
+        .unwrap();
+    assert_eq!(pace_y, total_y + 2);
+    assert!(screen[pace_y - 1].trim_matches([' ', '│']).is_empty());
+    assert!(screen[sessions_y - 1].trim_matches([' ', '│']).is_empty());
     let mut no_pace_report = report.clone();
     no_pace_report.quota_usage[0].consumed_basis_points = Some(0);
     usage.apply_session_usage_result(first, Ok(no_pace_report));

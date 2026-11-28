@@ -1,6 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionUsageReport, ViewerProfile } from '../../../api/types';
 import { providerRows } from '../usageMath';
+
+function projectedForecast(pace: number, accounts: { remaining: number; resetHours: number }[]) {
+  const r = report();
+  r.profiles = accounts.map((_, i) => `account-${i}`);
+  r.quota_usage = r.profiles.map(profile => ({ profile, consumed_basis_points: pace * 100, covered_seconds: 604800, partial: false, monthly_price_usd: 100 }));
+  r.quota_projections = accounts.map((account, i) => ({
+    profile_id: r.profiles[i], window_label: 'Weekly', remaining_percent: account.remaining,
+    resets_at_epoch_seconds: account.resetHours * 3600, observed_pct_per_hour: null,
+    sustainable_pct_per_hour: null, pace_ratio: null, projected_exhaustion_epoch_seconds: null,
+  }));
+  const accountProfiles = r.profiles.map(id => ({ id, harness_kind: 'codex' }) as ViewerProfile);
+  return providerRows(r, accountProfiles, 604800, 0)[0];
+}
+
+describe('simulated unused quota', () => {
+  it('does not count burned initial balances across staggered resets', () => {
+    const row = projectedForecast(54, [
+      { remaining: 0, resetHours: 24 },
+      ...[48, 72, 96, 120, 144].map(resetHours => ({ remaining: 13.2, resetHours })),
+    ]);
+    expect(row.tank).toBeCloseTo(11);
+    expect(row.forecast).toBe('on pace · safe');
+  });
+  it('reports the low balance left at a soon reset', () => {
+    expect(projectedForecast(54, [{ remaining: 11, resetHours: 24 }]).forecast).toBe('slack · ~3% unused');
+  });
+  it('reports unused quota at a soon reset even at an on-pace rate', () => {
+    expect(projectedForecast(90, [{ remaining: 90, resetHours: 24 }]).forecast).toBe('slack · ~77% unused');
+  });
+  it('reports the unused balance at the end of a fresh weekly tank', () => {
+    expect(projectedForecast(60, [{ remaining: 100, resetHours: 168 }]).forecast).toBe('slack · ~40% unused');
+  });
+});
 const profiles = ['a','b'].map(id => ({ id, harness_kind: 'codex' }) as ViewerProfile);
 function report(): SessionUsageReport { return { since_ms: 0, until_ms: 3600000, hours: [], profiles: ['a','b'], sessions: [], cost_usd_ticks: {Ok:0}, quota_usage: [ {profile:'a', consumed_basis_points: 100, covered_seconds: 6048, partial:false, monthly_price_usd:100}, {profile:'b', consumed_basis_points:200, covered_seconds:6048, partial:false, monthly_price_usd:300} ] }; }
 describe('provider pace', () => {
