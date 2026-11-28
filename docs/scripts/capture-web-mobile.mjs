@@ -12,7 +12,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -476,7 +476,8 @@ async function main() {
       { name: 'web-mobile-notifications.png', route: '#notifications', heading: 'Notifications' },
       { name: 'web-mobile-new-session.png', route: '#workspace/w1/new', heading: 'New session' },
     ];
-    await mkdir(screenshotsDir, { recursive: true });
+    const stagingDir = path.join(tempDir, 'staged');
+    await mkdir(stagingDir, { recursive: true });
     for (const spec of imageSpecs) {
       const page = await context.newPage();
       page.on('console', message => {
@@ -547,7 +548,7 @@ async function main() {
       if (layout.width !== 390 || layout.height !== 844 || layout.documentWidth > layout.width + 1) {
         throw new Error(`${spec.name}: unexpected or horizontally overflowing layout ${JSON.stringify(layout)}`);
       }
-      await page.screenshot({ path: path.join(screenshotsDir, spec.name), type: 'png' });
+      await page.screenshot({ path: path.join(stagingDir, spec.name), type: 'png' });
       await page.close();
       console.log(`Captured ${spec.name} (${layout.width}x${layout.height} CSS px, DPR 2)`);
     }
@@ -557,6 +558,19 @@ async function main() {
         ...apiFailures.map(message => `API/network: ${message}`),
         ...consoleErrors.map(message => `Console: ${message}`),
       ].join('\n'));
+    }
+    await mkdir(screenshotsDir, { recursive: true });
+    for (const spec of imageSpecs) {
+      const stagedPath = path.join(stagingDir, spec.name);
+      const targetPath = path.join(screenshotsDir, spec.name);
+      const tempTargetPath = path.join(screenshotsDir, `.${spec.name}.${process.pid}.tmp`);
+      try {
+        await copyFile(stagedPath, tempTargetPath);
+        await rename(tempTargetPath, targetPath);
+      } catch (error) {
+        await rm(tempTargetPath, { force: true }).catch(() => {});
+        throw error;
+      }
     }
     console.log('Capture checks passed: no console errors, unexpected API requests, API 4xx/5xx, or non-loopback requests.');
   } finally {

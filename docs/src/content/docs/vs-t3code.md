@@ -79,7 +79,9 @@ See [session lifecycle](/sessions/) and [durability and recovery](/durability/).
 
 T3 Code's server owns provider processes. Closing a browser or mobile client
 does not stop a server-hosted turn, but closing the last desktop window stops
-its local server, and restarting the T3 service interrupts active turns.
+its local server on Linux and Windows (on macOS the desktop app keeps running
+until quit), and quitting the desktop app or restarting the T3 service
+interrupts active turns.
 
 Mjolnir separates the controller daemon from a worker that runs beside each
 session's harness. Detaching the terminal or browser leaves the worker and
@@ -135,11 +137,14 @@ See [workspaces and bundles](/workspaces-bundles/) and
 
 T3 Code supports subagents, but their lifecycle and visibility depend on the
 provider. Mjolnir's `mj-agents` MCP tools give supported parent harnesses a
-shared way to start child sessions on a selected model and target, follow
-their reports, and cancel them. Configure `straightforward` for bounded work
-and `subtle` for work that needs more judgment. Finished children can be
-parked; mailbox messages can reach a child during a turn, and child artifacts
-can be fetched for the parent.
+shared way to start child sessions, follow their reports, and cancel them.
+`spawn_worker` starts a child on the parent's target using the model and effort
+configured for the chosen task type (`straightforward` for bounded work or
+`subtle` for work that needs more judgment). When orchestrators are enabled
+(`--orchestrators`), `spawn_orchestrator` and `list_targets` let the parent
+launch a standalone child in its own environment on a selected target. Finished
+children can be parked; mailbox messages can reach a child during a turn, and
+child artifacts can be fetched for the parent.
 
 The child is a Mjolnir session with its own worker and status. This gives the
 parent one task and result workflow across the harnesses that expose Mjolnir's
@@ -182,7 +187,7 @@ See the [terminal surface](/terminal-surface/), [Web UI](/web-viewer/),
 | **Delegation** | Subagents and child views vary by provider. | Mjolnir-owned child sessions, task tiers, status, mailbox delivery, parking, and artifact fetch for supported harnesses. |
 | **Notifications** | Mobile push alerts through T3 Connect. | TUI and Web Inbox, terminal alerts, and Web Push over Tailscale HTTPS without a Mjolnir relay. |
 | **Usage and quota** | Usage and account-limit dashboards, with resume at a reported reset for supported providers. | [Usage dashboard](/usage-and-quota/) with account pacing/projections and automatic continuation for recognized quota stops (moving long-window stops to another eligible profile of the same harness, or scheduling resume when a reliable reset is within 16 hours). |
-| **Scheduled automation** | Scheduled and webhook-triggered tasks. | No built-in scheduler; drive sessions through the CLI, HTTP API, or ACP. |
+| **Scheduled automation** | Product-level scheduled and webhook-triggered tasks. | Session-scoped timers and worker-local cron tools (`mj-claude` `cron_create`/`cron_list`/`cron_delete` on Codex, OpenCode, DSH, and Grok, plus `schedule_wakeup`) run inside live sessions; no product-level cron or webhook task runner—drive external schedules through the CLI, HTTP API, or ACP. |
 | **License** | MIT. | GPL-3.0-only. |
 
 ## When T3 Code is the better fit

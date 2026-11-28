@@ -27,7 +27,7 @@ of a coding harness, and is documented in [ACP agent](/acp-agent/).
 | `mj workspaces` | Open the workspace manager in the dashboard. |
 | `mj workspaces list [--json]` | List workspaces without a terminal. |
 | `mj workspaces create <name> [--json]` | Create a workspace, or select the one that already has the name. |
-| `mj go [--setup] [--global-default] [--path <daemon-host-path> | <folder>]` | Open the dashboard on a folder (default: the current directory) with its remembered account and target. `--setup` changes that folder's setup; `--global-default` also makes it the default for new projects. |
+| `mj go [--setup] [--global-default] [--path <daemon-host-path> \| <folder>]` | Open the dashboard on a folder (default: the current directory) with its remembered account and target. `--setup` changes that folder's setup; `--global-default` also makes it the default for new projects. |
 | `mj simple [<folder>]` | Open the folder's last running Simple session or start one immediately with the default enabled agent, the local `localhost` target, and an isolated checkout. Commands are direct Ctrl-key chords with no prefix, so Ctrl+B remains available to tmux. |
 
 `mj go --path` names a project path on the daemon host and conflicts with the folder argument.
