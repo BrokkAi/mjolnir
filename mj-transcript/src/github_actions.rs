@@ -1,6 +1,6 @@
 //! Detect GitHub writes in completed tool calls.
 use agent_client_protocol::v1::schema::{ToolCall, ToolCallStatus};
-use mj_core::github_item::GithubEventKind;
+use mj_core::github_item::{GithubEventKind, GithubItemKind};
 use mj_core::github_reference::{GithubUrlAnchor, github_url_anchors};
 use mj_core::transcript::TerminalOutputRecord;
 use serde_json::Value;
@@ -50,8 +50,15 @@ fn item(owner: &str, repo: &str, number: u64) -> Item {
     )
 }
 type Event = (GithubEventKind, i64);
+type Url = (Item, Option<Event>, GithubItemKind);
 
-fn urls(text: &str) -> Vec<(Item, Option<Event>)> {
+#[derive(Clone)]
+enum Target {
+    Explicit(Item),
+    InferredRepo(Item),
+}
+
+fn urls(text: &str) -> Vec<Url> {
     github_url_anchors(text)
         .into_iter()
         .filter_map(|(r, anchor)| {
@@ -63,16 +70,18 @@ fn urls(text: &str) -> Vec<(Item, Option<Event>)> {
             Some((
                 item(r.owner.as_deref()?, r.repo.as_deref()?, r.number),
                 event,
+                if r.text.to_ascii_lowercase().contains("/issues/") {
+                    GithubItemKind::Issue
+                } else {
+                    GithubItemKind::PullRequest
+                },
             ))
         })
         .collect()
 }
 
-fn output_authoritative_urls(
-    output: Option<&Value>,
-    texts: &[String],
-) -> Vec<(Item, Option<Event>)> {
-    fn graphql(value: &Value, found: &mut Vec<(Item, Option<Event>)>) {
+fn output_authoritative_urls(output: Option<&Value>, texts: &[String]) -> Vec<Url> {
+    fn graphql(value: &Value, found: &mut Vec<Url>) {
         match value {
             Value::Object(map) => {
                 for (key, value) in map {
@@ -96,7 +105,7 @@ fn output_authoritative_urls(
             _ => {}
         }
     }
-    fn collect(value: &Value, found: &mut Vec<(Item, Option<Event>)>) {
+    fn collect(value: &Value, found: &mut Vec<Url>) {
         if let Value::Object(map) = value {
             for key in ["html_url", "issue_url", "pull_request_url", "url"] {
                 if let Some(s) = map.get(key).and_then(Value::as_str) {
@@ -121,7 +130,7 @@ fn output_authoritative_urls(
     found
 }
 
-fn output_standalone_urls(texts: &[String]) -> Vec<(Item, Option<Event>)> {
+fn output_standalone_urls(texts: &[String]) -> Vec<Url> {
     texts
         .iter()
         .filter(|s| serde_json::from_str::<Value>(s).is_err())
@@ -288,28 +297,41 @@ fn explicit_non_read_method(args: &[String]) -> bool {
     false
 }
 
-fn select_repo(args: &[String], env_repo: Option<Repo>, default: Option<&Repo>) -> Option<Repo> {
+fn select_repo(
+    args: &[String],
+    env_repo: Option<Repo>,
+    default: Option<&Repo>,
+) -> (Option<Repo>, bool) {
     for (i, arg) in args.iter().enumerate() {
         if matches!(arg.as_str(), "-R" | "--repo") {
-            return args.get(i + 1).and_then(|s| repo(s));
+            return (args.get(i + 1).and_then(|s| repo(s)), true);
         }
         if let Some(value) = arg
             .strip_prefix("--repo=")
             .or_else(|| arg.strip_prefix("-R").filter(|s| !s.is_empty()))
         {
-            return repo(value);
+            return (repo(value), true);
         }
     }
-    env_repo.or_else(|| default.cloned())
+    if env_repo.is_some() {
+        (env_repo, true)
+    } else {
+        (default.cloned(), false)
+    }
 }
 type EndpointTarget = (
     GithubActionKind,
-    Option<Item>,
+    Option<Target>,
     Option<Repo>,
     Option<GithubEventKind>,
+    Option<GithubItemKind>,
 );
 
-fn endpoint(args: &[String], fallback: Option<&Repo>) -> Option<EndpointTarget> {
+fn endpoint(
+    args: &[String],
+    fallback: Option<&Repo>,
+    fallback_explicit: bool,
+) -> Option<EndpointTarget> {
     for arg in args {
         let path = arg
             .strip_prefix("https://api.github.com/")
@@ -328,7 +350,17 @@ fn endpoint(args: &[String], fallback: Option<&Repo>) -> Option<EndpointTarget> 
             repo(&format!("{}/{}", parts[1], parts[2]))
         };
         if parts.len() == 4 {
-            return Some((GithubActionKind::Create, None, resolved, None));
+            return Some((
+                GithubActionKind::Create,
+                None,
+                resolved,
+                None,
+                Some(if parts[3] == "issues" {
+                    GithubItemKind::Issue
+                } else {
+                    GithubItemKind::PullRequest
+                }),
+            ));
         }
         if parts.len() >= 6 && matches!(parts[5], "comments" | "reviews") {
             let target = resolved
@@ -340,7 +372,21 @@ fn endpoint(args: &[String], fallback: Option<&Repo>) -> Option<EndpointTarget> 
                 ("pulls", "reviews") => GithubEventKind::Review,
                 _ => continue,
             };
-            return Some((GithubActionKind::Comment, target, resolved, Some(event)));
+            let explicit = !(placeholder(parts[1]) || placeholder(parts[2])) || fallback_explicit;
+            let target = target.map(|item| {
+                if explicit {
+                    Target::Explicit(item)
+                } else {
+                    Target::InferredRepo(item)
+                }
+            });
+            return Some((
+                GithubActionKind::Comment,
+                target,
+                resolved,
+                Some(event),
+                None,
+            ));
         }
     }
     None
@@ -418,49 +464,119 @@ fn mcp_read(name: &str) -> bool {
 }
 
 struct Scan<'a> {
-    output_urls: Vec<(Item, Option<Event>)>,
+    output_urls: Vec<Url>,
     output: Option<&'a Value>,
     texts: Vec<String>,
     default: Option<Repo>,
     result: ToolGithubActions,
     opaque: bool,
+    failed: bool,
+    phase: GithubActionKind,
+    explicit_comment_targets: Vec<Item>,
 }
 impl Scan<'_> {
     fn record(
         &mut self,
         kind: GithubActionKind,
-        target: Option<Item>,
+        target: Option<Target>,
         fallback_repo: Option<Repo>,
         default_event_kind: Option<GithubEventKind>,
+        expected_item_kind: Option<GithubItemKind>,
     ) {
+        if kind != self.phase {
+            return;
+        }
+        if let Some(Target::Explicit(item)) = &target
+            && kind == GithubActionKind::Comment
+        {
+            self.explicit_comment_targets.push(item.clone());
+        }
         let authoritative = output_authoritative_urls(self.output, &self.texts);
         let standalone = output_standalone_urls(&self.texts);
+        let valid = |url: &&Url| {
+            if kind == GithubActionKind::Create {
+                url.1.is_none()
+                    && expected_item_kind.is_none_or(|expected| expected == url.2)
+                    && !self.explicit_comment_targets.contains(&url.0)
+            } else {
+                true
+            }
+        };
+        let auth: Vec<_> = authoritative.iter().filter(valid).collect();
+        let standalone: Vec<_> = standalone.iter().filter(valid).collect();
         let fallback_event = default_event_kind.zip(output_id(self.output, &self.texts));
         let event_for = |target: &Item| {
             if kind != GithubActionKind::Comment {
                 return None;
             }
-            authoritative
-                .iter()
+            auth.iter()
                 .chain(&standalone)
-                .find_map(|(item, event)| (item == target).then_some(*event).flatten())
+                .find_map(|url| (&url.0 == target).then_some(url.1).flatten())
                 .or(fallback_event)
         };
-        if let Some(target) = target {
-            let event = event_for(&target);
-            add(&mut self.result, target, kind, event);
-        } else if !authoritative.is_empty() {
-            for (target, _) in &authoritative {
-                add(&mut self.result, target.clone(), kind, event_for(target));
+        let confirmed = |target: &Item| {
+            if kind == GithubActionKind::Create {
+                auth.iter().chain(&standalone).any(|url| &url.0 == target)
+            } else {
+                auth.iter()
+                    .chain(&standalone)
+                    .any(|url| &url.0 == target && url.1.is_some())
+                    || fallback_event.is_some() && auth.iter().any(|url| &url.0 == target)
             }
-        } else if let Some(target) = fallback_repo.and_then(|(owner, repo)| {
-            output_number(self.output, &self.texts).map(|n| (owner, repo, n))
-        }) {
-            let event = event_for(&target);
-            add(&mut self.result, target, kind, event);
-        } else {
-            for (target, _) in &standalone {
-                add(&mut self.result, target.clone(), kind, event_for(target));
+        };
+        let mut targets = Vec::new();
+        match target {
+            Some(Target::Explicit(item)) => targets.push(item),
+            Some(Target::InferredRepo(guessed)) => {
+                let matching: Vec<_> = auth
+                    .iter()
+                    .chain(&standalone)
+                    .filter(|url| url.0.2 == guessed.2)
+                    .collect();
+                let found = if kind == GithubActionKind::Comment {
+                    matching
+                        .iter()
+                        .find(|url| url.1.is_some())
+                        .copied()
+                        .or_else(|| matching.first().copied())
+                } else {
+                    matching.first().copied()
+                };
+                targets.push(found.map_or(guessed, |url| url.0.clone()));
+            }
+            None if !auth.is_empty() => targets.extend(auth.iter().map(|url| url.0.clone())),
+            None => {
+                if let Some(item) =
+                    (!self.failed)
+                        .then_some(fallback_repo)
+                        .flatten()
+                        .and_then(|(owner, repo)| {
+                            output_number(self.output, &self.texts).map(|n| (owner, repo, n))
+                        })
+                {
+                    if kind != GithubActionKind::Create
+                        || !self.explicit_comment_targets.contains(&item)
+                    {
+                        targets.push(item);
+                    }
+                } else {
+                    targets.extend(standalone.iter().map(|url| url.0.clone()));
+                }
+            }
+        }
+        for target in targets {
+            if (!self.failed || confirmed(&target))
+                && !(kind == GithubActionKind::Create
+                    && !confirmed(&target)
+                    && self.result.actions.iter().any(|a| {
+                        a.owner == target.0
+                            && a.repo == target.1
+                            && a.number == target.2
+                            && a.kind == GithubActionKind::Comment
+                    }))
+            {
+                let event = event_for(&target);
+                add(&mut self.result, target, kind, event);
             }
         }
     }
@@ -515,7 +631,7 @@ impl Scan<'_> {
             return;
         }
         if name == "gh" {
-            let selected = select_repo(args, env, self.default.as_ref());
+            let (selected, selected_explicit) = select_repo(args, env, self.default.as_ref());
             let first = args.first().map(String::as_str).unwrap_or("");
             let second = args.get(1).map(String::as_str).unwrap_or("");
             if matches!(first, "pr" | "issue") && matches!(second, "create" | "comment" | "review")
@@ -563,10 +679,19 @@ impl Scan<'_> {
                         j += if takes_value { 2 } else { 1 };
                         continue;
                     }
-                    target = urls(arg).into_iter().next().map(|u| u.0).or_else(|| {
-                        let (owner, repo) = selected.as_ref()?;
-                        Some(item(owner, repo, arg.parse().ok()?))
-                    });
+                    target = urls(arg)
+                        .into_iter()
+                        .next()
+                        .map(|u| Target::Explicit(u.0))
+                        .or_else(|| {
+                            let (owner, repo) = selected.as_ref()?;
+                            let item = item(owner, repo, arg.parse().ok()?);
+                            Some(if selected_explicit {
+                                Target::Explicit(item)
+                            } else {
+                                Target::InferredRepo(item)
+                            })
+                        });
                     if target.is_some() {
                         break;
                     }
@@ -584,6 +709,15 @@ impl Scan<'_> {
                         "comment" => Some(GithubEventKind::Comment),
                         "review" => Some(GithubEventKind::Review),
                         _ => None,
+                    },
+                    if kind == GithubActionKind::Create {
+                        Some(if first == "pr" {
+                            GithubItemKind::PullRequest
+                        } else {
+                            GithubItemKind::Issue
+                        })
+                    } else {
+                        None
                     },
                 );
                 return;
@@ -618,14 +752,26 @@ impl Scan<'_> {
                         } else {
                             None
                         };
-                        self.record(kind, None, selected, event);
+                        self.record(
+                            kind,
+                            None,
+                            selected,
+                            event,
+                            if joined.contains("createPullRequest") {
+                                Some(GithubItemKind::PullRequest)
+                            } else if joined.contains("createIssue") {
+                                Some(GithubItemKind::Issue)
+                            } else {
+                                None
+                            },
+                        );
                     } else {
                         self.opaque = true;
                     }
-                } else if let Some((kind, target, endpoint_repo, event)) =
-                    endpoint(args, selected.as_ref())
+                } else if let Some((kind, target, endpoint_repo, event, expected)) =
+                    endpoint(args, selected.as_ref(), selected_explicit)
                 {
-                    self.record(kind, target, endpoint_repo, event);
+                    self.record(kind, target, endpoint_repo, event, expected);
                 } else {
                     self.opaque = true;
                 }
@@ -651,10 +797,10 @@ impl Scan<'_> {
                 self.opaque |= explicit_non_read_method(args);
                 return;
             }
-            if let Some((kind, target, endpoint_repo, event)) =
-                endpoint(args, self.default.as_ref())
+            if let Some((kind, target, endpoint_repo, event, expected)) =
+                endpoint(args, self.default.as_ref(), false)
             {
-                self.record(kind, target, endpoint_repo, event);
+                self.record(kind, target, endpoint_repo, event, expected);
             } else {
                 self.opaque = true;
             }
@@ -669,11 +815,10 @@ pub fn extract_github_tool_actions(
     terminal_outputs: &[TerminalOutputRecord],
     default_repo: Option<(&str, &str)>,
 ) -> ToolGithubActions {
-    if !matches!(call.status, ToolCallStatus::Completed)
-        || terminal_outputs
-            .iter()
-            .any(|r| r.exit_code.is_some_and(|code| code != 0))
-    {
+    if !matches!(
+        call.status,
+        ToolCallStatus::Completed | ToolCallStatus::Failed
+    ) {
         return ToolGithubActions::default();
     }
     let mut texts = crate::transcript::tool_content_details(
@@ -698,26 +843,50 @@ pub fn extract_github_tool_actions(
             .map(|(owner, repo)| (owner.to_ascii_lowercase(), repo.to_ascii_lowercase())),
         result: ToolGithubActions::default(),
         opaque: false,
+        failed: matches!(call.status, ToolCallStatus::Failed)
+            || terminal_outputs
+                .iter()
+                .any(|r| r.exit_code.is_some_and(|code| code != 0)),
+        phase: GithubActionKind::Comment,
+        explicit_comment_targets: Vec::new(),
     };
     let tool_name = call.name.as_deref().unwrap_or(&call.title);
-    if let Some(kind) = mcp_kind(tool_name).or_else(|| mcp_kind(&call.title)) {
-        scan.record(
-            kind,
-            input_target(call.raw_input.as_ref()),
-            input_repo(call.raw_input.as_ref()).or_else(|| scan.default.clone()),
-            mcp_event_kind(tool_name).or_else(|| mcp_event_kind(&call.title)),
-        );
-    } else if !mcp_read(tool_name) {
-        let commands = input_commands(call);
-        if commands.is_empty() {
-            scan.opaque = true;
-        }
-        for command in commands {
-            scan.command(&command, None);
+    for phase in [GithubActionKind::Comment, GithubActionKind::Create] {
+        scan.phase = phase;
+        if let Some(kind) = mcp_kind(tool_name).or_else(|| mcp_kind(&call.title)) {
+            let name = if mcp_kind(tool_name).is_some() {
+                tool_name
+            } else {
+                &call.title
+            };
+            let expected = match name.rsplit("__").next() {
+                Some("create_issue") => Some(GithubItemKind::Issue),
+                Some("create_pull_request") => Some(GithubItemKind::PullRequest),
+                _ => None,
+            };
+            scan.record(
+                kind,
+                if kind == GithubActionKind::Comment {
+                    input_target(call.raw_input.as_ref()).map(Target::Explicit)
+                } else {
+                    None
+                },
+                input_repo(call.raw_input.as_ref()).or_else(|| scan.default.clone()),
+                mcp_event_kind(tool_name).or_else(|| mcp_event_kind(&call.title)),
+                expected,
+            );
+        } else if !mcp_read(tool_name) {
+            let commands = input_commands(call);
+            if commands.is_empty() {
+                scan.opaque = true;
+            }
+            for command in commands {
+                scan.command(&command, None);
+            }
         }
     }
     if scan.opaque {
-        for ((owner, repo, number), _) in scan.output_urls {
+        for ((owner, repo, number), _, _) in scan.output_urls {
             let candidate = OpaqueGithubUrlCandidate {
                 owner,
                 repo,
@@ -869,7 +1038,15 @@ mod tests {
             "gh api -X POST repos/o/r/issues",
             "curl -d '{}' https://api.github.com/repos/o/r/pulls",
         ] {
-            let got = run(command, json!({"output":"https://github.com/O/R/pull/12"}));
+            let path = if command.contains("issue create") || command.ends_with("/issues") {
+                "issues"
+            } else {
+                "pull"
+            };
+            let got = run(
+                command,
+                json!({"output":format!("https://github.com/O/R/{path}/12")}),
+            );
             assert_eq!(
                 got.actions,
                 vec![action(GithubActionKind::Create, "o", "r", 12, None)],
@@ -1067,7 +1244,7 @@ mod tests {
         );
         assert_eq!(
             result.actions,
-            vec![action(GithubActionKind::Create, "o", "r", 8, None)]
+            vec![action(GithubActionKind::Comment, "o", "r", 8, Some(22))]
         );
         let call = ToolCall::new("test", "mcp")
             .name("github__get_issue".to_owned())
@@ -1077,6 +1254,73 @@ mod tests {
             extract_github_tool_actions(&call, &[], None),
             ToolGithubActions::default()
         );
+    }
+
+    // Hard-won: compound commands can fail after a confirmed GitHub write.
+    #[test]
+    fn compound_receipts_and_inferred_repositories() {
+        let result = run(
+            "gh pr comment 8 -R o/r && gh pr create -R o/r",
+            json!({"output":"https://github.com/o/r/pull/8#issuecomment-22\nhttps://github.com/o/r/pull/9"}),
+        );
+        assert_eq!(
+            result.actions,
+            vec![
+                action(GithubActionKind::Comment, "o", "r", 8, Some(22)),
+                action(GithubActionKind::Create, "o", "r", 9, None),
+            ]
+        );
+        assert_eq!(
+            run(
+                "cd /other && gh issue comment 42 -b hi",
+                json!({"output":"https://github.com/other/repo/issues/42#issuecomment-77"})
+            )
+            .actions,
+            vec![action(
+                GithubActionKind::Comment,
+                "other",
+                "repo",
+                42,
+                Some(77)
+            )]
+        );
+        for (command, output, expected) in [
+            (
+                "gh pr comment 8 -R o/r -b hi && false",
+                "https://github.com/o/r/pull/8#issuecomment-22",
+                action(GithubActionKind::Comment, "o", "r", 8, Some(22)),
+            ),
+            (
+                "gh pr create -R o/r && cargo test",
+                "https://github.com/o/r/pull/42\ntest failed",
+                action(GithubActionKind::Create, "o", "r", 42, None),
+            ),
+        ] {
+            let call = ToolCall::new("test", "shell")
+                .status(ToolCallStatus::Failed)
+                .raw_input(json!({"command":command}));
+            let terminal = TerminalOutputRecord {
+                terminal_id: "test".into(),
+                output: output.into(),
+                truncated: false,
+                exit_code: Some(1),
+                signal: None,
+            };
+            assert_eq!(
+                extract_github_tool_actions(&call, &[terminal], None).actions,
+                vec![expected]
+            );
+        }
+        for output in ["", "HTTP 403"] {
+            let call = ToolCall::new("test", "shell")
+                .status(ToolCallStatus::Failed)
+                .raw_input(json!({"command":"gh pr comment 8 -R o/r"}))
+                .raw_output(json!({"output":output}));
+            assert_eq!(
+                extract_github_tool_actions(&call, &[], None).actions,
+                vec![]
+            );
+        }
     }
 
     #[test]
@@ -1108,11 +1352,7 @@ mod tests {
                 number: 5
             }]
         );
-        for status in [
-            ToolCallStatus::Pending,
-            ToolCallStatus::InProgress,
-            ToolCallStatus::Failed,
-        ] {
+        for status in [ToolCallStatus::Pending, ToolCallStatus::InProgress] {
             let call = ToolCall::new("test", "shell")
                 .status(status)
                 .raw_input(json!({"command":"gh pr create"}))

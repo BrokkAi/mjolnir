@@ -685,14 +685,32 @@ fn earlier(a: &str, b: &str) -> bool {
         _ => a < b,
     }
 }
+// The context boundary excludes tools from an earlier cleared conversation.
+fn min_unsettled_worker_tool_tx(tx: &Connection, worker_id: &str) -> Result<Option<i64>> {
+    let after = materialized::last_materialized_context_boundary(tx, worker_id)?;
+    Ok(tx.query_row(
+        "SELECT MIN(created_at_ms) FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=0 AND (?2 IS NULL OR position>?2)",
+        params![worker_id, after],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn commit_github_timeline(
     watch: GithubItemWatch,
     progress: GithubItemProgress,
     events: Vec<MappedGithubEvent>,
     credential_login: Option<String>,
+    active_workers_by_owner: BTreeMap<String, Vec<String>>,
 ) -> Result<bool> {
     let (committed, enqueued) = submit_database_write("commit_github_timeline", move |c| {
-        commit_github_timeline_with(c, watch, progress, events, credential_login)
+        commit_github_timeline_with(
+            c,
+            watch,
+            progress,
+            events,
+            credential_login,
+            active_workers_by_owner,
+        )
     })?;
     if enqueued {
         crate::mailbox_outbox::notify_mailbox_outbox_changed();
@@ -706,6 +724,7 @@ fn commit_github_timeline_with(
     progress: GithubItemProgress,
     events: Vec<MappedGithubEvent>,
     credential_login: Option<String>,
+    active_workers_by_owner: BTreeMap<String, Vec<String>>,
 ) -> Result<(bool, bool)> {
     let tx = c.transaction()?;
     let subscribers = {
@@ -742,6 +761,8 @@ fn commit_github_timeline_with(
     };
     let mut windows = TurnWindows::new();
     let mut enqueued = false;
+    let mut deferred = false;
+    let mut unsettled_by_worker: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for event in &events {
         let mut attributed = actions
             .iter()
@@ -775,9 +796,30 @@ fn commit_github_timeline_with(
                     .map(|a| a.0.as_str()),
             );
         }
-        for (session, role, subscribed_at) in &subscribers {
+        'subscriber: for (session, role, subscribed_at) in &subscribers {
             if earlier(&event.timestamp, subscribed_at) {
                 continue;
+            }
+            if attributed.is_empty()
+                && credential_login
+                    .as_deref()
+                    .zip(event.author.as_deref())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                && let Ok(at) = chrono::DateTime::parse_from_rfc3339(&event.timestamp)
+                && let Some(workers) = active_workers_by_owner.get(session)
+            {
+                for worker in workers {
+                    if !unsettled_by_worker.contains_key(worker) {
+                        let min = min_unsettled_worker_tool_tx(&tx, worker)?;
+                        unsettled_by_worker.insert(worker.clone(), min);
+                    }
+                    if unsettled_by_worker[worker]
+                        .is_some_and(|min| min <= at.timestamp_millis().saturating_add(1000))
+                    {
+                        deferred = true;
+                        continue 'subscriber;
+                    }
+                }
             }
             if if attributed.is_empty() {
                 authored_during_session_turn(
@@ -806,7 +848,9 @@ fn commit_github_timeline_with(
             enqueued |= enqueue_github_event(&tx, &key, session, &json, true)?;
         }
     }
-    tx.execute("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",params![watch.owner,watch.repo,watch.number,progress.timeline_at,progress.timeline_id,progress.review_comments_at,progress.review_comments_id,progress.processed_at,watch.timeline_at,watch.timeline_id,watch.review_comments_at,watch.review_comments_id,watch.processed_at])?;
+    if !deferred {
+        tx.execute("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",params![watch.owner,watch.repo,watch.number,progress.timeline_at,progress.timeline_id,progress.review_comments_at,progress.review_comments_id,progress.processed_at,watch.timeline_at,watch.timeline_id,watch.review_comments_at,watch.review_comments_id,watch.processed_at])?;
+    }
     tx.commit()?;
     Ok((true, enqueued))
 }
@@ -1140,7 +1184,15 @@ mod tests {
         })
         .collect();
         assert_eq!(
-            commit_github_timeline_with(&mut connection, watch, progress, events, None).unwrap(),
+            commit_github_timeline_with(
+                &mut connection,
+                watch,
+                progress,
+                events,
+                None,
+                BTreeMap::new()
+            )
+            .unwrap(),
             (true, true)
         );
         let mut statement = connection

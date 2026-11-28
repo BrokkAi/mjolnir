@@ -120,6 +120,19 @@ async fn poll_cycle(
 ) -> Result<()> {
     let GithubWatchSnapshot { config, state, .. } = snapshot;
     let repos = sessions_by_github_repo(&state);
+    let mut active_workers_by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for actor in state.sessions.values() {
+        if actor.state.has_live_worker()
+            && let Some(owner) = resolve_subscription_owner(&state, &actor.id)
+            && owner.id != actor.id
+        {
+            active_workers_by_owner
+                .entry(owner.id)
+                .or_default()
+                .push(actor.id.clone());
+        }
+    }
+    let active_workers_by_owner = Arc::new(active_workers_by_owner);
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
     // Each stage completes before the next so a tool can see the feed acquired above.
@@ -182,7 +195,7 @@ async fn poll_cycle(
     }
     let watched = blocking_db(database::load_github_watched_repositories).await?;
     let results=stream::iter(watched).map(|(owner,repo)| {
-        let host=host.clone(); let control=control.clone(); let config=config.clone(); let repos=repos.clone(); let stop=stop.clone();
+        let host=host.clone(); let control=control.clone(); let config=config.clone(); let repos=repos.clone(); let stop=stop.clone(); let active_workers_by_owner=active_workers_by_owner.clone();
         async move {
             let key=(owner.clone(),repo.clone());
             let session=if let Some(sessions)=repos.get(&key) { Some(sessions[0].id.clone()) } else {
@@ -200,7 +213,7 @@ async fn poll_cycle(
                     }
                 }
             }
-            poll_repository_timelines(&owner,&repo,&api,&stop).await
+            poll_repository_timelines(&owner,&repo,&api,&stop,active_workers_by_owner).await
         }
     }).buffer_unordered(REPOSITORY_CONCURRENCY).collect::<Vec<Result<()>>>().await;
     for result in results {
@@ -704,6 +717,7 @@ async fn poll_repository_timelines(
     repo: &str,
     api: &GithubApi,
     stop: &CancellationToken,
+    active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
 ) -> Result<()> {
     let watches = blocking_db({
         let owner = owner.to_owned();
@@ -723,7 +737,7 @@ async fn poll_repository_timelines(
             continue;
         }
         let number = watch.number;
-        if let Err(error) = poll_item_timeline(watch, api).await {
+        if let Err(error) = poll_item_timeline(watch, api, active_workers_by_owner.clone()).await {
             if is_github_events_disabled(&error) {
                 return Err(error);
             }
@@ -733,7 +747,11 @@ async fn poll_repository_timelines(
     Ok(())
 }
 
-async fn poll_item_timeline(watch: database::GithubItemWatch, api: &GithubApi) -> Result<()> {
+async fn poll_item_timeline(
+    watch: database::GithubItemWatch,
+    api: &GithubApi,
+    active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
+) -> Result<()> {
     let fetched = async {
         let (entries, processed_at) = api
             .array_pages_observed(
@@ -822,6 +840,7 @@ async fn poll_item_timeline(watch: database::GithubItemWatch, api: &GithubApi) -
             },
             mapped.events,
             login,
+            (*active_workers_by_owner).clone(),
         )
     })
     .await
@@ -1889,7 +1908,7 @@ mod tests {
         let seen = database::load_github_seen_items("acme", "repo").unwrap();
         assert_eq!(seen.len(), prefix_count + 400);
         assert!(!seen.iter().any(|item| item.number == 201));
-        poll_repository_timelines("acme", "repo", &api, &stop)
+        poll_repository_timelines("acme", "repo", &api, &stop, Arc::new(BTreeMap::new()))
             .await
             .unwrap();
         assert!(fake.data.lock().await.timeline_requests.is_empty());
@@ -1961,7 +1980,7 @@ mod tests {
             &(read_at - chrono::Duration::hours(1)).to_rfc3339(),
             &reconciled.reconciled_through
         ));
-        poll_repository_timelines("acme", "repo", &api, &stop)
+        poll_repository_timelines("acme", "repo", &api, &stop, Arc::new(BTreeMap::new()))
             .await
             .unwrap();
         let events = database::pending_mailbox_events(100).unwrap();
@@ -2196,7 +2215,9 @@ mod tests {
         ] {
             let actor = database::test_session(actor_id, "project");
             database::save_session(&actor).unwrap();
-            let url = format!("https://github.com/acme/repo/issues/{number}");
+            let pull_request = command.starts_with("gh pr ");
+            let path = if pull_request { "pull" } else { "issues" };
+            let url = format!("https://github.com/acme/repo/{path}/{number}");
             save_tool(
                 actor_id,
                 command,
@@ -2208,7 +2229,7 @@ mod tests {
                 number,
                 "item",
                 "2025-12-01T00:00:00Z".into(),
-                false,
+                pull_request,
             ))
             .unwrap();
             database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
@@ -2353,6 +2374,113 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    // Hard-won: a worker's unsettled tool can post before its owner is notified.
+    #[tokio::test]
+    async fn unsettled_worker_defers_only_possible_echo_until_next_poll() {
+        if !run_isolated_child("unsettled_worker_defers_only_possible_echo_until_next_poll") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("owner", "project");
+        let mut worker = database::test_session("worker", "project");
+        worker.state = SessionState::Running;
+        database::save_session(&owner).unwrap();
+        database::save_session(&worker).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "item",
+            "2025-12-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:03Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &owner,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        let command = "gh pr comment 10 -R acme/repo --body hello";
+        save_tool(&worker.id, command, "", "in_progress");
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            data.timelines.insert(10, vec![
+                json!({"event":"commented", "id":555, "created_at":"2026-01-01T00:00:02Z", "user":{"login":"watcher-bot"}, "body":"own"}),
+                json!({"event":"commented", "id":556, "created_at":"2026-01-01T00:00:03Z", "user":{"login":"alice"}, "body":"reply"}),
+            ]);
+        }
+        let (api, server) = start_fake_github(fake).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(owner.id.clone(), owner.clone());
+        state.sessions.insert(worker.id.clone(), worker.clone());
+        state.subagents.insert(
+            worker.id.clone(),
+            serde_json::from_value(json!({
+                "kind":"worker", "child_session_id":worker.id, "parent_session_id":owner.id,
+                "task_name":"task", "profile_id":"profile", "working_directory":"/tmp",
+                "request_key":"worker", "created_at":"2026-01-01T00:00:00Z", "supervisor":false
+            }))
+            .unwrap(),
+        );
+        let snapshot = GithubWatchSnapshot {
+            enabled: true,
+            config,
+            state,
+        };
+        let before = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        poll_cycle(
+            Arc::new(TestHost),
+            GithubWatchSnapshot {
+                enabled: true,
+                config: snapshot.config.clone(),
+                state: snapshot.state.clone(),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].event_key.contains("comment:556"));
+        let after = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        assert_eq!(after.timeline_at, before.timeline_at);
+        assert_eq!(after.processed_at, before.processed_at);
+        save_tool_at(
+            &worker.id,
+            command,
+            "https://github.com/acme/repo/pull/10#issuecomment-555",
+            "completed",
+            1_767_225_604_000,
+        );
+        poll_cycle(Arc::new(TestHost), snapshot, &CancellationToken::new())
+            .await
+            .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].event_key.contains("comment:556"));
+        let after = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        assert_ne!(after.timeline_at, before.timeline_at);
+        server.abort();
     }
 
     fn with_project_repo(session: &mut SessionRecord, owner: &str, repo: &str) {
@@ -2519,9 +2647,15 @@ mod tests {
             ]);
         }
         let (api, server) = start_fake_github(fake.clone()).await;
-        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
-            .await
-            .unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
         let rows = database::pending_mailbox_events(100).unwrap();
         assert!(
             !rows
@@ -2592,9 +2726,15 @@ mod tests {
             json!({"event":"reviewed", "id":42, "submitted_at":"2026-01-01T00:00:10Z", "user":{"login":"watcher-bot"}, "body":"review", "state":"APPROVED"}),
         ]);
         let (api, server) = start_fake_github(fake).await;
-        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
-            .await
-            .unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
         let rows = database::pending_mailbox_events(100).unwrap();
         assert!(!rows.iter().any(|r| r.event_key.contains("comment:42")));
         assert!(rows.iter().any(|r| r.event_key.contains("comment:43")));
@@ -2798,9 +2938,15 @@ mod tests {
         ))
         .unwrap();
         fake.data.lock().await.gone.insert(78);
-        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
-            .await
-            .unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
         assert!(database::pending_mailbox_events(100).unwrap().is_empty());
         server.abort();
     }
@@ -2884,9 +3030,15 @@ mod tests {
         let fake = FakeGithub::default();
         fake.data.lock().await.timelines.insert(10,vec![json!({"event":"commented","id":301,"created_at":"2026-01-01T00:00:01Z","user":{"login":"watcher-bot"},"body":"own"})]);
         let (api, server) = start_fake_github(fake).await;
-        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
-            .await
-            .unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
         assert!(database::pending_mailbox_events(100).unwrap().is_empty());
         server.abort();
     }
@@ -2929,9 +3081,15 @@ mod tests {
                 .insert(10, json!({"merged_at":"2026-01-01T00:00:05Z"}));
         }
         let (api, server) = start_fake_github(fake.clone()).await;
-        poll_repository_timelines("acme", "repo", &api, &CancellationToken::new())
-            .await
-            .unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
         let rows = database::pending_mailbox_events(100).unwrap();
         let event: mj_core::mailbox::MailboxEvent =
             serde_json::from_str(&rows[0].event_json).unwrap();

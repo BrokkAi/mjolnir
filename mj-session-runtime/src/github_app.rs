@@ -380,7 +380,9 @@ impl GithubAppTokenProvider {
                 Ok(token)
             }
             Err(error) => {
-                if error.downcast_ref::<PermissionGrantError>().is_some() {
+                if error.downcast_ref::<PermissionGrantError>().is_some()
+                    || error.downcast_ref::<RepositoryNotCoveredByApp>().is_some()
+                {
                     return Err(error);
                 }
                 if let Some(entry) = cached.as_ref()
@@ -436,6 +438,12 @@ impl GithubAppTokenProvider {
             .send()
             .await
             .context("reach the GitHub App access-token API")?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND
+            || (!repositories.is_empty()
+                && response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY)
+        {
+            return Err(RepositoryNotCoveredByApp.into());
+        }
         if !response.status().is_success() {
             bail!(
                 "GitHub App access-token exchange failed with HTTP {}",
@@ -749,10 +757,10 @@ pub async fn token_for_session(
 /// Resolve a credential scoped to the repository being watched.
 pub async fn token_for_repository(
     config: &Config,
-    state: &State,
+    _state: &State,
     owner: &str,
     repo: &str,
-    fallback_session_id: &str,
+    _fallback_session_id: &str,
 ) -> Result<Option<String>> {
     if let Some(token) = session_token_override(&config.github).await? {
         return Ok(Some(token));
@@ -761,13 +769,10 @@ pub async fn token_for_repository(
         return Ok(controller_github_token().await);
     };
     let provider = GithubAppTokenProvider::shared(app)?;
-    if let Some(token) = repository_app_token(&provider, app, owner, repo).await {
+    if let Some(token) = repository_app_token(&provider, app, owner, repo).await? {
         return Ok(Some(token));
     }
-    if let Some(token) = controller_github_token().await {
-        return Ok(Some(token));
-    }
-    app_token_for_session(config, state, fallback_session_id).await
+    Ok(controller_github_token().await)
 }
 
 async fn repository_app_token(
@@ -775,26 +780,22 @@ async fn repository_app_token(
     app: &GithubAppConfig,
     owner: &str,
     repo: &str,
-) -> Option<String> {
-    match provider.installation_for_repo(owner, repo).await {
-        Ok(id) => match provider
+) -> Result<Option<String>> {
+    let result = async {
+        let id = provider.installation_for_repo(owner, repo).await?;
+        provider
             .token_for_installation(
                 id,
                 &[repo.to_ascii_lowercase()],
                 app.session_permissions.as_ref(),
             )
             .await
-        {
-            Ok(token) => Some(token),
-            Err(error) => {
-                tracing::debug!(%error, %owner, %repo, "GitHub repository token unavailable");
-                None
-            }
-        },
-        Err(error) => {
-            tracing::debug!(%error, %owner, %repo, "GitHub repository installation unavailable");
-            None
-        }
+    }
+    .await;
+    match result {
+        Ok(token) => Ok(Some(token)),
+        Err(error) if error.downcast_ref::<RepositoryNotCoveredByApp>().is_some() => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -944,12 +945,21 @@ enum InstallationLookupError {
     Other(anyhow::Error),
 }
 
+#[derive(Debug)]
+struct RepositoryNotCoveredByApp;
+
+impl std::fmt::Display for RepositoryNotCoveredByApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no GitHub App installation was found for this owner or repository")
+    }
+}
+
+impl std::error::Error for RepositoryNotCoveredByApp {}
+
 impl InstallationLookupError {
     fn into_anyhow(self) -> anyhow::Error {
         match self {
-            Self::NotFound => {
-                anyhow!("no GitHub App installation was found for this owner or repository")
-            }
+            Self::NotFound => RepositoryNotCoveredByApp.into(),
             Self::Other(error) => error,
         }
     }
@@ -1394,11 +1404,70 @@ mod tests {
         assert_eq!(
             repository_app_token(&provider, &app, "acme", "BACKEND")
                 .await
+                .unwrap()
                 .as_deref(),
             Some("test-installation-token-1")
         );
         assert_eq!(*fake.scopes.lock().unwrap(), [vec!["backend".to_owned()]]);
         server.abort();
+    }
+
+    // Hard-won: review round 2: transient App failures must leave cross-repo watches retryable.
+    #[tokio::test]
+    async fn repository_app_token_distinguishes_provider_failures_from_missing_coverage() {
+        use axum::http::StatusCode;
+
+        for (lookup_status, mint_status, expect_error) in [
+            (StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK, true),
+            (StatusCode::OK, StatusCode::BAD_GATEWAY, true),
+            (StatusCode::NOT_FOUND, StatusCode::OK, false),
+            (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY, false),
+        ] {
+            let router =
+                Router::new()
+                    .route(
+                        "/repos/{owner}/{repo}/installation",
+                        get(move || async move {
+                            (lookup_status, Json(serde_json::json!({"id": 77331})))
+                        }),
+                    )
+                    .route(
+                        "/app/installations/{id}/access_tokens",
+                        post(move || async move { mint_status }),
+                    );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = mj_core::runtime::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let app = test_config();
+            let provider = GithubAppTokenProvider::with_test_transport(
+                app.clone(),
+                reqwest::Client::new(),
+                Url::parse(&format!("http://{address}/")).unwrap(),
+                Arc::new(|| UNIX_EPOCH + Duration::from_secs(1_800_000_000)),
+            );
+            assert!(
+                provider
+                    .signing_key
+                    .set(Arc::new(parse_private_key(TEST_KEY).unwrap()))
+                    .is_ok()
+            );
+            let result = repository_app_token(&provider, &app, "acme", "external").await;
+            if expect_error {
+                assert!(
+                    result.is_err(),
+                    "lookup={lookup_status}, mint={mint_status}"
+                );
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    None,
+                    "lookup={lookup_status}, mint={mint_status}"
+                );
+            }
+            server.abort();
+        }
     }
 
     #[tokio::test]
