@@ -7,9 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mj_client::quota::{PaidCredits, ProfileQuota, QuotaBilling};
+use mj_core::config::{HarnessKind, model_matches_scope};
 use mj_core::usage::{HOUR_MS, hour_start_ms};
 
 use crate::database::HourlyRoleDemandBucket;
+use crate::power_ranking::PowerRankingSnapshot;
+use crate::profile_scheduler::RESERVE_FLOOR_PCT;
+use crate::quota_telemetry::effective_weekly_budget_usd;
 
 /// A unique physical weekly subscription allowance: one real provider account
 /// plus an optional model-scoped window (such as Antigravity's scoped weekly
@@ -30,7 +35,7 @@ pub type ProtectedGroupKey = BTreeSet<PoolIdentity>;
 /// quota) or is subscription-only (protected, drawing against its own
 /// reserved share). Decided once at telemetry refresh, never from a draw's
 /// surviving candidates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RoleReserveMembership {
     Flexible,
     Protected(ProtectedGroupKey),
@@ -87,6 +92,363 @@ impl CrossRoleReservePlan {
             .max(0.0),
         }
     }
+
+    /// The physical pool one profile's `(profile_id, model_scope)` window
+    /// belongs to, as resolved at refresh. `None` means the profile has no
+    /// mapped weekly pool and carries no reserve.
+    pub fn pool_identity_for_profile(
+        &self,
+        profile_id: &str,
+        model_scope: Option<&str>,
+    ) -> Option<PoolIdentity> {
+        self.profile_to_pool
+            .get(&(profile_id.to_owned(), model_scope.map(str::to_owned)))
+            .cloned()
+    }
+}
+
+/// The rolling reservation horizon: one weekly allowance cycle.
+pub const HORIZON_HOURS: f64 = 168.0;
+
+/// Safety multiplier on measured protected demand, locked from the Milestone
+/// 1 stationary multi-day P80–P85 actual-over-forecast measurement. Applied
+/// per group as `k_eff(G)` (see [`build_cross_role_reserve_plan`]).
+pub const DEFAULT_SAFETY_FACTOR_K: f64 = 1.50;
+
+/// Two same-harness weekly readings whose reset epochs differ by at most this
+/// many seconds (provider jitter) and whose remaining percentages agree are
+/// treated as one physical account when no stable account id is exposed.
+pub const COALESCE_RESET_TOLERANCE_SECONDS: i64 = 120;
+/// See [`COALESCE_RESET_TOLERANCE_SECONDS`]; in percentage points.
+pub const COALESCE_REMAINING_TOLERANCE_PCT: f64 = 0.5;
+
+/// Hard bound on total simplex pivots across both stages of one solve, set
+/// from measurement rather than guesswork. Measured on 2026-11-28 by this
+/// module's benchmarks (`seventeen_pool_real_topology_benchmark` and
+/// `randomized_stress_benchmark`): the real 17-pool production topology
+/// solves in 120 pivots, and the worst of 1,000 deterministic randomized
+/// instances (5–17 pools, 1–5 overlapping groups) takes 707 pivots. The cap
+/// carries ~28x headroom over that observed maximum; cycling is already
+/// impossible once the Bland fallback engages.
+pub const MAX_SIMPLEX_PIVOTS: usize = 20_000;
+
+/// After this many consecutive degenerate pivots the entering-variable rule
+/// switches from Dantzig's most-negative reduced cost to Bland's smallest
+/// index, which cannot cycle.
+const DEGENERATE_BLAND_THRESHOLD: usize = 16;
+
+/// A configured model choice for one role, with the harness the choice runs
+/// on already resolved by the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveRoleChoice {
+    pub harness: HarnessKind,
+    pub model: String,
+}
+
+/// One configured role and its ordered choices. `reviewer` carries one choice
+/// per configured reviewer leg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveRoleInput {
+    pub role: String,
+    pub choices: Vec<ReserveRoleChoice>,
+}
+
+/// One enabled profile with its advertised models and latest quota report,
+/// as far as reserve planning reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReserveProfileInput {
+    pub profile_id: String,
+    pub harness: HarnessKind,
+    pub may_consume_credits: bool,
+    /// Advertised model ids from profile discovery.
+    pub models: Vec<String>,
+    /// The latest quota report, when the daemon has one.
+    pub report: Option<ProfileQuota>,
+}
+
+/// One physical subscription account's weekly allowance as the LP sees it:
+/// merged across every configured profile that shares the login.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhysicalPool {
+    pub identity: PoolIdentity,
+    /// The configured profiles sharing this account, sorted.
+    pub member_profiles: Vec<String>,
+    pub harness: HarnessKind,
+    /// Union of the member profiles' advertised models, sorted.
+    pub models: Vec<String>,
+    pub monthly_price_usd: Option<u32>,
+    /// Hours until the weekly reset, cycle-aligned into `(0, 168]`.
+    pub reset_hours: f64,
+    /// Whether the reset time came from a real provider reading (so the
+    /// post-reset refill is credited), as opposed to an undated window.
+    pub has_known_future_reset: bool,
+    /// Remaining percentage of the current cycle, with elapsed resets
+    /// accounted as a fresh 100%.
+    pub remaining_pct: f64,
+}
+
+/// The physical-pool view of the configured profiles: one pool per real
+/// account, plus the `(profile_id, model_scope) -> PoolIdentity` map the draw
+/// path and demand attribution share.
+#[derive(Debug, Clone, Default)]
+pub struct PhysicalPoolResolution {
+    pub pools: Vec<PhysicalPool>,
+    pub profile_to_pool: BTreeMap<(String, Option<String>), PoolIdentity>,
+}
+
+/// A window's remaining percentage from either representation the provider
+/// reports.
+fn window_remaining_pct(window: &mj_client::quota::QuotaWindow) -> Option<f64> {
+    if let (Some(used), Some(limit)) = (window.used, window.limit)
+        && limit > 0
+    {
+        let remaining = limit.saturating_sub(used);
+        return Some((100.0 * remaining as f64 / limit as f64).clamp(0.0, 100.0));
+    }
+    window.remaining_percent.map(f64::from)
+}
+
+/// One profile's weekly reading before physical-account merging.
+struct PoolReading {
+    profile_id: String,
+    model_scope: Option<String>,
+    harness: HarnessKind,
+    identity_hash: Option<String>,
+    /// Cycle-aligned remaining percentage: a window whose reset already passed
+    /// reads as a fresh 100%, exactly as `profile_scheduler`'s
+    /// `evaluate_applying_windows` treats elapsed resets. Coalescing compares
+    /// this value, since profiles sharing a login reset together.
+    remaining_pct: f64,
+    resets_at: Option<i64>,
+    reset_hours: f64,
+    has_known_future_reset: bool,
+    monthly_price_usd: Option<u32>,
+    models: Vec<String>,
+}
+
+/// Map every enabled subscription profile's `(profile_id, model_scope)` with
+/// a known `WindowKind::Long` weekly reading to a physical pool. Profiles
+/// sharing a provider login (via `account_identity_hash`, or the same-harness
+/// reset/reading coalescing fallback when the harness exposes no stable id)
+/// collapse into ONE pool so capacity and refills are never double-counted.
+/// Windows with unknown remaining supply are excluded from the returned
+/// `pools` (they contribute no LP capacity) but still map to an identity so
+/// the draw path resolves them consistently.
+pub fn resolve_physical_pools(
+    profiles: &[ReserveProfileInput],
+    now_seconds: i64,
+) -> PhysicalPoolResolution {
+    let mut readings: Vec<PoolReading> = Vec::new();
+    let mut unknown: Vec<(String, Option<String>, HarnessKind, Option<String>)> = Vec::new();
+    let mut seen: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    for profile in profiles {
+        let Some(report) = profile.report.as_ref() else {
+            continue;
+        };
+        if report.billing_class() != QuotaBilling::Subscription {
+            continue;
+        }
+        for window in &report.windows {
+            if crate::quota_telemetry::WindowKind::from_window(window)
+                != crate::quota_telemetry::WindowKind::Long
+                || !window.is_weekly_or_longer()
+            {
+                continue;
+            }
+            let key = (profile.profile_id.clone(), window.model_scope.clone());
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Some(remaining_pct) = window_remaining_pct(window) else {
+                unknown.push((
+                    profile.profile_id.clone(),
+                    window.model_scope.clone(),
+                    profile.harness,
+                    report.account_identity_hash.clone(),
+                ));
+                continue;
+            };
+            let reset = window.resets_at_epoch_seconds;
+            let (reset_hours, has_known_future_reset, remaining_pct) = match reset {
+                Some(reset) if reset > now_seconds => {
+                    let hours = (reset - now_seconds) as f64 / 3600.0;
+                    (hours.clamp(0.0, HORIZON_HOURS), true, remaining_pct)
+                }
+                Some(reset) => {
+                    // Elapsed reset: cycle-align into `(0, 168]` exactly like
+                    // `profile_scheduler.rs`'s elapsed-reset branch. A window
+                    // stale past one full duration keeps the full horizon as
+                    // its time left; the scheduler never extrapolates further
+                    // unobserved resets, and neither does the reserve.
+                    let duration = window
+                        .duration_seconds
+                        .filter(|d| *d > 0)
+                        .unwrap_or(604_800);
+                    let next_reset = reset.saturating_add(duration);
+                    let hours = if now_seconds < next_reset {
+                        (next_reset - now_seconds) as f64 / 3600.0
+                    } else {
+                        HORIZON_HOURS
+                    };
+                    (hours.clamp(0.0, HORIZON_HOURS), true, 100.0)
+                }
+                None => (HORIZON_HOURS, false, remaining_pct),
+            };
+            readings.push(PoolReading {
+                profile_id: profile.profile_id.clone(),
+                model_scope: window.model_scope.clone(),
+                harness: profile.harness,
+                identity_hash: report.account_identity_hash.clone(),
+                remaining_pct,
+                resets_at: reset,
+                reset_hours,
+                has_known_future_reset,
+                monthly_price_usd: report.monthly_price_usd,
+                models: profile.models.clone(),
+            });
+        }
+    }
+
+    // Fallback coalescing: union-find over readings without a stable account
+    // id, linking same-harness, same-scope readings whose resets agree within
+    // the provider jitter tolerance and whose remaining percentages match.
+    let n = readings.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for a in 0..n {
+        if readings[a].identity_hash.is_some() {
+            continue;
+        }
+        for b in (a + 1)..n {
+            if readings[b].identity_hash.is_some() {
+                continue;
+            }
+            let (ra, rb) = (&readings[a], &readings[b]);
+            let agree = ra.harness == rb.harness
+                && ra.model_scope == rb.model_scope
+                && match (ra.resets_at, rb.resets_at) {
+                    (Some(sa), Some(sb)) => (sa - sb).abs() <= COALESCE_RESET_TOLERANCE_SECONDS,
+                    _ => false,
+                }
+                && (ra.remaining_pct - rb.remaining_pct).abs() <= COALESCE_REMAINING_TOLERANCE_PCT;
+            if agree {
+                let (fa, fb) = (find(&mut parent, a), find(&mut parent, b));
+                if fa != fb {
+                    parent[fa.max(fb)] = fa.min(fb);
+                }
+            }
+        }
+    }
+
+    let mut resolution = PhysicalPoolResolution::default();
+    let mut pool_index: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
+    // The canonical member of a coalesced class is its minimum profile id, so
+    // the coalesced key is stable across refreshes.
+    let mut canonical_of_class: BTreeMap<usize, String> = BTreeMap::new();
+    for (index, reading) in readings.iter().enumerate() {
+        let root = find(&mut parent, index);
+        let entry = canonical_of_class
+            .entry(root)
+            .or_insert_with(|| reading.profile_id.clone());
+        if reading.profile_id < *entry {
+            *entry = reading.profile_id.clone();
+        }
+    }
+    for (index, reading) in readings.iter().enumerate() {
+        let account_key = match &reading.identity_hash {
+            Some(hash) => format!("acct:{hash}"),
+            None => {
+                let root = find(&mut parent, index);
+                let class_size = (0..n)
+                    .filter(|&other| find(&mut parent, other) == root)
+                    .count();
+                if class_size > 1 {
+                    format!(
+                        "coalesced:{:?}:{}",
+                        reading.harness,
+                        canonical_of_class
+                            .get(&root)
+                            .cloned()
+                            .unwrap_or_else(|| reading.profile_id.clone())
+                    )
+                } else {
+                    format!("profile:{}", reading.profile_id)
+                }
+            }
+        };
+        let identity = PoolIdentity {
+            account_key: account_key.clone(),
+            model_scope: reading.model_scope.clone(),
+        };
+        resolution.profile_to_pool.insert(
+            (reading.profile_id.clone(), reading.model_scope.clone()),
+            identity.clone(),
+        );
+        let slot = pool_index.entry((account_key, reading.model_scope.clone()));
+        let pool_index_value = *slot.or_insert_with(|| {
+            resolution.pools.push(PhysicalPool {
+                identity,
+                member_profiles: Vec::new(),
+                harness: reading.harness,
+                models: Vec::new(),
+                monthly_price_usd: reading.monthly_price_usd,
+                reset_hours: reading.reset_hours,
+                has_known_future_reset: reading.has_known_future_reset,
+                remaining_pct: reading.remaining_pct,
+            });
+            resolution.pools.len() - 1
+        });
+        let pool = &mut resolution.pools[pool_index_value];
+        pool.member_profiles.push(reading.profile_id.clone());
+        for model in &reading.models {
+            if !pool.models.contains(model) {
+                pool.models.push(model.clone());
+            }
+        }
+        // The canonical (minimum) member profile's reading decides the pool's
+        // capacity figures; members of one physical account report the same
+        // allowance, so any member would do, but the minimum keeps refreshes
+        // deterministic.
+        if reading.profile_id
+            == pool
+                .member_profiles
+                .iter()
+                .min()
+                .cloned()
+                .unwrap_or_default()
+        {
+            pool.reset_hours = reading.reset_hours;
+            pool.has_known_future_reset = reading.has_known_future_reset;
+            pool.remaining_pct = reading.remaining_pct;
+            pool.monthly_price_usd = reading.monthly_price_usd;
+        }
+    }
+    for pool in &mut resolution.pools {
+        pool.member_profiles.sort();
+        pool.models.sort();
+    }
+    // Unknown-supply windows still resolve to an identity (the hashed account
+    // when known, else the profile itself) without entering the LP pools.
+    for (profile_id, model_scope, _harness, identity_hash) in unknown {
+        let account_key = match identity_hash {
+            Some(hash) => format!("acct:{hash}"),
+            None => format!("profile:{profile_id}"),
+        };
+        resolution
+            .profile_to_pool
+            .entry((profile_id, model_scope.clone()))
+            .or_insert(PoolIdentity {
+                account_key,
+                model_scope,
+            });
+    }
+    resolution
 }
 
 /// One physical account's measured weekly consumption over the 7-day
@@ -484,6 +846,2087 @@ mod tests {
         );
         assert_eq!(
             plan.reserve_against(&pool_b, &RoleReserveMembership::Flexible),
+            0.0
+        );
+    }
+}
+
+/// One LP pool: a physical account's weekly allowance with its refill.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReserveLpPool {
+    pub identity: PoolIdentity,
+    /// Hours until the weekly reset, clamped to `[0, 168]`.
+    pub reset_hours: f64,
+    /// Current-cycle headroom in percentage points (remaining minus the 1%
+    /// floor, floored at zero).
+    pub current_cap: f64,
+    /// Post-reset prorated refill in percentage points.
+    pub next_cap: f64,
+    /// Weekly percentage points one API-USD of demand burns on this pool.
+    pub pct_per_usd: f64,
+}
+
+/// One LP group: a protected role (or merged roles) and the pools it may
+/// draw from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReserveLpGroup {
+    pub key: ProtectedGroupKey,
+    /// 1.0 for single-provider groups, 0.95 for multi-provider
+    /// subscription-only groups (see the plan's Decision Log).
+    pub priority_weight: f64,
+    /// Indices into the pools slice this group may draw from.
+    pub pool_indices: Vec<usize>,
+}
+
+/// What a solve produced. On `Failed` the allocations are always empty:
+/// uncertified reserves are never published.
+#[derive(Debug, Clone, Default)]
+pub struct ReserveSolveOutcome {
+    pub status: ReserveSolveStatus,
+    pub allocations: BTreeMap<PoolIdentity, PoolReserveAllocation>,
+    pub connected_shortfalls_usd: Vec<(Vec<ProtectedGroupKey>, f64)>,
+    /// `(stage1, stage2)` maximum of the primal, dual and duality-gap
+    /// residuals, for diagnostics and tests.
+    pub certificate_residuals: Option<(f64, f64)>,
+}
+
+const LP_EPS: f64 = 1e-10;
+/// Residual tolerance for the primal/dual/strong-duality certificate checked
+/// after both stages. Any solve missing it is discarded.
+const CERT_TOLERANCE: f64 = 1e-7;
+
+fn pivot(tab: &mut [Vec<f64>], basis: &mut [usize], i: usize, j: usize) {
+    let scale = tab[i][j];
+    for v in &mut tab[i] {
+        *v /= scale;
+    }
+    let row = tab[i].clone();
+    for (k, r) in tab.iter_mut().enumerate() {
+        if k == i {
+            continue;
+        }
+        let q = r[j];
+        if q.abs() > 1e-15 {
+            for (a, b) in r.iter_mut().zip(row.iter()) {
+                *a -= q * b;
+            }
+        }
+    }
+    basis[i] = j;
+}
+
+/// Run the primal simplex method over a tableau whose last row holds reduced
+/// costs. Dantzig's most-negative reduced cost chooses the entering variable;
+/// after [`DEGENERATE_BLAND_THRESHOLD`] consecutive degenerate pivots the rule
+/// switches to Bland's smallest index, which terminates without cycling. The
+/// leaving variable is always the smallest-basis-index row among ratio ties.
+fn optimize(tab: &mut [Vec<f64>], basis: &mut [usize], pivots: &mut usize) -> Result<(), String> {
+    let mut degenerate_streak = 0usize;
+    let mut bland = false;
+    loop {
+        let width = tab[0].len();
+        let objective = tab.last().expect("objective row");
+        let entering = if bland {
+            objective[..width - 1].iter().position(|v| *v < -LP_EPS)
+        } else {
+            objective[..width - 1]
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v < -LP_EPS)
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(j, _)| j)
+        };
+        let Some(j) = entering else {
+            return Ok(());
+        };
+        let mut leaving: Option<(f64, usize, usize)> = None;
+        for (i, row) in tab[..tab.len() - 1].iter().enumerate() {
+            let a = row[j];
+            if a > LP_EPS {
+                let theta = row[width - 1] / a;
+                let replace = match leaving {
+                    None => true,
+                    Some((best_theta, best_basis, _)) => {
+                        theta < best_theta - 1e-12
+                            || ((theta - best_theta).abs() <= 1e-12 && basis[i] < best_basis)
+                    }
+                };
+                if replace {
+                    leaving = Some((theta, basis[i], i));
+                }
+            }
+        }
+        let Some((theta, _, i)) = leaving else {
+            return Err("simplex is unbounded".to_owned());
+        };
+        pivot(tab, basis, i, j);
+        *pivots += 1;
+        if *pivots >= MAX_SIMPLEX_PIVOTS {
+            return Err(format!("simplex exceeded {MAX_SIMPLEX_PIVOTS} pivots"));
+        }
+        degenerate_streak = if theta <= 1e-12 {
+            degenerate_streak + 1
+        } else {
+            0
+        };
+        if degenerate_streak >= DEGENERATE_BLAND_THRESHOLD {
+            bland = true;
+        }
+    }
+}
+
+/// Write the negated objective `c` into the tableau's last row, canonicalized
+/// against the current basis.
+fn set_objective(tab: &mut [Vec<f64>], basis: &[usize], c: &[f64]) {
+    let mut objective: Vec<f64> = c.iter().map(|v| -v).collect();
+    objective.push(0.0);
+    for (i, &j) in basis.iter().enumerate() {
+        let q = objective[j];
+        if q.abs() > 1e-15 {
+            let row = tab[i].clone();
+            for (a, b) in objective.iter_mut().zip(row.iter()) {
+                *a -= q * b;
+            }
+        }
+    }
+    let last = tab.len() - 1;
+    tab[last] = objective;
+}
+
+/// The primal/dual/strong-duality residuals of the current basis against the
+/// original `max c.x, A.x <= b, x >= 0` formulation. `slack_cols` maps each
+/// constraint row to its slack column, whose reduced cost is the dual value.
+fn certificate(
+    tab: &[Vec<f64>],
+    basis: &[usize],
+    a: &[Vec<f64>],
+    b: &[f64],
+    c: &[f64],
+    n: usize,
+    slack_cols: &[usize],
+) -> Result<(Vec<f64>, f64), String> {
+    let width = tab[0].len();
+    let objective = &tab[tab.len() - 1];
+    let mut x = vec![0.0; n];
+    for (i, &j) in basis.iter().enumerate() {
+        if j < n {
+            x[j] = tab[i][width - 1];
+        }
+    }
+    let y: Vec<f64> = slack_cols.iter().map(|&col| objective[col]).collect();
+    let mut residual = 0.0f64;
+    for v in &x {
+        residual = residual.max(-*v);
+    }
+    for (row, bb) in a.iter().zip(b) {
+        let lhs: f64 = row.iter().zip(x.iter()).map(|(a, v)| a * v).sum();
+        residual = residual.max(lhs - bb);
+    }
+    for v in &y {
+        residual = residual.max(-*v);
+    }
+    for (j, cj) in c.iter().enumerate() {
+        let lhs: f64 = a.iter().zip(y.iter()).map(|(row, y)| row[j] * y).sum();
+        residual = residual.max(cj - lhs);
+    }
+    let primal_obj: f64 = c.iter().zip(x.iter()).map(|(c, v)| c * v).sum();
+    let dual_obj: f64 = b.iter().zip(y.iter()).map(|(b, v)| b * v).sum();
+    residual = residual.max((primal_obj - dual_obj).abs());
+    if !residual.is_finite() || !x.iter().all(|v| v.is_finite()) || !y.iter().all(|v| v.is_finite())
+    {
+        return Err("non-finite value in simplex certificate".to_owned());
+    }
+    if residual >= CERT_TOLERANCE {
+        return Err(format!("simplex certificate residual {residual:e}"));
+    }
+    Ok((x, residual))
+}
+
+/// Solve the certified two-stage volume-over-horizon-with-refills LP, ported
+/// from the reference prototype `.mj/agents/915d7fde717e2fae0af46e87ac627305/weekly_lp.py`.
+///
+/// Stage 1 maximizes priority-weighted served demand subject to per-interval
+/// demand bounds and pre/post-reset pool capacities. Stage 2 warm-starts from
+/// the Stage 1 basis, preserves its optimum, and minimizes the maximum
+/// current-cycle pool utilization (with a 1e-4 sum-of-utilizations
+/// tie-breaker) so reserves spread evenly across peer accounts. Both stages
+/// are certified: primal feasibility, dual feasibility, and a strong-duality
+/// gap below 1e-7, or the solve fails and publishes nothing.
+///
+/// `demand(group, t_start, t_end)` is the group's API-USD demand over one
+/// horizon interval.
+pub fn solve_weekly_reserve_lp(
+    pools: &[ReserveLpPool],
+    groups: &[ReserveLpGroup],
+    demand: &dyn Fn(usize, f64, f64) -> f64,
+) -> ReserveSolveOutcome {
+    solve_weekly_reserve_lp_inner(
+        pools,
+        groups,
+        demand,
+        #[cfg(test)]
+        false,
+    )
+}
+
+fn solve_weekly_reserve_lp_inner(
+    pools: &[ReserveLpPool],
+    groups: &[ReserveLpGroup],
+    demand: &dyn Fn(usize, f64, f64) -> f64,
+    #[cfg(test)] sabotage_certificate: bool,
+) -> ReserveSolveOutcome {
+    let started = std::time::Instant::now();
+    let fail = |reason: String| {
+        tracing::warn!(reason, "weekly cross-role reserve solve failed");
+        ReserveSolveOutcome {
+            status: ReserveSolveStatus::Failed { reason },
+            ..ReserveSolveOutcome::default()
+        }
+    };
+    let mut pivots = 0usize;
+    match solve_lp_stages(
+        pools,
+        groups,
+        demand,
+        &mut pivots,
+        #[cfg(test)]
+        sabotage_certificate,
+    ) {
+        Ok((allocations, connected_shortfalls_usd, certificate_residuals)) => ReserveSolveOutcome {
+            status: ReserveSolveStatus::Solved {
+                pivots,
+                solve_micros: started.elapsed().as_micros() as u64,
+            },
+            allocations,
+            connected_shortfalls_usd,
+            certificate_residuals: Some(certificate_residuals),
+        },
+        Err(reason) => fail(reason),
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn solve_lp_stages(
+    pools: &[ReserveLpPool],
+    groups: &[ReserveLpGroup],
+    demand: &dyn Fn(usize, f64, f64) -> f64,
+    pivots: &mut usize,
+    #[cfg(test)] sabotage_certificate: bool,
+) -> Result<
+    (
+        BTreeMap<PoolIdentity, PoolReserveAllocation>,
+        Vec<(Vec<ProtectedGroupKey>, f64)>,
+        (f64, f64),
+    ),
+    String,
+> {
+    // Sorted distinct breakpoints `{0, resets..., 168}` into K intervals.
+    let mut times: Vec<f64> = vec![0.0, HORIZON_HOURS];
+    for pool in pools {
+        let reset = pool.reset_hours.clamp(0.0, HORIZON_HOURS);
+        if !times.contains(&reset) {
+            times.push(reset);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let intervals = times.len() - 1;
+
+    // Decision variables x[group, pool, interval] in API-USD served.
+    let mut keys: Vec<(usize, usize, usize)> = Vec::new();
+    for (g, group) in groups.iter().enumerate() {
+        for &p in &group.pool_indices {
+            for j in 0..intervals {
+                keys.push((g, p, j));
+            }
+        }
+    }
+    let n = keys.len();
+    if n == 0 {
+        // Nothing to allocate (no protected group has an LP pool): every
+        // group's demand is a shortfall.
+        let mut shortfalls = Vec::new();
+        for component in connected_components(groups, pools) {
+            let total_demand: f64 = component
+                .iter()
+                .map(|&g| {
+                    (0..intervals)
+                        .map(|j| demand(g, times[j], times[j + 1]))
+                        .sum::<f64>()
+                })
+                .sum();
+            if total_demand > 1e-6 {
+                shortfalls.push((
+                    component
+                        .iter()
+                        .map(|&g| groups[g].key.clone())
+                        .collect::<Vec<_>>(),
+                    total_demand,
+                ));
+            }
+        }
+        return Ok((BTreeMap::new(), shortfalls, (0.0, 0.0)));
+    }
+    let m0 = groups.len() * intervals + 2 * pools.len();
+
+    let mut a: Vec<Vec<f64>> = Vec::with_capacity(m0);
+    let mut b: Vec<f64> = Vec::with_capacity(m0);
+    for (g, _) in groups.iter().enumerate() {
+        for j in 0..intervals {
+            a.push(
+                keys.iter()
+                    .map(|&(gg, _, jj)| f64::from(gg == g && jj == j))
+                    .collect(),
+            );
+            b.push(demand(g, times[j], times[j + 1]));
+        }
+    }
+    let pre_reset = |p: usize, j: usize| times[j + 1] <= pools[p].reset_hours + LP_EPS;
+    for (p, pool) in pools.iter().enumerate() {
+        for (before, cap) in [(true, pool.current_cap), (false, pool.next_cap)] {
+            a.push(
+                keys.iter()
+                    .map(|&(_, pp, j)| {
+                        if pp == p && pre_reset(p, j) == before {
+                            pool.pct_per_usd
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect(),
+            );
+            b.push(cap);
+        }
+    }
+    let c: Vec<f64> = keys
+        .iter()
+        .map(|&(g, _, _)| groups[g].priority_weight)
+        .collect();
+
+    // The all-slack basis is immediately feasible: every constraint is `<=`
+    // with a non-negative right-hand side.
+    let mut tab: Vec<Vec<f64>> = a
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut full = row.clone();
+            full.extend((0..m0).map(|k| f64::from(i == k)));
+            full.push(b[i]);
+            full
+        })
+        .collect();
+    let mut basis: Vec<usize> = (n..n + m0).collect();
+    tab.push(vec![0.0; n + m0 + 1]);
+    let mut c_padded = c.clone();
+    c_padded.extend(std::iter::repeat_n(0.0, m0));
+    set_objective(&mut tab, &basis, &c_padded);
+    optimize(&mut tab, &mut basis, pivots)?;
+    let (x, residual1) = certificate(
+        &tab,
+        &basis,
+        &a,
+        &b,
+        &c,
+        n,
+        &(n..n + m0).collect::<Vec<_>>(),
+    )?;
+    let optimum: f64 = c.iter().zip(x.iter()).map(|(c, v)| c * v).sum();
+
+    // Stage 2: append z and one minimax row per active pool, warm-started
+    // from the Stage 1 optimal basis.
+    let active: Vec<usize> = (0..pools.len())
+        .filter(|&p| pools[p].current_cap > 1e-9)
+        .collect();
+    let extra = 1 + active.len();
+    let z = n + m0;
+    let first_slack = z + 1;
+    for row in tab.iter_mut() {
+        let rhs = row.pop().expect("row has rhs");
+        row.extend(std::iter::repeat_n(0.0, 1 + extra));
+        row.push(rhs);
+    }
+    let mut objective2 = vec![0.0; n + m0 + 1 + extra];
+    objective2[z] = -1.0;
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(extra);
+    let mut bs: Vec<f64> = Vec::with_capacity(extra);
+    // Preserve the Stage 1 optimum: `-sum w*x <= -optimum + 1e-9`.
+    rows.push(c.iter().map(|v| -v).chain(std::iter::once(0.0)).collect());
+    bs.push(-optimum + 1e-9);
+    for &p in &active {
+        let pool = &pools[p];
+        let load: Vec<f64> = keys
+            .iter()
+            .map(|&(_, pp, j)| {
+                if pp == p && pre_reset(p, j) {
+                    pool.pct_per_usd / pool.current_cap
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        rows.push(load.iter().copied().chain(std::iter::once(-1.0)).collect());
+        bs.push(0.0);
+        for (k, v) in load.iter().enumerate() {
+            objective2[k] -= 1e-4 * v;
+        }
+    }
+    // Canonicalize the new rows against the warm basis and append them with
+    // their own slacks.
+    for (k, (row, bb)) in rows.iter().zip(bs.iter()).enumerate() {
+        let mut full: Vec<f64> = row[..n].to_vec();
+        full.extend(std::iter::repeat_n(0.0, m0));
+        full.push(row[n]);
+        full.extend((0..extra).map(|i| f64::from(i == k)));
+        full.push(*bb);
+        for (i, &j) in basis.iter().enumerate() {
+            let q = full[j];
+            if q.abs() > 1e-15 {
+                let tab_row = tab[i].clone();
+                for (v, t) in full.iter_mut().zip(tab_row.iter()) {
+                    *v -= q * t;
+                }
+            }
+        }
+        let insert_at = tab.len() - 1;
+        tab.insert(insert_at, full);
+        basis.push(first_slack + k);
+    }
+    // z can satisfy every violated minimax inequality in one pivot at the
+    // pool with the maximum current-cycle load.
+    let width = tab[0].len();
+    let most_violated = (m0 + 1..m0 + extra)
+        .filter(|&i| tab[i][width - 1] < -LP_EPS)
+        .min_by(|&a, &b| tab[a][width - 1].total_cmp(&tab[b][width - 1]));
+    if let Some(i) = most_violated {
+        pivot(&mut tab, &mut basis, i, z);
+        *pivots += 1;
+        if *pivots >= MAX_SIMPLEX_PIVOTS {
+            return Err(format!("simplex exceeded {MAX_SIMPLEX_PIVOTS} pivots"));
+        }
+    }
+    let warm_min = tab[..tab.len() - 1]
+        .iter()
+        .map(|row| row[width - 1])
+        .fold(f64::INFINITY, f64::min);
+    if warm_min < -CERT_TOLERANCE {
+        return Err(format!("warm-start basis infeasible (rhs {warm_min:e})"));
+    }
+    set_objective(&mut tab, &basis, &objective2);
+    optimize(&mut tab, &mut basis, pivots)?;
+
+    // Explicit Stage 2 certificate: z is not contiguous with the original x
+    // in the tableau, so rebuild the expanded formulation directly.
+    let mut a2: Vec<Vec<f64>> = a
+        .iter()
+        .map(|row| row.iter().copied().chain(std::iter::once(0.0)).collect())
+        .collect();
+    a2.extend(rows.iter().cloned());
+    let b2: Vec<f64> = b.iter().copied().chain(bs.iter().copied()).collect();
+    let c2: Vec<f64> = objective2[..n]
+        .iter()
+        .copied()
+        .chain(std::iter::once(objective2[z]))
+        .collect();
+    let mut values = vec![0.0; n + 1];
+    for (i, &j) in basis.iter().enumerate() {
+        if j < n {
+            values[j] = tab[i][width - 1];
+        } else if j == z {
+            values[n] = tab[i][width - 1];
+        }
+    }
+    let dual: Vec<f64> = (n..n + m0)
+        .chain(first_slack..first_slack + extra)
+        .map(|col| tab[tab.len() - 1][col])
+        .collect();
+    let mut residual2 = 0.0f64;
+    for v in &values {
+        residual2 = residual2.max(-*v);
+    }
+    for (row, bb) in a2.iter().zip(b2.iter()) {
+        let lhs: f64 = row.iter().zip(values.iter()).map(|(a, v)| a * v).sum();
+        residual2 = residual2.max(lhs - bb);
+    }
+    for v in &dual {
+        residual2 = residual2.max(-*v);
+    }
+    for (j, cj) in c2.iter().enumerate() {
+        let lhs: f64 = a2.iter().zip(dual.iter()).map(|(row, y)| row[j] * y).sum();
+        residual2 = residual2.max(cj - lhs);
+    }
+    let primal_obj: f64 = c2.iter().zip(values.iter()).map(|(c, v)| c * v).sum();
+    let dual_obj: f64 = b2.iter().zip(dual.iter()).map(|(b, v)| b * v).sum();
+    residual2 = residual2.max((primal_obj - dual_obj).abs());
+    #[cfg(test)]
+    if sabotage_certificate {
+        residual2 = CERT_TOLERANCE;
+    }
+    if !residual2.is_finite()
+        || !values.iter().all(|v| v.is_finite())
+        || !dual.iter().all(|v| v.is_finite())
+    {
+        return Err("non-finite value in stage-2 certificate".to_owned());
+    }
+    if residual2 >= CERT_TOLERANCE {
+        return Err(format!("stage-2 certificate residual {residual2:e}"));
+    }
+
+    // Extract per-group reserves against the current cycle, and each group's
+    // total served demand, in one pass over the decision variables.
+    let mut allocated_pct: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); pools.len()];
+    let mut served: Vec<f64> = vec![0.0; groups.len()];
+    for (index, &(g, p, j)) in keys.iter().enumerate() {
+        served[g] += values[index];
+        if pre_reset(p, j) {
+            *allocated_pct[p].entry(g).or_default() += pools[p].pct_per_usd * values[index];
+        }
+    }
+    let mut allocations: BTreeMap<PoolIdentity, PoolReserveAllocation> = BTreeMap::new();
+    for (p, pool) in pools.iter().enumerate() {
+        let mut allocation = PoolReserveAllocation::default();
+        for (g, allocated) in &allocated_pct[p] {
+            if *allocated > 0.0 {
+                let allocated = allocated.clamp(0.0, pool.current_cap);
+                allocation
+                    .by_group_pct
+                    .insert(groups[*g].key.clone(), allocated);
+                allocation.total_reserved_pct += allocated;
+            }
+        }
+        allocation.total_reserved_pct = allocation.total_reserved_pct.clamp(0.0, pool.current_cap);
+        allocations.insert(pool.identity.clone(), allocation);
+    }
+
+    // Connected-component shortfalls: groups overlapping through shared pools
+    // report one combined shortfall rather than arbitrary per-group splits.
+    let mut shortfalls = Vec::new();
+    for component in connected_components(groups, pools) {
+        let total_demand: f64 = component
+            .iter()
+            .map(|&g| {
+                (0..intervals)
+                    .map(|j| demand(g, times[j], times[j + 1]))
+                    .sum::<f64>()
+            })
+            .sum();
+        let total_served: f64 = component.iter().map(|&g| served[g]).sum();
+        let shortfall = total_demand - total_served;
+        if shortfall > 1e-6 {
+            shortfalls.push((
+                component
+                    .iter()
+                    .map(|&g| groups[g].key.clone())
+                    .collect::<Vec<_>>(),
+                shortfall,
+            ));
+        }
+    }
+    Ok((allocations, shortfalls, (residual1, residual2)))
+}
+
+/// Union-find over groups that share at least one pool.
+fn connected_components(groups: &[ReserveLpGroup], pools: &[ReserveLpPool]) -> Vec<Vec<usize>> {
+    let n = groups.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut owner: BTreeMap<&PoolIdentity, usize> = BTreeMap::new();
+    for (g, group) in groups.iter().enumerate() {
+        for &p in &group.pool_indices {
+            let identity = &pools[p].identity;
+            if let Some(&other) = owner.get(identity) {
+                let (fa, fb) = (find(&mut parent, g), find(&mut parent, other));
+                if fa != fb {
+                    parent[fa.max(fb)] = fa.min(fb);
+                }
+            } else {
+                owner.insert(identity, g);
+            }
+        }
+    }
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for g in 0..n {
+        components.entry(find(&mut parent, g)).or_default().push(g);
+    }
+    components.into_values().collect()
+}
+
+/// The provider name an empirical budget is pooled under for the subscription
+/// harnesses, matching `QuotaProvider::display_name`. Usage-priced harnesses
+/// (dsh, OpenCode) never carry subscription pools, so they map to `None`.
+fn provider_name_for_harness(harness: HarnessKind) -> Option<&'static str> {
+    match harness {
+        HarnessKind::Codex => Some("OpenAI"),
+        HarnessKind::Claude => Some("Anthropic"),
+        HarnessKind::Antigravity => Some("Google"),
+        HarnessKind::Grok => Some("xAI"),
+        HarnessKind::Kimi => Some("Moonshot"),
+        _ => None,
+    }
+}
+
+/// Whether the credits a subscription profile reports are usable paid funds
+/// (positive, unlimited, or explicitly confirmed available).
+fn credits_positive(credits: &PaidCredits) -> bool {
+    match credits {
+        PaidCredits::Limited(balance) => balance
+            .as_f64()
+            .is_some_and(|balance| balance.is_finite() && balance > 0.0),
+        PaidCredits::Unlimited | PaidCredits::Available => true,
+    }
+}
+
+/// Whether the profile is a globally eligible paid fallback: usage-priced by
+/// report or harness, or a subscription allowed to spend usable credits.
+fn profile_is_paid_fallback(profile: &ReserveProfileInput) -> bool {
+    let billing = profile.report.as_ref().map_or_else(
+        || mj_client::quota::harness_billing(profile.harness),
+        |report| report.billing_class(),
+    );
+    match billing {
+        QuotaBilling::Usage => true,
+        QuotaBilling::Subscription => {
+            profile.may_consume_credits
+                && profile
+                    .report
+                    .as_ref()
+                    .and_then(|report| report.paid_credits.as_ref())
+                    .is_some_and(credits_positive)
+        }
+        QuotaBilling::Unknown => false,
+    }
+}
+
+/// A pool offers a role choice when it runs the choice's harness, one of its
+/// member profiles advertises the model, and its scoped weekly window (when
+/// it has one) covers that model.
+fn pool_matches_choice(pool: &PhysicalPool, choice: &ReserveRoleChoice) -> bool {
+    pool.harness == choice.harness
+        && pool
+            .models
+            .iter()
+            .any(|model| model.eq_ignore_ascii_case(&choice.model))
+        && pool
+            .identity
+            .model_scope
+            .as_deref()
+            .is_none_or(|scope| model_matches_scope(&choice.model, scope))
+}
+
+/// A profile is eligible for a role choice when it runs the choice's harness
+/// and advertises the model.
+fn profile_matches_choice(profile: &ReserveProfileInput, choice: &ReserveRoleChoice) -> bool {
+    profile.harness == choice.harness
+        && profile
+            .models
+            .iter()
+            .any(|model| model.eq_ignore_ascii_case(&choice.model))
+}
+
+/// The API-USD one account buys with 100% of a pool's weekly allowance:
+/// the empirical pooled calibration when it exists for the pool's
+/// `(provider, plan price)`, otherwise the `power_ranking` weekly budget
+/// scaled by the plan price. `None` excludes the pool from LP supply.
+fn pool_weekly_budget_usd(
+    pool: &PhysicalPool,
+    empirical_budgets: &BTreeMap<(String, Option<u32>), f64>,
+    power_ranking: &PowerRankingSnapshot,
+) -> Option<f64> {
+    if let Some(provider) = provider_name_for_harness(pool.harness)
+        && let Some(budget) = empirical_budgets.get(&(provider.to_owned(), pool.monthly_price_usd))
+        && budget.is_finite()
+        && *budget > 0.0
+    {
+        return Some(*budget);
+    }
+    let positive = |v: &f64| v.is_finite() && *v > 0.0;
+    let model = pool.models.first()?;
+    let lookup = power_ranking.lookup(model, None, pool.harness)?;
+    let p_eff = pool
+        .monthly_price_usd
+        .filter(|price| *price > 0)
+        .map(f64::from)
+        .or(lookup.plan_usd_per_month.filter(positive))
+        .unwrap_or(200.0);
+    effective_weekly_budget_usd(lookup.weekly_budget_usd, p_eff, lookup.plan_usd_per_month)
+}
+
+/// A role's protection decision plus the model its historical demand is
+/// scaled to.
+struct RoleResolution {
+    role: String,
+    membership: RoleReserveMembership,
+    target_harness: Option<HarnessKind>,
+    target_model: Option<String>,
+}
+
+/// Classify one role's choices: `Protected` with the exact pool set when at
+/// least one eligible subscription pool exists and no globally eligible paid
+/// fallback does, else `Flexible`. Decided once here from global config and
+/// live reports, never from a draw's surviving candidates.
+fn resolve_role(
+    role: &str,
+    choices: &[ReserveRoleChoice],
+    pools: &[PhysicalPool],
+    profiles: &[ReserveProfileInput],
+) -> RoleResolution {
+    let eligible: ProtectedGroupKey = pools
+        .iter()
+        .filter(|pool| {
+            choices
+                .iter()
+                .any(|choice| pool_matches_choice(pool, choice))
+        })
+        .map(|pool| pool.identity.clone())
+        .collect();
+    let has_paid_fallback = profiles.iter().any(|profile| {
+        choices
+            .iter()
+            .any(|choice| profile_matches_choice(profile, choice))
+            && profile_is_paid_fallback(profile)
+    });
+    let membership = if !eligible.is_empty() && !has_paid_fallback {
+        RoleReserveMembership::Protected(eligible)
+    } else {
+        RoleReserveMembership::Flexible
+    };
+    RoleResolution {
+        role: role.to_owned(),
+        membership,
+        target_harness: choices.first().map(|choice| choice.harness),
+        target_model: choices.first().map(|choice| choice.model.clone()),
+    }
+}
+
+/// The benchmark ratio a historical turn's API-USD is scaled by when the
+/// role's configured model differs from the model the turn ran on: both
+/// models priced by `power_ranking`, clamped to `[0.25, 4.0]`.
+fn benchmark_scale(
+    power_ranking: &PowerRankingSnapshot,
+    target: Option<(&str, HarnessKind)>,
+    source_model: Option<&str>,
+    source_harness: HarnessKind,
+) -> f64 {
+    let (Some((target_model, target_harness)), Some(source_model)) = (target, source_model) else {
+        return 1.0;
+    };
+    let bench = |model: &str, harness: HarnessKind| {
+        power_ranking
+            .lookup(model, None, harness)
+            .as_ref()
+            .and_then(crate::profile_scheduler::benchmark_task_usd)
+    };
+    let normalized_target = mj_core::usage::pricing::normalize_model(target_model);
+    let normalized_source = mj_core::usage::pricing::normalize_model(source_model);
+    if normalized_target == normalized_source {
+        return 1.0;
+    }
+    match (
+        bench(target_model, target_harness),
+        bench(source_model, source_harness),
+    ) {
+        (Some(target), Some(source)) => (target / source).clamp(0.25, 4.0),
+        _ => 1.0,
+    }
+}
+
+/// Build the refresh-time cross-role reserve plan. All inputs are resolved by
+/// the caller (telemetry refresh) so this function is pure and testable; it
+/// never touches the store, the network, or the telemetry lock.
+///
+/// Roles (`primary` covering `primary` + `orchestrator`, `reviewer` split by
+/// configured leg model, `brief_writer`, `oracle`, `straightforward`,
+/// `subtle`) are classified once as `Flexible` or `Protected(exact pool
+/// set)`. Active `primary`/`orchestrator` sessions pinned to a subscription
+/// profile outside `P(primary)` get a synthetic protected group over their
+/// same-provider Move peer set, and their turns are excluded from
+/// `Configured(primary)` demand. Each protected group's uncensored demand
+/// rate (`max(rate_24h, rate_7d)` times `k_eff(G)`) feeds the certified
+/// two-stage LP; groups with zero demand are skipped.
+#[allow(clippy::too_many_arguments)]
+pub fn build_cross_role_reserve_plan(
+    roles: &[ReserveRoleInput],
+    profiles: &[ReserveProfileInput],
+    power_ranking: &PowerRankingSnapshot,
+    demand_buckets: &[HourlyRoleDemandBucket],
+    censored_hours: &BTreeMap<(String, Option<String>), BTreeSet<i64>>,
+    empirical_budgets: &BTreeMap<(String, Option<u32>), f64>,
+    pinned_sessions: &BTreeMap<String, (String, Option<String>)>,
+    fallback_mean_turn_usd: f64,
+    now_seconds: i64,
+) -> CrossRoleReservePlan {
+    let resolution = resolve_physical_pools(profiles, now_seconds);
+    let pools = &resolution.pools;
+    let pool_by_identity: BTreeMap<&PoolIdentity, usize> = pools
+        .iter()
+        .enumerate()
+        .map(|(index, pool)| (&pool.identity, index))
+        .collect();
+    let budgets: Vec<Option<f64>> = pools
+        .iter()
+        .map(|pool| pool_weekly_budget_usd(pool, empirical_budgets, power_ranking))
+        .collect();
+    let harness_by_profile: BTreeMap<&str, HarnessKind> = profiles
+        .iter()
+        .map(|profile| (profile.profile_id.as_str(), profile.harness))
+        .collect();
+
+    // Role classification. `reviewer` splits by configured leg model; every
+    // leg is resolved as a single-choice role so one cooled peer cannot drop
+    // a protected leg to Flexible at draw time.
+    let mut role_membership: BTreeMap<String, RoleReserveMembership> = BTreeMap::new();
+    let mut reviewer_leg_membership: BTreeMap<String, RoleReserveMembership> = BTreeMap::new();
+    let mut resolutions: Vec<RoleResolution> = Vec::new();
+    for input in roles {
+        if input.role == "reviewer" {
+            let mut legs: Vec<RoleResolution> = input
+                .choices
+                .iter()
+                .map(|choice| {
+                    resolve_role("reviewer", std::slice::from_ref(choice), pools, profiles)
+                })
+                .collect();
+            for (choice, leg) in input.choices.iter().zip(legs.iter_mut()) {
+                leg.target_model = Some(choice.model.clone());
+                reviewer_leg_membership.insert(choice.model.clone(), leg.membership.clone());
+            }
+            // With one leg (or identical legs) the role-level membership is
+            // that leg's; otherwise draws look legs up by configured model.
+            let identical = legs
+                .iter()
+                .map(|leg| &leg.membership)
+                .collect::<BTreeSet<_>>();
+            if identical.len() == 1 && !legs.is_empty() {
+                role_membership.insert("reviewer".to_owned(), legs[0].membership.clone());
+            }
+            resolutions.append(&mut legs);
+        } else {
+            let resolved = resolve_role(&input.role, &input.choices, pools, profiles);
+            if input.role == "primary" {
+                // `orchestrator` uses `[subagents].primary` (config.rs).
+                role_membership.insert("orchestrator".to_owned(), resolved.membership.clone());
+            }
+            role_membership.insert(input.role.clone(), resolved.membership.clone());
+            resolutions.push(resolved);
+        }
+    }
+    let primary_membership = role_membership
+        .get("primary")
+        .cloned()
+        .unwrap_or(RoleReserveMembership::Flexible);
+    let primary_pools: ProtectedGroupKey = match &primary_membership {
+        RoleReserveMembership::Protected(key) => key.clone(),
+        RoleReserveMembership::Flexible => BTreeSet::new(),
+    };
+
+    // Synthetic pinned groups: an active primary/orchestrator session on a
+    // subscription profile outside P(primary) reserves across its
+    // same-provider Move peer set (every enabled subscription pool of that
+    // harness offering the session's model).
+    let mut pinned_groups: BTreeMap<
+        String,
+        (ProtectedGroupKey, Option<String>, Option<HarnessKind>),
+    > = BTreeMap::new();
+    for (session_id, (profile_id, model)) in pinned_sessions {
+        let Some(profile) = profiles
+            .iter()
+            .find(|profile| &profile.profile_id == profile_id)
+        else {
+            continue;
+        };
+        let model = model.clone().or_else(|| profile.models.first().cloned());
+        let Some(session_model) = model else {
+            continue;
+        };
+        let profile_pools: BTreeSet<PoolIdentity> = pools
+            .iter()
+            .filter(|pool| pool.member_profiles.contains(profile_id))
+            .map(|pool| pool.identity.clone())
+            .collect();
+        if profile_pools.is_empty() || !profile_pools.is_disjoint(&primary_pools) {
+            continue;
+        }
+        let peer_set: ProtectedGroupKey = pools
+            .iter()
+            .filter(|pool| {
+                pool_matches_choice(
+                    pool,
+                    &ReserveRoleChoice {
+                        harness: profile.harness,
+                        model: session_model.clone(),
+                    },
+                )
+            })
+            .map(|pool| pool.identity.clone())
+            .collect();
+        let peer_set = if peer_set.is_empty() {
+            profile_pools
+        } else {
+            peer_set
+        };
+        pinned_groups.insert(
+            session_id.clone(),
+            (peer_set, Some(session_model), Some(profile.harness)),
+        );
+    }
+
+    // Attribute hourly demand to protected groups, scaling each turn's
+    // API-USD to the role's configured model.
+    let mut group_buckets: BTreeMap<ProtectedGroupKey, Vec<HourlyRoleDemandBucket>> =
+        BTreeMap::new();
+    for bucket in demand_buckets {
+        let source_harness = bucket
+            .profile_id
+            .as_deref()
+            .and_then(|id| harness_by_profile.get(id).copied());
+        let mut attribute = |key: &ProtectedGroupKey,
+                             target: Option<(&str, HarnessKind)>,
+                             bucket: &HourlyRoleDemandBucket| {
+            let scale = benchmark_scale(
+                power_ranking,
+                target,
+                bucket.model.as_deref(),
+                source_harness
+                    .or(target.map(|(_, harness)| harness))
+                    .unwrap_or(HarnessKind::Codex),
+            );
+            let mut scaled = bucket.clone();
+            scaled.priced_usd *= scale;
+            group_buckets.entry(key.clone()).or_default().push(scaled);
+        };
+        match bucket.role.as_str() {
+            "primary" | "orchestrator" => {
+                if let Some(session_id) = bucket.pinned_session_id.as_deref()
+                    && let Some((key, model, harness)) = pinned_groups.get(session_id)
+                {
+                    let target = model.as_deref().zip(*harness);
+                    attribute(key, target, bucket);
+                    continue;
+                }
+                if let RoleReserveMembership::Protected(key) = &primary_membership {
+                    let target = resolutions
+                        .iter()
+                        .find(|resolution| resolution.role == "primary")
+                        .and_then(|resolution| {
+                            resolution
+                                .target_model
+                                .as_deref()
+                                .zip(resolution.target_harness)
+                        });
+                    attribute(key, target, bucket);
+                }
+            }
+            "reviewer" => {
+                let leg_keys: BTreeSet<ProtectedGroupKey> = reviewer_leg_membership
+                    .values()
+                    .filter_map(|membership| match membership {
+                        RoleReserveMembership::Protected(key) => Some(key.clone()),
+                        RoleReserveMembership::Flexible => None,
+                    })
+                    .collect();
+                if leg_keys.len() <= 1 {
+                    if let Some(key) = leg_keys.iter().next() {
+                        let target = resolutions
+                            .iter()
+                            .find(|resolution| resolution.role == "reviewer")
+                            .and_then(|resolution| {
+                                resolution
+                                    .target_model
+                                    .as_deref()
+                                    .zip(resolution.target_harness)
+                            });
+                        attribute(key, target, bucket);
+                    }
+                } else {
+                    // Split legs: attribute by the model provider the turn
+                    // ran on; a turn that matches no leg's provider is
+                    // counted against every leg (conservative).
+                    let bucket_provider = bucket
+                        .model
+                        .as_deref()
+                        .and_then(mj_core::model_catalog::model_provider);
+                    let mut matched = false;
+                    for resolution in resolutions
+                        .iter()
+                        .filter(|resolution| resolution.role == "reviewer")
+                    {
+                        let RoleReserveMembership::Protected(key) = &resolution.membership else {
+                            continue;
+                        };
+                        let leg_provider = resolution
+                            .target_model
+                            .as_deref()
+                            .and_then(mj_core::model_catalog::model_provider);
+                        if leg_provider.is_some() && leg_provider == bucket_provider {
+                            let target = resolution
+                                .target_model
+                                .as_deref()
+                                .zip(resolution.target_harness);
+                            attribute(key, target, bucket);
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        for resolution in resolutions
+                            .iter()
+                            .filter(|resolution| resolution.role == "reviewer")
+                        {
+                            let RoleReserveMembership::Protected(key) = &resolution.membership
+                            else {
+                                continue;
+                            };
+                            let target = resolution
+                                .target_model
+                                .as_deref()
+                                .zip(resolution.target_harness);
+                            attribute(key, target, bucket);
+                        }
+                    }
+                }
+            }
+            role => {
+                if let Some(RoleReserveMembership::Protected(key)) = role_membership.get(role) {
+                    let target = resolutions
+                        .iter()
+                        .find(|resolution| resolution.role == role)
+                        .and_then(|resolution| {
+                            resolution
+                                .target_model
+                                .as_deref()
+                                .zip(resolution.target_harness)
+                        });
+                    attribute(key, target, bucket);
+                }
+            }
+        }
+    }
+    // Pinned groups with no historical turns still reserve nothing, but a
+    // pinned group must exist in the LP when its session has demand.
+    for (key, _, _) in pinned_groups.values() {
+        group_buckets.entry(key.clone()).or_default();
+    }
+
+    // Per-pool censored hours: any member profile reading 0% that hour means
+    // the physical account was exhausted.
+    let pool_censored: BTreeMap<PoolIdentity, BTreeSet<i64>> = pools
+        .iter()
+        .map(|pool| {
+            let hours = pool
+                .member_profiles
+                .iter()
+                .flat_map(|profile_id| {
+                    censored_hours
+                        .get(&(profile_id.clone(), pool.identity.model_scope.clone()))
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                })
+                .collect();
+            (pool.identity.clone(), hours)
+        })
+        .collect();
+
+    let now_ms = now_seconds.saturating_mul(1000);
+    let mut lp_pools: Vec<ReserveLpPool> = Vec::new();
+    let mut lp_index_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for (index, pool) in pools.iter().enumerate() {
+        let Some(budget) = budgets[index] else {
+            continue;
+        };
+        lp_index_of.insert(index, lp_pools.len());
+        lp_pools.push(ReserveLpPool {
+            identity: pool.identity.clone(),
+            reset_hours: pool.reset_hours,
+            current_cap: (pool.remaining_pct - RESERVE_FLOOR_PCT).max(0.0),
+            next_cap: if pool.has_known_future_reset {
+                (100.0 - RESERVE_FLOOR_PCT)
+                    * ((HORIZON_HOURS - pool.reset_hours).max(0.0) / HORIZON_HOURS)
+            } else {
+                0.0
+            },
+            pct_per_usd: 100.0 / budget,
+        });
+    }
+
+    let mut lp_groups: Vec<ReserveLpGroup> = Vec::new();
+    let mut rates: Vec<f64> = Vec::new();
+    for (key, buckets) in &group_buckets {
+        // An hour is censored for the group when every pool was exhausted.
+        let mut censored_iter = key.iter();
+        let censored = match censored_iter.next() {
+            None => BTreeSet::new(),
+            Some(first) => {
+                let mut hours = pool_censored.get(first).cloned().unwrap_or_default();
+                for pool in censored_iter {
+                    let pool_hours = pool_censored.get(pool).cloned().unwrap_or_default();
+                    hours = hours.intersection(&pool_hours).copied().collect();
+                }
+                hours
+            }
+        };
+        let group_rates =
+            compute_uncensored_group_rates(buckets, &censored, now_ms, fallback_mean_turn_usd);
+        let uninflated = group_rates.rate_24h.max(group_rates.rate_7d);
+        if !uninflated.is_finite() || uninflated <= 0.0 {
+            continue;
+        }
+        let total_budget: f64 = key
+            .iter()
+            .filter_map(|identity| pool_by_identity.get(identity))
+            .filter_map(|&index| budgets[index])
+            .sum();
+        let share = if total_budget > 0.0 {
+            (uninflated * HORIZON_HOURS) / total_budget
+        } else {
+            0.0
+        };
+        let k_eff = if share >= 1.0 {
+            1.0
+        } else if share > 0.0 {
+            DEFAULT_SAFETY_FACTOR_K.min(0.95 / share).max(1.0)
+        } else {
+            DEFAULT_SAFETY_FACTOR_K
+        };
+        let providers: BTreeSet<&str> = key
+            .iter()
+            .filter_map(|identity| pool_by_identity.get(identity))
+            .filter_map(|&index| provider_name_for_harness(pools[index].harness))
+            .collect();
+        let pool_indices: Vec<usize> = key
+            .iter()
+            .filter_map(|identity| pool_by_identity.get(identity).copied())
+            .filter_map(|index| lp_index_of.get(&index).copied())
+            .collect();
+        lp_groups.push(ReserveLpGroup {
+            key: key.clone(),
+            priority_weight: if providers.len() > 1 { 0.95 } else { 1.0 },
+            pool_indices,
+        });
+        rates.push(uninflated * k_eff);
+    }
+
+    let mut plan = CrossRoleReservePlan {
+        computed_at_epoch_seconds: now_seconds,
+        safety_factor_k: DEFAULT_SAFETY_FACTOR_K,
+        status: ReserveSolveStatus::SkippedNoProtectedDemand,
+        profile_to_pool: resolution.profile_to_pool.clone(),
+        role_membership,
+        reviewer_leg_membership,
+        pools: BTreeMap::new(),
+        empirical_budgets: empirical_budgets.clone(),
+        connected_shortfalls_usd: Vec::new(),
+    };
+    if lp_groups.is_empty() {
+        return plan;
+    }
+    let outcome = solve_weekly_reserve_lp(&lp_pools, &lp_groups, &|group, t_start, t_end| {
+        rates[group] * (t_end - t_start)
+    });
+    plan.status = outcome.status.clone();
+    if matches!(outcome.status, ReserveSolveStatus::Solved { .. }) {
+        plan.pools = outcome.allocations;
+        plan.connected_shortfalls_usd = outcome.connected_shortfalls_usd;
+    }
+    plan
+}
+
+#[cfg(test)]
+mod reserve_lp_tests {
+    use super::*;
+    use mj_client::quota::{API_LABEL, QuotaWindow};
+
+    fn identity(name: &str) -> PoolIdentity {
+        PoolIdentity {
+            account_key: name.into(),
+            model_scope: None,
+        }
+    }
+
+    fn lp_pool(name: &str, reset_hours: f64, remaining_pct: f64, budget_usd: f64) -> ReserveLpPool {
+        ReserveLpPool {
+            identity: identity(name),
+            reset_hours,
+            current_cap: (remaining_pct - RESERVE_FLOOR_PCT).max(0.0),
+            next_cap: (100.0 - RESERVE_FLOOR_PCT)
+                * ((HORIZON_HOURS - reset_hours).max(0.0) / HORIZON_HOURS),
+            pct_per_usd: 100.0 / budget_usd,
+        }
+    }
+
+    fn group(names: &[&str], pools: &[ReserveLpPool], priority_weight: f64) -> ReserveLpGroup {
+        let pool_indices = names
+            .iter()
+            .map(|name| {
+                pools
+                    .iter()
+                    .position(|pool| pool.identity.account_key == *name)
+                    .expect("pool exists")
+            })
+            .collect();
+        ReserveLpGroup {
+            key: names.iter().map(|name| identity(name)).collect(),
+            priority_weight,
+            pool_indices,
+        }
+    }
+
+    fn constant_demand(rates: &[f64]) -> impl Fn(usize, f64, f64) -> f64 + '_ {
+        move |group, t_start, t_end| rates[group] * (t_end - t_start)
+    }
+
+    #[test]
+    fn staggered_reset_parity_with_reference_prototype() {
+        // The certified reference fixture from weekly_lp.py: A = 2% @ 12h,
+        // B = 80% @ 100h, demand 1 USD/hour for the first 100 hours.
+        let pool_a = ReserveLpPool {
+            current_cap: 1.0,
+            next_cap: 99.0 * 88.0 / 168.0,
+            ..lp_pool("A", 12.0, 2.0, 100.0)
+        };
+        let pool_b = ReserveLpPool {
+            current_cap: 79.0,
+            next_cap: 0.0,
+            ..lp_pool("B", 100.0, 80.0, 100.0)
+        };
+        let pools = vec![pool_a, pool_b];
+        let groups = vec![group(&["A", "B"], &pools, 1.0)];
+        let demand = |_: usize, t_start: f64, t_end: f64| {
+            (100.0f64.min(t_end) - 100.0f64.min(t_start)).max(0.0)
+        };
+        let outcome = solve_weekly_reserve_lp(&pools, &groups, &demand);
+        assert!(
+            matches!(outcome.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            outcome.status
+        );
+        let (stage1, stage2) = outcome.certificate_residuals.expect("certificates");
+        assert!(stage1 < 1e-7, "stage-1 residual {stage1:e}");
+        assert!(stage2 < 1e-7, "stage-2 residual {stage2:e}");
+        let reserved_a = outcome.allocations[&identity("A")].total_reserved_pct;
+        let reserved_b = outcome.allocations[&identity("B")].total_reserved_pct;
+        assert!(
+            (reserved_a - 0.601786).abs() < 1e-5,
+            "A reserves {reserved_a}"
+        );
+        assert!(
+            (reserved_b - 47.541071).abs() < 1e-5,
+            "B reserves {reserved_b}"
+        );
+    }
+
+    #[test]
+    fn seventeen_pool_real_topology_benchmark() {
+        // The production shape from the plan: 6 Codex + 7 Claude + 2 Gemini +
+        // 1 Grok + 1 Kimi pools with staggered resets and 4 overlapping
+        // groups. Measured on this host (debug profile): see test output.
+        let mut pools = Vec::new();
+        let codex = [12.0, 36.0, 60.0, 84.0, 108.0, 132.0];
+        let claude = [18.0, 36.0, 54.0, 72.0, 90.0, 120.0, 150.0];
+        let remaining = [0.0, 10.0, 25.0, 51.0, 0.0, 80.0];
+        for (i, (&reset, &remaining)) in codex.iter().zip(remaining.iter()).enumerate() {
+            pools.push(lp_pool(&format!("codex{i}"), reset, remaining, 1545.7));
+        }
+        for (i, &reset) in claude.iter().enumerate() {
+            pools.push(lp_pool(
+                &format!("claude{i}"),
+                reset,
+                5.0 + 12.0 * i as f64,
+                2145.2,
+            ));
+        }
+        pools.push(lp_pool("gemini", 30.0, 62.0, 1097.8));
+        pools.push(lp_pool("gemini2", 90.0, 41.0, 1097.8));
+        pools.push(lp_pool("grok", 60.0, 94.0, 472.2));
+        pools.push(lp_pool("kimi", 100.0, 67.0, 96.9));
+        let codex_names: Vec<&str> = (0..6).map(|_| "").collect();
+        let _ = codex_names;
+        let groups = vec![
+            group(
+                &["codex0", "codex1", "codex2", "codex3", "codex4", "codex5"],
+                &pools,
+                1.0,
+            ),
+            group(
+                &[
+                    "claude0", "claude1", "claude2", "claude3", "claude4", "claude5", "claude6",
+                ],
+                &pools,
+                1.0,
+            ),
+            group(&["gemini", "gemini2"], &pools, 1.0),
+            group(&["codex0", "codex1", "grok", "kimi"], &pools, 0.95),
+        ];
+        let rates = [12.0, 25.0, 8.0, 2.0];
+        let outcome = solve_weekly_reserve_lp(&pools, &groups, &constant_demand(&rates));
+        let ReserveSolveStatus::Solved {
+            pivots,
+            solve_micros,
+        } = outcome.status
+        else {
+            panic!("solve failed: {:?}", outcome.status);
+        };
+        let (stage1, stage2) = outcome.certificate_residuals.expect("certificates");
+        assert!(
+            stage1 < 1e-7 && stage2 < 1e-7,
+            "residuals {stage1:e}/{stage2:e}"
+        );
+        println!(
+            "17-pool topology: pivots={pivots} solve_micros={solve_micros} residuals={stage1:e}/{stage2:e}"
+        );
+    }
+
+    /// Deterministic xorshift64* so the stress run is reproducible.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn f64(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn range(&mut self, low: usize, high: usize) -> usize {
+            low + (self.next() as usize % (high - low + 1))
+        }
+    }
+
+    #[test]
+    fn randomized_stress_benchmark() {
+        let mut rng = Rng(0x5eed_5eed_5eed_5eed);
+        let mut max_pivots = 0usize;
+        let mut max_micros = 0u64;
+        let mut max_residual = 0.0f64;
+        for instance in 0..1000 {
+            let pool_count = rng.range(5, 17);
+            let pools: Vec<ReserveLpPool> = (0..pool_count)
+                .map(|p| {
+                    let reset = rng.f64() * HORIZON_HOURS;
+                    let remaining = rng.f64() * 100.0;
+                    let budget = 100.0 + rng.f64() * 2900.0;
+                    lp_pool(&format!("p{p}"), reset, remaining, budget)
+                })
+                .collect();
+            let group_count = rng.range(1, 5);
+            let groups: Vec<ReserveLpGroup> = (0..group_count)
+                .map(|g| {
+                    // A nonempty random subset of pools.
+                    let mut names: Vec<String> = (0..pool_count)
+                        .filter(|_| rng.f64() < 0.55)
+                        .map(|p| format!("p{p}"))
+                        .collect();
+                    if names.is_empty() {
+                        names.push(format!("p{}", rng.range(0, pool_count - 1)));
+                    }
+                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let weight = if g == group_count - 1 && rng.f64() < 0.4 {
+                        0.95
+                    } else {
+                        1.0
+                    };
+                    group(&refs, &pools, weight)
+                })
+                .collect();
+            let rates: Vec<f64> = (0..group_count).map(|_| rng.f64() * 50.0).collect();
+            let outcome = solve_weekly_reserve_lp(&pools, &groups, &constant_demand(&rates));
+            let ReserveSolveStatus::Solved {
+                pivots,
+                solve_micros,
+            } = outcome.status
+            else {
+                panic!("instance {instance} failed to solve: {:?}", outcome.status);
+            };
+            let (stage1, stage2) = outcome.certificate_residuals.expect("certificates");
+            let residual = stage1.max(stage2);
+            assert!(residual < 1e-7, "instance {instance} residual {residual:e}");
+            max_pivots = max_pivots.max(pivots);
+            max_micros = max_micros.max(solve_micros);
+            max_residual = max_residual.max(residual);
+        }
+        println!(
+            "randomized stress (1000 instances): max_pivots={max_pivots} max_micros={max_micros} max_residual={max_residual:e} MAX_SIMPLEX_PIVOTS={MAX_SIMPLEX_PIVOTS}"
+        );
+        assert!(max_pivots < MAX_SIMPLEX_PIVOTS);
+    }
+
+    #[test]
+    fn a_failed_certificate_publishes_empty_reserves() {
+        let pools = vec![lp_pool("a", 24.0, 80.0, 1000.0)];
+        let groups = vec![group(&["a"], &pools, 1.0)];
+        let outcome =
+            solve_weekly_reserve_lp_inner(&pools, &groups, &|_, t0, t1| 10.0 * (t1 - t0), true);
+        assert!(
+            matches!(outcome.status, ReserveSolveStatus::Failed { .. }),
+            "{:?}",
+            outcome.status
+        );
+        assert!(outcome.allocations.is_empty());
+        assert!(outcome.connected_shortfalls_usd.is_empty());
+    }
+
+    fn week_window(
+        remaining: Option<u8>,
+        resets_at: Option<i64>,
+        scope: Option<&str>,
+    ) -> QuotaWindow {
+        QuotaWindow {
+            label: "Week".into(),
+            remaining_percent: remaining,
+            duration_seconds: Some(7 * 86_400),
+            model_scope: scope.map(str::to_owned),
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: resets_at,
+        }
+    }
+
+    fn measured_window(used: i64, limit: i64, resets_at: i64) -> QuotaWindow {
+        QuotaWindow {
+            used: Some(used),
+            limit: Some(limit),
+            ..week_window(None, Some(resets_at), None)
+        }
+    }
+
+    fn report(
+        profile_id: &str,
+        harness: HarnessKind,
+        windows: Vec<QuotaWindow>,
+        identity_hash: Option<&str>,
+        price: Option<u32>,
+    ) -> ProfileQuota {
+        ProfileQuota {
+            monthly_price_usd: price,
+            paid_credits: None,
+            banked_resets: None,
+            profile_id: profile_id.into(),
+            harness,
+            windows,
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: 9_999_000,
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+            account_identity_hash: identity_hash.map(str::to_owned),
+        }
+    }
+
+    fn sub_profile(
+        profile_id: &str,
+        harness: HarnessKind,
+        models: &[&str],
+        windows: Vec<QuotaWindow>,
+        identity_hash: Option<&str>,
+        price: Option<u32>,
+    ) -> ReserveProfileInput {
+        ReserveProfileInput {
+            profile_id: profile_id.into(),
+            harness,
+            may_consume_credits: false,
+            models: models.iter().map(|m| m.to_string()).collect(),
+            report: Some(report(profile_id, harness, windows, identity_hash, price)),
+        }
+    }
+
+    fn api_profile(profile_id: &str, harness: HarnessKind, models: &[&str]) -> ReserveProfileInput {
+        let mut priced = sub_profile(profile_id, harness, models, Vec::new(), None, None);
+        priced.report.as_mut().expect("report").extra = Some(API_LABEL.into());
+        priced
+    }
+
+    fn role(name: &str, choices: &[(&str, HarnessKind)]) -> ReserveRoleInput {
+        ReserveRoleInput {
+            role: name.into(),
+            choices: choices
+                .iter()
+                .map(|&(model, harness)| ReserveRoleChoice {
+                    harness,
+                    model: model.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn shared_login_reports_coalesce_into_one_physical_pool() {
+        let now = 10_000_000;
+        let reset = now + 3 * 86_400;
+        let profiles = ["codex", "codex-review_arms_rql", "codex-review_arms_rql-2"].map(|id| {
+            sub_profile(
+                id,
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(0), Some(reset), None)],
+                Some("deadbeef"),
+                Some(200),
+            )
+        });
+        let resolution = resolve_physical_pools(&profiles, now);
+        assert_eq!(resolution.pools.len(), 1);
+        let pool = &resolution.pools[0];
+        assert_eq!(pool.identity.account_key, "acct:deadbeef");
+        assert_eq!(pool.member_profiles.len(), 3);
+        // One pool means the account's refill is credited exactly once.
+        for id in ["codex", "codex-review_arms_rql", "codex-review_arms_rql-2"] {
+            assert_eq!(
+                resolution.profile_to_pool[&(id.to_owned(), None)],
+                pool.identity
+            );
+        }
+    }
+
+    #[test]
+    fn same_reset_and_reading_coalesce_without_an_account_id() {
+        let now = 10_000_000;
+        let reset = now + 86_400;
+        let profiles = vec![
+            sub_profile(
+                "codex-a",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![measured_window(597, 1000, reset)],
+                None,
+                Some(200),
+            ),
+            // 40.0% remaining within 0.5 points and 60s of codex-a.
+            sub_profile(
+                "codex-b",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(40), Some(reset + 60), None)],
+                None,
+                Some(200),
+            ),
+            // Same harness but a reset hours away: a different account.
+            sub_profile(
+                "codex-c",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(40), Some(reset + 3600), None)],
+                None,
+                Some(200),
+            ),
+            // A different harness never coalesces with a Codex reading.
+            sub_profile(
+                "claude-a",
+                HarnessKind::Claude,
+                &["claude-opus-5-5"],
+                vec![measured_window(597, 1000, reset)],
+                None,
+                Some(200),
+            ),
+        ];
+        let resolution = resolve_physical_pools(&profiles, now);
+        assert_eq!(resolution.pools.len(), 3);
+        let coalesced = resolution
+            .pools
+            .iter()
+            .find(|pool| pool.identity.account_key == "coalesced:Codex:codex-a")
+            .expect("coalesced pool");
+        assert_eq!(coalesced.member_profiles, ["codex-a", "codex-b"]);
+        for (id, key) in [
+            ("codex-c", "profile:codex-c"),
+            ("claude-a", "profile:claude-a"),
+        ] {
+            assert_eq!(
+                resolution.profile_to_pool[&(id.to_owned(), None)].account_key,
+                key
+            );
+        }
+    }
+
+    const TEST_NOW: i64 = 86_400 * 100_000;
+
+    fn demand_bucket(
+        role: &str,
+        profile: &str,
+        model: &str,
+        hour_start: i64,
+        usd: f64,
+        pinned: Option<&str>,
+    ) -> HourlyRoleDemandBucket {
+        HourlyRoleDemandBucket {
+            hour_start_ms: hour_start,
+            profile_id: Some(profile.into()),
+            role: role.into(),
+            model: Some(model.into()),
+            pinned_session_id: pinned.map(str::to_owned),
+            priced_usd: usd,
+            priced_turns: 1,
+            unpriced_turns: 0,
+        }
+    }
+
+    /// Hourly buckets of `usd_per_hour` spread over the trailing `hours`.
+    fn spread_buckets(
+        role: &str,
+        profile: &str,
+        model: &str,
+        usd_per_hour: f64,
+        hours: i64,
+        pinned: Option<&str>,
+    ) -> Vec<HourlyRoleDemandBucket> {
+        let current_hour = TEST_NOW * 1000;
+        (0..hours)
+            .map(|n| {
+                demand_bucket(
+                    role,
+                    profile,
+                    model,
+                    current_hour - n * HOUR_MS,
+                    usd_per_hour,
+                    pinned,
+                )
+            })
+            .collect()
+    }
+
+    fn budgets(entries: &[(&str, Option<u32>, f64)]) -> BTreeMap<(String, Option<u32>), f64> {
+        entries
+            .iter()
+            .map(|(provider, price, budget)| (((*provider).to_owned(), *price), *budget))
+            .collect()
+    }
+
+    #[test]
+    fn shortage_week_reserves_openai_fully_for_subscription_only_roles() {
+        let codex = ["codex", "codex2", "codex3", "codex4", "codex5", "codex6"];
+        let resets = [12, 24, 48, 72, 144, 96];
+        let remaining = [0u8, 10, 0, 0, 51, 0];
+        let mut profiles: Vec<ReserveProfileInput> = codex
+            .iter()
+            .zip(resets.iter())
+            .zip(remaining.iter())
+            .map(|((&id, &reset_hours), &rem)| {
+                sub_profile(
+                    id,
+                    HarnessKind::Codex,
+                    &["gpt-6.1-terra"],
+                    vec![week_window(
+                        Some(rem),
+                        Some(TEST_NOW + reset_hours * 3600),
+                        None,
+                    )],
+                    Some(&format!("hash-{id}")),
+                    Some(200),
+                )
+            })
+            .collect();
+        profiles.push(sub_profile(
+            "kimi",
+            HarnessKind::Kimi,
+            &["kimi-k3.1-pro"],
+            vec![week_window(Some(67), Some(TEST_NOW + 120 * 3600), None)],
+            None,
+            None,
+        ));
+        profiles.push(api_profile("dsh", HarnessKind::Dsh, &["deepseek-flash"]));
+        profiles.push(sub_profile(
+            "grok",
+            HarnessKind::Grok,
+            &["grok-4.7"],
+            vec![week_window(Some(80), Some(TEST_NOW + 144 * 3600), None)],
+            None,
+            None,
+        ));
+        let roles = vec![
+            role("primary", &[("gpt-6.1-terra", HarnessKind::Codex)]),
+            role("reviewer", &[("gpt-6.1-terra", HarnessKind::Codex)]),
+            role(
+                "straightforward",
+                &[
+                    ("gpt-6.1-terra", HarnessKind::Codex),
+                    ("grok-4.7", HarnessKind::Grok),
+                ],
+            ),
+            role(
+                "subtle",
+                &[
+                    ("kimi-k3.1-pro", HarnessKind::Kimi),
+                    ("deepseek-flash", HarnessKind::Dsh),
+                    ("gpt-6.1-terra", HarnessKind::Codex),
+                ],
+            ),
+        ];
+        // Reviewer demand of $50/hour over the whole week: the pre-refill
+        // demand (12h * $50 = $600) exceeds the $590 the two live accounts
+        // hold, so the current cycles reserve fully.
+        let buckets = spread_buckets("reviewer", "codex5", "gpt-6.1-terra", 50.0, 168, None);
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("OpenAI", Some(200), 1000.0), ("xAI", None, 500.0)]),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        assert!(
+            matches!(plan.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            plan.status
+        );
+        let codex_group: ProtectedGroupKey = codex
+            .iter()
+            .map(|id| PoolIdentity {
+                account_key: format!("acct:hash-{id}"),
+                model_scope: None,
+            })
+            .collect();
+        assert_eq!(
+            plan.role_membership["subtle"],
+            RoleReserveMembership::Flexible
+        );
+        for role in ["primary", "orchestrator", "reviewer"] {
+            assert_eq!(
+                plan.role_membership[role],
+                RoleReserveMembership::Protected(codex_group.clone()),
+                "{role}"
+            );
+        }
+        let sf_group = plan.role_membership["straightforward"].clone();
+        let RoleReserveMembership::Protected(sf_key) = &sf_group else {
+            panic!("straightforward must be protected");
+        };
+        assert!(sf_key.is_superset(&codex_group));
+        assert!(sf_key.contains(&PoolIdentity {
+            account_key: "profile:grok".into(),
+            model_scope: None,
+        }));
+
+        let pool_of = |id: &str| plan.pool_identity_for_profile(id, None).expect(id);
+        let codex5 = pool_of("codex5");
+        let codex2 = pool_of("codex2");
+        let grok = pool_of("grok");
+        // The two live accounts reserve their full current cycles.
+        let reserved5 = plan.pools[&codex5].total_reserved_pct;
+        let reserved2 = plan.pools[&codex2].total_reserved_pct;
+        assert!(
+            (reserved5 - 50.0).abs() < 1e-6,
+            "codex5 reserve {reserved5}"
+        );
+        assert!((reserved2 - 9.0).abs() < 1e-6, "codex2 reserve {reserved2}");
+        // Flexible subtle sees every point of the OpenAI reserve; the
+        // protected group sees none of its own.
+        assert_eq!(
+            plan.reserve_against(&codex5, &RoleReserveMembership::Flexible),
+            reserved5
+        );
+        assert_eq!(
+            plan.reserve_against(&codex2, &RoleReserveMembership::Flexible),
+            reserved2
+        );
+        assert_eq!(
+            plan.reserve_against(
+                &codex5,
+                &RoleReserveMembership::Protected(codex_group.clone())
+            ),
+            0.0
+        );
+        // straightforward steers onto grok: no reserve there against its own
+        // group, and the whole OpenAI reserve against it on codex pools.
+        assert_eq!(plan.reserve_against(&grok, &sf_group), 0.0);
+        assert_eq!(plan.reserve_against(&codex5, &sf_group), reserved5);
+        // A shortage this deep reports a connected-component shortfall.
+        assert!(!plan.connected_shortfalls_usd.is_empty());
+    }
+
+    #[test]
+    fn healthy_week_reserves_only_the_inflated_reviewer_share() {
+        let codex = ["codex", "codex2", "codex3", "codex4", "codex5"];
+        let mut profiles: Vec<ReserveProfileInput> = codex
+            .iter()
+            .map(|&id| {
+                sub_profile(
+                    id,
+                    HarnessKind::Codex,
+                    &["gpt-6.1-terra"],
+                    vec![week_window(Some(80), Some(TEST_NOW + 144 * 3600), None)],
+                    Some(&format!("hash-{id}")),
+                    Some(200),
+                )
+            })
+            .collect();
+        profiles.push(sub_profile(
+            "kimi",
+            HarnessKind::Kimi,
+            &["kimi-k3.1-pro"],
+            vec![week_window(Some(67), Some(TEST_NOW + 120 * 3600), None)],
+            None,
+            None,
+        ));
+        profiles.push(api_profile("dsh", HarnessKind::Dsh, &["deepseek-flash"]));
+        let roles = vec![
+            role("primary", &[("gpt-6.1-terra", HarnessKind::Codex)]),
+            role("reviewer", &[("gpt-6.1-terra", HarnessKind::Codex)]),
+            role(
+                "subtle",
+                &[
+                    ("kimi-k3.1-pro", HarnessKind::Kimi),
+                    ("deepseek-flash", HarnessKind::Dsh),
+                ],
+            ),
+        ];
+        // Reviewer at ~11% of the 5-account $5,000 pool: $550/week evenly.
+        let usd_per_hour = 550.0 / 168.0;
+        let buckets = spread_buckets(
+            "reviewer",
+            "codex5",
+            "gpt-6.1-terra",
+            usd_per_hour,
+            168,
+            None,
+        );
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("OpenAI", Some(200), 1000.0)]),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        assert!(
+            matches!(plan.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            plan.status
+        );
+        assert!(plan.connected_shortfalls_usd.is_empty());
+        // k_eff = 1.5 at an 11% share: the pool reserves ~16.5% spread evenly
+        // across the five equal accounts, leaving >60% surplus for subtle.
+        for id in codex {
+            let pool = plan.pool_identity_for_profile(id, None).expect(id);
+            let reserved = plan.pools[&pool].total_reserved_pct;
+            assert!(
+                (13.0..=17.0).contains(&reserved),
+                "{id} reserves {reserved}%"
+            );
+            assert!(80.0 - 1.0 - reserved > 60.0, "{id} surplus");
+            assert_eq!(
+                plan.reserve_against(&pool, &RoleReserveMembership::Flexible),
+                reserved
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_legacy_session_reserves_its_move_peer_set() {
+        let mut profiles = vec![
+            sub_profile(
+                "gemini",
+                HarnessKind::Antigravity,
+                &["gemini-4-neon"],
+                vec![week_window(
+                    Some(80),
+                    Some(TEST_NOW + 144 * 3600),
+                    Some("gemini"),
+                )],
+                Some("hash-gemini"),
+                None,
+            ),
+            sub_profile(
+                "gemini2",
+                HarnessKind::Antigravity,
+                &["gemini-4-neon"],
+                vec![week_window(
+                    Some(80),
+                    Some(TEST_NOW + 144 * 3600),
+                    Some("gemini"),
+                )],
+                Some("hash-gemini2"),
+                None,
+            ),
+            sub_profile(
+                "codex5",
+                HarnessKind::Codex,
+                &["gpt-6.1-sol"],
+                vec![week_window(Some(80), Some(TEST_NOW + 144 * 3600), None)],
+                Some("hash-codex5"),
+                Some(200),
+            ),
+        ];
+        let roles = vec![
+            role("primary", &[("gpt-6.1-sol", HarnessKind::Codex)]),
+            role("reviewer", &[("gpt-6.1-sol", HarnessKind::Codex)]),
+        ];
+        // The legacy orchestrator's turns stay out of Configured(primary):
+        // $200 pinned to gemini, $100 of ordinary primary demand on codex.
+        let mut buckets = spread_buckets(
+            "orchestrator",
+            "gemini",
+            "gemini-4-neon",
+            200.0 / 168.0,
+            168,
+            Some("session-legacy"),
+        );
+        buckets.extend(spread_buckets(
+            "primary",
+            "codex5",
+            "gpt-6.1-sol",
+            100.0 / 168.0,
+            168,
+            None,
+        ));
+        let pinned = BTreeMap::from([(
+            "session-legacy".to_owned(),
+            ("gemini".to_owned(), Some("gemini-4-neon".to_owned())),
+        )]);
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("Google", None, 1000.0), ("OpenAI", Some(200), 1000.0)]),
+            &pinned,
+            0.5,
+            TEST_NOW,
+        );
+        assert!(
+            matches!(plan.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            plan.status
+        );
+        // The pinned group covers the same-provider Move peer set.
+        let gemini_pool = PoolIdentity {
+            account_key: "acct:hash-gemini".into(),
+            model_scope: Some("gemini".into()),
+        };
+        let gemini2_pool = PoolIdentity {
+            account_key: "acct:hash-gemini2".into(),
+            model_scope: Some("gemini".into()),
+        };
+        let pinned_group: ProtectedGroupKey =
+            BTreeSet::from([gemini_pool.clone(), gemini2_pool.clone()]);
+        // k_eff = 1.5 at a 10% share: $300 of demand, of which the pre-reset
+        // 144/168 share ($257.14) reserves against the current cycles, split
+        // evenly over the two equal Gemini accounts (12.857 points each).
+        for pool in [&gemini_pool, &gemini2_pool] {
+            let reserved = plan.pools[pool].total_reserved_pct;
+            assert!(
+                (reserved - 12.857).abs() < 0.05,
+                "{pool:?} reserves {reserved}"
+            );
+            assert_eq!(
+                plan.reserve_against(
+                    pool,
+                    &RoleReserveMembership::Protected(pinned_group.clone())
+                ),
+                0.0
+            );
+        }
+        // Configured(primary) keeps only its own $100 -> $150 -> 12.857% of
+        // the single codex pool's current cycle, unpolluted by the legacy
+        // session's $200.
+        let codex_pool = plan
+            .pool_identity_for_profile("codex5", None)
+            .expect("codex5");
+        let reserved = plan.pools[&codex_pool].total_reserved_pct;
+        assert!(
+            (reserved - 12.857).abs() < 0.05,
+            "codex5 reserves {reserved}"
+        );
+        profiles.clear();
+    }
+
+    #[test]
+    fn antigravity_scoped_pools_are_isolated_and_unknown_supply_adds_no_capacity() {
+        let profiles = vec![
+            sub_profile(
+                "agy",
+                HarnessKind::Antigravity,
+                &["gemini-4-neon", "argon-1"],
+                vec![
+                    week_window(Some(80), Some(TEST_NOW + 144 * 3600), Some("gemini,!argon")),
+                    week_window(Some(50), Some(TEST_NOW + 144 * 3600), Some("argon")),
+                ],
+                Some("hash-agy"),
+                None,
+            ),
+            // A weekly reading with unknown remaining contributes no LP
+            // capacity but still resolves to an identity.
+            sub_profile(
+                "kimi2",
+                HarnessKind::Kimi,
+                &["kimi-k3.1-pro"],
+                vec![week_window(None, None, None)],
+                None,
+                None,
+            ),
+        ];
+        let roles = vec![
+            role("primary", &[("argon-1", HarnessKind::Antigravity)]),
+            role("reviewer", &[("gemini-4-neon", HarnessKind::Antigravity)]),
+        ];
+        let mut buckets = spread_buckets("primary", "agy", "argon-1", 100.0 / 168.0, 168, None);
+        buckets.extend(spread_buckets(
+            "reviewer",
+            "agy",
+            "gemini-4-neon",
+            200.0 / 168.0,
+            168,
+            None,
+        ));
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("Google", None, 1000.0)]),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        assert!(
+            matches!(plan.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            plan.status
+        );
+        let gemini_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: Some("gemini,!argon".into()),
+        };
+        let argon_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: Some("argon".into()),
+        };
+        // The reviewer reserves only on the gemini scope (k=1.5, $300 of
+        // weekly demand, of which the pre-reset 144/168 share reserves 25.7
+        // points), the primary only on the argon scope ($150 -> 12.86 points
+        // of the 49-point cap).
+        let reserved_gemini = plan.pools[&gemini_pool].total_reserved_pct;
+        let reserved_argon = plan.pools[&argon_pool].total_reserved_pct;
+        assert!(
+            (reserved_gemini - 25.714).abs() < 0.05,
+            "gemini scope reserves {reserved_gemini}"
+        );
+        assert!(
+            (reserved_argon - 12.857).abs() < 0.05,
+            "argon scope reserves {reserved_argon}"
+        );
+        // The unknown kimi weekly window adds no LP pool and no reserve.
+        let kimi_pool = plan
+            .pool_identity_for_profile("kimi2", None)
+            .expect("kimi2 identity");
+        assert!(!plan.pools.contains_key(&kimi_pool));
+        assert_eq!(
+            plan.reserve_against(&kimi_pool, &RoleReserveMembership::Flexible),
             0.0
         );
     }

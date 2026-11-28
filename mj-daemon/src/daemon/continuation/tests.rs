@@ -1504,6 +1504,8 @@ async fn quota_recovery_reads_full_owner_reports_without_requesting_another_prob
         limit: None,
     };
     let stored = ProfileQuota {
+        account_identity_hash: None,
+
         profile_id: "claude".into(),
         harness: HarnessKind::Claude,
         windows: vec![window("5H", None, 70, now + 3 * 3600)],
@@ -1865,6 +1867,8 @@ async fn quota_owner_wait_rechecks_identity_and_turn_without_holding_handoff() {
         }
         let reset = mj_core::clock::epoch_seconds() as i64 + 3600;
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: HarnessKind::Claude,
             windows: vec![QuotaWindow {
@@ -2720,6 +2724,8 @@ async fn quota_prepare_ignores_stale_profile_for_all_session_kinds() {
     let request =
         QuotaRefreshRequest::for_profile("profile-b", &profile, home.path().to_path_buf());
     let observed = ProfileQuota {
+        account_identity_hash: None,
+
         profile_id: "profile-b".into(),
         harness: HarnessKind::Claude,
         windows: vec![QuotaWindow {

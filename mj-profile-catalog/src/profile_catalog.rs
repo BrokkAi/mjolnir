@@ -3875,6 +3875,8 @@ mod tests {
     /// The report a refresh produces for a subscription profile.
     fn subscription_report(profile: &str, harness: HarnessKind) -> ProfileQuota {
         ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

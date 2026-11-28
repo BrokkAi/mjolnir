@@ -427,6 +427,8 @@ fn probeless_request(id: &str) -> QuotaRefreshRequest {
 
 fn stored_report(id: &str, age_seconds: u64) -> mj_controller::quota::ProfileQuota {
     mj_controller::quota::ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,

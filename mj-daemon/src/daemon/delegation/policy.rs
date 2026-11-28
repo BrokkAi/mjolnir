@@ -1316,6 +1316,8 @@ mod tests {
                 cache_identity: "old-profile".into(),
                 last_good: None,
                 report: Some(ProfileQuota {
+                    account_identity_hash: None,
+
                     profile_id: "codex".into(),
                     harness: mj_core::config::HarnessKind::Codex,
                     windows: Vec::new(),
@@ -1333,6 +1335,8 @@ mod tests {
         let outcome = mj_controller::quota::QuotaRefreshOutcome {
             cache_identity: "old-profile".into(),
             report: ProfileQuota {
+                account_identity_hash: None,
+
                 profile_id: "codex".into(),
                 harness: mj_core::config::HarnessKind::Codex,
                 windows: Vec::new(),
@@ -1390,6 +1394,8 @@ mod tests {
         assert_eq!(batch.forced_probes.len(), 1);
         pending.clear();
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![],
@@ -1454,6 +1460,8 @@ mod tests {
         ]);
         let probing = ["b".to_owned()].into_iter().collect();
         let report = |refreshed_at| ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "b".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![],
@@ -1498,6 +1506,8 @@ mod tests {
     #[test]
     fn failed_probe_keeps_the_last_good_reading() {
         let good = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![mj_controller::quota::QuotaWindow {
@@ -1565,6 +1575,8 @@ mod tests {
     #[test]
     fn published_quota_snapshot_keeps_claude_fable_and_hides_other_scopes() {
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

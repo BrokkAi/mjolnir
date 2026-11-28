@@ -190,6 +190,8 @@ fn documentation_dashboard() -> DashboardState {
         (
             "kimi-1".into(),
             ProfileQuota {
+                account_identity_hash: None,
+
                 paid_credits: None,
                 monthly_price_usd: None,
                 banked_resets: None,
@@ -358,6 +360,8 @@ fn profile_quota(
     refreshed: u64,
 ) -> ProfileQuota {
     ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,

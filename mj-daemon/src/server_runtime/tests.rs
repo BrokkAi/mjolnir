@@ -1639,6 +1639,8 @@ fn golden_phone_session_snapshot() {
             resets_at_epoch_seconds: Some(2_000_000_000),
         };
     let quota_report = |profile_id: &str, harness: HarnessKind, windows| ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -2536,6 +2538,8 @@ fn quota_projection_preserves_reset_metadata_and_marks_only_overdue_readings_sta
         let quotas = std::collections::BTreeMap::from([(
             "codex".to_owned(),
             ProfileQuota {
+                account_identity_hash: None,
+
                 paid_credits: None,
                 monthly_price_usd: None,
                 banked_resets: Some(1),

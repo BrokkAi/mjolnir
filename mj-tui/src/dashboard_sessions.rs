@@ -1921,6 +1921,8 @@ mod verdict_tests {
             BTreeMap::new(),
         );
         let sub_report = |profile_id: &str, remaining: u8| ProfileQuota {
+            account_identity_hash: None,
+
             monthly_price_usd: None,
             paid_credits: None,
             banked_resets: None,
@@ -1948,6 +1950,8 @@ mod verdict_tests {
         dashboard.quotas.insert(
             "dsf".to_owned(),
             ProfileQuota {
+                account_identity_hash: None,
+
                 monthly_price_usd: None,
                 paid_credits: None,
                 banked_resets: None,

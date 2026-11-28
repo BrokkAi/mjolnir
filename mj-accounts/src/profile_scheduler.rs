@@ -1253,6 +1253,8 @@ mod tests {
         error: Option<&str>,
     ) -> crate::quota::ProfileQuota {
         crate::quota::ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             monthly_price_usd: Some(200),

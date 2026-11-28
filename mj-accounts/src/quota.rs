@@ -296,6 +296,7 @@ impl QuotaReportPublication {
             refreshed_at_epoch_seconds: mj_core::clock::epoch_seconds(),
             rate_limited_until_epoch_seconds: None,
             next_check_at_epoch_seconds: None,
+            account_identity_hash: None,
         });
         report.error = Some(error.clone());
         Some(report)
@@ -359,6 +360,7 @@ fn failure_report(
         refreshed_at_epoch_seconds,
         rate_limited_until_epoch_seconds: schedule.map(|(until, _)| until),
         next_check_at_epoch_seconds: schedule.map(|(_, next_check)| next_check),
+        account_identity_hash: None,
     }
 }
 
@@ -753,6 +755,7 @@ async fn refresh_profile_with_cache_root(
         refreshed_at_epoch_seconds,
         rate_limited_until_epoch_seconds: None,
         next_check_at_epoch_seconds: None,
+        account_identity_hash: None,
     };
     // A harness that never shares its quota has nothing to probe and nothing
     // that failed, so it says `n/a` instead of reading as unavailable.
@@ -796,6 +799,7 @@ async fn refresh_profile_with_cache_root(
                             refreshed_at_epoch_seconds,
                             rate_limited_until_epoch_seconds: None,
                             next_check_at_epoch_seconds: None,
+                            account_identity_hash: None,
                         })
                 }
                 CodexQuotaSource::Provider(_) | CodexQuotaSource::UsagePriced { .. } => {
@@ -935,6 +939,7 @@ async fn refresh_profile_with_cache_root(
                             refreshed_at_epoch_seconds,
                             rate_limited_until_epoch_seconds: None,
                             next_check_at_epoch_seconds: None,
+                            account_identity_hash: report.account_identity_hash,
                         }),
                         CodexUsageStatus::Unavailable(error) => Err(anyhow::anyhow!(error)),
                     }
@@ -1018,6 +1023,7 @@ async fn refresh_profile_with_cache_root(
                 refreshed_at_epoch_seconds,
                 rate_limited_until_epoch_seconds: None,
                 next_check_at_epoch_seconds: None,
+                account_identity_hash: report.account_identity_hash,
             })
             .map_err(|error| match error {
                 claude_usage::ClaudeUsageError::RateLimited(retry_after) => {
@@ -1040,6 +1046,7 @@ async fn refresh_profile_with_cache_root(
                     refreshed_at_epoch_seconds,
                     rate_limited_until_epoch_seconds: None,
                     next_check_at_epoch_seconds: None,
+                    account_identity_hash: None,
                 })
         }
         // Grok Build publishes no HTTP quota endpoint. Its own usage view polls
@@ -1070,6 +1077,7 @@ async fn refresh_profile_with_cache_root(
                     refreshed_at_epoch_seconds,
                     rate_limited_until_epoch_seconds: None,
                     next_check_at_epoch_seconds: None,
+                    account_identity_hash: None,
                 })
                 .map_err(|error| anyhow::anyhow!(error.to_string()))
         }
@@ -1113,6 +1121,7 @@ async fn refresh_profile_with_cache_root(
                     refreshed_at_epoch_seconds,
                     rate_limited_until_epoch_seconds: None,
                     next_check_at_epoch_seconds: None,
+                    account_identity_hash: None,
                 })
             }
             Err(error) => Err(error),
@@ -1143,6 +1152,7 @@ async fn refresh_profile_with_cache_root(
                 refreshed_at_epoch_seconds,
                 rate_limited_until_epoch_seconds: None,
                 next_check_at_epoch_seconds: None,
+                account_identity_hash: None,
             }),
     };
     let report = result.unwrap_or_else(|error| {

@@ -144,6 +144,22 @@ pub struct ProfileQuota {
     /// later. Readers that predate it fall back to the hold's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_check_at_epoch_seconds: Option<u64>,
+    /// SHA-256 hex of `(harness, provider_account_id)` when the harness exposes
+    /// a stable account identifier, used to deduplicate shared logins across
+    /// multiple configured profiles without storing PII.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_identity_hash: Option<String>,
+}
+
+/// Hash a provider account identifier into the PII-free key
+/// [`ProfileQuota::account_identity_hash`] carries. The raw identifier is
+/// normalized (trimmed, lowercased) before hashing so two readings of the
+/// same account always agree, and only the digest is ever stored.
+pub fn hash_account_identity(harness: HarnessKind, raw_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(format!("{harness:?}\0{}", raw_id.trim().to_ascii_lowercase()).as_bytes());
+    mj_core::hex::lower_hex(hash.finalize())
 }
 
 /// Provider-native paid funds usable after included subscription quota ends.
@@ -693,6 +709,35 @@ mod tests {
             serde_json::to_value(&quota)
                 .unwrap()
                 .get("rate_limited_until_epoch_seconds")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn account_identity_hashes_normalize_and_keep_no_raw_identifier() {
+        let first = hash_account_identity(HarnessKind::Codex, "User@Example.com ");
+        let second = hash_account_identity(HarnessKind::Codex, "user@example.com");
+        assert_eq!(first, second);
+        assert!(first.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert!(!first.contains("user@example.com"));
+        // The harness is part of the key: a shared identifier string on two
+        // providers never coalesces accounts that are not shared.
+        assert_ne!(
+            first,
+            hash_account_identity(HarnessKind::Claude, "user@example.com")
+        );
+        // Older reports without the field still decode, and `None` stays
+        // out of the serialized form.
+        let quota: ProfileQuota = serde_json::from_value(serde_json::json!({
+            "profile_id": "codex", "harness": "codex", "windows": [],
+            "extra": null, "error": null, "refreshed_at_epoch_seconds": 0
+        }))
+        .unwrap();
+        assert_eq!(quota.account_identity_hash, None);
+        assert!(
+            serde_json::to_value(&quota)
+                .unwrap()
+                .get("account_identity_hash")
                 .is_none()
         );
     }

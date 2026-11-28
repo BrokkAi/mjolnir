@@ -1136,6 +1136,8 @@ mod tests {
         );
 
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,
@@ -1340,6 +1342,8 @@ mod tests {
         );
 
         let stale = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,
@@ -1643,6 +1647,8 @@ mod tests {
     #[test]
     fn zero_quota_is_excluded_and_api_ranks_last() {
         let mut report = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

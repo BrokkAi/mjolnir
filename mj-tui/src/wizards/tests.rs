@@ -2340,6 +2340,8 @@ fn new_session_profile_step_shows_weekly_and_five_hour_percentages() {
     dashboard.quotas = BTreeMap::from([(
         "claude-1".to_string(),
         ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

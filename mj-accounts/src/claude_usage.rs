@@ -34,6 +34,9 @@ pub struct ClaudeUsageReport {
     pub five_hour: Option<ClaudeUsageWindow>,
     pub week: Option<ClaudeUsageWindow>,
     pub scoped_weeks: Vec<(String, ClaudeUsageWindow)>,
+    /// PII-free hash of the Anthropic account behind the OAuth login, when the
+    /// profile endpoint was read, used to coalesce profiles sharing a login.
+    pub account_identity_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,7 +303,10 @@ async fn query_api(
         .get("extra_usage")
         .filter(|extra| extra.get("is_enabled").and_then(Value::as_bool) == Some(true))
     {
-        match query_paid_credits(client, usage_url, token, extra).await {
+        let (account_identity_hash, credits) =
+            query_paid_credits(client, usage_url, token, extra).await;
+        report.account_identity_hash = account_identity_hash;
+        match credits {
             Ok(credits) => report.paid_credits = Some(credits),
             Err(error) => tracing::warn!(%error, "Claude paid-credit balance unavailable"),
         }
@@ -352,62 +358,85 @@ async fn query_oauth_json(
         .map_err(|error| ClaudeUsageError::Query(error.to_string()))
 }
 
+/// The wallet balance plus the account identity from the profile answer. The
+/// identity is returned whenever the profile read succeeded, even if the
+/// wallet read failed afterwards.
 async fn query_paid_credits(
     client: &reqwest::Client,
     usage_url: &str,
     token: &str,
     extra: &Value,
-) -> Result<mj_client::quota::PaidCredits, ClaudeUsageError> {
+) -> (
+    Option<String>,
+    Result<mj_client::quota::PaidCredits, ClaudeUsageError>,
+) {
     let invalid = || ClaudeUsageError::Query("invalid paid-credit balance or spending cap".into());
-    let mut url = reqwest::Url::parse(usage_url).map_err(|_| invalid())?;
+    let mut url = match reqwest::Url::parse(usage_url) {
+        Ok(url) => url,
+        Err(_) => return (None, Err(invalid())),
+    };
     url.set_path("/api/oauth/profile");
     url.set_query(None);
     let profile =
-        query_oauth_json(client, url.clone(), token, Duration::from_secs(5), None).await?;
-    let organization = profile
-        .pointer("/organization/uuid")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(invalid)?;
-    url.set_path("/api/oauth/organizations/");
-    url.path_segments_mut()
-        .map_err(|_| invalid())?
-        .pop_if_empty()
-        .push(organization)
-        .push("prepaid")
-        .push("credits");
-    let wallet = query_oauth_json(
-        client,
-        url,
-        token,
-        Duration::from_secs(5),
-        Some(organization),
-    )
-    .await?;
-    let mut balance = wallet
-        .get("amount")
-        .and_then(Value::as_f64)
-        .ok_or_else(invalid)?;
-    if let Some(limit) = extra.get("monthly_limit").filter(|value| !value.is_null()) {
-        let limit = limit.as_f64().ok_or_else(invalid)?;
-        let used = extra
-            .get("used_credits")
+        match query_oauth_json(client, url.clone(), token, Duration::from_secs(5), None).await {
+            Ok(profile) => profile,
+            Err(error) => return (None, Err(error)),
+        };
+    let account_identity_hash = ["/account/uuid", "/organization/uuid", "/account/email"]
+        .iter()
+        .find_map(|path| profile.pointer(path).and_then(Value::as_str))
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| {
+            mj_client::quota::hash_account_identity(mj_core::config::HarnessKind::Claude, id)
+        });
+    let result = async {
+        let organization = profile
+            .pointer("/organization/uuid")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(invalid)?;
+        url.set_path("/api/oauth/organizations/");
+        url.path_segments_mut()
+            .map_err(|_| invalid())?
+            .pop_if_empty()
+            .push(organization)
+            .push("prepaid")
+            .push("credits");
+        let wallet = query_oauth_json(
+            client,
+            url,
+            token,
+            Duration::from_secs(5),
+            Some(organization),
+        )
+        .await?;
+        let mut balance = wallet
+            .get("amount")
             .and_then(Value::as_f64)
             .ok_or_else(invalid)?;
-        balance = balance.min(limit - used);
-    } else if extra.get("monthly_limit").is_none() {
-        return Err(invalid());
+        if let Some(limit) = extra.get("monthly_limit").filter(|value| !value.is_null()) {
+            let limit = limit.as_f64().ok_or_else(invalid)?;
+            let used = extra
+                .get("used_credits")
+                .and_then(Value::as_f64)
+                .ok_or_else(invalid)?;
+            balance = balance.min(limit - used);
+        } else if extra.get("monthly_limit").is_none() {
+            return Err(invalid());
+        }
+        if let (Some(spend), Some(funds)) = (
+            extra.get("currency").and_then(Value::as_str),
+            wallet.get("currency").and_then(Value::as_str),
+        ) && !spend.eq_ignore_ascii_case(funds)
+        {
+            return Err(ClaudeUsageError::Query(
+                "paid-credit currencies disagree".into(),
+            ));
+        }
+        mj_client::quota::PaidCredits::limited(balance).ok_or_else(invalid)
     }
-    if let (Some(spend), Some(funds)) = (
-        extra.get("currency").and_then(Value::as_str),
-        wallet.get("currency").and_then(Value::as_str),
-    ) && !spend.eq_ignore_ascii_case(funds)
-    {
-        return Err(ClaudeUsageError::Query(
-            "paid-credit currencies disagree".into(),
-        ));
-    }
-    mj_client::quota::PaidCredits::limited(balance).ok_or_else(invalid)
+    .await;
+    (account_identity_hash, result)
 }
 
 async fn refresh_and_retry(
@@ -958,6 +987,7 @@ fn parse_api_usage(payload: &Value) -> Option<ClaudeUsageReport> {
         five_hour,
         week,
         scoped_weeks,
+        account_identity_hash: None,
     })
 }
 
@@ -1067,6 +1097,7 @@ fn parse_cli_usage(output: &str) -> Option<ClaudeUsageReport> {
             five_hour,
             week,
             scoped_weeks,
+            account_identity_hash: None,
         },
     )
 }
@@ -1538,11 +1569,67 @@ Last 7d · 5966 requests · 78 sessions
             task.abort();
             assert_eq!(report.five_hour.unwrap().remaining_percent, 0);
             assert_eq!(report.paid_credits, expected.and_then(PaidCredits::limited));
+            // The profile answer carries the organization, so the identity
+            // hash is present exactly when the wallet read happened.
+            assert_eq!(
+                report.account_identity_hash,
+                enabled.then(|| {
+                    mj_client::quota::hash_account_identity(
+                        mj_core::config::HarnessKind::Claude,
+                        "test-org",
+                    )
+                })
+            );
             assert_eq!(
                 wallet_reads.load(std::sync::atomic::Ordering::SeqCst),
                 usize::from(enabled)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn account_identity_prefers_the_account_uuid_and_never_stores_it_raw() {
+        let app = Router::new()
+            .route("/usage", get(move || async move { Json(serde_json::json!({
+                "five_hour": {"utilization": 50},
+                "extra_usage": {"is_enabled": true, "monthly_limit": 2000, "used_credits": 0, "currency": "USD"}
+            })) }))
+            .route("/api/oauth/profile", get(|| async move {
+                Json(serde_json::json!({
+                    "account": {"uuid": "acct-uuid-1", "email": "owner@example.com"},
+                    "organization": {"uuid": "org-uuid-1"}
+                }))
+            }))
+            .route("/api/oauth/organizations/org-uuid-1/prepaid/credits", get(|| async move {
+                Json(serde_json::json!({"amount": 500, "currency": "USD"}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task =
+            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let report = query_api(
+            &reqwest::Client::new(),
+            &format!("http://{address}/usage"),
+            "test-token",
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+        task.abort();
+
+        let hash = report
+            .account_identity_hash
+            .expect("the profile answer identifies the account");
+        assert_eq!(
+            hash,
+            mj_client::quota::hash_account_identity(
+                mj_core::config::HarnessKind::Claude,
+                "acct-uuid-1",
+            )
+        );
+        assert!(!hash.contains("acct-uuid-1"));
+        assert!(!hash.contains("owner@example.com"));
     }
 
     async fn usage_status_only(

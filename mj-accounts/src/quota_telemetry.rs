@@ -1750,6 +1750,8 @@ mod tests {
             });
         }
         ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: profile_id.into(),
             harness: HarnessKind::Claude,
             monthly_price_usd: Some(200),
@@ -2544,6 +2546,8 @@ mod tests {
         let reset = now + 4 * 86_400;
         let antigravity_probe =
             |ts: u64, gemini_scope: &str, gemini_rem: u8, claude_rem: u8| ProfileQuota {
+                account_identity_hash: None,
+
                 monthly_price_usd: None,
                 paid_credits: None,
                 banked_resets: None,
