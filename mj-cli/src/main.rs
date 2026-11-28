@@ -3012,6 +3012,8 @@ async fn doctor(args: DoctorArgs) -> Result<()> {
     }
     if let Ok(mut daemon) = daemon::connect_management().await
         && let Ok(status) = daemon.status().await
+        && let Ok(identity) = daemon.identity().await
+        && matches!(identity.placement, daemon::DaemonPlacement::Host)
         && let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(status.pid)
     {
         checks.push(mj_setup::doctor::DoctorCheck {

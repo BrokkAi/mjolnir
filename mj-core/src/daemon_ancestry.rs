@@ -14,16 +14,10 @@ pub struct WorkerAncestor {
 pub fn worker_ancestor(pid: u32) -> Option<WorkerAncestor> {
     let mut pid = pid;
     while pid > 1 {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        let stat = std::fs::read(format!("/proc/{pid}/stat"))
             .map_err(|error| tracing::debug!(pid, %error, "could not read process ancestry"))
             .ok()?;
-        pid = stat
-            .rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(1)?
-            .parse()
-            .ok()?;
+        pid = parent_pid(&stat)?;
         if pid <= 1 {
             break;
         }
@@ -35,6 +29,17 @@ pub fn worker_ancestor(pid: u32) -> Option<WorkerAncestor> {
         }
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn parent_pid(stat: &[u8]) -> Option<u32> {
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = stat.get(end + 1..)?;
+    let parent = fields
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty())
+        .nth(1)?;
+    std::str::from_utf8(parent).ok()?.parse().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -50,6 +55,12 @@ fn worker_root_from_command(command: &[u8]) -> Option<PathBuf> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    // Hard-won: #1718: non-UTF-8 task names aborted the ancestry walk.
+    #[test]
+    fn parses_parent_after_non_utf8_task_name_and_last_parenthesis() {
+        assert_eq!(super::parent_pid(b"19 (bad\xff)name) S 42 1 1"), Some(42));
+    }
+
     // v2.65.0's mj-controller/src/targets/worker_daemon.rs matches this form.
     #[test]
     fn recognizes_the_frozen_worker_command_with_non_utf8_root() {
