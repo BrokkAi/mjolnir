@@ -234,6 +234,10 @@ token, and macOS host login lives in Keychain). Do not copy Codex's local linked
 Bare SSH and localhost targets use the host's Git/`gh` configuration for GitHub;
 do not add Mjolnir-side URL rewrites.
 
+For end-of-turn attention classification, `?`/`!` labeling, question-locator
+alignment, and classifier corpus rules, follow `.agents/docs/jev.md`
+(`## Principles`).
+
 ## Control plane and data plane
 
 The daemon (`mj daemon-run`, mj-daemon over mj-controller) is the control plane. It owns the
@@ -375,9 +379,7 @@ corresponding managed-install assets when changing a pin.
   and still matches a grant to the owning server rather than the call title.
 - Muse: update `mj-harness-install/assets/muse/runtime.json`, which the managed
   installer uses to verify the native binary.
-- dsh-acp: update `DSH_ACP_VERSION` in `mj-core/src/harness_runtime.rs` and
-  update `mj-worker/assets/dsh/runtime.json` checksums from the release
-  `.sha256` files.
+- dsh-acp: update `DSH_ACP_VERSION` in `mj-core/src/harness_runtime.rs`.
   Sessions and the model discovery probe use `dsh_acp_launch_script()` for
   the `npx -y @brokkai/dsh-acp@<version>` fallback.
   Then run `python3 tests/e2e/dsh_native_subagent_patch.py`: Mjolnir's DSH
