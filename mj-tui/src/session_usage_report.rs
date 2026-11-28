@@ -1411,10 +1411,12 @@ pub(crate) fn render(
         Some(Ok(report)) => provider_rows(dashboard, dialog, report, inner.width),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let section_gap = if compact { 0 } else { 1 };
-    let summary_budget = inner.height.saturating_sub(
-        header_height + bar_rows + row_gap + changes_height + footer_height + 2 * section_gap + 1,
-    );
+    let base_summary_budget = inner
+        .height
+        .saturating_sub(header_height + bar_rows + row_gap + changes_height + footer_height + 1);
+    let min_pace_rows = provider_lines.len().min(2) as u16;
+    let section_gap = u16::from(!compact && base_summary_budget >= min_pace_rows + 2);
+    let summary_budget = base_summary_budget.saturating_sub(2 * section_gap);
     let provider_height = (provider_lines.len() as u16).min(summary_budget);
     let chart_y = inner.y + header_height - 1;
     let changes_y = chart_y + bar_rows + row_gap;
