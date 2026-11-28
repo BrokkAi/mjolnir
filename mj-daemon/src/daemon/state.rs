@@ -129,6 +129,15 @@ impl RuntimeState {
             reviewer_runtime.clone(),
         );
         let inactivity = auto_afk::Inactivity::new(controller.config.advanced.auto_afk_minutes);
+        let owner = Arc::new(Mutex::new(RuntimeStateOwner::new(controller, {
+            let review_host = review_host.clone();
+            Arc::new(move |child: &str, reason| review_host.child_ended(child.to_owned(), reason))
+        })));
+        let quota_reserve_refresh = owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quota_reserve_refresh
+            .clone();
         Self {
             attachments: Mutex::new(BTreeMap::new()),
             phone_status: Mutex::new(WebViewerStatus::Starting),
@@ -140,12 +149,7 @@ impl RuntimeState {
             workspace_refresh: tokio::sync::Mutex::new(()),
             session_manager,
             role_sync_task: Mutex::new(None),
-            owner: Arc::new(Mutex::new(RuntimeStateOwner::new(controller, {
-                let review_host = review_host.clone();
-                Arc::new(move |child: &str, reason| {
-                    review_host.child_ended(child.to_owned(), reason)
-                })
-            }))),
+            owner,
             report_backend: Mutex::new(None),
             rejected_logins: Default::default(),
             credential_targets: Arc::new(tokio::sync::watch::channel(Vec::new()).0),
@@ -187,6 +191,7 @@ impl RuntimeState {
                 mj_core::clock::epoch_seconds(),
             ),
             quota_telemetry: mj_controller::quota_telemetry::QuotaTelemetryStore::new(),
+            quota_reserve_refresh,
         }
     }
 

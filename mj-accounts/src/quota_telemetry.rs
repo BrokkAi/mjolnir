@@ -1,7 +1,7 @@
 //! Trailing-60-minute quota burn velocity, durable placement reservations, and
 //! category burn statistics for the unified runway gate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use mj_client::quota::{ProfileQuota, QuotaWindow, WEEKLY_PERIOD_SECONDS};
@@ -199,6 +199,9 @@ pub struct PaidSpillCounters {
     pub unsafe_sub_fallback_by_category: BTreeMap<String, u64>,
     pub paid_spill_5h_unsafe: u64,
     pub paid_spill_weekly_unsafe: u64,
+    /// Paid spills whose binding reason was a cross-role reserve holding a
+    /// subscription pool below Tier 2, not the role's own weekly runway.
+    pub sub_cross_role_reserved: u64,
     pub paid_spill_exhausted_or_absent: u64,
 }
 
@@ -210,6 +213,9 @@ pub struct QuotaTelemetrySnapshot {
     pub recent_placements: BTreeMap<String, Vec<RecentPlacement>>,
     pub category_stats: BTreeMap<String, CategoryBurnStats>,
     pub cell_costs: BTreeMap<CellCostKey, CellCostObservation>,
+    /// The refresh-time cross-role weekly reserve plan. Empty until the first
+    /// refresh, which leaves every draw with zero reserve.
+    pub weekly_reserves: Arc<crate::weekly_reserve::CrossRoleReservePlan>,
 }
 
 impl QuotaTelemetrySnapshot {
@@ -340,6 +346,77 @@ impl QuotaTelemetrySnapshot {
                 )
             })
             .sum()
+    }
+
+    /// The caller role's protection status, decided at refresh time and looked
+    /// up by role (and configured model for split reviewer legs). Never derived
+    /// from the candidates that survived this draw: a cooled peer must not make
+    /// a flexible role look protected or a protected reviewer look flexible.
+    pub fn resolve_caller_membership(
+        &self,
+        category: &str,
+        candidate_models: &[&str],
+    ) -> crate::weekly_reserve::RoleReserveMembership {
+        use crate::weekly_reserve::RoleReserveMembership;
+        let canonical = canonical_observed_category(category).unwrap_or(category);
+        if canonical == "reviewer" {
+            for model in candidate_models {
+                if let Some(membership) = self
+                    .weekly_reserves
+                    .reviewer_leg_membership
+                    .get(*model)
+                    .or_else(|| {
+                        self.weekly_reserves
+                            .reviewer_leg_membership
+                            .iter()
+                            .find(|(leg, _)| leg.eq_ignore_ascii_case(model))
+                            .map(|(_, membership)| membership)
+                    })
+                {
+                    return membership.clone();
+                }
+            }
+            return self
+                .weekly_reserves
+                .role_membership
+                .get("reviewer")
+                .cloned()
+                .unwrap_or(RoleReserveMembership::Flexible);
+        }
+        self.weekly_reserves
+            .role_membership
+            .get(canonical)
+            .cloned()
+            .unwrap_or(RoleReserveMembership::Flexible)
+    }
+
+    /// Weekly percentage points the caller must leave untouched on the physical
+    /// pool behind `(profile_id, model_scope)`. `0.0` when the plan does not
+    /// map the profile or reserves nothing there.
+    pub fn cross_role_reserve_pct(
+        &self,
+        profile_id: &str,
+        model_scope: Option<&str>,
+        caller: &crate::weekly_reserve::RoleReserveMembership,
+    ) -> f64 {
+        let Some(pool_id) = self
+            .weekly_reserves
+            .profile_to_pool
+            .get(&(profile_id.to_owned(), model_scope.map(str::to_owned)))
+        else {
+            return 0.0;
+        };
+        self.weekly_reserves.reserve_against(pool_id, caller)
+    }
+
+    /// Why the cross-role reserve solver produced no protection, when it
+    /// failed. Surfaced by `mj quota` so a solver failure is never silent.
+    pub fn reserve_solver_error(&self) -> Option<&str> {
+        match &self.weekly_reserves.status {
+            crate::weekly_reserve::ReserveSolveStatus::Failed { reason } => Some(reason),
+            crate::weekly_reserve::ReserveSolveStatus::SkippedNoProtectedDemand
+            | crate::weekly_reserve::ReserveSolveStatus::Solved { .. } => None,
+        }
     }
 }
 
@@ -858,6 +935,512 @@ impl RatioLedger {
     }
 }
 
+/// The daemon inputs the off-lock cross-role reserve refresh needs besides the
+/// per-profile `quota_history` it loads itself.
+pub struct ReserveRefreshInputs<'a> {
+    pub config: &'a mj_core::config::Config,
+    /// Each profile's newest advertised model list.
+    pub advertised_models: &'a BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>>,
+    pub power_ranking: &'a crate::power_ranking::PowerRankingSnapshot,
+    /// Active top-level and orchestrator sessions mapped to
+    /// `(profile_id, current model)`.
+    pub pinned_sessions: &'a BTreeMap<String, (String, Option<String>)>,
+    /// Reports used for reserve planning. Unlike the projection reports, these
+    /// keep a schedulable `last_good` during a transient probe error and keep
+    /// profiles whose windows are empty (API-billed), so neither disappears
+    /// from the plan while the scheduler can still draw it.
+    pub reserve_reports: &'a [(String, String, ProfileQuota)],
+}
+
+/// A weekly reading older than this no longer describes a censored hour: the
+/// account may have reset in the gap, so the hour stays uncensored.
+const MAX_CENSORED_READING_AGE_SECONDS: i64 = 6 * 3600;
+
+/// Load each profile's 7-day `quota_history` exactly once, shared by the
+/// projection forecast and the empirical weekly-budget calibration. Reserve
+/// reports can name profiles the projections have no report for, so the union
+/// of both report sets is loaded.
+fn load_report_histories(
+    reports: &[(String, String, ProfileQuota)],
+    reserve_reports: &[(String, String, ProfileQuota)],
+    now: i64,
+    load_history: &mut impl FnMut(&str, &str, u64) -> anyhow::Result<Vec<ProfileQuota>>,
+) -> anyhow::Result<BTreeMap<String, Vec<ProfileQuota>>> {
+    let since = u64::try_from(now)
+        .unwrap_or(0)
+        .saturating_sub(RATIO_LOOKBACK_SECONDS);
+    let mut histories: BTreeMap<String, Vec<ProfileQuota>> = BTreeMap::new();
+    for (profile_id, identity, _) in reports.iter().chain(reserve_reports) {
+        if histories.contains_key(profile_id) {
+            continue;
+        }
+        histories.insert(
+            profile_id.clone(),
+            load_history(identity, profile_id, since)?,
+        );
+    }
+    Ok(histories)
+}
+
+/// The weekly window a `(profile, model_scope)` pool reads its balance from.
+fn weekly_window_for_scope<'a>(
+    report: &'a ProfileQuota,
+    scope: Option<&str>,
+) -> Option<&'a QuotaWindow> {
+    report.windows.iter().find(|window| {
+        WindowKind::from_window(window) == WindowKind::Long
+            && window.model_scope.as_deref() == scope
+            && window.is_weekly_or_longer()
+    })
+}
+
+/// 7-day weekly percentage points consumed, with resets split cleanly by
+/// [`consumption_with_coverage`].
+fn weekly_consumed_pct(
+    history: &[ProfileQuota],
+    scope: Option<&str>,
+    spans: &[(i64, i64)],
+) -> Option<f64> {
+    consumption_with_coverage(history, spans, |report| {
+        sample_for_window(report, weekly_window_for_scope(report, scope)?)
+    })
+    .map(|(consumption, _)| consumption.basis_points as f64 / 100.0)
+}
+
+/// Hours in the trailing week whose end had a fresh weekly reading at
+/// 0% remaining, keyed by `(profile_id, model_scope)`.
+fn check_censored_hours(
+    resolution: &crate::weekly_reserve::PhysicalPoolResolution,
+    histories: &BTreeMap<String, Vec<ProfileQuota>>,
+    now: i64,
+) -> BTreeMap<(String, Option<String>), BTreeSet<i64>> {
+    let current_hour = hour_start_ms(now.saturating_mul(1000));
+    let mut censored = BTreeMap::new();
+    for (profile_id, scope) in resolution.profile_to_pool.keys() {
+        let Some(history) = histories.get(profile_id) else {
+            continue;
+        };
+        let mut readings: Vec<(i64, f64, Option<i64>)> = history
+            .iter()
+            .filter_map(|probe| {
+                let window = weekly_window_for_scope(probe, scope.as_deref())?;
+                let sample = sample_for_window(probe, window)?;
+                Some((
+                    sample.ts,
+                    (100.0 - sample.used_pct).clamp(0.0, 100.0),
+                    sample.resets_at,
+                ))
+            })
+            .collect();
+        readings.sort_by_key(|(ts, _, _)| *ts);
+        if readings.is_empty() {
+            continue;
+        }
+        let mut hours = BTreeSet::new();
+        for back in 0..168i64 {
+            let hour = current_hour.saturating_sub(back * HOUR_MS);
+            let hour_end = (hour + HOUR_MS - 1) / 1000;
+            let latest = readings.iter().rev().find(|(ts, _, reset)| {
+                *ts <= hour_end
+                    && hour_end - *ts <= MAX_CENSORED_READING_AGE_SECONDS
+                    && reset.is_none_or(|reset| reset > hour_end)
+            });
+            if latest.is_some_and(|(_, remaining, _)| *remaining <= 0.0) {
+                hours.insert(hour);
+            }
+        }
+        if !hours.is_empty() {
+            censored.insert((profile_id.clone(), scope.clone()), hours);
+        }
+    }
+    censored
+}
+
+/// The configured roles the reserve planner classifies, with each model choice
+/// resolved to the harness that offers it.
+fn reserve_roles(
+    config: &mj_core::config::Config,
+    profiles: &[crate::weekly_reserve::ReserveProfileInput],
+) -> Vec<crate::weekly_reserve::ReserveRoleInput> {
+    use crate::weekly_reserve::{ReserveRoleChoice, ReserveRoleInput};
+    let mut roles = Vec::new();
+    let mut push = |role: &str, choices: &[mj_core::config::SubagentChoice]| {
+        let choices: Vec<ReserveRoleChoice> = choices
+            .iter()
+            .filter_map(|choice| {
+                let model = choice.model.trim();
+                if model.is_empty() {
+                    return None;
+                }
+                let harness = harness_for_role_model(model, profiles)?;
+                Some(ReserveRoleChoice {
+                    harness,
+                    model: model.to_owned(),
+                })
+            })
+            .collect();
+        if !choices.is_empty() {
+            roles.push(ReserveRoleInput {
+                role: role.to_owned(),
+                choices,
+            });
+        }
+    };
+    push("primary", &config.subagents.primary);
+    push("straightforward", &config.subagents.straightforward);
+    push("subtle", &config.subagents.subtle);
+    push("oracle", &config.subagents.oracle);
+    push("reviewer", &config.review.reviewers);
+    if let Some(choice) = config
+        .review
+        .brief_writer
+        .as_ref()
+        .and_then(|writer| writer.choice())
+    {
+        push("brief_writer", std::slice::from_ref(&choice));
+    }
+    roles
+}
+
+/// The harness a configured model choice runs on: the harness the profiles
+/// offering it use when that agrees with the model's provider, else the
+/// provider's default harness, else any profile that advertises it.
+fn harness_for_role_model(
+    model: &str,
+    profiles: &[crate::weekly_reserve::ReserveProfileInput],
+) -> Option<mj_core::config::HarnessKind> {
+    let offered: BTreeSet<mj_core::config::HarnessKind> = profiles
+        .iter()
+        .filter(|profile| {
+            profile
+                .models
+                .iter()
+                .any(|advertised| advertised.eq_ignore_ascii_case(model))
+        })
+        .map(|profile| profile.harness)
+        .collect();
+    let provider = mj_core::model_catalog::model_provider(model);
+    if let Some(provider) = provider.as_ref()
+        && let Some(harness) = offered
+            .iter()
+            .find(|harness| harness_for_provider(provider) == Some(**harness))
+    {
+        return Some(*harness);
+    }
+    // Prefer a harness that actually advertises the model (Antigravity serves
+    // some GPT and Claude models through its third-party pool); the provider's
+    // default harness only answers when discovery knows nothing yet.
+    offered
+        .into_iter()
+        .next()
+        .or_else(|| provider.as_ref().and_then(harness_for_provider))
+}
+
+fn harness_for_provider(
+    provider: &mj_core::config::QuotaProvider,
+) -> Option<mj_core::config::HarnessKind> {
+    use mj_core::config::{HarnessKind, QuotaProvider};
+    match provider {
+        QuotaProvider::Anthropic => Some(HarnessKind::Claude),
+        QuotaProvider::OpenAI => Some(HarnessKind::Codex),
+        QuotaProvider::Google => Some(HarnessKind::Antigravity),
+        QuotaProvider::XAI => Some(HarnessKind::Grok),
+        QuotaProvider::Moonshot => Some(HarnessKind::Kimi),
+        QuotaProvider::DeepSeek => Some(HarnessKind::Dsh),
+        QuotaProvider::Zai | QuotaProvider::Meta | QuotaProvider::Other(_) => None,
+    }
+}
+
+/// Enabled profiles with the model lists and live reports the planner reads.
+fn reserve_profiles(
+    config: &mj_core::config::Config,
+    advertised_models: &BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>>,
+    reports: &[(String, String, ProfileQuota)],
+) -> Vec<crate::weekly_reserve::ReserveProfileInput> {
+    let report_by_profile: BTreeMap<&str, &ProfileQuota> = reports
+        .iter()
+        .map(|(profile_id, _, report)| (profile_id.as_str(), report))
+        .collect();
+    config
+        .profiles
+        .iter()
+        .filter(|(_, profile)| profile.enabled)
+        .map(|(profile_id, profile)| {
+            // Discovery is authoritative once it exists; before that the
+            // profile's configured allow-list stands in. Both honor the
+            // profile's own offer restrictions (Antigravity's third-party
+            // toggle and model scope exclusions).
+            let offer = profile.model_offer();
+            let mut models: Vec<String> = match advertised_models.get(profile_id) {
+                Some(choices) => choices
+                    .iter()
+                    .filter(|choice| offer.allows(&choice.value))
+                    .map(|choice| choice.value.clone())
+                    .collect(),
+                None => profile
+                    .models
+                    .iter()
+                    .filter(|model| offer.allows(model))
+                    .cloned()
+                    .collect(),
+            };
+            models.sort();
+            models.dedup();
+            crate::weekly_reserve::ReserveProfileInput {
+                profile_id: profile_id.clone(),
+                harness: profile.kind,
+                may_consume_credits: profile.load_balancing_may_consume_credits,
+                models,
+                report: report_by_profile
+                    .get(profile_id.as_str())
+                    .map(|r| (*r).clone()),
+            }
+        })
+        .collect()
+}
+
+/// One [`EmpiricalBudgetInput`] per physical pool: the account's measured
+/// 7-day consumption (deduplicated across the profiles sharing the login) and
+/// the summed API-USD of every profile drawing on it.
+fn empirical_budget_inputs(
+    resolution: &crate::weekly_reserve::PhysicalPoolResolution,
+    histories: &BTreeMap<String, Vec<ProfileQuota>>,
+    demand_buckets: &[HourlyRoleDemandBucket],
+    now: i64,
+) -> Vec<crate::weekly_reserve::EmpiricalBudgetInput> {
+    use crate::weekly_reserve::{EmpiricalBudgetInput, provider_name_for_harness};
+    let span = [(now.saturating_sub(7 * 24 * 3600), now)];
+    resolution
+        .pools
+        .iter()
+        .filter_map(|pool| {
+            let provider_name = provider_name_for_harness(pool.harness)?;
+            let consumed_pct = pool
+                .member_profiles
+                .iter()
+                .filter_map(|profile_id| {
+                    let history = histories.get(profile_id)?;
+                    weekly_consumed_pct(history, pool.identity.model_scope.as_deref(), &span)
+                })
+                .reduce(f64::max)?;
+            // Attribute each turn to at most the one scoped pool its model
+            // belongs to. Summing by profile alone would count one
+            // Antigravity profile's USD on every scoped pool.
+            let (mut priced_usd, mut priced_turns, mut unpriced_turns) = (0.0, 0u64, 0u64);
+            for bucket in demand_buckets {
+                let Some(profile_id) = bucket.profile_id.as_deref() else {
+                    continue;
+                };
+                if !pool
+                    .member_profiles
+                    .iter()
+                    .any(|member| member == profile_id)
+                {
+                    continue;
+                }
+                if let Some(scope) = pool.identity.model_scope.as_deref()
+                    && !bucket
+                        .model
+                        .as_deref()
+                        .is_some_and(|model| mj_core::config::model_matches_scope(model, scope))
+                {
+                    continue;
+                }
+                priced_usd += bucket.priced_usd;
+                priced_turns += bucket.priced_turns;
+                unpriced_turns += bucket.unpriced_turns;
+            }
+            Some(EmpiricalBudgetInput {
+                provider_name: provider_name.to_owned(),
+                monthly_price_usd: pool.monthly_price_usd,
+                consumed_pct,
+                priced_usd,
+                priced_turns,
+                unpriced_turns,
+            })
+        })
+        .collect()
+}
+
+/// A category fallback for turns the catalog cannot price: the mean of the
+/// observed category means, else the primary default.
+fn fallback_mean_turn_usd(snapshot: &QuotaTelemetrySnapshot) -> f64 {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for stats in snapshot.category_stats.values() {
+        if stats.mean_api_usd.is_finite() && stats.mean_api_usd > 0.0 {
+            sum += stats.mean_api_usd;
+            count += 1;
+        }
+    }
+    if count > 0 {
+        sum / count as f64
+    } else {
+        default_category_burn_stats("primary").mean_api_usd
+    }
+}
+
+/// Solve the cross-role reserve plan from the histories and demand buckets the
+/// caller already loaded. Purely functional and entirely off the write lock.
+fn compute_cross_role_reserve_plan(
+    reserve_reports: &[(String, String, ProfileQuota)],
+    histories: &BTreeMap<String, Vec<ProfileQuota>>,
+    demand_buckets: &[HourlyRoleDemandBucket],
+    request: ReserveRefreshInputs<'_>,
+    snapshot: &QuotaTelemetrySnapshot,
+    now: i64,
+) -> crate::weekly_reserve::CrossRoleReservePlan {
+    use crate::weekly_reserve::{
+        build_cross_role_reserve_plan, calibrate_empirical_weekly_budgets, resolve_physical_pools,
+    };
+    let profiles = reserve_profiles(request.config, request.advertised_models, reserve_reports);
+    let resolution = resolve_physical_pools(&profiles, now);
+    let empirical_inputs = empirical_budget_inputs(&resolution, histories, demand_buckets, now);
+    let empirical_budgets = calibrate_empirical_weekly_budgets(&empirical_inputs)
+        .into_iter()
+        .map(|(key, calibration)| (key, calibration.empirical_weekly_budget_usd))
+        .collect();
+    let censored_hours = check_censored_hours(&resolution, histories, now);
+    let roles = reserve_roles(request.config, &profiles);
+    build_cross_role_reserve_plan(
+        &roles,
+        &profiles,
+        request.power_ranking,
+        demand_buckets,
+        &censored_hours,
+        &empirical_budgets,
+        request.pinned_sessions,
+        fallback_mean_turn_usd(snapshot),
+        now,
+    )
+}
+
+/// Rebuild the stamped projections from already-loaded histories, attaching the
+/// plan's per-pool weekly reserve when a pool has one.
+fn build_stamped_projections(
+    snapshot: &QuotaTelemetrySnapshot,
+    reports: &[(String, String, ProfileQuota)],
+    histories: &BTreeMap<String, Vec<ProfileQuota>>,
+    now: i64,
+    reserves: Option<&crate::weekly_reserve::CrossRoleReservePlan>,
+) -> Vec<StampedQuotaProjection> {
+    let no_history = Vec::new();
+    let mut projections = Vec::new();
+    for (profile_id, identity, report) in reports {
+        let history = histories.get(profile_id).unwrap_or(&no_history);
+        let primary_weekly = report.primary_weekly_window();
+        for window in &report.windows {
+            let Some(remaining_f64) =
+                window_used_pct(window).map(|used| (100.0 - used).clamp(0.0, 100.0))
+            else {
+                continue;
+            };
+            let remaining_percent = remaining_f64.round() as u8;
+            let kind = WindowKind::from_window(window);
+            let observed_at = i64::try_from(report.refreshed_at_epoch_seconds)
+                .unwrap_or(now)
+                .min(now);
+            let max_reading_age = match kind {
+                WindowKind::Short5h => HISTORY_LOOKBACK_SECONDS as i64,
+                WindowKind::Long => 6 * 3600,
+            };
+            let stale_reading = now.saturating_sub(observed_at) > max_reading_age;
+            let observed = if stale_reading {
+                None
+            } else {
+                match kind {
+                    WindowKind::Short5h => snapshot
+                        .window_telemetry(
+                            profile_id,
+                            Some(identity),
+                            kind,
+                            window.model_scope.as_deref(),
+                        )
+                        .filter(|w| w.has_trailing_interval)
+                        .map(|w| w.trailing_60m_pct_per_hour),
+                    WindowKind::Long => {
+                        let rate = |seconds, min_coverage| {
+                            consumption_with_coverage(
+                                history,
+                                &[(now.saturating_sub(seconds), now)],
+                                |report| {
+                                    let matching = report.windows.iter().find(|w| {
+                                        WindowKind::from_window(w) == WindowKind::Long
+                                            && w.model_scope == window.model_scope
+                                            && w.label == window.label
+                                    })?;
+                                    sample_for_window(report, matching)
+                                },
+                            )
+                            .filter(|(_, covered)| *covered >= min_coverage)
+                            .map(|(value, covered)| {
+                                value.basis_points as f64 / 100.0 / (covered as f64 / 3600.0)
+                            })
+                        };
+                        match (rate(24 * 3600, 6 * 3600), rate(7 * 86400, 12 * 3600)) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            (a, b) => a.or(b),
+                        }
+                    }
+                }
+            };
+            // Anchor sustainable pace and projected exhaustion to the balance
+            // observation timestamp so a reused `last_good` reading never
+            // drifts its predicted exhaustion forward on later ticks.
+            let sustainable = (!stale_reading)
+                .then_some(window.resets_at_epoch_seconds)
+                .flatten()
+                .filter(|reset| *reset > now && *reset > observed_at)
+                .map(|reset| remaining_f64 / ((reset - observed_at) as f64 / 3600.0));
+            let raw_pace = observed
+                .zip(sustainable)
+                .filter(|(_, s)| *s > 0.0)
+                .map(|(o, s)| o / s);
+            let raw_exhaustion = observed
+                .filter(|o| *o > 0.0 && raw_pace.is_some_and(|p| p > 1.0))
+                .map(|o| observed_at.saturating_add((remaining_f64 / o * 3600.0).round() as i64));
+            let (pace, exhaustion) = if raw_exhaustion.is_some_and(|t| t <= now) {
+                (None, None)
+            } else {
+                (raw_pace, raw_exhaustion)
+            };
+            let reserved_percent = if kind == WindowKind::Long && window.is_weekly_or_longer() {
+                reserves
+                    .and_then(|plan| {
+                        let pool = plan
+                            .profile_to_pool
+                            .get(&(profile_id.clone(), window.model_scope.clone()))?;
+                        plan.pools.get(pool)
+                    })
+                    .map(|allocation| allocation.total_reserved_pct.round().clamp(0.0, 100.0) as u8)
+                    .filter(|percent| *percent > 0)
+            } else {
+                None
+            };
+            projections.push(StampedQuotaProjection {
+                cache_identity: identity.clone(),
+                refreshed_at_epoch_seconds: report.refreshed_at_epoch_seconds,
+                projection: mj_core::usage::ProfileQuotaProjection {
+                    profile_id: profile_id.clone(),
+                    window_label: report.window_label(window),
+                    is_short_window: kind == WindowKind::Short5h,
+                    is_weekly_window: Some(
+                        primary_weekly.is_some_and(|primary| std::ptr::eq(primary, window)),
+                    ),
+                    remaining_percent,
+                    resets_at_epoch_seconds: window.resets_at_epoch_seconds,
+                    observed_pct_per_hour: observed,
+                    sustainable_pct_per_hour: sustainable,
+                    pace_ratio: pace,
+                    projected_exhaustion_epoch_seconds: exhaustion,
+                    reserved_percent,
+                },
+            });
+        }
+    }
+    projections
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct StampedQuotaProjection {
     cache_identity: String,
@@ -881,6 +1464,7 @@ struct QuotaTelemetryStoreInner {
     category_stats: BTreeMap<String, CategoryBurnStats>,
     cell_costs: BTreeMap<CellCostKey, CellCostObservation>,
     role_demand: RoleDemandCache,
+    weekly_reserves: Arc<crate::weekly_reserve::CrossRoleReservePlan>,
     next_reservation_id: u64,
     in_flight: BTreeMap<u64, PendingReservation>,
     committed_pending: BTreeMap<(String, String), (String, RecentPlacement)>,
@@ -912,6 +1496,7 @@ impl QuotaTelemetryStoreInner {
             recent_placements,
             category_stats: self.category_stats.clone(),
             cell_costs: self.cell_costs.clone(),
+            weekly_reserves: self.weekly_reserves.clone(),
         }
     }
 }
@@ -962,15 +1547,20 @@ impl PlacementReservation {
                     PlacementDecisionReason::PaidSpill {
                         sub_5h_unsafe,
                         sub_weekly_unsafe,
+                        sub_cross_role_reserved,
                         sub_exhausted_or_absent,
                     } => {
                         guard.paid_spill_counters.paid_spill_5h_unsafe +=
                             u64::from(sub_5h_unsafe > 0);
                         guard.paid_spill_counters.paid_spill_weekly_unsafe +=
                             u64::from(sub_weekly_unsafe > 0);
+                        guard.paid_spill_counters.sub_cross_role_reserved +=
+                            u64::from(sub_cross_role_reserved > 0);
                         guard.paid_spill_counters.paid_spill_exhausted_or_absent += u64::from(
                             sub_exhausted_or_absent > 0
-                                || (sub_5h_unsafe == 0 && sub_weekly_unsafe == 0),
+                                || (sub_5h_unsafe == 0
+                                    && sub_weekly_unsafe == 0
+                                    && sub_cross_role_reserved == 0),
                         );
                     }
                     PlacementDecisionReason::UnsafeSubscriptionFallback => {
@@ -1026,6 +1616,20 @@ impl QuotaTelemetryStore {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .build_snapshot()
+    }
+
+    /// The current weekly cross-role reserve solver failure, when protection
+    /// is inactive. A cheap read for the quota status feed.
+    pub fn reserve_solver_error(&self) -> Option<String> {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &guard.weekly_reserves.status {
+            crate::weekly_reserve::ReserveSolveStatus::Failed { reason } => Some(reason.clone()),
+            crate::weekly_reserve::ReserveSolveStatus::SkippedNoProtectedDemand
+            | crate::weekly_reserve::ReserveSolveStatus::Solved { .. } => None,
+        }
     }
 
     /// Return only projections whose `(cache_identity, refreshed_at_epoch_seconds)`
@@ -1256,117 +1860,147 @@ impl QuotaTelemetryStore {
         mut load_history: impl FnMut(&str, &str, u64) -> anyhow::Result<Vec<ProfileQuota>>,
     ) -> anyhow::Result<()> {
         let snapshot = self.snapshot();
-        let mut projections = Vec::new();
-        for (profile_id, identity, report) in reports {
-            let history = load_history(
-                identity,
-                profile_id,
-                u64::try_from(now)
-                    .unwrap_or(0)
-                    .saturating_sub(RATIO_LOOKBACK_SECONDS),
-            )?;
-            let primary_weekly = report.primary_weekly_window();
-            for window in &report.windows {
-                let Some(remaining_f64) =
-                    window_used_pct(window).map(|used| (100.0 - used).clamp(0.0, 100.0))
-                else {
-                    continue;
-                };
-                let remaining_percent = remaining_f64.round() as u8;
-                let kind = WindowKind::from_window(window);
-                let observed_at = i64::try_from(report.refreshed_at_epoch_seconds)
-                    .unwrap_or(now)
-                    .min(now);
-                let max_reading_age = match kind {
-                    WindowKind::Short5h => HISTORY_LOOKBACK_SECONDS as i64,
-                    WindowKind::Long => 6 * 3600,
-                };
-                let stale_reading = now.saturating_sub(observed_at) > max_reading_age;
-                let observed = if stale_reading {
-                    None
-                } else {
-                    match kind {
-                        WindowKind::Short5h => snapshot
-                            .window_telemetry(
-                                profile_id,
-                                Some(identity),
-                                kind,
-                                window.model_scope.as_deref(),
-                            )
-                            .filter(|w| w.has_trailing_interval)
-                            .map(|w| w.trailing_60m_pct_per_hour),
-                        WindowKind::Long => {
-                            let rate = |seconds, min_coverage| {
-                                consumption_with_coverage(
-                                    &history,
-                                    &[(now.saturating_sub(seconds), now)],
-                                    |report| {
-                                        let matching = report.windows.iter().find(|w| {
-                                            WindowKind::from_window(w) == WindowKind::Long
-                                                && w.model_scope == window.model_scope
-                                                && w.label == window.label
-                                        })?;
-                                        sample_for_window(report, matching)
-                                    },
-                                )
-                                .filter(|(_, covered)| *covered >= min_coverage)
-                                .map(|(value, covered)| {
-                                    value.basis_points as f64 / 100.0 / (covered as f64 / 3600.0)
-                                })
-                            };
-                            match (rate(24 * 3600, 6 * 3600), rate(7 * 86400, 12 * 3600)) {
-                                (Some(a), Some(b)) => Some(a.max(b)),
-                                (a, b) => a.or(b),
-                            }
-                        }
-                    }
-                };
-                // Anchor sustainable pace and projected exhaustion to the
-                // balance observation timestamp so a reused `last_good` reading
-                // never drifts its predicted exhaustion forward on later ticks.
-                let sustainable = (!stale_reading)
-                    .then_some(window.resets_at_epoch_seconds)
-                    .flatten()
-                    .filter(|reset| *reset > now && *reset > observed_at)
-                    .map(|reset| remaining_f64 / ((reset - observed_at) as f64 / 3600.0));
-                let raw_pace = observed
-                    .zip(sustainable)
-                    .filter(|(_, s)| *s > 0.0)
-                    .map(|(o, s)| o / s);
-                let raw_exhaustion = observed
-                    .filter(|o| *o > 0.0 && raw_pace.is_some_and(|p| p > 1.0))
-                    .map(|o| {
-                        observed_at.saturating_add((remaining_f64 / o * 3600.0).round() as i64)
-                    });
-                let (pace, exhaustion) = if raw_exhaustion.is_some_and(|t| t <= now) {
-                    (None, None)
-                } else {
-                    (raw_pace, raw_exhaustion)
-                };
-                projections.push(StampedQuotaProjection {
-                    cache_identity: identity.clone(),
-                    refreshed_at_epoch_seconds: report.refreshed_at_epoch_seconds,
-                    projection: mj_core::usage::ProfileQuotaProjection {
-                        profile_id: profile_id.clone(),
-                        window_label: report.window_label(window),
-                        is_short_window: kind == WindowKind::Short5h,
-                        is_weekly_window: Some(
-                            primary_weekly.is_some_and(|primary| std::ptr::eq(primary, window)),
-                        ),
-                        remaining_percent,
-                        resets_at_epoch_seconds: window.resets_at_epoch_seconds,
-                        observed_pct_per_hour: observed,
-                        sustainable_pct_per_hour: sustainable,
-                        pace_ratio: pace,
-                        projected_exhaustion_epoch_seconds: exhaustion,
-                    },
-                });
-            }
-        }
+        let histories = load_report_histories(reports, &[], now, &mut load_history)?;
+        let projections = build_stamped_projections(&snapshot, reports, &histories, now, None);
         self.inner
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .projections = projections;
+        Ok(())
+    }
+
+    /// Refresh quota projections and the cross-role weekly reserve plan from
+    /// one 7-day `quota_history` load per profile. The SQLite reads, empirical
+    /// calibration, censored-hour detection, and LP solve all run before the
+    /// write lock; only the final pointer swap of both results takes it.
+    ///
+    /// `reports` drives the published projections (the same input
+    /// [`Self::refresh_projections`] takes). `request.reserve_reports` drives
+    /// pool/reserve planning and may include schedulable `last_good` readings
+    /// and API-billed profiles with empty windows.
+    pub fn refresh_projections_and_reserves(
+        &self,
+        reports: &[(String, String, ProfileQuota)],
+        now: i64,
+        request: ReserveRefreshInputs<'_>,
+    ) -> anyhow::Result<()> {
+        self.refresh_projections_and_reserves_with_loaders(
+            reports,
+            now,
+            request,
+            crate::database::load_quota_history_since,
+            load_hourly_role_demand_buckets,
+        )
+    }
+
+    fn refresh_projections_and_reserves_with_loaders(
+        &self,
+        reports: &[(String, String, ProfileQuota)],
+        now: i64,
+        request: ReserveRefreshInputs<'_>,
+        mut load_history: impl FnMut(&str, &str, u64) -> anyhow::Result<Vec<ProfileQuota>>,
+        mut load_demand: impl FnMut(
+            i64,
+            i64,
+            &ModelCatalogs,
+        ) -> anyhow::Result<Vec<HourlyRoleDemandBucket>>,
+    ) -> anyhow::Result<()> {
+        let previous = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .weekly_reserves
+            .clone();
+        let snapshot = self.snapshot();
+        let histories =
+            load_report_histories(reports, request.reserve_reports, now, &mut load_history)?;
+
+        // Hourly role demand: an incremental 2-hour tail reload after the
+        // first full 168-hour load. A failed read keeps the cached buckets.
+        let catalogs = ModelCatalogs(request.advertised_models.clone());
+        if let Err(error) =
+            self.refresh_role_demand_buckets_with_loader(&catalogs, now, &mut load_demand)
+        {
+            tracing::warn!(
+                %error,
+                "role demand refresh failed; keeping the cached hourly buckets"
+            );
+        }
+        let demand_buckets: Vec<HourlyRoleDemandBucket> = self
+            .role_demand_cache()
+            .hours
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+
+        let plan = compute_cross_role_reserve_plan(
+            request.reserve_reports,
+            &histories,
+            &demand_buckets,
+            request,
+            &snapshot,
+            now,
+        );
+        let projections =
+            build_stamped_projections(&snapshot, reports, &histories, now, Some(&plan));
+
+        if let crate::weekly_reserve::ReserveSolveStatus::Failed { reason } = &plan.status {
+            tracing::warn!(
+                reason,
+                "weekly cross-role reserve solver failed; no weekly reserve is enforced (fail-open)"
+            );
+        }
+        // The union of both plans: a reserve that drops to zero or disappears
+        // entirely is a change worth logging too.
+        let max_delta = plan
+            .pools
+            .keys()
+            .chain(previous.pools.keys())
+            .map(|pool| {
+                let before = previous
+                    .pools
+                    .get(pool)
+                    .map_or(0.0, |allocation| allocation.total_reserved_pct);
+                let after = plan
+                    .pools
+                    .get(pool)
+                    .map_or(0.0, |allocation| allocation.total_reserved_pct);
+                (after - before).abs()
+            })
+            .fold(0.0f64, f64::max);
+        if max_delta >= 2.0 || !plan.connected_shortfalls_usd.is_empty() {
+            let reserved: Vec<_> = plan
+                .pools
+                .iter()
+                .filter(|(_, allocation)| allocation.total_reserved_pct > 0.0)
+                .map(|(pool, allocation)| {
+                    (
+                        pool.account_key.clone(),
+                        pool.model_scope.clone(),
+                        allocation.total_reserved_pct,
+                    )
+                })
+                .collect();
+            tracing::info!(
+                status = ?plan.status,
+                safety_factor_k = plan.safety_factor_k,
+                changed_by_pct = max_delta,
+                pools_with_reserve = reserved.len(),
+                reserved = ?reserved,
+                connected_shortfalls_usd = ?plan.connected_shortfalls_usd,
+                empirical_budgets = ?plan.empirical_budgets,
+                paid_spill_counters = ?snapshot.paid_spill_counters,
+                "weekly cross-role reserve refreshed"
+            );
+        }
+
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.projections = projections;
+        guard.weekly_reserves = Arc::new(plan);
         Ok(())
     }
 
@@ -2719,6 +3353,651 @@ mod tests {
                 .hours
                 .keys()
                 .all(|key| *key >= hour_start_ms(evict_seconds * 1000) - 168 * HOUR_MS)
+        );
+    }
+
+    fn reserve_refresh_report(
+        profile: &str,
+        harness: HarnessKind,
+        remaining: u8,
+        reset: i64,
+        price: Option<u32>,
+        identity: Option<&str>,
+        now: i64,
+    ) -> ProfileQuota {
+        ProfileQuota {
+            account_identity_hash: identity.map(str::to_owned),
+            paid_credits: None,
+            monthly_price_usd: price,
+            banked_resets: None,
+            profile_id: profile.into(),
+            harness,
+            windows: vec![QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(remaining),
+                duration_seconds: Some(7 * 86_400),
+                model_scope: None,
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(reset),
+            }],
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: now as u64,
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+        }
+    }
+
+    fn reserve_probe(ts: i64, remaining: u8, reset: i64) -> ProfileQuota {
+        ProfileQuota {
+            account_identity_hash: None,
+            paid_credits: None,
+            monthly_price_usd: None,
+            banked_resets: None,
+            profile_id: "probe".into(),
+            harness: HarnessKind::Codex,
+            windows: vec![QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(remaining),
+                duration_seconds: Some(7 * 86_400),
+                model_scope: None,
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(reset),
+            }],
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: u64::try_from(ts).unwrap(),
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+        }
+    }
+
+    fn reserve_demand_bucket(
+        hour_start_ms: i64,
+        profile: &str,
+        priced_usd: f64,
+        priced_turns: u64,
+        unpriced_turns: u64,
+    ) -> HourlyRoleDemandBucket {
+        HourlyRoleDemandBucket {
+            hour_start_ms,
+            profile_id: Some(profile.into()),
+            role: "primary".into(),
+            model: Some("gpt-6.1-terra".into()),
+            pinned_session_id: None,
+            priced_usd,
+            priced_turns,
+            unpriced_turns,
+        }
+    }
+
+    fn demand_loader(
+        buckets: Vec<HourlyRoleDemandBucket>,
+    ) -> impl FnMut(i64, i64, &ModelCatalogs) -> anyhow::Result<Vec<HourlyRoleDemandBucket>> {
+        move |since, until, _| {
+            Ok(buckets
+                .iter()
+                .filter(|bucket| (since..=until).contains(&bucket.hour_start_ms))
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[test]
+    fn refresh_projections_and_reserves_pools_shared_logins_and_excludes_censored_hours() {
+        let now = 1_700_000_000i64;
+        let current_hour = hour_start_ms(now * 1000);
+        let reset = now + 5 * 86_400;
+        let mut config = mj_core::config::Config::default();
+        for (id, kind, enabled) in [
+            ("codex", HarnessKind::Codex, true),
+            ("codex-review", HarnessKind::Codex, true),
+            ("kimi", HarnessKind::Kimi, true),
+            ("dsh", HarnessKind::Dsh, true),
+        ] {
+            let mut profile = mj_core::config::HarnessProfile::new(kind, format!("/home/{id}"));
+            profile.enabled = enabled;
+            config.profiles.insert(id.into(), profile);
+        }
+        config.subagents.primary = vec![mj_core::config::SubagentChoice {
+            model: "gpt-6.1-terra".into(),
+            effort: None,
+        }];
+        config.subagents.subtle = vec![
+            mj_core::config::SubagentChoice {
+                model: "kimi-k3".into(),
+                effort: None,
+            },
+            mj_core::config::SubagentChoice {
+                model: "deepseek-flash".into(),
+                effort: None,
+            },
+        ];
+        let advertised: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>> = [
+            ("codex", "gpt-6.1-terra"),
+            ("codex-review", "gpt-6.1-terra"),
+            ("kimi", "kimi-k3"),
+            ("dsh", "deepseek-flash"),
+        ]
+        .into_iter()
+        .map(|(profile, model)| {
+            (
+                profile.to_owned(),
+                vec![mj_core::acp::SessionConfigChoice {
+                    value: model.into(),
+                    name: model.into(),
+                    description: None,
+                }],
+            )
+        })
+        .collect();
+        let reports = vec![
+            (
+                "codex".to_owned(),
+                "identity-codex".to_owned(),
+                reserve_refresh_report(
+                    "codex",
+                    HarnessKind::Codex,
+                    50,
+                    reset,
+                    Some(200),
+                    Some("shared-login"),
+                    now,
+                ),
+            ),
+            (
+                "codex-review".to_owned(),
+                "identity-codex-review".to_owned(),
+                reserve_refresh_report(
+                    "codex-review",
+                    HarnessKind::Codex,
+                    50,
+                    reset,
+                    Some(200),
+                    Some("shared-login"),
+                    now,
+                ),
+            ),
+            (
+                "kimi".to_owned(),
+                "identity-kimi".to_owned(),
+                reserve_refresh_report(
+                    "kimi",
+                    HarnessKind::Kimi,
+                    70,
+                    now + 3 * 86_400,
+                    None,
+                    None,
+                    now,
+                ),
+            ),
+        ];
+        // Both profiles sharing the login report the same 40 points of weekly
+        // consumption over the trailing week.
+        let clean_history = || {
+            vec![
+                reserve_probe(now - 7 * 86_400, 90, reset),
+                reserve_probe(now, 50, reset),
+            ]
+        };
+        let kimi_history = || {
+            vec![
+                reserve_probe(now - 7 * 86_400, 100, now + 3 * 86_400),
+                reserve_probe(now, 70, now + 3 * 86_400),
+            ]
+        };
+        // $400 booked on `codex` and $200 on `codex-review` over 24 hours,
+        // all against one shared login: the summed USD pairs with ONE
+        // 40-point weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+        let mut uniform_demand = Vec::new();
+        for back in 0..24 {
+            let hour = current_hour - back * HOUR_MS;
+            uniform_demand.push(reserve_demand_bucket(hour, "codex", 400.0 / 24.0, 1, 0));
+            uniform_demand.push(reserve_demand_bucket(
+                hour,
+                "codex-review",
+                200.0 / 24.0,
+                1,
+                0,
+            ));
+        }
+        let loader_calls = std::cell::Cell::new(0usize);
+        let store = QuotaTelemetryStore::new();
+        let power_ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let pinned = BTreeMap::new();
+        store
+            .refresh_projections_and_reserves_with_loaders(
+                &reports,
+                now,
+                ReserveRefreshInputs {
+                    config: &config,
+                    advertised_models: &advertised,
+                    power_ranking,
+                    pinned_sessions: &pinned,
+                    reserve_reports: &reports,
+                },
+                |_, profile, _| {
+                    loader_calls.set(loader_calls.get() + 1);
+                    Ok(match profile {
+                        "codex" | "codex-review" => clean_history(),
+                        _ => kimi_history(),
+                    })
+                },
+                demand_loader(uniform_demand),
+            )
+            .unwrap();
+        assert_eq!(
+            loader_calls.get(),
+            3,
+            "one shared 7-day load per profile, never double-loaded"
+        );
+        let snapshot = store.snapshot();
+        let plan = &snapshot.weekly_reserves;
+        let empirical_budget = plan
+            .empirical_budgets
+            .get(&("OpenAI".to_owned(), Some(200)))
+            .copied()
+            .expect("OpenAI empirical budget");
+        assert!(
+            (empirical_budget - 1500.0).abs() < 0.01,
+            "the shared login contributes one 40-point consumption and the summed USD: {empirical_budget}"
+        );
+        let codex_pool = plan
+            .profile_to_pool
+            .get(&("codex".to_owned(), None))
+            .expect("codex pool")
+            .clone();
+        assert_eq!(
+            &codex_pool,
+            plan.profile_to_pool
+                .get(&("codex-review".to_owned(), None))
+                .expect("shared pool")
+        );
+        let reserved_pct = plan.pools[&codex_pool].total_reserved_pct;
+        assert!(
+            reserved_pct >= 40.0,
+            "protected demand fills the pool: {reserved_pct}"
+        );
+        let reserved_projection = snapshot
+            .projections
+            .iter()
+            .find(|projection| {
+                projection.profile_id == "codex" && projection.is_weekly_window == Some(true)
+            })
+            .expect("codex weekly projection");
+        assert_eq!(
+            reserved_projection.reserved_percent,
+            Some(reserved_pct.round() as u8)
+        );
+
+        // A paid draw from the reserve-blocked Codex pool records the new
+        // cross-role spill reason.
+        use crate::profile_scheduler::Placement;
+        let mut candidates = vec![
+            crate::profile_scheduler::ScheduledCandidate {
+                profile_id: "codex".into(),
+                harness: HarnessKind::Codex,
+                model: "gpt-6.1-terra".into(),
+                effort: None,
+                quota: crate::profile_scheduler::CandidateQuota::Subscription {
+                    monthly_price_usd: Some(200),
+                    windows: vec![QuotaWindow {
+                        label: "Week".into(),
+                        remaining_percent: Some(50),
+                        duration_seconds: Some(7 * 86_400),
+                        model_scope: None,
+                        used: None,
+                        limit: None,
+                        resets: None,
+                        resets_at_epoch_seconds: Some(reset),
+                    }],
+                    paid_credits: None,
+                    refreshed_at_epoch_seconds: now as u64,
+                },
+                may_consume_credits: false,
+                cache_identity: Some("identity-codex".into()),
+            },
+            crate::profile_scheduler::ScheduledCandidate {
+                profile_id: "dsh".into(),
+                harness: HarnessKind::Dsh,
+                model: "deepseek-flash".into(),
+                effort: None,
+                quota: crate::profile_scheduler::CandidateQuota::UsagePriced,
+                may_consume_credits: false,
+                cache_identity: None,
+            },
+        ];
+        store
+            .draw_and_reserve(
+                &mut candidates,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                power_ranking,
+                now,
+            )
+            .unwrap()
+            .expect("a paid fallback is drawable")
+            .commit(None);
+        let counters = store.snapshot().paid_spill_counters;
+        assert_eq!(counters.sub_cross_role_reserved, 1);
+        assert_eq!(counters.paid_spill_weekly_unsafe, 0);
+        assert_eq!(counters.paid_spill_exhausted_or_absent, 0);
+
+        // A censored trailing window: the account read 0% for five hours and
+        // then 20% after a reset. Demand booked in the 0% hours must not
+        // inflate the protected rate. Low priced-turn coverage skips empirical
+        // calibration here, so the reserve stays far below the pool's cap and
+        // a censoring failure would be visible.
+        let censored_history = || {
+            let mut probes = vec![reserve_probe(now - 7 * 86_400, 10, reset)];
+            for back in (2..=6).rev() {
+                probes.push(reserve_probe(
+                    current_hour / 1000 - back * 3600 + 60,
+                    0,
+                    reset,
+                ));
+            }
+            probes.push(reserve_probe(current_hour / 1000 - 3600 + 60, 10, reset));
+            probes
+        };
+        let quiet_demand: Vec<_> = (0..24)
+            .map(|back| reserve_demand_bucket(current_hour - back * HOUR_MS, "codex", 0.1, 1, 0))
+            .collect();
+        let spike_demand: Vec<_> = (0..24)
+            .map(|back| {
+                let in_censored = (2..=6).contains(&back);
+                reserve_demand_bucket(
+                    current_hour - back * HOUR_MS,
+                    "codex",
+                    if in_censored { 5_000.0 } else { 0.1 },
+                    1,
+                    0,
+                )
+            })
+            .collect();
+        let mut quiet_reserved: Option<f64> = None;
+        for (demand, label) in [(quiet_demand, "quiet"), (spike_demand, "censored spike")] {
+            // A fresh store forces a full 168-hour demand load so the two runs
+            // share no cached hourly buckets.
+            let fresh = QuotaTelemetryStore::new();
+            fresh
+                .refresh_projections_and_reserves_with_loaders(
+                    &reports,
+                    now,
+                    ReserveRefreshInputs {
+                        config: &config,
+                        advertised_models: &advertised,
+                        power_ranking,
+                        pinned_sessions: &pinned,
+                        reserve_reports: &reports,
+                    },
+                    |_, _, _| Ok(censored_history()),
+                    demand_loader(demand),
+                )
+                .unwrap();
+            let reserved = fresh.snapshot().weekly_reserves.pools[&codex_pool].total_reserved_pct;
+            match quiet_reserved {
+                None => {
+                    assert!(
+                        reserved < 10.0,
+                        "the quiet reserve must stay below the cap, got {reserved}"
+                    );
+                    quiet_reserved = Some(reserved);
+                }
+                Some(quiet) => assert!(
+                    (reserved - quiet).abs() < 1.0,
+                    "{label}: 5,000 USD booked in censored hours must not inflate the reserve \
+                     (quiet {quiet}, spike {reserved})"
+                ),
+            }
+        }
+    }
+    fn scoped_choice(model: &str) -> mj_core::acp::SessionConfigChoice {
+        mj_core::acp::SessionConfigChoice {
+            value: model.into(),
+            name: model.into(),
+            description: None,
+        }
+    }
+
+    fn scoped_weekly_probe(
+        profile: &str,
+        harness: HarnessKind,
+        remaining: u8,
+        reset: i64,
+        scope: &str,
+        ts: i64,
+    ) -> ProfileQuota {
+        ProfileQuota {
+            account_identity_hash: None,
+            paid_credits: None,
+            monthly_price_usd: Some(200),
+            banked_resets: None,
+            profile_id: profile.into(),
+            harness,
+            windows: vec![QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(remaining),
+                duration_seconds: Some(7 * 86_400),
+                model_scope: Some(scope.into()),
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(reset),
+            }],
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: u64::try_from(ts).unwrap(),
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+        }
+    }
+
+    #[test]
+    fn empirical_budget_inputs_attribute_usd_to_exactly_one_scoped_pool() {
+        let now = 1_700_000_000i64;
+        let reset = now + 5 * 86_400;
+        let mut config = mj_core::config::Config::default();
+        let mut profile =
+            mj_core::config::HarnessProfile::new(HarnessKind::Antigravity, "/home/agy");
+        profile.enabled = true;
+        config.profiles.insert("agy".into(), profile);
+        let advertised: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>> =
+            BTreeMap::from([(
+                "agy".to_owned(),
+                vec![
+                    scoped_choice("gemini-4-neon"),
+                    scoped_choice("gemini-4-argon"),
+                ],
+            )]);
+        let combined = |remaining: u8, ts: i64| {
+            let mut probe = scoped_weekly_probe(
+                "agy",
+                HarnessKind::Antigravity,
+                remaining,
+                reset,
+                "gemini,!argon",
+                ts,
+            );
+            probe.windows.push(QuotaWindow {
+                model_scope: Some("argon,g1-pro".into()),
+                ..probe.windows[0].clone()
+            });
+            probe
+        };
+        let histories = BTreeMap::from([(
+            "agy".to_owned(),
+            vec![combined(90, now - 7 * 86_400), combined(50, now)],
+        )]);
+        let reports = vec![(
+            "agy".to_owned(),
+            "identity-agy".to_owned(),
+            combined(50, now),
+        )];
+        let demand_buckets: Vec<HourlyRoleDemandBucket> = (0..24)
+            .flat_map(|back| {
+                let hour = hour_start_ms(now * 1000) - back * HOUR_MS;
+                [
+                    HourlyRoleDemandBucket {
+                        model: Some("gemini-4-neon".into()),
+                        ..reserve_demand_bucket(hour, "agy", 10.0, 1, 0)
+                    },
+                    HourlyRoleDemandBucket {
+                        model: Some("gemini-4-argon".into()),
+                        ..reserve_demand_bucket(hour, "agy", 5.0, 1, 0)
+                    },
+                ]
+            })
+            .collect();
+        let profiles = reserve_profiles(&config, &advertised, &reports);
+        let resolution = crate::weekly_reserve::resolve_physical_pools(&profiles, now);
+        assert_eq!(resolution.pools.len(), 2, "one pool per scoped window");
+        let inputs = empirical_budget_inputs(&resolution, &histories, &demand_buckets, now);
+        let usd_by_scope: BTreeMap<Option<String>, f64> = resolution
+            .pools
+            .iter()
+            .zip(&inputs)
+            .map(|(pool, input)| (pool.identity.model_scope.clone(), input.priced_usd))
+            .collect();
+        assert_eq!(
+            usd_by_scope[&Some("gemini,!argon".to_owned())],
+            240.0,
+            "Gemini turns price only on the Gemini-scoped pool"
+        );
+        assert_eq!(
+            usd_by_scope[&Some("argon,g1-pro".to_owned())],
+            120.0,
+            "Argon turns price only on the Argon-scoped pool"
+        );
+        assert_eq!(
+            inputs.iter().map(|input| input.priced_usd).sum::<f64>(),
+            360.0,
+            "the profile's USD is counted once, never once per pool"
+        );
+    }
+
+    #[test]
+    fn reserve_reports_keep_transient_last_good_and_api_empty_windows() {
+        use crate::weekly_reserve::RoleReserveMembership;
+        let now = 1_700_000_000i64;
+        let reset = now + 5 * 86_400;
+        let mut config = mj_core::config::Config::default();
+        for (id, kind) in [
+            ("claude", HarnessKind::Claude),
+            ("codex", HarnessKind::Codex),
+            ("codex-api", HarnessKind::Codex),
+        ] {
+            let mut profile = mj_core::config::HarnessProfile::new(kind, format!("/home/{id}"));
+            profile.enabled = true;
+            config.profiles.insert(id.into(), profile);
+        }
+        config.subagents.primary = vec![mj_core::config::SubagentChoice {
+            model: "claude-opus-5-5".into(),
+            effort: None,
+        }];
+        config.subagents.subtle = vec![mj_core::config::SubagentChoice {
+            model: "gpt-6.1-terra".into(),
+            effort: None,
+        }];
+        let advertised: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>> = [
+            ("claude", "claude-opus-5-5"),
+            ("codex", "gpt-6.1-terra"),
+            ("codex-api", "gpt-6.1-terra"),
+        ]
+        .into_iter()
+        .map(|(id, model)| (id.to_owned(), vec![scoped_choice(model)]))
+        .collect();
+        // The projection reports are empty: every pool below comes from a
+        // reserve report alone (a transient-error `last_good` and an API
+        // profile whose windows are empty).
+        let mut api_report =
+            reserve_refresh_report("codex-api", HarnessKind::Codex, 0, reset, None, None, now);
+        api_report.windows.clear();
+        api_report.extra = Some(mj_client::quota::API_LABEL.into());
+        let reserve_reports = vec![
+            (
+                "claude".to_owned(),
+                "identity-claude".to_owned(),
+                reserve_refresh_report(
+                    "claude",
+                    HarnessKind::Claude,
+                    50,
+                    reset,
+                    Some(200),
+                    None,
+                    now,
+                ),
+            ),
+            (
+                "codex".to_owned(),
+                "identity-codex".to_owned(),
+                reserve_refresh_report(
+                    "codex",
+                    HarnessKind::Codex,
+                    50,
+                    reset,
+                    Some(200),
+                    None,
+                    now,
+                ),
+            ),
+            (
+                "codex-api".to_owned(),
+                "identity-codex-api".to_owned(),
+                api_report,
+            ),
+        ];
+        let demand_buckets: Vec<HourlyRoleDemandBucket> = (0..24)
+            .map(|back| HourlyRoleDemandBucket {
+                model: Some("claude-opus-5-5".into()),
+                ..reserve_demand_bucket(
+                    hour_start_ms(now * 1000) - back * HOUR_MS,
+                    "claude",
+                    20.0,
+                    1,
+                    0,
+                )
+            })
+            .collect();
+        let power_ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let pinned = BTreeMap::new();
+        let plan = compute_cross_role_reserve_plan(
+            &reserve_reports,
+            &BTreeMap::new(),
+            &demand_buckets,
+            ReserveRefreshInputs {
+                config: &config,
+                advertised_models: &advertised,
+                power_ranking,
+                pinned_sessions: &pinned,
+                reserve_reports: &reserve_reports,
+            },
+            &QuotaTelemetrySnapshot::default(),
+            now,
+        );
+        let claude_pool = plan
+            .profile_to_pool
+            .get(&("claude".to_owned(), None))
+            .expect("a reserve-only report still forms a physical pool")
+            .clone();
+        assert!(
+            plan.pools[&claude_pool].total_reserved_pct > 0.0,
+            "its protected demand still reserves quota"
+        );
+        assert!(
+            plan.profile_to_pool
+                .contains_key(&("codex".to_owned(), None)),
+            "the shared Codex subscription stays in the plan"
+        );
+        assert_eq!(
+            plan.role_membership.get("subtle"),
+            Some(&RoleReserveMembership::Flexible),
+            "an API-billed profile with empty windows is still a paid fallback"
         );
     }
 }

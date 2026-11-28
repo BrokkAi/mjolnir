@@ -259,6 +259,7 @@ fn spawn_quota_telemetry_refresh(
                     }
                     true
                 }
+                _ = state.quota_reserve_refresh.notified() => true,
                 _ = category_tick.tick() => {
                     let telemetry = state.quota_telemetry.clone();
                     let power_ranking = state.power_ranking.clone();
@@ -275,8 +276,73 @@ fn spawn_quota_telemetry_refresh(
                 }
             };
             if trigger_refresh {
-                let config = state.owner().controller().config.clone();
-                let (profiles, projection_reports): (Vec<_>, Vec<_>) = {
+                let (config, pinned_sessions) = {
+                    let owner = state.owner();
+                    let controller = owner.controller();
+                    let mut pinned = BTreeMap::new();
+                    for (id, record) in &controller.state.sessions {
+                        // Active top-level and orchestrator sessions keep
+                        // burning their current profile even after their role's
+                        // configured provider changed.
+                        if !matches!(
+                            record.state,
+                            mj_core::state::SessionState::Provisioning
+                                | mj_core::state::SessionState::Running
+                                | mj_core::state::SessionState::Disconnected
+                                | mj_core::state::SessionState::Checkpointing
+                        ) {
+                            continue;
+                        }
+                        if controller
+                            .state
+                            .subagents
+                            .get(id)
+                            .is_some_and(|metadata| !metadata.orchestrator)
+                        {
+                            continue;
+                        }
+                        let model = owner
+                            .sessions
+                            .get(id)
+                            .and_then(|view| view.operational.as_ref())
+                            .and_then(|operational| operational.config.get("model"))
+                            .cloned();
+                        pinned.insert(id.clone(), (record.last_profile.clone(), model));
+                    }
+                    (controller.config.clone(), pinned)
+                };
+                let now = mj_core::clock::epoch_seconds() as i64;
+                // Discovered capabilities are authoritative once the daemon's
+                // catalogue has them; the global discovery cache only fills
+                // profiles still pending there.
+                let catalog_snapshot = state
+                    .profile_catalog
+                    .get()
+                    .map(|catalog| catalog.snapshot());
+                let fallback_models = mj_controller::profile_config::advertised_models();
+                let mut advertised_models: BTreeMap<
+                    String,
+                    Vec<mj_core::acp::SessionConfigChoice>,
+                > = BTreeMap::new();
+                for (id, profile) in &config.profiles {
+                    if !profile.enabled {
+                        continue;
+                    }
+                    let discovered = catalog_snapshot.as_ref().and_then(|snapshot| match snapshot
+                        .profiles
+                        .get(&profile.capabilities_key(id))
+                        .map(|entry| &entry.choices)
+                    {
+                        Some(mj_core::profile_capabilities::CapabilityState::Ready(choices)) => {
+                            Some(choices.models.clone())
+                        }
+                        _ => None,
+                    });
+                    if let Some(models) = discovered.or_else(|| fallback_models.get(id).cloned()) {
+                        advertised_models.insert(id.clone(), models);
+                    }
+                }
+                let (profiles, projection_reports, reserve_reports): (Vec<_>, Vec<_>, Vec<_>) = {
                     let reports = reports.lock().unwrap_or_else(|e| e.into_inner());
                     let profiles = reports
                         .iter()
@@ -289,13 +355,43 @@ fn spawn_quota_telemetry_refresh(
                                 .map(|r| (id.clone(), p.cache_identity.clone(), r))
                         })
                         .collect();
-                    (profiles, projections)
+                    // Reserve planning keeps a schedulable `last_good` during
+                    // a transient probe error and API-billed profiles with no
+                    // windows, unlike the published projections.
+                    let reserves = reports
+                        .iter()
+                        .filter_map(|(id, publication)| {
+                            if publication.login_error.is_some() {
+                                return None;
+                            }
+                            let report = mj_controller::profile_scheduler::scheduling_report(
+                                publication,
+                                now,
+                            )?;
+                            let mut surfaced = mj_controller::quota::surface_quota_report(report);
+                            if let Ok(profile) = config.named_profile(id) {
+                                surfaced.retain_antigravity_pools(&profile.antigravity_pools());
+                            }
+                            Some((id.clone(), publication.cache_identity.clone(), surfaced))
+                        })
+                        .collect();
+                    (profiles, projections, reserves)
                 };
                 let telemetry = state.quota_telemetry.clone();
-                let now = mj_core::clock::epoch_seconds() as i64;
+                let power_ranking = state.power_ranking.snapshot();
                 match mj_core::runtime::spawn_blocking(move || {
                     telemetry.refresh_from_store(&profiles, now)?;
-                    telemetry.refresh_projections(&projection_reports, now)
+                    telemetry.refresh_projections_and_reserves(
+                        &projection_reports,
+                        now,
+                        mj_controller::quota_telemetry::ReserveRefreshInputs {
+                            config: &config,
+                            advertised_models: &advertised_models,
+                            power_ranking: &power_ranking,
+                            pinned_sessions: &pinned_sessions,
+                            reserve_reports: &reserve_reports,
+                        },
+                    )
                 })
                 .await
                 {

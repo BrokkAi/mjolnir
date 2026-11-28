@@ -113,6 +113,11 @@ pub struct QuotaSnapshot {
     /// refresh remembers the value it saw and knows the refresh is over when
     /// this grows.
     pub cycles: u64,
+    /// Why the weekly cross-role reserve solver produced no protection, when
+    /// it failed. `None` while reserves are healthy or skipped. Additive wire
+    /// field: older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_solver_error: Option<String>,
 }
 
 /// The quota report shown for one harness profile.

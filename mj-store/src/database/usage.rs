@@ -177,6 +177,27 @@ pub fn load_session_turn_profile_model(
         .optional()?)
 }
 
+/// The accounting category recorded for a child session at registration
+/// (`subtle`, `straightforward`, `oracle`, ...). A child registered by an older
+/// writer has no accounting category, so its latest recorded turn selection
+/// answers instead; `None` when neither exists.
+pub fn load_subagent_category(child_session_id: &str) -> Result<Option<String>> {
+    let connection = open_reader(&database_path())?;
+    Ok(connection
+        .query_row(
+            "SELECT COALESCE(
+                 (SELECT category FROM subagent_accounting WHERE child_session_id=?1),
+                 (SELECT category FROM session_turn_selections
+                  WHERE session_id=?1 AND category IS NOT NULL
+                  ORDER BY rowid DESC LIMIT 1)
+             )",
+            [child_session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// The recorded turn profile and the session's current profile from one snapshot.
 pub fn load_session_turn_profile_current(
     session: &str,

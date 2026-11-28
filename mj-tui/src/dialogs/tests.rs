@@ -1490,6 +1490,7 @@ fn golden_dashboard_dialogs() {
         sustainable_pct_per_hour: Some(0.625),
         pace_ratio: Some(1.6),
         projected_exhaustion_epoch_seconds: Some(now + 28 * 3600 + 30),
+        reserved_percent: None,
     }];
     usage.apply_session_usage_result(first, Ok(forecast_report));
     append_dialog_render(
@@ -2773,6 +2774,7 @@ fn usage_timeline_range_and_provider_interactions() {
             sustainable_pct_per_hour: None,
             pace_ratio: None,
             projected_exhaustion_epoch_seconds: None,
+            reserved_percent: None,
         }],
         role_changes: vec![RoleAssignmentChange {
             id: 1,
@@ -3091,6 +3093,7 @@ fn usage_dry_forecast_at_a_safe_pace_is_styled_as_a_warning() {
             sustainable_pct_per_hour: None,
             pace_ratio: None,
             projected_exhaustion_epoch_seconds: None,
+            reserved_percent: None,
         }],
         ..Default::default()
     };

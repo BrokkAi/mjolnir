@@ -234,6 +234,10 @@ impl Policy {
         catalog.set_publisher(Arc::new(move || {
             if let Some(state) = weak_state.upgrade() {
                 state.publish_revision();
+                // Newly discovered models change which roles and pools a
+                // reserve can protect; recompute instead of waiting for the
+                // ten-minute poll.
+                state.quota_reserve_refresh.notify_one();
             }
         }));
         let weak_state = Arc::downgrade(&state);
@@ -562,6 +566,7 @@ impl Policy {
                 quota_projections: Vec::new(),
                 probing: self.probing.clone(),
                 cycles: self.cycles,
+                reserve_solver_error: None,
             },
             stamps,
         );

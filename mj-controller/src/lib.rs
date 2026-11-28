@@ -23,6 +23,7 @@ pub use mj_accounts::profile_login;
 pub use mj_accounts::profile_scheduler;
 pub use mj_accounts::quota;
 pub use mj_accounts::quota_telemetry;
+pub use mj_accounts::weekly_reserve;
 pub use mj_import::import;
 pub use mj_import::project_catalog;
 pub use mj_import::project_picker;

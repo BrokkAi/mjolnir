@@ -3830,14 +3830,21 @@ fn quota_row(
                     .windows
                     .iter()
                     .map(|window| {
+                        let label = report.window_label(window);
                         let usage = match (window.remaining_percent, window.used, window.limit) {
-                            (Some(remaining), _, _) => format!("{remaining}% left"),
+                            (Some(remaining), _, _) => {
+                                match reserved_percent_for(snapshot, id, &label) {
+                                    Some(reserved) => {
+                                        format!("{remaining}% left ({reserved}% reserved)")
+                                    }
+                                    None => format!("{remaining}% left"),
+                                }
+                            }
                             (_, Some(used), Some(limit)) => format!("{used}/{limit} used"),
                             _ => "available".to_owned(),
                         };
                         let reset =
                             window.reset_display(now, report.banked_resets_for_window(window));
-                        let label = report.window_label(window);
                         if reset.is_empty() {
                             format!("{label} {usage}")
                         } else {
@@ -3873,6 +3880,25 @@ fn quota_row(
         ));
     }
     (text, entry)
+}
+
+/// The weekly reserve percentage the daemon published for one window, when it
+/// is nonzero. Short windows never carry one.
+fn reserved_percent_for(
+    snapshot: &mj_client::quota::QuotaSnapshot,
+    profile_id: &str,
+    window_label: &str,
+) -> Option<u8> {
+    snapshot
+        .quota_projections
+        .iter()
+        .find(|projection| {
+            projection.profile_id == profile_id
+                && !projection.is_short_window
+                && projection.window_label == window_label
+        })
+        .and_then(|projection| projection.reserved_percent)
+        .filter(|reserved| *reserved > 0)
 }
 
 /// A compact age for a reading: `45s`, `4m`, `2h`, `3d`.
@@ -3944,12 +3970,15 @@ fn render_quota_at(
         if !projections.is_empty() {
             value["quota_projections"] = serde_json::to_value(&projections)?;
         }
+        if let Some(reason) = &metadata.quotas.reserve_solver_error {
+            value["reserve_solver_error"] = serde_json::Value::String(reason.clone());
+        }
         return serde_json::to_string_pretty(&value).context("serialize quota reports");
     }
     if rows.is_empty() {
         return Ok("no enabled profiles".to_owned());
     }
-    Ok(rows
+    let mut rendered = rows
         .iter()
         .map(|(text, entry)| {
             let id = entry
@@ -3988,7 +4017,13 @@ fn render_quota_at(
             }
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n");
+    if let Some(reason) = &metadata.quotas.reserve_solver_error {
+        rendered.push_str(&format!(
+            "\nWarning: weekly cross-role reserve inactive: {reason}"
+        ));
+    }
+    Ok(rendered)
 }
 #[derive(Debug, Args)]
 pub(crate) struct HostsArgs {
@@ -6465,6 +6500,7 @@ mod tests {
                 sustainable_pct_per_hour: Some(0.625),
                 pace_ratio: Some(1.6),
                 projected_exhaustion_epoch_seconds: Some(now as i64 + 28 * 3600),
+                reserved_percent: None,
             });
         let mut forecast_metadata = metadata.clone();
         forecast_metadata.quotas = forecast_snapshot.into();
@@ -6478,6 +6514,96 @@ mod tests {
         );
         mj_core::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "api-quota", &output);
     }
+    #[test]
+    fn quota_render_shows_weekly_reserve_and_solver_warning() {
+        use mj_client::quota::{ProfileQuota, QuotaSnapshot, QuotaWindow};
+        use mj_core::config::{HarnessKind, HarnessProfile};
+        let now = 1_800_000_000u64;
+        let mut config = mj_core::config::Config::default();
+        config.profiles.insert(
+            "codex".into(),
+            HarnessProfile {
+                enabled: true,
+                ..HarnessProfile::new(HarnessKind::Codex, "/home/codex")
+            },
+        );
+        let report = ProfileQuota {
+            account_identity_hash: None,
+            paid_credits: None,
+            monthly_price_usd: Some(200),
+            banked_resets: None,
+            profile_id: "codex".into(),
+            harness: HarnessKind::Codex,
+            windows: vec![QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(38),
+                duration_seconds: Some(7 * 86_400),
+                model_scope: None,
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(now as i64 + 54 * 3600),
+            }],
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: now - 60,
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+        };
+        let metadata = |reserved_percent: Option<u8>, error: Option<&str>| {
+            let snapshot = QuotaSnapshot {
+                reports: [("codex".to_owned(), report.clone())].into_iter().collect(),
+                quota_projections: vec![mj_core::usage::ProfileQuotaProjection {
+                    profile_id: "codex".into(),
+                    window_label: "Week".into(),
+                    is_short_window: false,
+                    is_weekly_window: Some(true),
+                    remaining_percent: 38,
+                    resets_at_epoch_seconds: Some(now as i64 + 54 * 3600),
+                    observed_pct_per_hour: None,
+                    sustainable_pct_per_hour: None,
+                    pace_ratio: None,
+                    projected_exhaustion_epoch_seconds: None,
+                    reserved_percent,
+                }],
+                reserve_solver_error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            mj_client::runtime_feed::RuntimeMetadata {
+                config: config.clone().into(),
+                quotas: snapshot.into(),
+                ..Default::default()
+            }
+        };
+        let text = render_quota_at(&metadata(Some(23), None), None, false, false, now).unwrap();
+        assert!(
+            text.contains("Week 38% left (23% reserved)"),
+            "weekly reserve is visible: {text}"
+        );
+        assert!(!text.contains("Warning:"));
+        let text = render_quota_at(
+            &metadata(Some(23), Some("the simplex certificate failed")),
+            None,
+            false,
+            false,
+            now,
+        )
+        .unwrap();
+        assert!(
+            text.ends_with(
+                "Warning: weekly cross-role reserve inactive: the simplex certificate failed"
+            ),
+            "solver failure is visible: {text}"
+        );
+        let json = render_quota_at(&metadata(Some(23), None), None, false, true, now).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["quota_projections"][0]["reserved_percent"], 23);
+        // An unreserved, healthy plan leaves the output unchanged.
+        let plain = render_quota_at(&metadata(None, None), None, false, false, now).unwrap();
+        assert!(!plain.contains("reserved"));
+        assert!(!plain.contains("Warning:"));
+    }
+
     #[test]
     fn api_hosts_matches_cli_golden() {
         use mj_core::targets::storage::StorageCondition;

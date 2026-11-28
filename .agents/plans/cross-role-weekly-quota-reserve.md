@@ -17,8 +17,9 @@ After this change, Mjolnir automatically reserves enough current-cycle weekly su
 - [x] (2026-11-28 21:16Z) Authored initial self-contained ExecPlan at `.agents/plans/cross-role-weekly-quota-reserve.md` and sent it to MJ Advisor (`91233b0efdd193066e7b4eeb46c8db10`) for review.
 - [x] (2026-11-28 21:27Z) Incorporated MJ Advisor review (`91233b0efdd193066e7b4eeb46c8db10`, verdict: "Build it" after fixing 5 section-A items and section-B tightening): real provider account deduplication (not `cache_identity`), refresh-time role-to-group classification (never derived from per-draw filtered candidates), explicit Move policy for flexible children onto reserved accounts (pending user choice between refusing vs allowing Move), out-of-sample + leave-one-account-out calibration backtest, percentile-based `k` selection rule capped below 100% share, 90% priced-turn coverage / 20-point minimum / `COALESCE(s.profile, sess.last_profile)` attribution, censored-hour denominator exclusion, off-lock LP solve with Dantzig+Bland pivot benchmarking, and visible solver-failure status in `mj quota`.
 - [x] (2026-11-28 21:44Z) Milestone 1: Implemented indexed `load_hourly_role_demand_buckets` (`mj-store/src/database/usage.rs`, 25 tests passing), rolling 168-hour in-memory `RoleDemandCache` with off-lock 2-hour tail refresh (`mj-accounts/src/quota_telemetry.rs`, 11 tests passing), empirical weekly-budget calibrator and uncensored group rate estimator (`mj-accounts/src/weekly_reserve.rs`, 7 tests passing), and completed out-of-sample / LOO / percentile-`k` calibration on live `mj.sqlite3` (`calibration_report.md`, selecting `DEFAULT_SAFETY_FACTOR_K = 1.50` with per-group cap `if share >= 1.0 { 1.0 } else { k.min(0.95 / share).max(1.0) }`).
-- [ ] Milestone 2: Implement real account-identity hashing (`ProfileQuota.account_identity_hash`) + same-harness reset/reading fallback coalescing, implement pure-Rust certified two-stage volume-over-horizon-with-refills LP in `mj-accounts/src/weekly_reserve.rs` solved off the telemetry write lock, wire refresh-time reserve computation into `QuotaTelemetryStore` and `mj-daemon/src/daemon/delegation.rs` (plus config reload trigger), enforce refresh-time role-to-group reserves in `mj-accounts/src/profile_scheduler.rs`, fix `continuation/quota.rs` child category lookup and apply user-selected flexible-Move policy, and pass unit/parity/benchmark/integration tests.
-- [ ] Milestone 3: Expose additive optional `reserved_percent: Option<u8>` on `ProfileQuotaProjection` and optional reserve solver error status in `mj quota`, verify structured refresh diagnostics and end-to-end behavior, pass pre-push review, push to `origin/master`, and install locally.
+- [x] Milestone 2: Implement real account-identity hashing (`ProfileQuota.account_identity_hash`) + same-harness reset/reading fallback coalescing, implement pure-Rust certified two-stage volume-over-horizon-with-refills LP in `mj-accounts/src/weekly_reserve.rs` solved off the telemetry write lock, wire refresh-time reserve computation into `QuotaTelemetryStore` and `mj-daemon/src/daemon/delegation.rs` (plus config reload trigger), enforce refresh-time role-to-group reserves in `mj-accounts/src/profile_scheduler.rs`, fix `continuation/quota.rs` child category lookup and apply user-selected flexible-Move policy, and pass unit/parity/benchmark/integration tests.
+- [x] (2026-11-28 22:40Z) Milestone 2 Slice B: unified off-lock `refresh_projections_and_reserves` in `QuotaTelemetryStore` (one 7-day `quota_history` load per profile, shared-login empirical pooling, censored-hour detection, certified LP outside the write lock, `reserved_percent` on projections, structured refresh logs), wired into `spawn_quota_telemetry_refresh` with live config/advertised models/power ranking/pinned sessions plus a `Notify` wake on `install_config`; scheduler reserve taper and Tier 4 demotion with `sub_cross_role_reserved`; child category fidelity in quota Move with Option B.
+- [x] (2026-11-28 22:55Z) Milestone 3: additive `ProfileQuotaProjection.reserved_percent`, additive `QuotaSnapshot.reserve_solver_error` published from the reserve plan and rendered by `mj quota` as `(N% reserved)` and a visible solver-failure warning; focused scheduler/telemetry/continuation/CLI tests added; clippy/fmt/targeted suites green.
 
 ## Surprises & Discoveries
 
@@ -103,7 +104,22 @@ After this change, Mjolnir automatically reserves enough current-cycle weekly su
 
 ## Outcomes & Retrospective
 
-Not yet implemented. Plan revised to incorporate all findings from MJ Advisor's review (`91233b0efdd193066e7b4eeb46c8db10`) and ready to begin Milestone 1.
+Milestones 2 Slice B and 3 are implemented and validated (2026-11-28). The
+telemetry refresh loads each profile's 7-day history once, computes physical
+pools, empirical budgets, censored hours, and the certified reserve LP entirely
+outside the write lock, and swaps projections plus the `Arc<CrossRoleReservePlan>`
+together. The scheduler looks up role protection from that refresh-time plan,
+tapers Tier 0 weight by unreserved headroom, demotes reserve-blocked pools below
+Paid, and separates `sub_cross_role_reserved` from `sub_weekly_unsafe`. Quota
+Move preserves the child's stored `subtle`/`straightforward` category and still
+completes onto Tier 4 peers (Option B). `mj quota` shows `(N% reserved)` and the
+solver-failure warning only when present, leaving existing goldens unchanged.
+
+Caveats: a profile whose live report is missing contributes no physical pool for
+that refresh (its weekly supply stays `Unknown`, exactly as at draw time), and
+`active_pinned_sessions` currently derives the current model from the relay
+operational `model` config so a session that never published one is mapped with
+`model = None` and falls back to the profile's first advertised model.
 
 ## Context and Orientation
 

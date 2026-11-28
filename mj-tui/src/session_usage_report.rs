@@ -1954,6 +1954,7 @@ mod tests {
             sustainable_pct_per_hour: None,
             pace_ratio: None,
             projected_exhaustion_epoch_seconds: None,
+            reserved_percent: None,
         };
         assert!(!is_weekly_projection(&projection));
         projection.is_weekly_window = None;

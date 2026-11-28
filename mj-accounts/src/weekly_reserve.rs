@@ -43,7 +43,7 @@ pub enum RoleReserveMembership {
 
 /// The quota reserved on one pool, in weekly percentage points, split by the
 /// protected group it was reserved for.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PoolReserveAllocation {
     pub total_reserved_pct: f64,
     pub by_group_pct: BTreeMap<ProtectedGroupKey, f64>,
@@ -64,7 +64,7 @@ pub enum ReserveSolveStatus {
 
 /// The refresh-time cross-role reserve plan the draw path consults. Produced
 /// outside the telemetry write lock and swapped in atomically.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CrossRoleReservePlan {
     pub computed_at_epoch_seconds: i64,
     pub safety_factor_k: f64,
@@ -1456,9 +1456,10 @@ fn connected_components(groups: &[ReserveLpGroup], pools: &[ReserveLpPool]) -> V
 }
 
 /// The provider name an empirical budget is pooled under for the subscription
-/// harnesses, matching `QuotaProvider::display_name`. Usage-priced harnesses
-/// (dsh, OpenCode) never carry subscription pools, so they map to `None`.
-fn provider_name_for_harness(harness: HarnessKind) -> Option<&'static str> {
+/// harnesses, matching `PowerRankingSnapshot` and
+/// `QuotaProvider::display_name`. Usage-priced harnesses (dsh, OpenCode) never
+/// carry subscription pools, so they map to `None`.
+pub(crate) fn provider_name_for_harness(harness: HarnessKind) -> Option<&'static str> {
     match harness {
         HarnessKind::Codex => Some("OpenAI"),
         HarnessKind::Claude => Some("Anthropic"),

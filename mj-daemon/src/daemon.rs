@@ -366,6 +366,9 @@ pub struct RuntimeState {
     /// Trailing-60m quota velocity, durable placement reservations, and local
     /// category burn observations.
     pub(crate) quota_telemetry: mj_controller::quota_telemetry::QuotaTelemetryStore,
+    /// Wakes the quota telemetry task when role-assignment config changes, so
+    /// refresh-time protection is recomputed without waiting for the poll.
+    pub(crate) quota_reserve_refresh: Arc<tokio::sync::Notify>,
 }
 
 /// One monotonic cursor shared by daemon snapshots and their wake-up feed.

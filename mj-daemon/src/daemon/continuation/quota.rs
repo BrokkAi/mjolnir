@@ -188,6 +188,28 @@ pub(super) fn message(snapshot: &mj_core::state::ManagedSessionSnapshot) -> Opti
         .then_some(text)
 }
 
+/// The accounting category recorded when a child was registered (`subtle` vs
+/// `straightforward`). Read off the event loop; a child registered by an older
+/// writer falls back to its latest recorded turn selection.
+pub(super) async fn stored_child_category(id: &str) -> Option<String> {
+    let session_id = id.to_owned();
+    match mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::load_subagent_category(&session_id)
+    })
+    .await
+    {
+        Ok(Ok(category)) => category,
+        Ok(Err(error)) => {
+            tracing::warn!(session = id, %error, "quota Move category lookup failed");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(session = id, %error, "quota Move category lookup task failed");
+            None
+        }
+    }
+}
+
 pub(super) async fn prepare(
     state: &Arc<RuntimeState>,
     id: &str,
@@ -416,23 +438,32 @@ pub(super) async fn prepare(
                 } else {
                     mj_controller::profile_scheduler::Placement::TopLevel
                 };
-                let category: &'static str = if owned_child {
-                    "orchestrator"
-                } else if child {
-                    match state
+                let child_kind = child.then(|| {
+                    state
                         .owner()
                         .controller()
                         .state
                         .subagents
                         .get(id)
                         .map(|record| record.kind)
-                    {
-                        Some(mj_core::subagent::SubagentKind::Oracle) => "oracle",
-                        Some(mj_core::subagent::SubagentKind::Reviewer) => "reviewer",
-                        _ => "straightforward",
+                });
+                let category: String = if owned_child {
+                    "orchestrator".to_owned()
+                } else if child {
+                    match child_kind.flatten() {
+                        Some(mj_core::subagent::SubagentKind::Oracle) => "oracle".to_owned(),
+                        Some(mj_core::subagent::SubagentKind::Reviewer) => "reviewer".to_owned(),
+                        // Preserve the child's registered accounting category
+                        // (`subtle` vs `straightforward`) so the reserve check
+                        // classifies this Move correctly.
+                        _ => stored_child_category(id)
+                            .await
+                            .map(|category| category.trim().to_owned())
+                            .filter(|category| !category.is_empty())
+                            .unwrap_or_else(|| "straightforward".to_owned()),
                     }
                 } else {
-                    "primary"
+                    "primary".to_owned()
                 };
                 let power_ranking = state.power_ranking.snapshot();
                 let mut refused = false;
@@ -451,7 +482,7 @@ pub(super) async fn prepare(
                     let reservation = state.quota_telemetry.draw_and_reserve(
                         &mut remaining,
                         placement,
-                        Some(category),
+                        Some(category.as_str()),
                         None,
                         &power_ranking,
                         now_ms / 1000,
