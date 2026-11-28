@@ -1535,7 +1535,7 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `POST /checkpoints/purge-untracked` | JSON selects exactly one of `session_id` or `all`; `dry_run` previews. Returns the purge report. |
 | `PATCH /workspaces/{id}` | JSON `{"name":"new name"}` renames the workspace; returns 204. |
 | `POST /workspaces/{id}/touch` | Marks the workspace recently used; returns 204. |
-| `POST /workspaces/{id}/close` | Starts closing the workspace; returns 204. |
+| `POST /workspaces/{id}/close` | Suspends member sessions and closes the workspace, returning 204 once closure finishes (or an error if member suspension fails). |
 | `DELETE /workspaces/{id}/close` | Cancels an in-flight close; returns 204. |
 | `GET /workspaces/drafts` | Terminal authentication required. Returns workspace draft groups. |
 | `POST /workspaces/{id}/drafts/discard` | Terminal authentication required. JSON `{"draft_id":null}` discards all detached drafts for the workspace; supply an ID for one. Returns `{"count":N}`. |

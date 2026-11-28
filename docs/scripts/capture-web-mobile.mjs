@@ -374,9 +374,15 @@ async function availablePort() {
   });
 }
 
+function childExited(child) {
+  return !child || child.exitCode !== null || child.signalCode !== null;
+}
+
 async function waitForPreview(url, child) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (child.exitCode !== null) throw new Error(`Vite preview exited early with status ${child.exitCode}`);
+    if (childExited(child)) {
+      throw new Error(`Vite preview exited early (code=${child.exitCode}, signal=${child.signalCode})`);
+    }
     try {
       const response = await fetch(url);
       if (response.ok) return;
@@ -387,15 +393,26 @@ async function waitForPreview(url, child) {
 }
 
 async function stopPreview(child) {
-  if (!child || child.exitCode !== null) return;
+  if (childExited(child)) return;
+  const exited = new Promise(resolve => {
+    if (childExited(child)) resolve();
+    else child.once('exit', resolve);
+  });
   child.kill('SIGTERM');
-  await Promise.race([
-    new Promise(resolve => child.once('exit', resolve)),
-    new Promise(resolve => setTimeout(resolve, 3000)),
-  ]);
-  if (child.exitCode === null) {
+  let timer;
+  try {
+    await Promise.race([
+      exited,
+      new Promise(resolve => {
+        timer = setTimeout(resolve, 3000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!childExited(child)) {
     child.kill('SIGKILL');
-    await new Promise(resolve => child.once('exit', resolve));
+    await exited;
   }
 }
 

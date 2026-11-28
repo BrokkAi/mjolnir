@@ -56,7 +56,7 @@ const hammerArt = [...hammerMask]
       <span aria-hidden="true"></span> Mjolnir by <a href="https://brokk.ai" rel="external">Brokk</a>
     </p>
     <h1 id="_top">The session<br /><em>control plane</em> for coding agents.</h1>
-    <p class="hero-tagline">Run long-lived agent sessions across local worktrees, containers, SSH hosts, and EC2 instances. Prompts queue durably, sessions checkpoint and resume, and one dashboard tracks sessions, quotas, and credentials.</p>
+    <p class="hero-tagline">Run long-lived agent sessions across local checkouts or clones, containers, SSH hosts, and EC2 instances. Prompts queue durably, sessions checkpoint and resume, and one dashboard tracks sessions, quotas, and credentials.</p>
     {
       actions.length > 0 && (
         <div class="hero-actions">
@@ -116,7 +116,7 @@ const hammerArt = [...hammerMask]
       <div
         class="turn-flow"
         role="img"
-        aria-label="Your prompt goes to the session — any of the eight supported harnesses — which owns the turn. The session runs on a selected local worktree, container, SSH host, or EC2 instance, and the answer streams back to your dashboard. Managed targets are rebuilt per session; raw local and SSH targets use existing hosts. Configured reviewers check committed work before push across supported harnesses."
+        aria-label="Your prompt goes to the session — any of the eight supported harnesses — which owns the turn. The session runs on a selected local checkout or clone, container, SSH host, or EC2 instance, and the answer streams back to your dashboard. Managed targets are rebuilt per session; bare local and SSH targets use existing directories or independent clones. Configured reviewers check committed work before push across supported harnesses."
       >
         <div class="flow-node flow-node--you">
           <div><strong>YOU</strong><span>/ ONE DASHBOARD</span></div>
@@ -139,7 +139,7 @@ const hammerArt = [...hammerMask]
 
         <div class="flow-node flow-node--target">
           <div><strong>TARGET</strong><span>/ SELECTED</span></div>
-          <small>local worktree · container · SSH host · EC2 instance</small>
+          <small>local checkout or clone · container · SSH host · EC2 instance</small>
         </div>
 
         <aside class="flow-observer">
