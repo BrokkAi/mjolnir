@@ -11,7 +11,7 @@ A session can be **Failed**, **Unreachable**, **Needs input**, **Important** or 
 
 Mjolnir uses direct state where it has it: a pending form or permission request, a recorded failure, worker reachability, and unread transcript state. It does not ask Jev to infer those facts. Jev is used when the harness's text leaves a judgment to make. For example, a hosted Jev assessment can identify a running turn that appears to be waiting for you, or mark a finished reply as important. If Jev is disabled, unavailable, or uncertain, Mjolnir keeps the ordinary state rather than guessing.
 
-The `prefix+o` attention walk selects failures first, then unreachable sessions, then sessions waiting for input, then unread answers; recent activity orders sessions within each group. It crosses workspace tabs. **Settings → Advanced → Session order → Priority** is a separate list layout: it removes project headings and sorts waiting sessions, failures, unread sessions, working sessions, then idle sessions. The badges and counts help you find the session; they do not change its state.
+The `prefix+o` attention walk selects failures first, then unreachable sessions, then sessions waiting for input, then unread answers; recent activity orders sessions within each group. It crosses workspace tabs. **Settings → Advanced → Session order → Priority** is a separate list layout: it removes project headings and sorts live rows by descending attention level: failed, unreachable, waiting for input, important, unread, working, then idle. The badges and counts help you find the session; they do not change its state.
 
 ## Notifications pane and Inbox
 
@@ -43,7 +43,7 @@ Choose **Go AFK** from the command palette (or **Go AFK** in the Web Inbox) to s
 
 You can set **Settings → Advanced → Auto-AFK after (minutes)**, or `advanced.auto_afk_minutes` in `config.toml`. Its default is `0`, which disables automatic AFK. A positive value enters AFK after that many minutes without reported operator input. The terminal dashboard reports activity while open; in the Web UI, browser activity is reported while the **Inbox** view is open, so staying on another Web UI view does not reset the timer. To change daemon presence from a script, use `mj daemon afk on`, `mj daemon afk off`, or `mj daemon afk status`.
 
-AFK is not a notification mute. Requests still appear in the Inbox and Notifications pane. If Jev is enabled, it helps recognize a repeated request; without Jev, requests simply wait for you.
+AFK is not a notification mute. Requests that wait for you still appear in the Inbox and Notifications pane. While you are away, the worker answers the first ACP question or permission request of each kind and asks the agent to continue, even when Jev is disabled. Jev is consulted on later questions to tell whether a new question differs from one already answered; with Jev disabled, later requests wait for you.
 
 ## Web Push
 

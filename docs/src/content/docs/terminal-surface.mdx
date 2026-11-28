@@ -353,14 +353,20 @@ When you step away, choose **Go AFK** from the command palette (`prefix+:`).
 While you are away, an agent that asks a question or needs permission is told
 you are away and asked to do other useful work first. If it asks the same
 thing again, the request waits for you, and the AFK screen lists the sessions
-that are waiting. Use the AFK return action to come back. The state ends when the window closes.
+that are waiting. Use the AFK return action to come back. AFK presence is
+stored in the daemon database, so detaching or closing the terminal window
+leaves AFK active until you return from the AFK screen, turn it off in the Web
+Inbox, or run `mj daemon afk off`.
 
 To go AFK automatically, set **Settings → Advanced → Auto-AFK after
-(minutes)**: the terminal or Web UI goes AFK after that many minutes without
-input, and `0` (the default) disables it. The equivalent configuration is
-`[advanced] auto_afk_minutes`. Spotting "the same thing again" uses the Jev
-classifier ([Sessions](/sessions/)); with Jev off, requests simply wait for
-you. See [Notifications](/notifications/) for delivery controls.
+(minutes)**: Mjolnir enters AFK after that many minutes without reported
+operator input (from the terminal dashboard, or from the Web UI while **Inbox**
+is open), and `0` (the default) disables it. The equivalent configuration is
+`[advanced] auto_afk_minutes`. Even with Jev off, the worker still answers the
+first ACP question or permission request of each kind while you are away; Jev
+([Sessions](/sessions/)) distinguishes later questions from ones already
+answered so genuinely new questions can also be handled instead of waiting
+immediately. See [Notifications](/notifications/) for delivery controls.
 
 ## Command palette
 
