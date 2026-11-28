@@ -1520,7 +1520,7 @@ pub fn load_tool_call_detail_from(
 
 /// Join authoritative standalone terminal rows referenced by a full tool detail,
 /// resolving their `.mjtd` cold frames when spilled independently.
-fn hydrate_full_tool_terminal_outputs(
+pub(super) fn hydrate_full_tool_terminal_outputs(
     connection: &Connection,
     data_dir: &Path,
     session_id: &str,

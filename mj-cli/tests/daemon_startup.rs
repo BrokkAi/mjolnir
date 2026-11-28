@@ -352,6 +352,8 @@ fn old_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
          DROP TRIGGER IF EXISTS session_rows_deleted;
          DROP TRIGGER IF EXISTS session_rows_destroyed;
          DROP TRIGGER IF EXISTS mailbox_outbox_live_target;
+         DROP TRIGGER IF EXISTS github_watch_subscriptions_live_session;
+         DROP TRIGGER IF EXISTS github_watch_self_actions_live_session;
          DROP TRIGGER IF EXISTS github_watch_items_live_creator;
          DROP TRIGGER IF EXISTS github_watch_classifications_live_session;
          DROP TRIGGER IF EXISTS github_watch_classification_failures_live_session;
@@ -378,10 +380,13 @@ fn old_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
          DROP TRIGGER subagent_accounting_kind_update;
          DROP TABLE subagent_accounting;
          DROP TABLE session_turn_selections;
-         DROP TABLE github_watch_classification_failures;
+         DROP TABLE IF EXISTS github_watch_subscriptions;
+         DROP TABLE IF EXISTS github_watch_self_actions;
+         DROP TABLE IF EXISTS github_watch_tool_cursors;
+         DROP TABLE IF EXISTS github_watch_classification_failures;
          DROP TABLE github_seen_items;
          DROP TABLE github_watch_items;
-         DROP TABLE github_watch_classifications;
+         DROP TABLE IF EXISTS github_watch_classifications;
          DROP TABLE github_watch_cursors;
          ALTER TABLE subagent_preference RENAME TO subagent_preference_profiled;
          CREATE TABLE subagent_preference (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), policy TEXT NOT NULL CHECK(json_valid(policy)));

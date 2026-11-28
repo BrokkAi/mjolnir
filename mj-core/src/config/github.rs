@@ -63,27 +63,55 @@ impl GithubConfig {
 
 /// Configuration for the durable GitHub mailbox producer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "StoredGithubWatchConfig")]
 pub struct GithubWatchConfig {
-    /// Whether the watcher produces GitHub events. Jev must also be enabled.
+    /// Whether the watcher produces GitHub events.
     #[serde(
         default = "super::default_true",
         skip_serializing_if = "super::is_true"
     )]
     pub enabled: bool,
-    /// Opt in to local relevance scoring instead of sending every item to the proxy.
-    #[serde(skip_serializing_if = "super::is_false")]
-    pub local_inference: bool,
-    /// Select a measured GPU for local inference; false keeps scoring on CPU.
-    #[serde(
-        default = "super::default_true",
-        skip_serializing_if = "super::is_true"
-    )]
-    pub use_gpu: bool,
     /// Delay between polls, bounded to avoid a tight retry loop.
     pub interval_seconds: u64,
     /// GitHub REST API base URL; configurable for isolated fake-server tests.
     pub api_base: String,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct StoredGithubWatchConfig {
+    enabled: bool,
+    interval_seconds: u64,
+    api_base: String,
+    #[serde(default, deserialize_with = "super::discard_legacy_setting")]
+    #[expect(dead_code, reason = "accepted only so that old files still load")]
+    local_inference: (),
+    #[serde(default, deserialize_with = "super::discard_legacy_setting")]
+    #[expect(dead_code, reason = "accepted only so that old files still load")]
+    use_gpu: (),
+}
+
+impl Default for StoredGithubWatchConfig {
+    fn default() -> Self {
+        let defaults = GithubWatchConfig::default();
+        Self {
+            enabled: defaults.enabled,
+            interval_seconds: defaults.interval_seconds,
+            api_base: defaults.api_base,
+            local_inference: (),
+            use_gpu: (),
+        }
+    }
+}
+
+impl From<StoredGithubWatchConfig> for GithubWatchConfig {
+    fn from(stored: StoredGithubWatchConfig) -> Self {
+        Self {
+            enabled: stored.enabled,
+            interval_seconds: stored.interval_seconds,
+            api_base: stored.api_base,
+        }
+    }
 }
 
 impl GithubWatchConfig {
@@ -96,8 +124,6 @@ impl Default for GithubWatchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            local_inference: false,
-            use_gpu: true,
             interval_seconds: 60,
             api_base: "https://api.github.com".into(),
         }

@@ -1,7 +1,7 @@
 //! One native-runtime mechanism on every install: official pinned downloads,
 //! verified and atomically cached by the same preparation owner as the model.
 use super::{
-    PreparationFailure, StudentFailureKind,
+    FailureKind, PreparationFailure,
     assets::{self, Artifact, Staging},
 };
 use anyhow::{Context, Result, ensure};
@@ -52,10 +52,10 @@ fn target() -> Result<&'static str> {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         (os, arch) => Err(PreparationFailure {
-            kind: StudentFailureKind::Load,
+            kind: FailureKind::Load,
             cause: format!("local GitHub scoring is unavailable on {os}/{arch}"),
             retry_after: None,
-            notice: Some(super::StudentNotice::PlatformUnsupported),
+            notice: Some(super::RuntimeNotice::PlatformUnsupported),
         }
         .into()),
     }
@@ -84,12 +84,6 @@ struct Selection {
 static SELECTION: OnceLock<Selection> = OnceLock::new();
 pub(crate) fn directml_selected() -> bool {
     SELECTION.get().is_some_and(|s| s.directml)
-}
-pub(super) fn gpu_requires_restart() -> bool {
-    SELECTION.get().is_some_and(|s| {
-        (cfg!(windows) && !s.directml)
-            || (cfg!(all(target_os = "linux", target_arch = "x86_64")) && !s.cuda)
-    })
 }
 pub(crate) fn cuda_selected() -> bool {
     SELECTION.get().is_some_and(|s| s.cuda)
@@ -194,7 +188,7 @@ pub(crate) async fn prepare_selected(
             && let Some(choice) = SELECTION.get()
             && !choice.missing.is_empty()
         {
-            notice(super::StudentNotice::CudaLibrariesMissing {
+            notice(super::RuntimeNotice::CudaLibrariesMissing {
                 missing: choice.missing.clone(),
             });
         }
@@ -262,12 +256,10 @@ async fn prepare_platform(
     mj_core::runtime::spawn_blocking(move || -> Result<PathBuf> {
         for (i, archive) in platform.archives.iter().enumerate() {
             let path = staging.path().join(format!("download-{i}"));
-            assets::verify_file(&path, archive.bytes, &archive.sha256).map_err(|e| {
-                PreparationFailure::error(StudentFailureKind::Verification, e, None)
-            })?;
-            extract(&path, archive, staging.path()).map_err(|e| {
-                PreparationFailure::error(StudentFailureKind::Verification, e, None)
-            })?;
+            assets::verify_file(&path, archive.bytes, &archive.sha256)
+                .map_err(|e| PreparationFailure::error(FailureKind::Verification, e, None))?;
+            extract(&path, archive, staging.path())
+                .map_err(|e| PreparationFailure::error(FailureKind::Verification, e, None))?;
             std::fs::remove_file(path)?;
         }
         let library = platform.library.clone();
@@ -342,13 +334,13 @@ pub(crate) fn environment(path: &Path) -> Result<ort::environment::Environment> 
         }
         if !missing.is_empty() {
             return Err(PreparationFailure {
-                kind: StudentFailureKind::WindowsRuntimeMissing,
+                kind: FailureKind::WindowsRuntimeMissing,
                 cause: format!(
                     "Microsoft Visual C++ Redistributable x64 DLLs missing: {}",
                     missing.join(", ")
                 ),
                 retry_after: None,
-                notice: Some(super::StudentNotice::WindowsRuntimeMissing { missing }),
+                notice: Some(super::RuntimeNotice::WindowsRuntimeMissing { missing }),
             }
             .into());
         }

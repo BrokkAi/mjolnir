@@ -472,7 +472,7 @@ fn wrapped_shell_script(command: &str) -> Option<String> {
 /// The text a shell passes on for a quoted or plain word. Codex quotes a
 /// script holding both kinds of quote as several quoted pieces in a row, such
 /// as `"rg '"'^fn'"' src"`, so a concatenation is the text of its pieces.
-fn shell_literal_text(node: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn shell_literal_text(node: Node<'_>, source: &str) -> Option<String> {
     let text = &source[node.byte_range()];
     match node.kind() {
         "raw_string" => Some(text.strip_prefix('\'')?.strip_suffix('\'')?.to_owned()),

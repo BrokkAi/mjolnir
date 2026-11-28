@@ -59,7 +59,6 @@ mime = "0.3"
 percent-encoding = "2"
 
 [dev-dependencies]
-mj-github-relevance.workspace = true
 mj-review.workspace = true
 # Cross-runtime fixtures stay local; versionless dev dependencies are not published.
 mj-worker = { path = "../mj-worker", package = "brokk-mj-worker-runtime" }

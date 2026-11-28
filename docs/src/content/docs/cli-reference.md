@@ -470,7 +470,7 @@ mj new --workspace eval --bundle product --target builder \
   [project memory](/workspaces-bundles/#what-the-agent-sees).
 - `mj new --no-github-events` prevents the GitHub watcher from registering the session
   as a delivery target. Its sub-agents inherit the flag. This is the flag's only
-  effect. `[github.watch] enabled` and `[jev] enabled` control GitHub event production.
+  effect. `[github.watch] enabled` controls GitHub event production independently of `[jev]`.
 - On a container target, `mj new` gives the session the same CPU and memory
   limit that the dashboard and the web viewer select: the size last chosen for
   that host, else 4 CPUs and 8 GiB. New containers need at least 2 CPUs and

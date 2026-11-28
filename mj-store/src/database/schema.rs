@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 165;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 167;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -3942,6 +3942,44 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
             PRAGMA user_version=166;")?;
         transaction.commit()?;
     }
+    // Breaking: removes classifications and creator/lifecycle columns, replacing
+    // them with per-session subscriptions, tool cursors and self-actions.
+    if version < 167 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!(r#"
+            CREATE TABLE github_watch_subscriptions(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, subscribed_at TEXT NOT NULL, PRIMARY KEY(owner, repo, number, session_id)) STRICT;
+            CREATE INDEX github_watch_subscriptions_session ON github_watch_subscriptions(session_id);
+            CREATE TABLE github_watch_tool_cursors(session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE, scanned_update_ordinal INTEGER NOT NULL DEFAULT -1, clear_ordinal INTEGER NOT NULL DEFAULT 0) STRICT;
+            CREATE TABLE github_watch_self_actions(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, session_id TEXT NOT NULL, tool_stable_id TEXT NOT NULL, github_event_kind TEXT, github_event_id INTEGER, started_at_ms INTEGER NOT NULL, completed_at_ms INTEGER NOT NULL, PRIMARY KEY(owner, repo, number, session_id, tool_stable_id)) STRICT;
+            CREATE INDEX github_watch_self_actions_item ON github_watch_self_actions(owner, repo, number);
+            CREATE INDEX github_watch_self_actions_session ON github_watch_self_actions(session_id);
+            INSERT OR IGNORE INTO github_watch_subscriptions SELECT w.owner, w.repo, w.number, w.creator_session_id, 'creator', w.created_at FROM github_watch_items w JOIN sessions s ON s.session_id = w.creator_session_id WHERE w.creator_session_id IS NOT NULL AND s.state <> 'destroyed-with-data-loss';
+            DROP TRIGGER IF EXISTS session_rows_deleted;
+            DROP TRIGGER IF EXISTS session_rows_destroyed;
+            DROP TRIGGER IF EXISTS github_watch_items_live_creator;
+            DROP TRIGGER IF EXISTS github_watch_classifications_live_session;
+            DROP TRIGGER IF EXISTS github_watch_classification_failures_live_session;
+            DROP INDEX IF EXISTS github_watch_items_creator;
+            DROP INDEX IF EXISTS github_watch_classifications_session;
+            DROP INDEX IF EXISTS github_watch_classification_failures_session;
+            CREATE TABLE github_watch_items_v167(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL, timeline_at TEXT NOT NULL DEFAULT '', timeline_id INTEGER NOT NULL DEFAULT 0, review_comments_at TEXT NOT NULL DEFAULT '', review_comments_id INTEGER NOT NULL DEFAULT 0, processed_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner, repo, number)) STRICT;
+            INSERT INTO github_watch_items_v167 SELECT w.owner, w.repo, w.number, w.kind, w.title, w.url, w.created_at, w.timeline_at, w.timeline_id, w.review_comments_at, w.review_comments_id, w.processed_at FROM github_watch_items w WHERE EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner=w.owner AND s.repo=w.repo AND s.number=w.number);
+            DROP TABLE github_watch_items;
+            ALTER TABLE github_watch_items_v167 RENAME TO github_watch_items;
+            DROP TABLE github_watch_classifications;
+            DROP TABLE github_watch_classification_failures;
+            INSERT OR IGNORE INTO github_watch_tool_cursors(session_id, scanned_update_ordinal, clear_ordinal) SELECT s.session_id, COALESCE(m.applied_event_ordinal, 0), COALESCE(f.through_ordinal, 0) FROM sessions s LEFT JOIN materialized_sessions m ON m.session_id = s.session_id LEFT JOIN mailbox_reset_frontiers f ON f.session_id = s.session_id WHERE s.state <> 'destroyed-with-data-loss';
+            CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN {deleted} END;
+            CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN {destroyed} END;
+            CREATE TRIGGER github_watch_subscriptions_live_session BEFORE INSERT ON github_watch_subscriptions WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=NEW.session_id AND state <> 'destroyed-with-data-loss') BEGIN SELECT RAISE(IGNORE); END;
+            CREATE TRIGGER github_watch_self_actions_live_session BEFORE INSERT ON github_watch_self_actions WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=NEW.session_id AND state <> 'destroyed-with-data-loss') BEGIN SELECT RAISE(IGNORE); END;
+            UPDATE schema_compatibility SET minimum_compatible_version = 167 WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (167, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version=167;
+        "#, deleted = gone_session_rows_v167_sql("OLD"), destroyed = gone_session_rows_v167_sql("NEW")))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -3973,15 +4011,32 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 /// session is interested in the item, and a creator-less watch the session was
 /// following is deleted with its last follower. The classification rows are
 /// deleted last because the follower tests read them.
-fn gone_session_rows_sql(gone: &str) -> String {
+fn gone_session_rows_v130_sql(gone: &str) -> String {
     let id = format!("{gone}.session_id");
-    let watches = github_watch::detach_github_watches_sql(&id).join("\n");
+    let watches = format!("DELETE FROM github_watch_items
+        WHERE (creator_session_id = {id} OR (creator_session_id IS NULL AND EXISTS
+            (SELECT 1 FROM github_watch_classifications f WHERE f.owner = github_watch_items.owner
+             AND f.repo = github_watch_items.repo AND f.number = github_watch_items.number AND f.session_id = {id})))
+        AND NOT EXISTS (SELECT 1 FROM github_watch_classifications c JOIN sessions s ON s.session_id = c.session_id
+            WHERE c.owner = github_watch_items.owner AND c.repo = github_watch_items.repo
+            AND c.number = github_watch_items.number AND c.interested = 1 AND c.created = 0
+            AND c.session_id <> {id} AND s.state <> 'destroyed-with-data-loss');
+        UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = {id};");
     format!(
         "DELETE FROM mailbox_outbox WHERE target_session_id = {id};
              {watches}
              DELETE FROM github_watch_classifications WHERE session_id = {id};
              DELETE FROM github_watch_classification_failures WHERE session_id = {id};"
     )
+}
+
+fn gone_session_rows_v167_sql(gone: &str) -> String {
+    let id = format!("{gone}.session_id");
+    format!("DELETE FROM mailbox_outbox WHERE target_session_id = {id};
+        DELETE FROM github_watch_subscriptions WHERE session_id = {id};
+        DELETE FROM github_watch_self_actions WHERE session_id = {id};
+        DELETE FROM github_watch_tool_cursors WHERE session_id = {id};
+        DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);")
 }
 
 /// Migration 130: a PR watch may have no creator, and records its latest
@@ -4063,8 +4118,8 @@ fn migrate_github_watch_followers(connection: &Connection) -> Result<()> {
          INSERT INTO schema_migrations(version, applied_at)
              VALUES (130, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
          PRAGMA user_version = 130;",
-        deleted = gone_session_rows_sql("OLD"),
-        destroyed = gone_session_rows_sql("NEW"),
+        deleted = gone_session_rows_v130_sql("OLD"),
+        destroyed = gone_session_rows_v130_sql("NEW"),
     ))?;
     transaction.commit()?;
     Ok(())
@@ -4772,13 +4827,42 @@ pub(super) fn drop_session_row_triggers(connection: &Connection) {
 }
 
 #[cfg(test)]
+pub(super) fn restore_github_v166_schema(connection: &Connection) {
+    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions')", [], |row| row.get(0)).unwrap();
+    if !exists {
+        return;
+    }
+    connection.execute_batch("DROP TRIGGER IF EXISTS session_rows_deleted;
+        DROP TRIGGER IF EXISTS session_rows_destroyed;
+        DROP TRIGGER IF EXISTS github_watch_subscriptions_live_session;
+        DROP TRIGGER IF EXISTS github_watch_self_actions_live_session;
+        ALTER TABLE github_watch_items ADD COLUMN creator_session_id TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_event_key TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_event_json TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_at TEXT;
+        UPDATE github_watch_items SET creator_session_id=(SELECT session_id FROM github_watch_subscriptions s WHERE s.owner=github_watch_items.owner AND s.repo=github_watch_items.repo AND s.number=github_watch_items.number AND s.role='creator' LIMIT 1);
+        DROP TABLE github_watch_subscriptions;
+        DROP TABLE github_watch_self_actions;
+        DROP TABLE github_watch_tool_cursors;
+        CREATE TABLE github_watch_classifications(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,interested INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;
+        CREATE TABLE github_watch_classification_failures(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,attempts INTEGER NOT NULL,last_attempt_at_ms INTEGER NOT NULL,next_attempt_at_ms INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;").unwrap();
+}
+
+#[cfg(test)]
 pub(super) fn restore_github_v84_schema(connection: &Connection) {
+    restore_github_v166_schema(connection);
     drop_session_row_triggers(connection);
     if !legacy_schema::table_has_column(connection, "github_watch_items", "timeline_at").unwrap() {
         return;
     }
     connection.execute_batch(
-            "DROP TABLE IF EXISTS github_watch_classification_failures;
+            "DROP TRIGGER IF EXISTS github_watch_subscriptions_live_session;
+             DROP TRIGGER IF EXISTS github_watch_self_actions_live_session;
+             DROP TABLE IF EXISTS github_watch_subscriptions;
+             DROP TABLE IF EXISTS github_watch_self_actions;
+             DROP TABLE IF EXISTS github_watch_tool_cursors;
+             CREATE TABLE IF NOT EXISTS github_watch_classifications(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,interested INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;
+             DROP TABLE IF EXISTS github_watch_classification_failures;
              DROP TABLE IF EXISTS github_seen_items;
              ALTER TABLE github_watch_cursors RENAME TO github_watch_cursors_new;
              CREATE TABLE github_watch_cursors (owner TEXT NOT NULL, repo TEXT NOT NULL,
@@ -5244,11 +5328,26 @@ mod reader_tests {
         connection
             .execute_batch("DROP TABLE role_assignment_state; DROP TABLE role_assignment_changes;")
             .unwrap();
-        migrate_schema(&connection, None).unwrap();
+        connection.execute_batch("CREATE TRIGGER stop_before_167 BEFORE INSERT ON schema_migrations WHEN NEW.version=167 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;").unwrap();
+        assert!(
+            migrate_schema(&connection, None)
+                .unwrap_err()
+                .to_string()
+                .contains("fixture boundary")
+        );
+        connection
+            .execute_batch("DROP TRIGGER stop_before_167;")
+            .unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, 166);
         assert_eq!(state.minimum_compatible, Some(165));
         state.ensure_supported_by(165).unwrap();
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(state.ensure_supported_by(164).is_err());
+        state.ensure_supported_by(SCHEMA_VERSION).unwrap();
         connection
             .execute("INSERT INTO role_assignment_state VALUES (1, '{}', 1)", [])
             .unwrap();
@@ -5900,6 +5999,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("move.sqlite");
         let connection = open_writer(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
@@ -6079,6 +6179,57 @@ mod reader_tests {
     }
 
     #[test]
+    fn github_revision_167_migrates_creators_and_seeds_tool_cursors() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("github-167.sqlite3");
+        save_session_to(&path, &super::super::tests::session("creator", "project")).unwrap();
+        save_session_to(&path, &super::super::tests::session("follower", "project")).unwrap();
+        let c = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&c);
+        c.execute_batch("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,creator_session_id) VALUES ('a','b',1,'issue','title','url','2026','creator'),('a','b',2,'pull_request','title','url','2026',NULL);
+            INSERT INTO github_watch_classifications VALUES ('a','b',2,'follower','pull_request','title','url','2026',1,0);
+            INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
+            INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
+            DELETE FROM schema_migrations WHERE version=167;
+            UPDATE schema_compatibility SET minimum_compatible_version=165;
+            PRAGMA user_version=166;").unwrap();
+        migrate_schema(&c, None).unwrap();
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM github_watch_items", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT session_id FROM github_watch_subscriptions",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "creator"
+        );
+        assert_eq!(c.query_row("SELECT scanned_update_ordinal,clear_ordinal FROM github_watch_tool_cursors WHERE session_id='creator'",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(),(42,12));
+        for name in [
+            "github_watch_classifications",
+            "github_watch_classification_failures",
+        ] {
+            assert_eq!(
+                c.query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
+                    [name],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                0
+            );
+        }
+        assert_eq!(c.execute("INSERT INTO github_watch_subscriptions VALUES ('a','b',3,'missing','participant','2026')",[]).unwrap(),0);
+        assert_eq!(c.execute("INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,NULL,1,2)",[]).unwrap(),0);
+        assert_eq!(read_schema_state(&c).unwrap().minimum_compatible, Some(167));
+    }
+
+    #[test]
     fn github_timeline_migration_resets_progress_and_keeps_watches() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("github-migration.sqlite3");
@@ -6131,58 +6282,31 @@ mod reader_tests {
                 .timestamp_millis()
                 >= before
         );
-        let (title, creator, timeline, processed, id): (String, String, String, String, i64) = writer.query_row(
-            "SELECT title,creator_session_id,timeline_at,processed_at,timeline_id FROM github_watch_items", [],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).unwrap();
-        assert_eq!(
-            (title.as_str(), creator.as_str()),
-            ("keep title", "creator")
-        );
-        let (comments_at, comments_id): (String, i64) = writer
+        let (title, timeline, processed, id): (String, String, String, i64) = writer
             .query_row(
-                "SELECT review_comments_at, review_comments_id FROM github_watch_items",
+                "SELECT title,timeline_at,processed_at,timeline_id FROM github_watch_items",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .unwrap();
-        assert_eq!(comments_at, start);
-        assert_eq!(comments_id, 0);
-        assert_eq!(
-            writer
-                .query_row(
-                    "SELECT count(*) FROM github_watch_classification_failures",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
+        assert_eq!(title, "keep title");
         assert_eq!(timeline, start);
         assert_eq!(processed, start);
         assert_eq!(id, 0);
-        assert_eq!(writer.query_row("SELECT count(*) FROM github_watch_classifications WHERE created=1 AND interested=1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(
             writer
-                .query_row("SELECT count(*) FROM github_seen_items", [], |row| row
-                    .get::<_, i64>(0))
+                .query_row(
+                    "SELECT session_id FROM github_watch_subscriptions",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
                 .unwrap(),
-            0
+            "creator"
         );
         let state = read_schema_state(&writer).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(state.ensure_supported_by(84).is_err());
-        // Revision 130 rebuilt the table: the watch kept its creator and
-        // cursors, and the recorded lifecycle event starts empty.
-        let lifecycle: (Option<String>, Option<String>, Option<String>) = writer
-            .query_row(
-                "SELECT lifecycle_event_key, lifecycle_event_json, lifecycle_at
-                 FROM github_watch_items",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(lifecycle, (None, None, None));
     }
 
     #[test]
@@ -6228,13 +6352,14 @@ mod reader_tests {
         // there are no lifecycle columns. Rewinding the ledger makes the next
         // open apply revision 130.
         let connection = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         legacy_schema::ensure_session_container_override_columns(&connection).unwrap();
         connection
             .execute_batch(
-                "DROP TRIGGER session_rows_deleted;
-                 DROP TRIGGER session_rows_destroyed;
-                 DROP TRIGGER github_watch_items_live_creator;
+                "DROP TRIGGER IF EXISTS session_rows_deleted;
+                 DROP TRIGGER IF EXISTS session_rows_destroyed;
+                 DROP TRIGGER IF EXISTS github_watch_items_live_creator;
                  DROP TABLE github_watch_items;
                  CREATE TABLE github_watch_items (
                      owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
@@ -6284,10 +6409,20 @@ mod reader_tests {
         drop(connection);
         forget_verified_schema(&path);
 
-        let writer = open_writer(&path).unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("CREATE TRIGGER stop_before_167 BEFORE INSERT ON schema_migrations WHEN NEW.version=167 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;").unwrap();
+        assert!(
+            migrate_schema(&writer, None)
+                .unwrap_err()
+                .to_string()
+                .contains("fixture boundary")
+        );
+        writer
+            .execute_batch("DROP TRIGGER stop_before_167;")
+            .unwrap();
         let state = read_schema_state(&writer).unwrap();
-        assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert_eq!(state.revision, 166);
+        assert_eq!(state.minimum_compatible, Some(165));
         // A revision-129 build must refuse to read or write the store.
         assert!(state.ensure_supported_by(129).is_err());
         let kept: (String, String, i64, String, i64, String, Option<String>) = writer
@@ -6377,6 +6512,10 @@ mod reader_tests {
             0,
             "mail addressed to the deleted creator goes with it"
         );
+        migrate_schema(&writer, None).unwrap();
+        let state = read_schema_state(&writer).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
     }
 
     #[test]
@@ -6517,6 +6656,7 @@ mod reader_tests {
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
         restore_review_state_schema(&connection, 76);
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         // Restore the previous table definition and migration ledger, retaining
         // a real row so the forward migration proves it copies existing data.
@@ -7517,6 +7657,9 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
+        if (85..167).contains(&version) {
+            restore_github_v166_schema(&connection);
+        }
         // A pre-165 store mirrors report directories with these triggers.
         if version < 165
             && legacy_schema::table_has_column(&connection, "subagent_handbacks", "report_dir")
@@ -7588,6 +7731,7 @@ mod reader_tests {
             }
         }
         if version < 153 {
+            restore_github_v166_schema(&connection);
             restore_pre153_transcript_layout(&connection);
         }
         if version < 146 {
@@ -8042,6 +8186,7 @@ mod reader_tests {
         let mut session = super::super::tests::session("existing", "project");
         save_session_to(&path, &session).unwrap();
         let connection = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         drop_environment_schema(&connection);
         restore_pre145_review_columns(&connection);
@@ -8091,6 +8236,7 @@ mod reader_tests {
             save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
         }
         let connection = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
@@ -8316,6 +8462,7 @@ mod reader_tests {
         let record = super::super::tests::session("steered-session", "project");
         save_session_to(&path, &record).unwrap();
         let connection = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
@@ -8354,6 +8501,7 @@ mod reader_tests {
         let record = super::super::tests::session("preserved-session", "project");
         save_session_to(&path, &record).unwrap();
         let connection = Connection::open(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
@@ -8391,6 +8539,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         let connection = open_writer(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         restore_github_v84_schema(&connection);
         restore_pre101_subagent_preference(&connection);
@@ -9140,6 +9289,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         let connection = open_writer(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         drop_environment_schema(&connection);
         // Rewind to revision 115, then store what a revision-115 build kept:
@@ -9279,6 +9429,7 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         let connection = open_writer(&path).unwrap();
+        restore_github_v166_schema(&connection);
         restore_pre153_transcript_layout(&connection);
         drop_environment_schema(&connection);
         // Rewind to revision 116 and store what a revision-116 build left:
@@ -9804,6 +9955,7 @@ mod reader_tests {
         let path = directory.path().join("mj.sqlite3");
         {
             let connection = open_writer(&path).unwrap();
+            restore_github_v166_schema(&connection);
             restore_pre153_transcript_layout(&connection);
             connection
                 .execute_batch(
@@ -9840,6 +9992,7 @@ mod reader_tests {
         let path = directory.path().join("mj.sqlite3");
         {
             let connection = open_writer(&path).unwrap();
+            restore_github_v166_schema(&connection);
             restore_pre153_transcript_layout(&connection);
             connection
                 .execute_batch(
@@ -9874,6 +10027,7 @@ mod reader_tests {
         let path = directory.path().join("mj.sqlite3");
         {
             let connection = open_writer(&path).unwrap();
+            restore_github_v166_schema(&connection);
             restore_pre153_transcript_layout(&connection);
             connection
                 .execute_batch(
@@ -9941,7 +10095,8 @@ mod reader_tests {
             .unwrap();
         assert_eq!(expected_sync, 2, "open_writer starts with synchronous=FULL");
 
-        // Rewind by one revision and abort inside its transaction; Drop must
+        restore_github_v166_schema(&connection);
+        // Rewind to revision 154 and abort inside its transaction; Drop must
         // restore cache/mmap/threads without panicking while in-transaction.
         connection
             .execute_batch(

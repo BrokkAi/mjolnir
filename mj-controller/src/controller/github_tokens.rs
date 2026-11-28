@@ -22,6 +22,15 @@ impl Controller {
         github_app::token_for_session(&self.config, &self.state, session_id).await
     }
 
+    pub async fn github_token_for_repository(
+        &self,
+        owner: &str,
+        repo: &str,
+        session_id: &str,
+    ) -> Result<Option<String>> {
+        github_app::token_for_repository(&self.config, &self.state, owner, repo, session_id).await
+    }
+
     pub(crate) async fn github_token_for_repository_preflight(
         &self,
         session_id: &str,

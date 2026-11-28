@@ -12,9 +12,7 @@ pub mod turn_context;
 
 pub mod authorization;
 
-pub mod github_item;
-
-pub mod github_history;
+pub mod github_actions;
 
 /// Stable transcript item identity for a raw ACP tool call ID.
 pub fn tool_item_id(call_id: impl std::fmt::Display) -> String {

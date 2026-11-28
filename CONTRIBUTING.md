@@ -192,12 +192,11 @@ it or introduce a dependency between sibling branches.
   and options), caches the answers and keeps them current. It builds on
   worker staging and is a sibling of the session runtime.
 - `brokk-mj-github-relevance` (`mj-github-relevance/`, library
-  `mj_github_relevance`) is the on-device classifier that decides which GitHub
-  events matter to a session, with the download of its weights and runtime.
-  The GitHub watcher calls it to classify items for each session.
-- `brokk-mj-github-watch` (`mj-github-watch/`, library `mj_github_watch`) polls
-  GitHub, classifies items, and records progress and mailbox events in the
-  store. The daemon supplies live configuration, credentials, and public notices.
+  `mj_github_relevance`) provides the local ONNX runtime and Wolf Defender Jev
+  Guardian classifier.
+- `brokk-mj-github-watch` (`mj-github-watch/`, library `mj_github_watch`)
+  auto-watches pull requests and issues created or commented on by sessions and
+  polls their GitHub activity. The daemon supplies configuration and credentials.
 - `brokk-mj-controller` (`mj-controller/`, library `mj_controller`) is the
   daemon side below the daemon process itself. It owns the database,
   provisions targets, and manages sessions. It uses the foundation and client

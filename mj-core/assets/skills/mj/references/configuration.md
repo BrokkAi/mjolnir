@@ -461,51 +461,25 @@ is **Settings → Privacy → Jev (hosted service)**.
 
 ## GitHub events `[github.watch]`
 
-`local_inference` defaults to `false`: every GitHub relevance classification
-goes to the hosted GLiDE classifier through the public proxy, and no local
-model or native runtime is downloaded or loaded. Set `local_inference = true`
-to opt in to local scoring with GLiDE handling the middle band and unavailable
-local scoring. Changes apply on the next watcher poll; disabling local inference
-also stops model preparation and retries and releases the loaded model.
+`enabled` is a boolean that defaults to `true` and controls the GitHub watcher
+independently of `[jev]`. The watcher automatically subscribes sessions to pull
+requests and issues they create or comment on, and polls for subsequent activity.
+Worker sub-agents attribute their activity to their owning session. The old
+`[mailbox] enabled` key still loads silently; saving writes `[github.watch] enabled`.
 
-`use_gpu` defaults to `true` and applies only when local inference is enabled.
-The local relevance model selects DirectML on Windows, CoreML on Apple-silicon
-macOS, and CUDA on Linux x64 when its libraries are installed. Other supported
-hosts use CPU. Linux CUDA requires the NVIDIA driver, CUDA 12 and cuDNN 9 libraries
-installed by the administrator; the daemon reports missing libraries and uses CPU.
-The model and runtime are fetched lazily on the first classification request.
-Its native-runtime choice is fixed at the first preparation, so installing libraries
-or enabling GPU scoring on Linux/Windows after CPU preparation requires the next
-daemon start. A GPU must beat the CPU
-on measured real-pair latency; otherwise the preparation owner retains CPU and
-reports why. Set `use_gpu = false` for CPU-only scoring. Device failures also
-select CPU with a visible notice.
-
-`enabled` is a boolean that defaults to `true`. Together with `[jev] enabled`,
-it controls the GitHub watcher as an event source. The hosted GLiDE service classifies GitHub
-activity. Neither setting disables mailbox delivery, peer messages, child
-reports, drain hooks or idle wakes. The old `[mailbox] enabled` key still loads
-silently. If either key is `false`, the watcher stays off. Saving writes only
-`[github.watch] enabled`, preserving an older `false` setting.
+`interval_seconds` controls the polling interval, and `api_base` selects the
+GitHub API endpoint.
 
 `mj new --no-github-events` prevents the GitHub watcher from registering the session
 as a delivery target. Sub-agents inherit the flag. This is the flag's only effect.
 
-The watcher records updated issues and pull requests before processing them.
-At most once an hour, it rereads recorded activity that is at least an hour
-old. Saved progress preserves unfinished ranges across pauses and failed
-requests. An item can still be missed if page movement affects both reads.
-The watcher also overlaps processing times by 30 seconds to allow for response
-timing and clock differences. Repeated event IDs deliver only once.
-GLiDE classifies new items only for sessions that were already running when the
-item was created. When GLiDE identifies a session as the creator, that session
-receives new comments, reviews and pull request lifecycle events from the item's
-timeline. Pull request line comments are read separately and saved with the
-timeline events. Each source keeps its own cursor, and both are saved in one
-item transaction. A failed item does not block delivery for other items. Failed
-classifications retry with a delay that grows from one minute to one hour; new
-work is classified before retries. Notices always include the repository name. Comments and reviews
-written by the token owner during that session's turn do not wake it.
+The watcher detects issues and pull requests created, commented on, or reviewed
+by top-level and orchestrator sessions (and by worker sub-agents on their
+owner's behalf), including in repositories outside the session's checkout.
+Watched items track independent timeline and pull-request review-comment
+cursors saved per item in SQLite, deduplicating repeated event IDs and
+suppressing a session's own actions. Notices always include the repository
+name.
 
 See [GitHub watch](/github-watch/) for event delivery.
 

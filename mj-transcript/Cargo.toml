@@ -20,9 +20,7 @@ agent-client-protocol.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 regex = "1"
-aho-corasick = "1"
 indexmap = { version = "2", features = ["serde"] }
-libm = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

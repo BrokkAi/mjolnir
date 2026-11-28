@@ -1,4 +1,3 @@
-import { githubItemGlideRequest, githubItemGlideQuestions } from "./github-item.ts";
 import eotQuestions from "../../../mj-core/src/activity/eot_glide_questions.json" with { type: "json" };
 import { glide } from "./glide.ts";
 import handbackQuestions from "../../../mj-core/src/activity/handback_questions.json" with { type: "json" };
@@ -10,7 +9,6 @@ import questionsV4 from "./verdict_questions_v4.json" with { type: "json" };
 import questionsV5 from "./verdict_questions_v5.json" with { type: "json" };
 import questionsV6 from "./verdict_questions_v6.json" with { type: "json" };
 import questions from "./verdict_questions.json" with { type: "json" };
-import { githubItemRequest, githubItemAnswers, githubItemQuestions, githubItemRequestV2, githubItemAnswersV2, githubItemQuestionsV2, type GithubItemEvidence, type GithubItemEvidenceV2 } from "./github-item.ts";
 import { questionLocatorRequest, questionLocatorAnswers, questionLocatorQuestions, type QuestionLocatorRequest } from "./question-locator.ts";
 import { afkQuestionGlideQuestions, afkQuestionGlideProbabilities } from "./afk-question-glide.ts";
 import { questionLocatorGlideQuestions, questionLocatorGlideProbabilities } from "./question-locator-glide.ts";
@@ -21,7 +19,6 @@ export interface Env {
   FASTINO_API_KEY?: string;
   TURN_RATE_LIMITER: RateLimit;
   CONTINUATION_RATE_LIMITER?: RateLimit;
-  GITHUB_ITEM_RATE_LIMITER?: RateLimit;
 }
 
 const UPSTREAM = "https://api.typesafe.ai/v1/systemone";
@@ -325,7 +322,7 @@ async function readBounded(message: Request | Response, limit = MAX_BODY_BYTES):
   return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body));
 }
 
-async function classify(state: TurnEvidence | TurnEvidenceV2 | TurnEvidenceV4 | TurnEvidenceV6 | ContinuationEvidence | GithubItemEvidence | GithubItemEvidenceV2 | QuestionLocatorRequest | AfkQuestionRequest, key: string, version: 1 | 2 | 3 | 4 | 5 | 6 | 7 = 1, continuationV2 = false, githubV2 = false): Promise<Response> {
+async function classify(state: TurnEvidence | TurnEvidenceV2 | TurnEvidenceV4 | TurnEvidenceV6 | ContinuationEvidence | QuestionLocatorRequest | AfkQuestionRequest, key: string, version: 1 | 2 | 3 | 4 | 5 | 6 | 7 = 1, continuationV2 = false): Promise<Response> {
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -340,9 +337,7 @@ async function classify(state: TurnEvidence | TurnEvidenceV2 | TurnEvidenceV4 | 
       (async () => {
         const questionsForState = "current_question" in state ? afkQuestionQuestions
           : "latest_user_message" in state ? questionLocatorQuestions(state)
-          : githubV2 ? githubItemQuestionsV2
-            : "item" in state ? githubItemQuestions
-            : "messages" in state ? (continuationV2 ? continuationQuestionsV2 : continuationQuestions)
+          : "messages" in state ? (continuationV2 ? continuationQuestionsV2 : continuationQuestions)
               : version === 7 ? questions
                 : version === 6 ? questionsV6
                 : version === 5 ? questionsV5
@@ -350,7 +345,6 @@ async function classify(state: TurnEvidence | TurnEvidenceV2 | TurnEvidenceV4 | 
                     : version === 3 ? questionsV3
                       : "transcript_summary" in state ? questionsV2 : questionsV1;
         const upstreamBody = JSON.stringify({ model: "jev-latest", state, questions: questionsForState });
-        if ("item" in state && encoder.encode(upstreamBody).byteLength > MAX_BODY_BYTES) return error("body_too_large", 413);
         const upstream = await fetch(UPSTREAM, {
           method: "POST",
           redirect: "manual",
@@ -365,9 +359,7 @@ async function classify(state: TurnEvidence | TurnEvidenceV2 | TurnEvidenceV4 | 
         const body = await readBounded(upstream);
         const result = "current_question" in state ? afkQuestionAnswers(body)
           : "latest_user_message" in state ? questionLocatorAnswers(body, state)
-          : githubV2 ? githubItemAnswersV2(body)
-            : "item" in state ? githubItemAnswers(body)
-            : "messages" in state ? (continuationV2 ? continuationAnswersV2(body) : continuationAnswers(body))
+          : "messages" in state ? (continuationV2 ? continuationAnswersV2(body) : continuationAnswers(body))
               : version === 7 ? answersV7(body)
                 : version === 6 ? answersV6(body)
                 : version === 5 ? answersV5(body)
@@ -465,23 +457,20 @@ export default {
     const questionLocatorGlide = url.pathname === "/v1/question-locator-glide";
     const afkQuestionGlide = url.pathname === "/v1/afk-question-glide";
     const afkQuestion = url.pathname === "/v1/afk-question-verdict";
-    const githubItem = url.pathname === "/v1/github-item-verdict";
-    const githubGlide = url.pathname === "/v1/github-item-glide";
-    const githubItemV2 = url.pathname === "/v2/github-item-verdict";
     const continuationV2 = url.pathname === "/v2/continuation-verdict";
     const continuation = continuationV2 || url.pathname === "/v1/continuation-verdict";
-    if ((!eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !githubItem && !githubItemV2 && !githubGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
+    if ((!eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
     if (request.method !== "POST") return error("method_not_allowed", 405, { Allow: "POST" });
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return error("unsupported_media_type", 415);
     }
-    const fastino = handback || eot || githubGlide || questionLocatorGlide || afkQuestionGlide;
+    const fastino = handback || eot || questionLocatorGlide || afkQuestionGlide;
     const ownKey = fastino ? request.headers.get("X-Fastino-Key") : null;
     const key = ownKey ?? (fastino ? env.FASTINO_API_KEY : env.TYPESAFE_API_KEY)?.trim();
     if (!key) return error(ownKey === null ? "service_unavailable" : "invalid_fastino_key", ownKey === null ? 503 : 400);
     if (ownKey === null) {
       const ip = request.headers.get("CF-Connecting-IP");
-      const limiter = (githubItem || githubItemV2 || githubGlide) ? env.GITHUB_ITEM_RATE_LIMITER : continuation ? env.CONTINUATION_RATE_LIMITER : env.TURN_RATE_LIMITER;
+      const limiter = continuation ? env.CONTINUATION_RATE_LIMITER : env.TURN_RATE_LIMITER;
       if (!ip || !limiter) return error("service_unavailable", 503);
       try {
         const { success } = await limiter.limit({ key: ip });
@@ -523,18 +512,6 @@ export default {
     if (handback) return glideEvidence(state) ? handbackVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (questionLocatorGlide) return questionLocatorRequest(state) ? questionLocatorGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (afkQuestionGlide) return afkQuestionRequest(state) ? afkQuestionGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);
-    if (githubGlide) {
-      if (!githubItemGlideRequest(state)) return error("invalid_github_item_request", 400);
-      const response = await classifyGlide(state, githubItemGlideQuestions);
-      if (!response.ok) return response;
-      try {
-        const answers = githubItemAnswersV2(await response.json());
-        if (!answers) return error("invalid_upstream_response", 502);
-        return json({ probability: (answers.interested as { noul: number }).noul });
-      } catch { return error("invalid_upstream_response", 502); }
-    }
-    if (githubItem) return githubItemRequest(state) ? classify(state, key) : error("invalid_github_item_request", 400);
-    if (githubItemV2) return githubItemRequestV2(state) ? classify(state, key, 1, false, true) : error("invalid_github_item_request", 400);
     if (questionLocator) return questionLocatorRequest(state) ? classify(state, key) : error("invalid_evidence", 400);
     if (afkQuestion) return afkQuestionRequest(state) ? classify(state, key) : error("invalid_evidence", 400);
     if (continuationV2) return continuationRequestV2(state) ? classify(state, key, 1, true) : error("invalid_continuation_request", 400);
