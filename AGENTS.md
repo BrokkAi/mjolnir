@@ -532,9 +532,9 @@ consistent across focused and final runs to avoid rebuilding different feature
 graphs (`mj-worker/`'s Cargo package is `brokk-mj-worker-runtime`). Use `TZ=UTC`
 for `mj-chat` golden tests, and run all `golden` tests for dashboard layout
 changes. When a change alters a shared projection or wire type, also run each
-changed crate's `--lib` suite, `cargo fmt --all --check`, and the web unit
-(`cd tests/e2e/web && node --test *.unit.test.mjs`) plus deterministic browser
-(`npx playwright test --project deterministic`) suites. When a test fails, fix
+changed crate's `--lib` suite, `cargo fmt --all --check`, and (from
+`tests/e2e/web`) the web unit (`node --test *.unit.test.mjs`) plus
+deterministic browser (`npx playwright test --project deterministic`) suites. When a test fails, fix
 it and rerun only the failing tests; do not rerun a whole suite to confirm one
 fix. Broaden or repeat testing only when new changes, failures, or unresolved
 concerns justify it. Agents that delegate work to other agents should ask for
