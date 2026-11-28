@@ -985,7 +985,11 @@ fn host_daemon_command_with_scope(
             .args(["--user", "--scope", "--quiet", "--collect"])
             .arg(format!("--description=Mjolnir daemon ({instance})"))
             .args(["--", "/proc/self/exe", "daemon-run"])
-            .env("XDG_RUNTIME_DIR", runtime_dir);
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}/bus", runtime_dir.display()),
+            );
         return Ok(command);
     }
 
@@ -1125,46 +1129,133 @@ fn service_control_environment(environment: &ServiceEnvironment) -> ServiceEnvir
     .collect()
 }
 
+/// `systemd-run` waits for the transient unit's start job, so a slow user
+/// manager can hold the client here. A launch that exceeds this bound is
+/// ambiguous, not failed: systemd may still have accepted the unit.
+#[cfg(target_os = "linux")]
+const SYSTEMD_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Service queries and the manager probe answer quickly or not at all. They
+/// must not wait forever on a hung user bus.
+#[cfg(target_os = "linux")]
+const SYSTEMD_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Output of a bounded systemd client command. `status` is `None` when the
+/// command outlived its deadline and was killed.
+#[cfg(target_os = "linux")]
+struct BoundedOutput {
+    status: Option<std::process::ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Run a short-lived systemd client command, draining both output pipes while
+/// it runs and killing its process group when `timeout` elapses.
+///
+/// `stdin` is closed immediately: these commands never read input, and a child
+/// that blocks while output fills one pipe cannot make the parent wait on it.
+#[cfg(target_os = "linux")]
+fn run_bounded(command: &mut std::process::Command, timeout: Duration) -> Result<BoundedOutput> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    fn join_drain(
+        handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+        stream: &str,
+    ) -> Result<Vec<u8>> {
+        match handle.join() {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(error)) => Err(error).with_context(|| format!("read systemd command {stream}")),
+            Err(panic) => Err(anyhow!(
+                "systemd command {stream} reader panicked: {panic:?}"
+            )),
+        }
+    }
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = mj_core::subprocess::spawn_child(command).context("spawn systemd command")?;
+    let group = mj_core::subprocess::ProcessGroupGuard::new(Some(child.id()));
+    let stdout = child
+        .stdout
+        .take()
+        .context("systemd command stdout is missing")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("systemd command stderr is missing")?;
+    let stdout = std::thread::spawn(move || {
+        let mut reader = stdout;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut reader = stderr;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                group.kill();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                group.kill();
+                let reap = child.wait();
+                // The killed child closes its pipes, so the readers finish and
+                // report their own failures instead of being left behind.
+                let _ = join_drain(stdout, "stdout");
+                let _ = join_drain(stderr, "stderr");
+                return Err(match reap {
+                    Ok(_) => anyhow!("wait for systemd command: {error}"),
+                    Err(reap) => anyhow!("wait for systemd command: {error}; reap: {reap}"),
+                });
+            }
+        }
+    };
+    if status.is_none() {
+        child.wait().context("reap timed out systemd command")?;
+    }
+    // A client may exit while a descendant still holds an output pipe.
+    drop(group);
+    Ok(BoundedOutput {
+        status,
+        stdout: join_drain(stdout, "stdout")?,
+        stderr: join_drain(stderr, "stderr")?,
+    })
+}
+
 #[cfg(target_os = "linux")]
 fn probe_user_manager(environment: &ServiceEnvironment) -> std::result::Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let mut command = Command::new("systemctl");
+    probe_user_manager_with_timeout(environment, SYSTEMD_QUERY_TIMEOUT)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_user_manager_with_timeout(
+    environment: &ServiceEnvironment,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let mut command = std::process::Command::new("systemctl");
     command
         .env_clear()
         .envs(environment)
-        .args(["--user", "show-environment"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = mj_core::subprocess::spawn_child(&mut command)
-        .map_err(|error| format!("start user manager probe: {error}"))?;
-    let group = mj_core::subprocess::ProcessGroupGuard::new(Some(child.id()));
-    // Bound only the live bus probe; daemon startup has its own readiness wait.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("user manager probe exited {status}")),
-            Err(error) => {
-                group.kill();
-                if let Err(reap_error) = child.wait() {
-                    return Err(format!(
-                        "wait for user manager probe: {error}; reap probe: {reap_error}"
-                    ));
-                }
-                return Err(format!("wait for user manager probe: {error}"));
-            }
-            Ok(None) if Instant::now() >= deadline => {
-                group.kill();
-                child
-                    .wait()
-                    .map_err(|error| format!("reap timed out user manager probe: {error}"))?;
-                return Err("user manager probe timed out".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-        }
+        .args(["--user", "show-environment"]);
+    match run_bounded(&mut command, timeout) {
+        Ok(output) => match output.status {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => Err(format!("user manager probe exited {status}")),
+            // Bound only the live bus probe; daemon startup has its own
+            // readiness wait.
+            None => Err("user manager probe timed out".into()),
+        },
+        Err(error) => Err(format!("start user manager probe: {error}")),
     }
 }
 
@@ -1197,6 +1288,27 @@ fn launch_waiter_service(
     runtime_dir: &Path,
     log_path: &Path,
 ) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
+    launch_waiter_service_with_timeouts(
+        waiter,
+        login_environment,
+        systemd_run,
+        runtime_dir,
+        log_path,
+        SYSTEMD_START_TIMEOUT,
+        SYSTEMD_QUERY_TIMEOUT,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn launch_waiter_service_with_timeouts(
+    waiter: &std::process::Command,
+    login_environment: Option<&mj_harness_install::login_environment::Environment>,
+    systemd_run: &Path,
+    runtime_dir: &Path,
+    log_path: &Path,
+    start_timeout: Duration,
+    query_timeout: Duration,
+) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
     use std::ffi::OsString;
     use std::process::Command;
 
@@ -1210,6 +1322,14 @@ fn launch_waiter_service(
             removed.push(name.to_owned());
         }
     }
+    for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        removed.retain(|removed_name| removed_name != std::ffi::OsStr::new(name));
+    }
+    environment.insert("XDG_RUNTIME_DIR".into(), runtime_dir.as_os_str().to_owned());
+    environment.insert(
+        "DBUS_SESSION_BUS_ADDRESS".into(),
+        format!("unix:path={}/bus", runtime_dir.display()).into(),
+    );
     if !environment.contains_key(std::ffi::OsStr::new("MJ_INSTANCE")) {
         removed.push("MJ_INSTANCE".into());
     }
@@ -1252,9 +1372,15 @@ fn launch_waiter_service(
         .arg(format!("/proc/{}/exe", std::process::id()))
         .args(waiter.get_args().map(escape_systemd_argument));
     prepare_daemon_log(&log_path)?;
-    let result = mj_core::subprocess::run_with_input(&mut command, b"")?;
-    if !result.status.success() {
-        let state = query_service_state(&environment, &unit);
+    let result = run_bounded(&mut command, start_timeout)?;
+    if result.status.is_none() {
+        tracing::warn!(
+            timeout = ?start_timeout,
+            "daemon waiter service start timed out"
+        );
+    }
+    if !result.status.is_some_and(|status| status.success()) {
+        let state = query_service_state_with_timeout(&environment, &unit, query_timeout);
         if let Err(reason) = &state {
             // A bus outage can hide a live accepted unit. The instance lock
             // selects one owner, and the daemon reports unsafe worker ancestry.
@@ -1265,8 +1391,9 @@ fn launch_waiter_service(
             tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service was not accepted; trying detached launch");
             return Ok(None);
         }
-        // A failed or ambiguous acknowledgement cannot prove that systemd did
-        // not accept the launch. Keep waiting without racing an adopted waiter.
+        // A failed, timed-out, or ambiguous acknowledgement cannot prove that
+        // systemd did not accept the launch. Keep waiting without racing an
+        // adopted waiter.
         tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service start was ambiguous; waiting for the instance owner");
         return Ok(Some((
             None,
@@ -1280,8 +1407,8 @@ fn launch_waiter_service(
         .envs(&environment)
         .args(["--user", "show", "--value", "--property=MainPID"])
         .arg(&unit);
-    let pid = match mj_core::subprocess::run_with_input(&mut query, b"") {
-        Ok(output) if output.status.success() => {
+    let pid = match run_bounded(&mut query, query_timeout) {
+        Ok(output) if output.status.is_some_and(|status| status.success()) => {
             let value = String::from_utf8_lossy(&output.stdout);
             match value.trim().parse() {
                 Ok(pid) => Some(pid),
@@ -1290,6 +1417,10 @@ fn launch_waiter_service(
                     None
                 }
             }
+        }
+        Ok(output) if output.status.is_none() => {
+            tracing::warn!("could not query daemon waiter MainPID: timed out");
+            None
         }
         Ok(output) => {
             tracing::warn!(stderr = %String::from_utf8_lossy(&output.stderr), "could not query daemon waiter MainPID");
@@ -1308,6 +1439,15 @@ fn query_service_state(
     environment: &ServiceEnvironment,
     unit: &str,
 ) -> std::result::Result<Option<bool>, String> {
+    query_service_state_with_timeout(environment, unit, SYSTEMD_QUERY_TIMEOUT)
+}
+
+#[cfg(target_os = "linux")]
+fn query_service_state_with_timeout(
+    environment: &ServiceEnvironment,
+    unit: &str,
+    timeout: Duration,
+) -> std::result::Result<Option<bool>, String> {
     let mut query = std::process::Command::new("systemctl");
     query
         .env_clear()
@@ -1316,8 +1456,14 @@ fn query_service_state(
         .env("LC_ALL", "C")
         .args(["--user", "show", "--property=LoadState,ActiveState,Job"])
         .arg(unit);
-    let output = match mj_core::subprocess::run_with_input(&mut query, b"") {
-        Ok(output) if output.status.success() => output,
+    let output = match run_bounded(&mut query, timeout) {
+        Ok(output) if output.status.is_some_and(|status| status.success()) => output,
+        Ok(output) if output.status.is_none() => {
+            // A stalled query proves neither acceptance nor absence. Report
+            // unknown so callers keep the launch's ambiguity decision.
+            tracing::warn!("could not query daemon waiter service state: timed out");
+            return Ok(None);
+        }
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             tracing::warn!(%stderr, "could not query daemon waiter service state");
@@ -5113,6 +5259,11 @@ esac
             "PATH".into(),
             directory.path().to_string_lossy().into_owned(),
         );
+        environment.insert("XDG_RUNTIME_DIR".into(), "login-runtime-conflict".into());
+        environment.insert(
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            "login-bus-conflict".into(),
+        );
         environment.insert(
             "MJ_TEST_CAPTURE".into(),
             capture.to_string_lossy().into_owned(),
@@ -5124,6 +5275,26 @@ esac
         )
         .unwrap();
         assert!(waiter.get_args().any(|arg| arg == "--scope"));
+        let selected_bus = format!("unix:path={}/bus", directory.path().display());
+        for (name, expected) in [
+            ("XDG_RUNTIME_DIR", directory.path().as_os_str()),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                std::ffi::OsStr::new(&selected_bus),
+            ),
+        ] {
+            assert!(
+                waiter
+                    .get_envs()
+                    .any(|(key, value)| key == name && value == Some(expected))
+            );
+        }
+        // The waiter can carry stale values; systemd must still receive the
+        // runtime and bus selected for this launch.
+        let mut waiter = waiter;
+        waiter
+            .env("XDG_RUNTIME_DIR", "waiter-runtime-conflict")
+            .env("DBUS_SESSION_BUS_ADDRESS", "waiter-bus-conflict");
         let log = directory.path().join("daemon.log");
         let result = launch_waiter_service(
             &waiter,
@@ -5135,6 +5306,14 @@ esac
         .unwrap();
         let (pid, _, control_environment) = result.unwrap();
         assert_eq!(pid, Some(123));
+        assert_eq!(
+            control_environment.get(std::ffi::OsStr::new("XDG_RUNTIME_DIR")),
+            Some(&directory.path().as_os_str().to_owned())
+        );
+        assert_eq!(
+            control_environment.get(std::ffi::OsStr::new("DBUS_SESSION_BUS_ADDRESS")),
+            Some(&std::ffi::OsString::from(&selected_bus))
+        );
         assert!(!control_environment.contains_key(std::ffi::OsStr::new("MJ_TEST_SECRET")));
         let args = fs::read_to_string(capture).unwrap();
         assert!(args.lines().any(|arg| arg == "--setenv=MJ_TEST_SECRET"));
@@ -5307,6 +5486,106 @@ esac
         fs::write(&ctl, "#!/bin/sh\nexit 0\n").unwrap();
         assert!(probe_user_manager(&env).is_ok());
         assert_eq!(scope_with_live_manager(Some(&login), scope.clone()), scope);
+    }
+
+    // A stalled systemd client must not hold launch past its deadline, and its
+    // process group must not survive it. Both pipes carry more than a pipe
+    // buffer so a serialized drain would deadlock.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_command_drains_pipes_and_kills_a_stalled_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("stall");
+        let pid_file = dir.path().join("pid");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s' \"$$\" > \"{}\"\n\
+                 head -c 131072 /dev/zero\n\
+                 head -c 131072 /dev/zero >&2\n\
+                 exec /bin/sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = std::process::Command::new(&script);
+        let started = Instant::now();
+        let output = run_bounded(&mut command, Duration::from_secs(2)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(output.status.is_none(), "the stalled client was not killed");
+        assert_eq!(output.stdout.len(), 131072);
+        assert_eq!(output.stderr.len(), 131072);
+        let pid: u32 = fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!process_is_alive(pid), "stalled systemd client survived");
+    }
+
+    // A timed-out systemd acknowledgement is ambiguous: unless systemd proves
+    // the unit is absent, launch waits for the instance owner instead of
+    // starting a second detached waiter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timed_out_systemd_queries_keep_the_start_ambiguous() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        fs::write(&run, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        fs::write(
+            &ctl,
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nActiveState=active\\nJob=\\n'\n",
+        )
+        .unwrap();
+        for path in [&run, &ctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        let waiter = host_daemon_command_with_scope(
+            Some(environment.clone()),
+            Some((run.clone(), dir.path().to_path_buf())),
+        )
+        .unwrap();
+        let timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let (pid, _, _) = launch_waiter_service_with_timeouts(
+            &waiter,
+            Some(&environment),
+            &run,
+            dir.path(),
+            &dir.path().join("log"),
+            timeout,
+            timeout,
+        )
+        .unwrap()
+        .expect("a timed-out start must stay ambiguous");
+        assert_eq!(pid, None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // A successful start whose MainPID query stalls has an unknown PID,
+        // not a dead unit.
+        fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(&ctl, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        let started = Instant::now();
+        let (pid, _, _) = launch_waiter_service_with_timeouts(
+            &waiter,
+            Some(&environment),
+            &run,
+            dir.path(),
+            &dir.path().join("log"),
+            timeout,
+            timeout,
+        )
+        .unwrap()
+        .expect("an accepted start must still be followed");
+        assert_eq!(pid, None);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     // Hard-won: #1718: an unknown MainPID masked a later exited unit.
