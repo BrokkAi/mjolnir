@@ -43,7 +43,7 @@ export default defineConfig({
           tag: 'meta',
           attrs: {
             property: 'og:image:alt',
-            content: 'Mjolnir: a terminal control plane for Codex, Claude Code, Kimi Code, Grok Build, and Muse Code sessions.',
+            content: 'Mjolnir: a terminal control plane for Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity sessions.',
           },
         },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
@@ -52,7 +52,7 @@ export default defineConfig({
           tag: 'meta',
           attrs: {
             name: 'twitter:image:alt',
-            content: 'Mjolnir: a terminal control plane for Codex, Claude Code, Kimi Code, Grok Build, and Muse Code sessions.',
+            content: 'Mjolnir: a terminal control plane for Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity sessions.',
           },
         },
       ],
@@ -79,6 +79,7 @@ export default defineConfig({
             { label: 'What is Mjolnir?', slug: 'overview' },
             { label: 'Install Mjolnir', slug: 'install' },
             { label: 'Quickstart', slug: 'quickstart' },
+            { label: 'Mjolnir vs T3 Code', slug: 'vs-t3code' },
           ],
         },
         {
@@ -94,10 +95,13 @@ export default defineConfig({
           label: 'Operate',
           items: [
             { label: 'Terminal surface', slug: 'terminal-surface' },
+            { label: 'Web UI', slug: 'web-viewer' },
+            { label: 'Notifications', slug: 'notifications' },
+            { label: 'Usage and quota', slug: 'usage-and-quota' },
+            { label: 'Code review', slug: 'turn-review' },
+            { label: 'GitHub Watch', slug: 'github-watch' },
             { label: 'Daemon in a container', slug: 'daemon-container' },
             { label: 'Daemon over SSH', slug: 'daemon-ssh' },
-            { label: 'Web viewer', slug: 'web-viewer' },
-            { label: 'Code review', slug: 'turn-review' },
             { label: 'Durability and recovery', slug: 'durability' },
           ],
         },

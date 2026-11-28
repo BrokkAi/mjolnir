@@ -291,7 +291,7 @@ the reason for any loopback fallback. Then check these cases:
   lockouts grow to one hour. Wait for the reported lockout rather than retrying
   continuously.
 
-See [Web viewer](/web-viewer/) for setup,
+See [Web UI](/web-viewer/) for setup,
 [Security boundaries](/security/) for its authentication model, and
 [Configuration reference](/configuration/) for `[phone]`.
 
@@ -416,6 +416,23 @@ mj destroy --session <old-id>
 Destroy indexes the conversation in SessionWiki before it removes the failed
 session's resources. See [What survives a failure](/durability/#what-survives-a-failure)
 for the surrounding guarantees.
+
+## Notifications and Web Push
+
+Check OS notification permission and the browser's notification permission for
+the site. Web Push requires a secure context: use HTTPS, or loopback HTTP on
+the local machine. On iOS, add the Web UI to the Home Screen and open it there.
+Check the device's push status and test delivery in the Web UI; see
+[Notifications](/notifications/).
+
+## Voice dictation
+
+If dictation is unavailable, install `mj-voice-worker` beside `mj` or set
+`MJ_VOICE_WORKER` to its executable. Allow microphone access and check the
+selected input device; WSL may need a reachable WSLg Pulse server. For
+transcription failures, check the reported error and ensure a daemon Codex
+profile is signed in with a ChatGPT account, then retry. See
+[Voice dictation](/terminal-surface/#voice-dictation).
 
 ## Collect useful diagnostics
 

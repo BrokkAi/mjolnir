@@ -1,6 +1,6 @@
 ---
 title: Mjolnir — the session control plane for coding agents
-description: Run durable Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, and DSH sessions across local checkouts, containers, SSH hosts, and EC2 instances.
+description: Run durable Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity sessions across local checkouts, containers, SSH hosts, and EC2 instances.
 template: splash
 hero:
   title: Mjolnir
@@ -22,7 +22,7 @@ import dashboard from '../../assets/screenshots/dashboard.svg';
 <section class="home-section">
   <p class="section-label">One operating plane</p>
   <h2>Keep every coding session working when you walk away.</h2>
-  <p>Mjolnir runs many Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, and DSH sessions at once. Prompts queue on the target, sessions survive a closed terminal, and one local daemon coordinates their state, capacity, credentials, and recovery.</p>
+  <p>Mjolnir runs many Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity sessions at once. Prompts queue on the target, sessions survive a closed terminal, and one local daemon coordinates their state, capacity, credentials, and recovery.</p>
   <div class="role-grid">
     <div class="role-grid__inner">
       <article>
@@ -50,7 +50,7 @@ import dashboard from '../../assets/screenshots/dashboard.svg';
 <section class="home-section">
   <p class="section-label">The current surface</p>
   <h2>Sessions, conversation, targets, and quota on one screen.</h2>
-  <p>The terminal opens on the session that spoke most recently. Every support pane stays visible, resizes independently, and shares the same daemon-owned state with the authenticated web viewer.</p>
+  <p>The terminal opens on the session that spoke most recently. Every support pane stays visible, resizes independently, and shares the same daemon-owned state with the authenticated Web UI.</p>
   <figure class="shot">
     <a class="shot__zoom" href={dashboard.src} aria-label="Open the full-size Mjolnir terminal dashboard screenshot">
       <Image src={dashboard} alt="Mjolnir 2.0 terminal dashboard with three active sessions, conversation and prompt regions, local target capacity, four profile quota rows, and contextual shortcuts." />
@@ -75,13 +75,19 @@ import dashboard from '../../assets/screenshots/dashboard.svg';
         <span>03 / CAPACITY</span><h3>Profiles and quota</h3><p>Keep several accounts per harness and see their usable capacity in one consistent view.</p>
       </a>
       <a href="web-viewer/">
-        <span>04 / REMOTE</span><h3>Web viewer</h3><p>Open the same daemon-owned sessions in a browser, on a phone over Tailscale.</p>
+        <span>04 / REMOTE</span><h3>Web UI</h3><p>Open the same daemon-owned sessions in a browser, on a phone over Tailscale.</p>
       </a>
       <a href="durability/">
         <span>05 / RECOVER</span><h3>Verified checkpoints</h3><p>Stop only after byte-for-byte verification, then resume into a freshly provisioned target.</p>
       </a>
       <a href="cli-reference/">
         <span>06 / AUTOMATE</span><h3>Agent-operable checks</h3><p>Use machine-readable doctor output and self-contained setup instructions to converge a host.</p>
+      </a>
+      <a href="notifications/">
+        <span>07 / NOTIFY</span><h3>Notifications</h3><p>Interactive TUI and Web Inbox, terminal alerts, and per-device Web Push when an agent needs you.</p>
+      </a>
+      <a href="usage-and-quota/">
+        <span>08 / USAGE</span><h3>Usage and quota</h3><p>Track provider pace, token costs, and 24-hour timelines across accounts, with automatic resume after quota resets.</p>
       </a>
     </div>
   </div>

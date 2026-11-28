@@ -1,6 +1,6 @@
 ---
 title: Profiles and harnesses
-description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, and DSH accounts, credentials, skills, runtimes, and quota reporting.
+description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity accounts, credentials, skills, runtimes, and quota reporting.
 ---
 
 A profile connects Mjolnir to one installed coding-agent harness and one account.
@@ -63,6 +63,8 @@ every OpenCode tool call that can reach outside the workspace.
 Existing sessions keep their recorded policy; leaving Move's choice unchanged
 retains it.
 
+See [Usage and quota](/usage-and-quota/) for the Usage Dashboard and quota scheduling.
+
 ## Usage by session
 
 Open the dashboard's **Profiles** title menu and choose **Usage by session**,
@@ -99,6 +101,8 @@ reports enter the estimates. A **+** marks partial accounting, and **unpriced**
 marks models or counters that cannot be priced from the recorded information.
 
 ## Quota history
+
+For the dashboard and quota selection, see [Usage and quota](/usage-and-quota/). The database details below are for advanced inspection.
 
 While the daemon is running, it records each quota refresh result in the
 `quota_history` table of its `mj.sqlite3` database. Profiles normally refresh
@@ -170,8 +174,9 @@ the model mix and quota charging stay comparable.
 | Muse Code | `muse` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/muse` | `auth.json` | yes |
 | OpenCode | `open-code` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/opencode` | a login in `opencode.db`, or a provider key in the environment | yes (Mjolnir guardian) |
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` saved in DSH, or in the environment | yes (Mjolnir guardian) |
+| Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 
-There are seven harness kinds. A profile whose `kind` is `mimo`, for the
+There are eight harness kinds. A profile whose `kind` is `mimo`, for the
 removed MiMo Code harness, is ignored with a warning when the configuration
 loads and is removed from the file on the next save. Codex can use its built-in Amazon Bedrock
 providers; see [Codex on Amazon Bedrock](#codex-on-amazon-bedrock). It can also
@@ -209,6 +214,23 @@ Container runtimes and EC2
 machines instead run every harness unconstrained inside the isolation
 boundary. See
 [Targets](/targets/) and [Security boundaries](/security/).
+
+## Antigravity
+
+Mjolnir pins Antigravity 1.5.15 for its managed runtime. The executable is
+`agy`; an ambient installation must be on PATH or at `~/.local/bin/agy` on
+the target. Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
+use **Sign in** in Agent Profiles or `mj login --profile <profile>` to sign in.
+Sessions use a staged home, not the profile home directly.
+
+Antigravity reports Google quota pools for Gemini, Claude & GPT, and, when
+reported separately, Argon. Mjolnir selects quota according to the model's
+pool. Set `third_party_models = false` on an Antigravity profile to exclude
+the Claude & GPT pool and its models. On configured-approval targets,
+Antigravity's Auto mode uses its own reviewer for commands leaving its terminal
+sandbox; unconstrained targets use its skip-permissions mode. See
+[Security boundaries](/security/). Antigravity offers Mjolnir delegation or
+None, not a Native sub-agent choice.
 
 ## Codex on Amazon Bedrock
 

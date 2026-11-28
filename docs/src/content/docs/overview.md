@@ -6,8 +6,8 @@ description: Understand Mjolnir's purpose, boundaries, supported coding harnesse
 Mjolnir (`mj`) is a session manager for coding agents that provisions their
 execution environments and lets you continue work across harnesses, accounts,
 and machines. It supports Codex, Claude Code, Kimi Code, Grok Build, Muse
-Code, OpenCode, and DSH through the Agent Client Protocol (ACP), with a terminal dashboard,
-and personal web viewer.
+Code, OpenCode, DSH, and Antigravity through the Agent Client Protocol (ACP),
+with a terminal dashboard and personal Web UI.
 
 Choose a harness account independently from the target where it runs. Mjolnir
 provisions containers or instances, synchronizes credentials, and can move the
@@ -28,13 +28,13 @@ continuation of the 1.x interactive client. Concepts and configuration from a
 A Mjolnir installation has four main parts:
 
 1. The **controller daemon** owns the local session database, provisions
-   targets, synchronizes credentials, and serves the web viewer.
+   targets, synchronizes credentials, and serves the Web UI.
 2. A **target** is the place where a session runs: a local checkout or clone, a
    container or a named SSH machine, including a persistent EC2 host.
 3. A **session worker** runs on that target beside the selected harness. It
    owns the durable command queue and event journal, so it does not depend on
    an attached terminal client.
-4. The **terminal dashboard** and **web viewer** are clients
+4. The **terminal dashboard** and **Web UI** are clients
    of the daemon. Detaching a client does not stop the session.
 
 A profile selects a harness account, and a target selects the execution
@@ -76,7 +76,7 @@ Mjolnir deliberately does not try to be all of the following:
   configuration, and arbitrary package credentials are outside the profile
   staging contract.
 - **A multi-user team service.** One per-user daemon owns the session store.
-  The web viewer is a personal remote control with one viewer trust domain,
+  The Web UI is a personal remote control with one viewer trust domain,
   not an authorization system for a team.
 - **A scheduler.** Mjolnir reports target capacity but does not load-balance or
   reject work based on utilization.
@@ -99,12 +99,14 @@ These are the integrations shipped with Mjolnir 2.x today:
 | Muse Code | `muse` | Yes | Yes | Yes | Yes |
 | OpenCode | `open-code` | Yes | No | Yes | Yes (Mjolnir guardian) |
 | DSH | `dsh` | API key | No (usage-priced, shows `API`) | Yes | Yes (Mjolnir guardian) |
+| Antigravity | `antigravity` | Google login | Yes | Yes | Yes (Antigravity guardian) |
 
 “Native state” means Mjolnir can resume the harness's own session when the
 same harness is selected again. A cross-harness resume instead restores the
 workspace and supplies a size-bounded handoff derived from the canonical
 transcript. See [Durability and recovery](/durability/).
 
+Antigravity uses its own guardian and reviewer on raw targets.
 Kimi Code, OpenCode, and DSH have no reviewer of their own and run commands on
 the host without a sandbox. On a raw target that keeps configured approvals
 the [Mjolnir guardian](/security/#the-mjolnir-guardian) reviews each action
@@ -154,3 +156,4 @@ supported; run Mjolnir under WSL2 instead.
   or remote target.
 - Read [Durability and recovery](/durability/) before relying on a session for
   unattended work.
+- Explore [Notifications](/notifications/), the [Usage Dashboard and quota](/usage-and-quota/), [delegation](/sessions/#how-mjolnir-sub-agents-work), and [GitHub Watch](/github-watch/).

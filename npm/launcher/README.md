@@ -1,8 +1,8 @@
 # Mjolnir
 
-Mjolnir runs Codex, Claude Code, Kimi Code, Grok Build, and Muse Code sessions
-across local checkouts, containers, SSH hosts, and EC2, with terminal, web, and
-desktop controls.
+Mjolnir runs Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode,
+DSH, and Antigravity sessions across local checkouts, containers, SSH hosts,
+and EC2, with terminal and Web UI controls.
 
 ```sh
 npm install -g @brokkai/mjolnir

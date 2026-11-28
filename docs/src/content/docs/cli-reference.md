@@ -13,6 +13,8 @@ mj [--instance <name>] [--workspace <name>] [command]
 
 `--instance` (`-i`, or `MJ_INSTANCE`) is global and runs a fully isolated copy — configuration, database, daemon, and logs under `instances/<name>` (for example `mj -i dev daemon status`). Hidden worker, broker, and daemon-run commands are internal implementation interfaces and are intentionally omitted here.
 
+`--no-splash` (or `MJ_NO_SPLASH`) disables the startup splash.
+
 `mj acp` is listed in `mj --help`. It is the ACP agent a program starts instead
 of a coding harness, and is documented in [ACP agent](/acp-agent/).
 
@@ -25,8 +27,10 @@ of a coding harness, and is documented in [ACP agent](/acp-agent/).
 | `mj workspaces` | Open the workspace manager in the dashboard. |
 | `mj workspaces list [--json]` | List workspaces without a terminal. |
 | `mj workspaces create <name> [--json]` | Create a workspace, or select the one that already has the name. |
-| `mj go [--setup] [--global-default] [<folder>]` | Open the dashboard on a folder (default: the current directory) with its remembered account and target. `--setup` changes that folder's setup; `--global-default` also makes it the default for new projects. |
+| `mj go [--setup] [--global-default] [--path <daemon-host-path> | <folder>]` | Open the dashboard on a folder (default: the current directory) with its remembered account and target. `--setup` changes that folder's setup; `--global-default` also makes it the default for new projects. |
 | `mj simple [<folder>]` | Open the folder's last running Simple session or start one immediately with the default enabled agent, the local `localhost` target, and an isolated checkout. Commands are direct Ctrl-key chords with no prefix, so Ctrl+B remains available to tmux. |
+
+`mj go --path` names a project path on the daemon host and conflicts with the folder argument.
 
 Use `prefix+q` to detach from the dashboard without stopping the daemon or any session. The [terminal surface](/terminal-surface/) documents its keys; the [web viewer](/web-viewer/) covers browser access.
 
@@ -41,13 +45,42 @@ Ctrl+B is not a Mjolnir prefix or command.
 
 ```text
 mj daemon status
-mj daemon stop
+mj daemon stop [--force] [--suspend-sessions [--discard-untracked]]
 mj daemon restart
+mj daemon endpoint --json [--existing]
+mj daemon afk on|off|status
+mj daemon fence --to <destination> [--note <text>]
+mj daemon unfence
 ```
 
 - `status` prints the daemon PID, version, start time, connected-client count, and viewer state. When the viewer is ready it also prints the URL and six-digit access code; otherwise it reports disabled, starting, stopped, or error state.
 - `stop` gracefully stops the controller daemon. Detached workers keep running.
+- `endpoint --json` prints local control credentials; `--existing` refuses to start a daemon. `afk` sets or reports operator absence. `fence` stops the daemon and marks this instance store as moved; `unfence` clears that mark without starting it.
+- `stop --force` handles an unresponsive daemon; `--suspend-sessions` first suspends active sessions, and `--discard-untracked` permits discarding their untracked state.
 - `restart` gracefully replaces the daemon with the installed Mjolnir build and reconnects to existing workers. It refuses when the running daemon's build is newer than its own; to go back to an older build, run `mj daemon stop` first.
+
+## Hosts and images
+
+```text
+mj hosts [--host <name>] [--json]
+mj image base --base <digest-ref> --platform <platform> [--user <user>] [--workdir <path>]
+mj image build [--path <path>] [--bundle <id>] [--target <id>] [--name <name>] [--print]
+mj image status [--path <path>] [--bundle <id>] [--target <id>]
+```
+
+`hosts` shows daemon capacity readings, optionally filtered by host or target. `image base` prints a Containerfile; `build` builds, pushes and assigns a project image (`--print` only prints the recipe), and `status` compares published images with the current recipe.
+
+## EC2 hosts and store migration
+
+```text
+mj ec2 create <instance-type> --cpus <n> --memory-gib <gib> --region <region>
+mj ec2 list [--region <region>] [--aws-profile <profile>] [--json]
+mj ec2 destroy <host> [--region <region>] [--aws-profile <profile>]
+mj ec2 tune <host>
+mj migrate <destination> [--dry-run]
+```
+
+EC2 create provisions a managed host; list shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
 
 ## Diagnose the installation
 
@@ -151,7 +184,7 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
         [--cpus <n> --memory-gib <gib>] [--clear-resources]
         [--queue discard|start] [--yes] [--json]
         [--dry-run] [--discard-untracked] [--abort-operation] [--skip <path>]...
-        [--subagents native|mjolnir|none]
+        [--subagents native|mjolnir|none] [--orchestrators]
         [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
         [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
         [--oracle enabled|disabled]
@@ -299,17 +332,20 @@ mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id
        [--project-directory <path>] [--at <sha> [--no-later-history]]
        [--branch <name>] [--base <revision>]
        [--title <text>]
-       [--model <name>] [--effort <name>] [--subagents native|mjolnir|none]
+       [--model <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
        [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
        [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
        [--oracle enabled|disabled]
        [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
        [--review <off|push>] [--reviewer MODEL[:EFFORT]]...
        [--ignore-notifications]
-       [--no-project-memory] [--no-github-events] [--cpus <count>] [--memory-gib <GiB>]
+       [--no-project-memory] [--no-github-events] [--no-github-credentials] [--cpus <count>] [--memory-gib <GiB>]
        [--prompt-file <path>] [<prompt>|-] [--json]
 mj prompt --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>]
           [--timeout <seconds>] [--return-on-input] [--json]
+mj event --session <id> [--key <key>] [--wake] <text>
+mj clear-queue --session <id> [--command-id <id>] [--json]
+mj notices --session <id> [--json]
 mj message --session <id> [<text>|-] [--prompt-file <path>] [--command-id <id>] [--json]
 mj wait --session <id> [--turn <turn-id>] [--timeout <seconds>] [--return-on-input] [--json]
 mj transcript --session <id> [--after-seq <seq>] [--limit <count>]
@@ -320,7 +356,7 @@ mj export --session <id> [--kind patch|branch|bundle] [--branch <name>]
 mj fetch --session <id> --path <path> [--stdout | --ls] [--json]
 mj sessions [--session <id>] [--all] [--workspace <name>] [--target <id>] [--host <name>] [--json]
 mj suspend --session <id> [--discard-untracked] [--abort-operation]
-           [--without-checkpoint] [--dry-run] [--yes] [--json]
+           [--history-only] [--fix-blockers] [--without-checkpoint] [--dry-run] [--yes] [--json]
 mj restart --session <id> [--json]
 mj purge-untracked (--session <id> | --all) [--dry-run] [--json]
 mj destroy --session <id> [--json]
@@ -757,6 +793,12 @@ filters agent messages and uses the finished-prefix cursor described above.
 clients for the [HTTP API](/api-reference/), which documents the routes,
 the wait outcomes, the export preconditions, and the bearer token these
 commands read. `mj api-info` prints the base URL; `mj api-token` prints the bearer token.
+
+`mj new --workspace-id` selects an existing workspace by ID; `--workspace` selects by name. `--project-directory` selects the project path, `--title`, `--model` and `--effort` set the initial session choices, and `--prompt-file` reads the initial prompt from a file. `--json` prints the result as JSON. `--no-github-credentials` withholds credentials from the session and its children. `--orchestrators` enables orchestrators for Mjolnir sub-agents on new or moved sessions.
+
+`mj event` queues an external mailbox event with an optional idempotency key; `--wake` starts a turn if idle. `clear-queue` cancels queued prompts, and `notices` reads retained cleanup notices, including after destroy. `suspend --history-only` saves history for a fresh checkout; `--fix-blockers` resolves eligible Git blockers. `--without-checkpoint` skips a fresh checkpoint, with `--yes` confirming when no verified checkpoint exists. `--dry-run` inspects losses without changes, and `--json` emits the result.
+
+See [notifications](/notifications/), [usage and quota](/usage-and-quota/), and [GitHub watch](/github-watch/).
 
 ## Operator environment variables
 

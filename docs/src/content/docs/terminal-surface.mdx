@@ -281,7 +281,7 @@ The commands below run from any dashboard pane and from the composer, once the p
 | `prefix+shift+c` | Cancel the selected session's in-flight launch, resume, or suspension operation |
 | `prefix+a` | Mark unread session activity as read |
 | `prefix+o` / `prefix+shift+o` | Open the next or previous session that needs you, in any workspace |
-| `prefix+u` | Show the web viewer address and access code |
+| `prefix+u` | Show the Web UI address and access code |
 | `prefix+shift+t` | Rename the selected session |
 | `prefix+t` | Toggle the transcript between rendered and raw text |
 | `prefix+d` | List the selected session's changed files, branch, and distance from upstream |
@@ -356,10 +356,11 @@ thing again, the request waits for you, and the AFK screen lists the sessions
 that are waiting. Use the AFK return action to come back. The state ends when the window closes.
 
 To go AFK automatically, set **Settings → Advanced → Auto-AFK after
-(minutes)**: the terminal or web UI goes AFK after that many minutes without
-input, and `0` (the default) disables it. Spotting "the same thing again"
-uses the Jev classifier ([Sessions](/sessions/)); with Jev off, requests
-simply wait for you.
+(minutes)**: the terminal or Web UI goes AFK after that many minutes without
+input, and `0` (the default) disables it. The equivalent configuration is
+`[advanced] auto_afk_minutes`. Spotting "the same thing again" uses the Jev
+classifier ([Sessions](/sessions/)); with Jev off, requests simply wait for
+you. See [Notifications](/notifications/) for delivery controls.
 
 ## Command palette
 
@@ -382,7 +383,8 @@ Use `↑` / `↓` or `Ctrl+P` / `Ctrl+N` to select a command, `Enter` to run it,
 
 Press **Create**, `n`, `N`, or `prefix+c` to open the full session
 creation wizard. It asks for the profile, then the target, then the project,
-and ends on a review step with the launch options. The target step is skipped
+and ends on a review step with launch options, including sub-agents, oracle,
+orchestrators, effort, and isolated checkout where available. The target step is skipped
 when only one target is available and it has no size to set. The wizard then
 provisions the session in the selected workspace. The new row appears
 immediately with background launch progress. Create leaves the current
@@ -394,7 +396,8 @@ dialog remains.
 
 Press `prefix+s` to edit all configuration in Settings: accounts, targets and remote
 machines, projects, Interface settings (prefix key, sidebar position, activity
-animation, and theme), Advanced display options, review, and web access. Enter opens a
+animation, and theme), Advanced display options, review, web access,
+Sub-agents, SessionWiki, Daemon, and Jev. Enter opens a
 section or edits a value. Fixed choices open in a compact menu over the page;
 free-text values open the full editor.
 The page's controls stack in a column at its right edge. **Add** and **Remove**
@@ -445,6 +448,8 @@ through **Open**, which lists them for resuming.
   <figcaption>Configure Mjolnir without leaving the terminal or editing a file.</figcaption>
 </figure>
 
+The [Usage Dashboard](/usage-and-quota/) shows usage, provider pace, and quota.
+
 ## Prompt editor
 
 The Prompt pane is a multiline editor with completion, history, and transcript
@@ -482,6 +487,16 @@ changing the prompt draft.
 History search starts across all projects and matches what you type anywhere in an earlier prompt, ignoring case, once you have typed at least 3 characters. Matches from this session come first, then the rest of this project, then other projects, and each group runs newest first. History keeps the prompts you send to top-level sessions; sub-agents' instructions and the prompts of destroyed sessions are not kept. Inside history search, `Ctrl+R` or `↑` selects an older match, `Ctrl+S` or `↓` selects a newer match, `Enter` accepts it, and `Esc` or `Ctrl+C` cancels the search.
 
 Toggling the transcript between rendered and raw text (`prefix+t`) and starting or stopping dictation (`prefix+m`) are prefix commands rather than composer-only keys; see [Prefix key](#prefix-key). They act on whichever session's conversation is visible, including from a pane other than Prompt.
+
+## Voice dictation
+
+Press `prefix+m` to start recording and again to finish; the microphone button
+also toggles recording. Dictation needs the optional `mj-voice-worker` beside
+`mj`, or a path supplied in `MJ_VOICE_WORKER`, plus microphone access and a
+Codex profile signed in with a ChatGPT account on the daemon. The helper
+captures audio on the client; the daemon sends it for Codex transcription and
+the returned text enters the prompt. See [Security](/security/) for data flow
+and [Troubleshooting](/troubleshooting/) for setup problems.
 
 ## Clipboard images
 
@@ -529,7 +544,7 @@ The command runs independently of an active agent turn, so it does not block the
 
 A shell command finishes when the shell exits, and its exit code and duration are the shell's. Mjolnir then collects output that is still arriving for up to 2 seconds and stops any background process the command left running, such as `(sleep 300 &)`, so a process started that way does not outlive the command.
 
-Press `Esc` to cancel a running shell command. The same `!` syntax works in the [web viewer](/web-viewer/), where a Cancel button replaces the terminal key. A shell command has the permissions of the selected target, so review destructive commands just as you would in a directly attached shell.
+Press `Esc` to cancel a running shell command. The same `!` syntax works in the [Web UI](/web-viewer/), where a Cancel button replaces the terminal key. A shell command has the permissions of the selected target, so review destructive commands just as you would in a directly attached shell.
 
 ## Help, footer, and terminal setup
 

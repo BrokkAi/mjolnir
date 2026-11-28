@@ -65,7 +65,7 @@ still take precedence over the instance directories.
 Every current file starts with the required schema version:
 
 ```toml
-version = 23
+version = 24
 ```
 
 The top-level keys are listed below. The legacy `[mailbox] enabled` switch is
@@ -73,7 +73,8 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 
 | Key | TOML type | Required | Default | Purpose |
 | --- | --- | --- | --- | --- |
-| `version` | integer | yes | none | Configuration schema version; use `23`. |
+| `version` | integer | yes | none | Configuration schema version; use `24`. |
+| `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
 | `spinner` | string enum | no | `"scan"` | Activity animation: `scan`, `pulse`, `wave`, `bars`, `shimmer`, or `globe`. |
@@ -81,9 +82,11 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `phone` | table | no | default `[phone]` values | Browser viewer settings. |
 | `advanced` | table | no | default `[advanced]` values | Optional terminal display settings. |
 | `notify` | table | no | default `[notify]` values | How the terminal dashboard reports sessions that need you. |
+| `guardian` | table | no | default `[guardian]` values | Tool approval guardian settings. |
+| `images` | table | no | empty | Published project image repository and bundle assignments. |
 | `review` | table | no | default `[review]` values | Reviewer settings for push review. |
 | `jev` | table | no | enabled | Hosted turn classification and the quota recovery that depends on it. |
-| `daemon` | table | no | runs on the host | Where the daemon runs: on this computer or in a Podman or Docker container. |
+| `daemon` | table | no | runs on the host | Where the daemon runs: on this computer, in a container, or on an SSH host. |
 | `sessionwiki` | table | no | default `[sessionwiki]` values | Full-text session index and automatic archiving. |
 | `keys` | table | no | default `[keys]` values | The prefix key and every command's key bindings. |
 | `profiles` | table of named tables | no | empty | Named harness accounts and homes. |
@@ -99,7 +102,7 @@ and `theme` under **Interface**. This is a presentation grouping: the prefix
 remains at `keys.prefix`, while the other three fields remain at the top level
 in `config.toml`.
 
-A missing or empty file is treated as an empty version 22 configuration. Older
+A missing or empty file is treated as the default configuration at version 24. Older
 versions acquire defaults in memory and upgrade on the next ordinary save. Unknown
 fields in the current top-level, viewer, review, profile, bundle, and repository
 schemas are errors. If a file declares a version newer than this build
@@ -130,6 +133,9 @@ session_order = "project"
 | --- | --- | --- | --- |
 | `detailed_activity_clocks` | boolean | `false` | When enabled, normal session rows and the conversation header show separate turn, step, and background clocks. |
 | `session_order` | `"project"` or `"priority"` | `"project"` | `project` groups sessions under a heading per project in creation order. `priority` lists sessions that need you first (waiting, failed, unread, working, idle) with no project headings. |
+| `tool_output` | `"grouped"` or `"inline"` | `"grouped"` | Fold completed calls together or show calls inline. |
+| `tool_output_lines` | integer | `5` | Inline output rows including the omission marker; zero hides output. |
+| `auto_afk_minutes` | integer | `0` | Minutes without operator input before AFK; zero disables it. |
 | `symbols` | `"unicode"` or `"ascii"` | unset | Which glyphs the dashboard draws status marks, borders, chart bars, and separators with. Unset follows the terminal: ASCII when `TERM` is `linux` or the locale (`LC_ALL`, `LC_CTYPE`, `LANG`) names no UTF-8 encoding, Unicode otherwise. |
 
 The terminal Settings screen edits these settings under **Advanced**. Detailed
@@ -294,6 +300,8 @@ title = true
 
 The terminal Settings screen edits these settings under **Notifications**.
 
+See [notifications](/notifications/) for the inbox and delivery surfaces.
+
 ## Web viewer `[phone]`
 
 The historical section name remains `phone`, although it controls the web
@@ -361,6 +369,7 @@ effort = "medium"
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
+| `brief_writer` | table | no | unset | Optional relation brief writer: `enabled` (boolean, default `false`), `model` (string, required when enabled), and `effort` (optional string). |
 | `reviewers` | array of tables | no | empty | Up to three choices, each with a nonempty `model` and optional `effort`. Each choice is served by an enabled profile offering that model and effort. |
 
 An empty reviewer list means no reviewers are configured. Press **Autoconfigure** in Settings → Code Review to choose reviewers from enabled profiles' advertised models. The first available combination wins: Terra at high effort plus Sol at medium effort; two Sonnet reviewers at high effort; two DeepSeek Pro reviewers at high effort; two Grok reviewers at high effort; or two Kimi reviewers at high effort. Other providers, including Gemini, GLM, and Muse, use two copies of their best advertised full model at high effort. When Terra and Sol are available, Anthropic models are not added. Within a family, full models are preferred over reduced variants such as Flash or Mini, then subscription offerings win over usage-priced offerings, then models offered by more enabled profiles, then the newest advertised version. If no match exists, choose reviewers in **Settings → Code Review**. Reviewers run as hidden child sessions with independent conversations. See [Code review](/turn-review/).
@@ -390,7 +399,11 @@ mounts = ["/srv/projects"]
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `runtime` | string | no | `"host"` | `"host"` runs `mj daemon-run` as a process on this computer. `"podman"` or `"docker"` runs it in a container of that engine. Container runtimes need Linux; elsewhere the daemon runs on the host and says so. |
+| `runtime` | string | no | `"host"` | `"host"` runs `mj daemon-run` as a process on this computer. `"podman"` or `"docker"` runs it in a container of that engine; `"ssh"` connects to a remote daemon. Container runtimes need Linux; elsewhere the daemon runs on the host and says so. |
+| `host` | string | no | unset | OpenSSH destination for runtime `ssh`. |
+| `instance` | string | no | selected client instance | Remote instance for SSH. |
+| `ssh_args` | array of strings | no | `[]` | Additional OpenSSH arguments. |
+| `remote_command` | string | no | `"mj"` | Executable on the remote login shell PATH. |
 | `image` | string | no | this build's daemon image | The daemon container's image. |
 | `mounts` | array of absolute paths | no | `[]` | Further host directories the daemon container sees at the same path. |
 
@@ -425,6 +438,7 @@ enabled = false
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no | `true` | `false` stops every request to the hosted Jev service: turn classification and quota recovery. |
+| `fastino_key` | string or environment/secret reference | no | unset | Fastino key; accepts the same value forms as profile environment entries. |
 
 GLiDE (Fastino), through the hosted proxy, classifies current requests. The
 completed-turn verdict uses recent conversation and activity evidence; other
@@ -492,6 +506,8 @@ item transaction. A failed item does not block delivery for other items. Failed
 classifications retry with a delay that grows from one minute to one hour; new
 work is classified before retries. Notices always include the repository name. Comments and reviews
 written by the token owner during that session's turn do not wake it.
+
+See [GitHub watch](/github-watch/) for event delivery.
 
 ## Session index `[sessionwiki]`
 
@@ -618,6 +634,10 @@ or moves the session with the oracle off and a notice.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
+| `primary` | table or array of tables | no | empty | Model and optional effort choices for primary auto-launch and orchestrators. |
+| `straightforward` | table or array of tables | no | empty | Model and optional effort choices for straightforward work. |
+| `subtle` | table or array of tables | no | empty | Model and optional effort choices for subtle work. |
+| `oracle` | table or array of tables | no | empty | Model and optional effort choices for the read-only oracle. |
 | `max_concurrent` | integer | no | `8` | Between `1` and `64` slots. Live workers sharing an environment count against its owner. Each live orchestrator with its own environment uses one slot under its parent, and its workers count against its own limit. Idle live workers hold a slot. [Parked sub-agents](/sessions/#parked-sub-agents), reviewers, and oracles do not count. |
 
 A configuration file written before the per-session choice existed may still
@@ -667,13 +687,20 @@ home = "/home/me/.codex-work"
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
 | `enabled` | boolean | no | `true` | Disabled profiles stay configured but cannot be selected for new work, login, import, review, quota reporting, or utility-model inference. Existing running sessions continue. |
-| `kind` | string enum | yes | none | `codex`, `claude`, `kimi`, `grok`, `muse`, `open-code` (OpenCode), or `dsh`. `deepseek`, the removed DeepSeek harness, fails to load. A profile whose kind is `mimo`, the removed MiMo Code harness, is ignored with a warning when the configuration loads and is removed from the file on the next save. |
+| `kind` | string enum | yes | none | `codex`, `claude`, `kimi`, `grok`, `muse`, `open-code` (OpenCode), `dsh`, or `antigravity`. `deepseek`, the removed DeepSeek harness, fails to load. A profile whose kind is `mimo`, the removed MiMo Code harness, is ignored with a warning when the configuration loads and is removed from the file on the next save. |
 | `home` | path string | yes | none | Non-empty controller-side harness home. An absolute path is strongly recommended. |
 | `environment` | table of strings or references | no | empty | Environment passed to harness/profile commands. Each value is a string, `{ from_env = "NAME" }`, or `{ from_secret = "NAME" }`; see [Secrets](#secrets-secretstoml). Keys cannot be blank or contain `=`. A Codex profile whose `config.toml` names a custom model provider with `env_key` reads that variable from the environment Mjolnir started with unless it is set here; when it is set in neither, the profile cannot start, the configuration still loads, and `mj doctor` says how to supply it. A DSH profile takes `DEEPSEEK_API_KEY` from the key saved in DSH (`.credentials.yaml` in its home) first, then the environment Mjolnir started with, then `.env` in its home, and only then from this table. |
 | `context_window_bytes` | integer | no | unset (`262144`-byte fallback) | Conservative byte budget for cross-harness transcript compaction; when set, must be at least `32768`. |
 | `guardian_review_model` | string | no | unset (`newest-flash`) | Which model reviews escalated actions in Codex's guardian mode: `newest-flash`, `session`, or a slug from the provider's model catalog. Only valid on a Codex profile whose `config.toml` names a custom model provider. See [Profiles](/profiles/#choose-the-guardian-review-model). |
 | `mjolnir_guardian` | boolean | no | `true` | Whether the Mjolnir guardian reviews tool permission requests that reach Mjolnir under configured approvals (when `[guardian].enabled` is also `true`). It uses the local classifier when enabled, then a configured direct utility model, with ACP review on the session's harness and model when no utility model is configured. `false` sends pending requests to the person's permission form. Available on every profile and applies to new sessions. See [Profiles](/profiles/#turn-off-the-mjolnir-guardian). |
+| `codex_profile` | string | no | unset | Codex profile overlay from the profile home. |
+| `claude_permission_mode` | string enum | no | `"auto"` | Claude permission mode: `auto`, `accept-edits`, or `manual` on targets retaining approvals. |
+| `load_balancing_may_consume_credits` | boolean | no | `false` | Allow an exhausted subscription profile to use paid credits in load balancing. |
+| `third_party_models` | boolean | no | `true` | Antigravity third-party model and quota pool availability. |
+| `aws` | table | no | unset | Bedrock role configuration; see below. |
 | `models` | array of strings | no | empty (offer everything) | Exact model values, as `mj models --profile <id> --unrestricted` lists them, that Mjolnir offers from this profile in session model pickers, sub-agent choices, review slots and Autoconfigure. The profile's current model is always offered. Edits apply without rediscovery. `mj doctor` warns when a profile advertises more than 50 models without this list, and about entries the profile does not advertise. See [Profiles](/profiles/#limit-the-models-a-profile-offers). |
+
+The optional `[profiles.<id>.aws]` table requires `role_arn` (string). It accepts `session_policy` (JSON string), `session_policy_arns` (array of strings, default empty), `duration_seconds` (integer, unset uses AWS default), and `source_identity` (boolean, default `false`). With no policies, the built-in Bedrock session policy applies.
 
 The profile's harness-home variable cannot appear in `environment`; set `home`
 instead. Those variables are `CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
@@ -822,6 +849,8 @@ owner logins (organizations or users) to installation IDs. Owners not listed
 there are discovered through GitHub's API and cached by the daemon. Find the
 installation ID on the installed App's settings page.
 
+`session_permissions` and `token_permissions` are optional tables mapping GitHub permission names to `"read"` or `"write"`. They request the complete grant for session tokens and `mj github-token` respectively; when absent, the full installation grant is used.
+
 Each managed session may use repositories from only one App installation. A
 bundle that resolves to multiple installations is rejected when the session is
 created. App tokens are refreshed before they approach expiry and are delivered
@@ -830,6 +859,12 @@ sessions also receive periodic refresh when session credentials are configured.
 
 See [GitHub App credentials](/github-app/) for creating an App and setting up
 its repository permissions.
+
+## Published images `[images]`
+
+`repository` is an optional registry namespace string. `bundles` is a table mapping bundle IDs to tables of platform-to-image-reference strings; `mj image build` writes these assignments.
+
+Retired `[quota]` keys `runtime` and `prefer` are accepted and ignored, then dropped on save. See [usage and quota](/usage-and-quota/).
 
 ## Bundles `[bundles.<id>]`
 
@@ -1291,15 +1326,12 @@ and runtime kinds from the examples above rather than mixing fields between
 variants.
 
 ```toml
-version = 23
+version = 24
 
 [phone]
 enabled = true
 bind = "127.0.0.1:3765"
 tailscale_detect = true
-
-[review]
-trigger = "off"
 
 [[review.reviewers]]
 model = "claude-haiku-4.5"
