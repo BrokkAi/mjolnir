@@ -12,17 +12,12 @@ impl GithubWatchHost for RuntimeState {
         GithubWatchSnapshot {
             enabled: projection.config.github_events_enabled(),
             config: projection.config.github.watch,
-            jev: projection.config.jev,
             state: projection.state,
         }
     }
 
     fn github_events_enabled(&self) -> bool {
         self.with_config(Config::github_events_enabled)
-    }
-
-    fn push_public_notice(&self, text: String) {
-        self.push_public_notice("", text);
     }
 
     async fn github_token_for_session(&self, session_id: &str) -> Result<Option<String>> {

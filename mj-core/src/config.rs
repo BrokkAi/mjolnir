@@ -1197,11 +1197,10 @@ impl Config {
         self.jev.enabled
     }
 
-    /// The GitHub watcher uses Jev to classify activity, so both switches
-    /// must be enabled. Neither switch disables mailbox delivery.
+    /// GitHub watching is independent of Jev.
     #[must_use]
     pub fn github_events_enabled(&self) -> bool {
-        self.github.watch.enabled && self.jev.enabled
+        self.github.watch.enabled
     }
 }
 
@@ -1486,6 +1485,8 @@ pub struct Config {
 /// serializes, because a current setting left at its default is absent there
 /// too, and that one the user wrote out must stay.
 const RETIRED_KEYS: &[&[&str]] = &[
+    &["github", "watch", "local_inference"],
+    &["github", "watch", "use_gpu"],
     &["show_stopped_sessions"],
     &["continuation"],
     &["mailbox"],

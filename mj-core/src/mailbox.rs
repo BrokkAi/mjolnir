@@ -274,6 +274,8 @@ pub enum MailboxEventBody {
         title: String,
         author: String,
         body: String,
+        #[serde(default, skip_serializing_if = "LifecycleRecipient::is_creator")]
+        recipient: LifecycleRecipient,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
     },
@@ -283,6 +285,8 @@ pub enum MailboxEventBody {
         title: String,
         author: String,
         body: String,
+        #[serde(default, skip_serializing_if = "LifecycleRecipient::is_creator")]
+        recipient: LifecycleRecipient,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review_state: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +298,8 @@ pub enum MailboxEventBody {
         title: String,
         author: String,
         body: String,
+        #[serde(default, skip_serializing_if = "LifecycleRecipient::is_creator")]
+        recipient: LifecycleRecipient,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
     },
@@ -344,6 +350,18 @@ impl MailboxEventBody {
             Self::SubagentFinished { .. } => crate::relay::RELAY_SUBAGENT_FINISHED_PROTOCOL,
             Self::SessionMessage { .. } => crate::relay::RELAY_SESSION_MESSAGE_PROTOCOL,
             Self::ParentMessage { .. } => crate::relay::RELAY_STRUCTURED_MAILBOX_PROTOCOL,
+            Self::GithubComment {
+                recipient: LifecycleRecipient::Interested,
+                ..
+            }
+            | Self::GithubReview {
+                recipient: LifecycleRecipient::Interested,
+                ..
+            }
+            | Self::GithubReviewComment {
+                recipient: LifecycleRecipient::Interested,
+                ..
+            } => crate::relay::RELAY_PARTICIPANT_COMMENT_PROTOCOL,
             Self::NewGithubItem { .. }
             | Self::GithubComment { .. }
             | Self::GithubReview { .. }
@@ -714,16 +732,18 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
             title,
             author,
             body,
+            recipient,
             repo,
         } => {
             let item_kind = item_kind_phrase(*item_kind);
+            let your = if recipient.is_creator() { "your " } else { "" };
             let reference = item_reference(repo.as_deref(), *number);
             let title = escape_untrusted(title);
             let author = escape_untrusted(author);
             let header =
-                format!("Comment on your {item_kind} {reference} \"{title}\" by {author}:");
+                format!("Comment on {your}{item_kind} {reference} \"{title}\" by {author}:");
             let transcript_line = format!(
-                "Comment on your {item_kind} {reference} by {author}: {}",
+                "Comment on {your}{item_kind} {reference} by {author}: {}",
                 short_first_line(body, 96)
             );
             (header, Some(body.clone()), None, transcript_line)
@@ -733,10 +753,12 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
             title,
             author,
             body,
+            recipient,
             review_state,
             repo,
             ..
         } => {
+            let your = if recipient.is_creator() { "your " } else { "" };
             let reference = item_reference(repo.as_deref(), *number);
             let title = escape_untrusted(title);
             let author = escape_untrusted(author);
@@ -745,9 +767,9 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
                 .map(display_review_state)
                 .map(|state| format!(" ({})", escape_untrusted(&state)))
                 .unwrap_or_default();
-            let header = format!("Review on your PR {reference} \"{title}\" by {author}{state}:");
+            let header = format!("Review on {your}PR {reference} \"{title}\" by {author}{state}:");
             let transcript_line = format!(
-                "Review on your PR {reference} by {author}{state}: {}",
+                "Review on {your}PR {reference} by {author}{state}: {}",
                 short_first_line(body, 96)
             );
             (header, Some(body.clone()), None, transcript_line)
@@ -758,16 +780,18 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
             title,
             author,
             body,
+            recipient,
             repo,
         } => {
             let item_kind = item_kind_phrase(*item_kind);
+            let your = if recipient.is_creator() { "your " } else { "" };
             let reference = item_reference(repo.as_deref(), *number);
             let title = escape_untrusted(title);
             let author = escape_untrusted(author);
             let header =
-                format!("Review comment on your {item_kind} {reference} \"{title}\" by {author}:");
+                format!("Review comment on {your}{item_kind} {reference} \"{title}\" by {author}:");
             let transcript_line = format!(
-                "Review comment on your {item_kind} {reference} by {author}: {}",
+                "Review comment on {your}{item_kind} {reference} by {author}: {}",
                 short_first_line(body, 96)
             );
             (header, Some(body.clone()), None, transcript_line)
@@ -1276,6 +1300,7 @@ mod tests {
                 repo: Some("BrokkAi/Repo".into()),
             }),
             event(MailboxEventBody::GithubComment {
+                recipient: LifecycleRecipient::Creator,
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -1284,6 +1309,7 @@ mod tests {
                 repo: None,
             }),
             event(MailboxEventBody::GithubReview {
+                recipient: LifecycleRecipient::Creator,
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -1293,6 +1319,7 @@ mod tests {
                 repo: None,
             }),
             event(MailboxEventBody::GithubReviewComment {
+                recipient: LifecycleRecipient::Creator,
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -1388,6 +1415,62 @@ mod tests {
         assert!(rendered.contains("Please verify the <edge> case."));
         assert!(rendered.contains("session_id b6932a80-1234-5678-9abc-def012345678"));
         crate::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "mailbox-events", &rendered);
+    }
+
+    #[test]
+    fn github_participant_notices_are_gated_and_creator_wire_shape_is_unchanged() {
+        for mut body in [
+            MailboxEventBody::GithubComment {
+                item_kind: GithubItemKind::Issue,
+                number: 7,
+                title: "Title".into(),
+                author: "alice".into(),
+                body: "text".into(),
+                repo: None,
+                recipient: LifecycleRecipient::Creator,
+            },
+            MailboxEventBody::GithubReview {
+                item_kind: GithubItemKind::PullRequest,
+                number: 7,
+                title: "Title".into(),
+                author: "alice".into(),
+                body: "text".into(),
+                review_state: None,
+                repo: None,
+                recipient: LifecycleRecipient::Creator,
+            },
+            MailboxEventBody::GithubReviewComment {
+                item_kind: GithubItemKind::PullRequest,
+                number: 7,
+                title: "Title".into(),
+                author: "alice".into(),
+                body: "text".into(),
+                repo: None,
+                recipient: LifecycleRecipient::Creator,
+            },
+        ] {
+            assert_eq!(
+                body.minimum_relay_protocol(),
+                crate::relay::RELAY_LEGACY_MAILBOX_PROTOCOL
+            );
+            assert!(!serde_json::to_string(&body).unwrap().contains("recipient"));
+            match &mut body {
+                MailboxEventBody::GithubComment { recipient, .. }
+                | MailboxEventBody::GithubReview { recipient, .. }
+                | MailboxEventBody::GithubReviewComment { recipient, .. } => {
+                    *recipient = LifecycleRecipient::Interested
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                body.minimum_relay_protocol(),
+                crate::relay::RELAY_PARTICIPANT_COMMENT_PROTOCOL
+            );
+            let description = describe_mailbox_event(&event(body));
+            assert!(!description.header.contains("your"));
+            assert!(!description.transcript_line.contains("your"));
+            assert!(description.header.contains("by alice:"));
+        }
     }
 
     #[test]

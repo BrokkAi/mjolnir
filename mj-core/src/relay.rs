@@ -239,7 +239,9 @@ pub const RELAY_CHECKPOINT_MAILBOX_PAGES_PROTOCOL: u32 = 97;
 pub const RELAY_PROJECT_MEMORY_SEED_PROTOCOL: u32 = 98;
 /// 99 adds interruption-safe project-memory snapshots and delivery.
 pub const RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL: u32 = 99;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL;
+/// Structured comment/review/review-comment notices for non-creator watched items.
+pub const RELAY_PARTICIPANT_COMMENT_PROTOCOL: u32 = 100;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_PARTICIPANT_COMMENT_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 

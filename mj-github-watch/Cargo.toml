@@ -17,7 +17,6 @@ workspace = true
 
 [dependencies]
 mj-core.workspace = true
-mj-github-relevance.workspace = true
 mj-store.workspace = true
 mj-targets.workspace = true
 mj-transcript.workspace = true

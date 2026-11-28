@@ -203,7 +203,7 @@
                   "github"
                 ],
                 "label": "GitHub events",
-                "help": "Receive GitHub activity selected by Jev. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
+                "help": "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
                 "control": "page",
                 "summary": "On · GitHub activity"
               }
@@ -578,7 +578,7 @@
                   "github"
                 ],
                 "label": "GitHub events",
-                "help": "Receive GitHub activity selected by Jev. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
+                "help": "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
                 "control": "page",
                 "summary": "On · GitHub activity"
               }
@@ -957,7 +957,7 @@
                   "github"
                 ],
                 "label": "GitHub events",
-                "help": "Receive GitHub activity selected by Jev. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
+                "help": "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
                 "control": "page",
                 "summary": "On · GitHub activity"
               }

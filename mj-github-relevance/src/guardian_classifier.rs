@@ -1,5 +1,5 @@
 //! Daemon-local Wolf Defender Jev inference for the Guardian's approve-only stage.
-use crate::github_student::{Notice, PreparationFailure, assets, runtime};
+use crate::onnx_runtime::{Notice, PreparationFailure, assets, runtime};
 use anyhow::{Context, Result, anyhow, ensure};
 use mj_core::guardian::{
     GuardianReviewRequest, WOLF_STAGE1_MAX_CASE_TOKENS, WOLF_STAGE1_OPTIONS, WOLF_STAGE1_QUESTION,
@@ -73,7 +73,7 @@ impl<E> Machine<E> {
             }
             Err(error) => {
                 self.failures = self.failures.saturating_add(1);
-                // Same backoff as the GitHub student, including HTTP Retry-After.
+                // Honor HTTP Retry-After along with exponential backoff.
                 let delay = Duration::from_secs(1_u64 << self.failures.saturating_sub(1).min(8));
                 let delay = error
                     .downcast_ref::<PreparationFailure>()

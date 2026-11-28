@@ -1,5 +1,5 @@
 //! Verified immutable publication shared by model and native-runtime preparation.
-use super::{PreparationFailure, StudentFailureKind};
+use super::{FailureKind, PreparationFailure};
 use anyhow::{Context, Result, ensure};
 use futures::StreamExt;
 use serde::Deserialize;
@@ -19,24 +19,6 @@ pub(crate) struct Artifact {
     pub name: String,
     pub sha256: String,
     pub bytes: u64,
-}
-impl Manifest {
-    pub fn selected(&self, coreml: bool) -> Self {
-        let mut selected = self.clone();
-        selected.files.retain(|f| {
-            coreml || !(f.name.starts_with("model-coreml-") || f.name.starts_with("initializers-"))
-        });
-        if coreml {
-            selected.revision.push_str("-coreml");
-        }
-        selected
-    }
-    pub fn pinned() -> &'static Self {
-        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
-        MANIFEST.get_or_init(|| {
-            serde_json::from_str(include_str!("manifest.json")).expect("checked-in model manifest")
-        })
-    }
 }
 pub(super) fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
     use std::io::Read;
@@ -75,7 +57,7 @@ impl Staging {
         tokio::fs::create_dir_all(&root).await?;
         let directory = mj_core::runtime::spawn_blocking(move || {
             tempfile::Builder::new()
-                .prefix(".student-")
+                .prefix(".guardian-")
                 .tempdir_in(root)
         })
         .await??;
@@ -88,7 +70,7 @@ impl Staging {
     /// decision across daemon replacement, including a cancelled old preparer.
     pub fn publish(mut self, destination: PathBuf, files: &[Artifact]) -> Result<PathBuf> {
         verified(self.path(), files)
-            .map_err(|e| PreparationFailure::error(StudentFailureKind::Verification, e, None))?;
+            .map_err(|e| PreparationFailure::error(FailureKind::Verification, e, None))?;
         let root = destination
             .parent()
             .context("cache destination has no parent")?;
@@ -115,7 +97,7 @@ impl Drop for Staging {
         if let Some(directory) = self.0.take() {
             drop(self.1.spawn_blocking(move || {
                 if let Err(error) = directory.close() {
-                    tracing::warn!(%error, "student staging cleanup failed");
+                    tracing::warn!(%error, "model staging cleanup failed");
                 }
             }));
         }
@@ -134,7 +116,7 @@ pub(super) async fn download(
     let retry_after = mj_core::retry_after::retry_after_header(response.headers());
     let response = response
         .error_for_status()
-        .map_err(|e| PreparationFailure::error(StudentFailureKind::Download, e, retry_after))?;
+        .map_err(|e| PreparationFailure::error(FailureKind::Download, e, retry_after))?;
     let mut stream = response.bytes_stream();
     let directory = path.parent().context("download path has no parent")?;
     tokio::fs::create_dir_all(directory).await?;
@@ -152,15 +134,6 @@ pub(super) async fn download(
     output.sync_all().await?;
     Ok(())
 }
-fn root_for_reuse(destination: &Path, name: &str) -> PathBuf {
-    let revision = destination.file_name().expect("revision").to_string_lossy();
-    if let Some(base) = revision.strip_suffix("-coreml") {
-        destination.with_file_name(base).join(name)
-    } else {
-        destination.join(name)
-    }
-}
-/// Only the owner calls preparation; pair classification observes Loading.
 pub(crate) async fn prepare(
     root: PathBuf,
     manifest: Manifest,
@@ -181,12 +154,10 @@ pub(crate) async fn prepare(
     futures::future::try_join_all(manifest.files.iter().map(|artifact| {
         let url = format!(
             "{base}/{}/resolve/{}/{}",
-            manifest.repository,
-            manifest.revision.trim_end_matches("-coreml"),
-            artifact.name
+            manifest.repository, manifest.revision, artifact.name
         );
         let path = staging.path().join(&artifact.name);
-        let existing = root_for_reuse(&destination, &artifact.name);
+        let existing = destination.join(&artifact.name);
         async move {
             let reuse = artifact.clone();
             let to = path.clone();
@@ -338,20 +309,6 @@ mod tests {
         .unwrap();
         verified(&path, &nested.files).unwrap();
         assert_eq!(source.requests.load(Ordering::SeqCst), 2);
-        // A CoreML sibling revision reuses nested model files from the base
-        // revision, creating its staging parents without another HTTP fetch.
-        let sibling = nested.selected(true);
-        let reused = prepare(
-            root.path().into(),
-            sibling.clone(),
-            &server.url,
-            &client,
-            &cancel,
-        )
-        .await
-        .unwrap();
-        verified(&reused, &sibling.files).unwrap();
-        assert_eq!(source.requests.load(Ordering::SeqCst), 2);
         server.close().await;
     }
     #[tokio::test]
@@ -373,7 +330,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.downcast_ref::<PreparationFailure>().unwrap().kind,
-            StudentFailureKind::Verification
+            FailureKind::Verification
         );
         assert!(!root.path().join("immutable").exists());
         source.corrupt.store(false, Ordering::SeqCst);

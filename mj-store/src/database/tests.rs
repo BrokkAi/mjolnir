@@ -632,6 +632,7 @@ fn removing_runtime_identity_upgrades_existing_sessions_and_preserves_receipt_hi
     schema::restore_github_v84_schema(&connection);
     schema::restore_pre101_subagent_preference(&connection);
     schema::restore_review_state_schema(&connection, 65);
+    schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
     connection
         .execute_batch(
@@ -707,6 +708,7 @@ fn exact_checkout_migration_preserves_history_and_lifecycle_updates_preserve_sel
     schema::restore_github_v84_schema(&connection);
     schema::restore_pre101_subagent_preference(&connection);
     schema::restore_review_state_schema(&connection, 53);
+    schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
     connection
         .execute_batch(
@@ -738,7 +740,7 @@ fn exact_checkout_migration_preserves_history_and_lifecycle_updates_preserve_sel
     );
     for table in [
         "github_watch_cursors",
-        "github_watch_classifications",
+        "github_watch_subscriptions",
         "github_watch_items",
         "mailbox_outbox",
     ] {
@@ -809,6 +811,7 @@ fn clone_publication_evidence_round_trips_and_migration_preserves_old_rows() {
     schema::restore_github_v84_schema(&connection);
     schema::restore_pre101_subagent_preference(&connection);
     schema::restore_review_state_schema(&connection, 46);
+    schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
     connection
         .execute_batch(
@@ -5391,6 +5394,7 @@ fn review_state_migration_moves_the_open_review_and_findings_into_lists() {
 
     let connection = rusqlite::Connection::open(&database).unwrap();
     schema::restore_pre145_review_columns(&connection);
+    schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
     connection
         .execute_batch(
@@ -7202,6 +7206,7 @@ fn quota_recovery_migration_advances_the_breaking_floor_and_preserves_cache() {
     schema::restore_github_v84_schema(&raw);
     schema::restore_pre101_subagent_preference(&raw);
     schema::restore_review_state_schema(&raw, 43);
+    schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
     raw.execute_batch(
         "DROP TABLE quota_reset_cache;
@@ -7550,6 +7555,7 @@ fn history_window_deduplicates_deliveries_after_their_row_leaves_the_live_tail()
             item_kind: mj_core::github_item::GithubItemKind::PullRequest,
             number: 7,
             title: "Delivery rows".into(),
+            recipient: mj_core::mailbox::LifecycleRecipient::Creator,
             author: "coderabbitai[bot]".into(),
             body: String::new(),
             review_state: Some("commented".into()),
@@ -8222,6 +8228,7 @@ fn the_parked_state_migration_keeps_every_session_and_refuses_older_builds() {
     schema::restore_github_v84_schema(&raw);
     schema::restore_pre101_subagent_preference(&raw);
     schema::restore_review_state_schema(&raw, 52);
+    schema::restore_github_v166_schema(&raw);
     schema::restore_pre153_transcript_layout(&raw);
     raw.execute_batch(
         "PRAGMA writable_schema = ON;
@@ -8862,6 +8869,7 @@ fn obsolete_turn_review_rows_are_retired_before_recovery() {
         ).unwrap();
     }
     schema::drop_environment_schema(&connection);
+    schema::restore_github_v166_schema(&connection);
     schema::restore_pre153_transcript_layout(&connection);
     connection
         .execute_batch(

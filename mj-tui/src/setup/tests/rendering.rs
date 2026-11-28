@@ -40,7 +40,7 @@ fn every_boolean_setting_is_drawn_as_a_checkbox() {
 }
 
 #[test]
-fn github_events_read_as_off_while_jev_is_off() {
+fn github_events_remain_on_while_jev_is_off() {
     let mut dashboard = dashboard_with_session(stopped_session());
     dashboard.config.jev.enabled = false;
     dashboard.begin_setup();
@@ -49,9 +49,7 @@ fn github_events_read_as_off_while_jev_is_off() {
         .iter()
         .find(|line| line.contains("GitHub events"))
         .unwrap_or_else(|| panic!("missing row: {lines:#?}"));
-    assert!(row.contains("Off"), "{row:?}");
-    assert!(row.contains("Jev"), "{row:?}");
-    assert!(!row.contains("On ·"), "{row:?}");
+    assert!(row.contains("On"), "{row:?}");
 
     dashboard.begin_settings_section("github", None);
     setup_dialog_mut(&mut dashboard.mode)
@@ -60,10 +58,13 @@ fn github_events_read_as_off_while_jev_is_off() {
         .push("watch".into());
     setup_dialog_mut(&mut dashboard.mode).unwrap().prepare();
     let page = drawn(&mut dashboard, 140, 40).join("\n");
-    assert!(page.contains("Jev is off"), "{page}");
+    assert!(!page.contains("Jev is off"), "{page}");
     assert!(page.contains("child reports"), "{page}");
     let help = schema::help(&["github".to_owned(), "watch".to_owned()]);
-    assert!(help.contains("GitHub activity"), "{help}");
+    assert!(
+        help.contains("watched GitHub issues and pull requests"),
+        "{help}"
+    );
     assert!(help.contains("child reports"), "{help}");
     assert!(help.contains("tool boundaries"), "{help}");
     assert!(help.contains("remain available"), "{help}");

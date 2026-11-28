@@ -528,8 +528,7 @@ either. The choice is stored with the session and kept on resume and Move.
 
 `no_github_events` (boolean, default `false`) prevents the GitHub watcher from
 registering the session as a delivery target. Sub-agents inherit the flag. This
-is the flag's only effect. Global `[github.watch] enabled` and `[jev] enabled` settings control GitHub
-event production.
+is the flag's only effect. Global `[github.watch] enabled` controls GitHub event production independently of `[jev]`.
 
 On a container target, the session gets the same CPU and memory limit that
 the viewer's create form selects: the size last chosen for that host, else
