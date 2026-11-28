@@ -11,7 +11,7 @@
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -328,7 +328,7 @@ const apiResponses = new Map([
   ['POST /api/v1/preflight/new', () => json({ managed_worktree: { available: false, default_create: false }, remote_repairs: [], dirty_repositories: [], remote_repositories: [], local_changes_excluded: false })],
 ]);
 
-function resolvePlaywright() {
+async function launchChromium() {
   const require = createRequire(import.meta.url);
   const candidates = [];
   if (process.env.PLAYWRIGHT_MODULE) candidates.push(process.env.PLAYWRIGHT_MODULE);
@@ -342,16 +342,26 @@ function resolvePlaywright() {
     const entries = readdirSync(npxRoot).sort((a, b) => b.localeCompare(a));
     for (const entry of entries) candidates.push(path.join(npxRoot, entry, 'node_modules/playwright'));
   } catch { /* no npm npx cache */ }
+  const errors = [];
   for (const candidate of candidates) {
+    let playwright;
     try {
-      const resolved = require.resolve(candidate);
-      const playwright = require(resolved);
-      // Prefer the cached Playwright package whose pinned browser revision is
-      // present. This lets a machine keep multiple npx versions side-by-side.
-      if (existsSync(playwright.chromium.executablePath())) return playwright;
-    } catch { /* try next configured/cache candidate */ }
+      playwright = require(require.resolve(candidate));
+    } catch {
+      continue;
+    }
+    // Try Playwright's default headless launch (chromium-headless-shell) first,
+    // then the full chromium channel if only full Chromium is installed.
+    for (const launchOptions of [{ headless: true }, { headless: true, channel: 'chromium' }]) {
+      try {
+        return await playwright.chromium.launch(launchOptions);
+      } catch (error) {
+        errors.push(`${candidate} (${launchOptions.channel ?? 'default'}): ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+      }
+    }
   }
-  throw new Error('Playwright was not found. Set PLAYWRIGHT_MODULE to its package path or install it in an npx cache.');
+  const detail = errors.length ? `\n${errors.join('\n')}` : '';
+  throw new Error(`Could not launch Playwright Chromium. Set PLAYWRIGHT_MODULE or install Playwright and its browser.${detail}`);
 }
 
 async function run(command, args, cwd) {
@@ -417,7 +427,6 @@ async function stopPreview(child) {
 }
 
 async function main() {
-  const playwright = resolvePlaywright();
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mj-web-mobile-'));
   const distDir = path.join(tempDir, 'dist');
   let preview;
@@ -425,6 +434,7 @@ async function main() {
   const apiFailures = [];
   const consoleErrors = [];
   try {
+    browser = await launchChromium();
     await run(process.execPath, [viteBin, 'build', '--outDir', distDir, '--emptyOutDir'], webDir);
     const port = await availablePort();
     preview = spawn(process.execPath, [viteBin, 'preview', '--outDir', distDir, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
@@ -433,7 +443,6 @@ async function main() {
     });
     const baseUrl = `http://127.0.0.1:${port}`;
     await waitForPreview(baseUrl, preview);
-    browser = await playwright.chromium.launch({ headless: true });
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 2,

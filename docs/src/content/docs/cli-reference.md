@@ -56,7 +56,7 @@ mj daemon unfence
 - `status` prints the daemon PID, version, start time, connected-client count, and viewer state. When the viewer is ready it also prints the URL and six-digit access code; otherwise it reports disabled, starting, stopped, or error state.
 - `stop` gracefully stops the controller daemon. Detached workers keep running.
 - `endpoint --json` prints local control credentials; `--existing` refuses to start a daemon. `afk` sets or reports operator absence. `fence` stops the daemon and marks this instance store as moved; `unfence` clears that mark without starting it.
-- `stop --force` handles an unresponsive daemon; `--suspend-sessions` first suspends active sessions, and `--discard-untracked` permits discarding their untracked state.
+- `stop --force` handles an unresponsive daemon; when the daemon runs in a container, forcing a stop also stops the workers inside that container. `--suspend-sessions` first suspends active sessions, and `--discard-untracked` permits discarding their untracked state.
 - `restart` gracefully replaces the daemon with the installed Mjolnir build and reconnects to existing workers. It refuses when the running daemon's build is newer than its own; to go back to an older build, run `mj daemon stop` first.
 
 ## Hosts and images
