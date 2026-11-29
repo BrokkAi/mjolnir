@@ -417,6 +417,7 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
         .map(|p| p.item.as_ref().profile_id.clone())
         .collect();
     let exhausted = subscription_profiles.difference(&available_subs).count();
+    let (scored, standby) = collapse_google_pools(scored, ctx);
     let spill_binding = scored
         .iter()
         .filter(|p| matches!(p.tier, 3 | 4))
@@ -430,7 +431,6 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
                 .then_with(|| a.1.remaining_pct.total_cmp(&b.1.remaining_pct))
                 .then_with(|| a.0.cmp(&b.0))
         });
-    let (scored, standby) = collapse_google_pools(scored, ctx);
     let mut keyed: Vec<(f64, ScoredPool<T>)> = scored
         .into_iter()
         .enumerate()
@@ -1410,15 +1410,37 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
         })
         .collect();
 
-    // Follow the store-latched active Google account while it remains in this
-    // group (resolving through the current reserve plan so refreshes never
-    // drift keys); otherwise fall back to the most-drained account.
+    // 1. Follow the in-memory store-latched active Google account while it
+    //    remains in this group (resolving through the current reserve plan so
+    //    refreshes never drift keys).
+    // 2. Across a daemon restart (when `active_google_profile` is unset),
+    //    reconstruct the active account from the most recent durable placement
+    //    in `telemetry.recent_placements` (rebuilt from SQLite on startup).
+    // 3. Otherwise fall back to the most-drained account.
     let active_account = ctx
         .telemetry
         .active_google_profile
         .as_deref()
         .map(|profile_id| google_account_key(profile_id, reserves))
         .filter(|active| keyed.iter().any(|(acct, _)| acct == active))
+        .or_else(|| {
+            keyed
+                .iter()
+                .filter_map(|(acct, pool)| {
+                    let latest_ts = ctx
+                        .telemetry
+                        .recent_placements
+                        .get(&pool.item.as_ref().profile_id)?
+                        .iter()
+                        .map(|p| p.created_at_epoch_seconds)
+                        .max()?;
+                    Some((latest_ts, acct.clone()))
+                })
+                .max_by(|(ts_a, acct_a), (ts_b, acct_b)| {
+                    ts_a.cmp(ts_b).then_with(|| acct_b.cmp(acct_a))
+                })
+                .map(|(_, acct)| acct)
+        })
         .unwrap_or_else(|| {
             keyed
                 .iter()
@@ -3593,6 +3615,115 @@ mod tests {
         assert_eq!(
             pacing_candidates[0].profile_id, "dsh",
             "weekly-runway Tier 4 on agy-1 (25% left) must spill to paid instead of opening agy-2"
+        );
+
+        // Paid spill attribution must blame active agy-1, never a standby
+        // Google sub with a lower margin.
+        let mut standby_lower = scheduled_sub(
+            "agy-2",
+            HarnessKind::Antigravity,
+            "gemini-4-neon",
+            None,
+            Some(200),
+            vec![scoped_week_window(1, reset, Some("gemini,!argon"))],
+            None,
+            false,
+        );
+        standby_lower.cache_identity = Some("id-agy-2".into());
+        let mut agy1_hot_again = scheduled_sub(
+            "agy-1",
+            HarnessKind::Antigravity,
+            "gemini-4-neon",
+            None,
+            Some(200),
+            vec![scoped_week_window(25, reset, Some("gemini,!argon"))],
+            None,
+            false,
+        );
+        agy1_hot_again.cache_identity = Some("id-agy-1".into());
+        let mut spill_candidates = vec![
+            agy1_hot_again,
+            standby_lower,
+            ScheduledCandidate {
+                profile_id: "dsh".into(),
+                harness: HarnessKind::Dsh,
+                model: "gemini-4-neon".into(),
+                effort: None,
+                quota: CandidateQuota::UsagePriced,
+                may_consume_credits: true,
+                cache_identity: None,
+            },
+        ];
+        let spill_decision = order_scheduled_candidates_by_draw_with_decision(
+            &mut spill_candidates,
+            &[0.5, 0.5],
+            &pacing_ctx,
+        )
+        .expect("decision");
+        assert_eq!(spill_candidates[0].profile_id, "dsh");
+        assert_eq!(
+            spill_decision.binding_profile.as_deref(),
+            Some("agy-1"),
+            "paid spill must report the active Google sub, not a standby sub"
+        );
+
+        // Across a daemon restart (`active_google_profile == None`), the active
+        // Google subscription is reconstructed from durable recent placements
+        // even when another subscription has a lower quota reading.
+        let mut restart_telemetry = crate::quota_telemetry::QuotaTelemetrySnapshot::default();
+        restart_telemetry.recent_placements.insert(
+            "agy-2".into(),
+            vec![crate::quota_telemetry::RecentPlacement {
+                category: "reviewer".into(),
+                model: Some("gemini-4-neon".into()),
+                effort: None,
+                created_at_epoch_seconds: now - 120,
+            }],
+        );
+        restart_telemetry.recent_placements.insert(
+            "agy-1".into(),
+            vec![crate::quota_telemetry::RecentPlacement {
+                category: "reviewer".into(),
+                model: Some("gemini-4-neon".into()),
+                effort: None,
+                created_at_epoch_seconds: now - 600,
+            }],
+        );
+        let restart_ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("reviewer"),
+            ranking_anchor: None,
+            telemetry: &restart_telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let mut restart_candidates = vec![
+            scheduled_sub(
+                "agy-1",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(40, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+            scheduled_sub(
+                "agy-2",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(80, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+        ];
+        order_scheduled_candidates_by_draw(&mut restart_candidates, &[0.5], &restart_ctx);
+        assert_eq!(
+            restart_candidates[0].profile_id, "agy-2",
+            "post-restart draw must reconstruct the most recently placed Google sub"
         );
     }
 }
