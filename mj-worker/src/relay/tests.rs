@@ -5795,7 +5795,7 @@ fn kimi_native_opener_during_a_config_request_is_reconciled_before_queue_release
         relay.snapshot.harness_turn.is_none(),
         "a configuration request owns the boundary"
     );
-    assert!(relay.kimi_deferred_native_turn.is_some());
+    assert!(!relay.kimi_held_native_turns.is_empty());
     submit_relay(&mut relay, "queued-after-config", prompt("next"));
 
     relay
@@ -5829,6 +5829,81 @@ fn kimi_native_opener_during_a_config_request_is_reconciled_before_queue_release
         relay.claim_pending_commands(true).unwrap()[0].command_id,
         "queued-after-config"
     );
+}
+
+#[test]
+fn kimi_native_multiple_turns_during_a_config_request_apply_in_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "config-cmd", set_config("model", "kimi-k3"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    // One scan during the configuration request carries a finished turn and
+    // the next opener. The ordered queue keeps both; a single slot would lose
+    // the first one.
+    relay
+        .kimi_native_turns_changed(&[
+            kimi_notification_turn(1, 1_000, true),
+            kimi_prompt_turn(2, 2_000, false),
+        ])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    assert_eq!(relay.kimi_held_native_turns.len(), 2);
+    relay
+        .record_command_completed("config-cmd", RelayCommandOutcome::Configured)
+        .unwrap();
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(matches!(
+        &events[1].1,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == events[0].0
+    ));
+    assert!(matches!(
+        events[2].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    let open = relay
+        .snapshot
+        .autonomous_harness_turn()
+        .expect("the second turn is open");
+    assert_eq!(open.first_ordinal, events[2].0);
+}
+
+#[test]
+fn kimi_native_multiple_turns_during_a_failed_config_request_apply_in_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "config-cmd", set_config("model", "kimi-k3"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    relay
+        .kimi_native_turns_changed(&[
+            kimi_notification_turn(1, 1_000, true),
+            kimi_prompt_turn(2, 2_000, false),
+        ])
+        .unwrap();
+    assert_eq!(relay.kimi_held_native_turns.len(), 2);
+    relay
+        .record_command_rejected(
+            "config-cmd",
+            mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+            "configuration refused",
+        )
+        .unwrap();
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        &events[1].1,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == events[0].0
+    ));
+    assert!(matches!(
+        events[2].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
 }
 
 #[test]
@@ -6084,6 +6159,145 @@ fn kimi_native_unmatched_termination_expires_instead_of_rearming() {
     assert!(
         relay.activity_facts().task_settled_at_ms.is_none(),
         "an expired unmatched termination must not re-arm on a later completion"
+    );
+}
+
+#[test]
+fn kimi_native_held_baseline_turn_ending_before_the_boundary_stays_live() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "wake-prompt", prompt("wake"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    // A complete scan materializes the notification turn as baseline while
+    // the prompt owns the boundary; it is still live work.
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(1), 1_000, false, true, true)])
+        .unwrap();
+    assert!(relay.has_held_harness_turn());
+    assert!(!relay.kimi_held_native_turns[0].baseline);
+    // Its end arrives incrementally but still carries the baseline flag of
+    // the scan that first materialized the turn.
+    relay
+        .kimi_native_turns_changed(&[kimi_native_turn(Some(1), 1_000, true, true, true)])
+        .unwrap();
+    assert!(
+        !relay.kimi_held_native_turns[0].baseline,
+        "the held update must preserve live provenance"
+    );
+    finish_prompt(&mut relay, "wake-prompt");
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(matches!(
+        &events[1].1,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == events[0].0
+    ));
+}
+
+#[test]
+fn kimi_native_late_origin_on_a_harness_turn_consumes_its_termination_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    // A normal deferred opener owns the harness turn before its notification
+    // origin is known.
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, false)])
+        .unwrap();
+    let task = |id: &str| crate::acp::KimiBackgroundTask {
+        is_agent: false,
+        task_id: id.into(),
+        description: "background build".into(),
+        started_at_ms: 500,
+        parent_tool_call_id: None,
+    };
+    relay
+        .kimi_background_tasks_changed(
+            vec![task("bash-a"), task("bash-b")],
+            BTreeSet::new(),
+            BTreeSet::from(["bash-a".into(), "bash-b".into()]),
+        )
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::from(["bash-a".into(), "bash-b".into()]),
+        )
+        .unwrap();
+    assert_eq!(relay.kimi_task_settlements_pending.len(), 2);
+
+    let mut upgraded = kimi_prompt_turn(1, 1_000, false);
+    upgraded.notification = true;
+    upgraded.notification_task_id = Some("bash-b".into());
+    relay
+        .kimi_native_turns_changed(&[upgraded.clone()])
+        .unwrap();
+    assert_eq!(
+        relay
+            .kimi_task_settlements_pending
+            .iter()
+            .filter_map(|settlement| settlement.task_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["bash-a"],
+        "the late origin consumes only its matching termination"
+    );
+    // Repeated upgrade and an unnamed repeat must not consume again.
+    relay.kimi_native_turns_changed(&[upgraded]).unwrap();
+    let mut unnamed = kimi_prompt_turn(1, 1_000, false);
+    unnamed.notification = true;
+    relay.kimi_native_turns_changed(&[unnamed]).unwrap();
+    assert_eq!(relay.kimi_task_settlements_pending.len(), 1);
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, true)])
+        .unwrap();
+    assert!(
+        relay.activity_facts().task_settled_at_ms.is_some(),
+        "the unmatched termination still owns the gap after the turn settles"
+    );
+}
+
+#[test]
+fn kimi_native_late_unnamed_origin_consumes_the_oldest_termination_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, false)])
+        .unwrap();
+    let task = crate::acp::KimiBackgroundTask {
+        is_agent: false,
+        task_id: "bash-unnamed".into(),
+        description: "background build".into(),
+        started_at_ms: 500,
+        parent_tool_call_id: None,
+    };
+    relay
+        .kimi_background_tasks_changed(
+            vec![task],
+            BTreeSet::new(),
+            BTreeSet::from(["bash-unnamed".into()]),
+        )
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::from(["bash-unnamed".into()]),
+        )
+        .unwrap();
+    let mut upgraded = kimi_prompt_turn(1, 1_000, false);
+    upgraded.notification = true;
+    relay
+        .kimi_native_turns_changed(&[upgraded.clone()])
+        .unwrap();
+    assert!(relay.kimi_task_settlements_pending.is_empty());
+    relay.kimi_native_turns_changed(&[upgraded]).unwrap();
+    assert!(
+        relay.kimi_task_settlements_pending.is_empty(),
+        "a repeated unnamed notification must not consume again"
     );
 }
 

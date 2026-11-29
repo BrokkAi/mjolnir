@@ -588,21 +588,7 @@ impl DurableRelay {
         // holds queued work until the successor settles.
         if self.harness_turns == HarnessTurnPolicy::KimiNative {
             self.consume_kimi_prompt_turn();
-            let held: Vec<_> = self.kimi_held_native_turns.drain(..).collect();
-            for turn in held {
-                // A notification successor already consumed its termination
-                // when it was queued.
-                self.apply_kimi_native_turn(&turn, turn.notification)?;
-            }
-            if !self.kimi_task_settlements_pending.is_empty()
-                && self.snapshot.harness_turn.is_none()
-            {
-                // A task settled while the prompt ran and no successor covers
-                // the notification turn it promises: open the bounded gap now
-                // that no prompt is in flight.
-                self.refresh_kimi_task_window();
-                self.persist_activity_transition()?;
-            }
+            self.apply_held_kimi_turns()?;
         }
         Ok(())
     }
@@ -691,15 +677,12 @@ impl DurableRelay {
         // whose notification turn was already applied in this scan is
         // answered, and counting it would arm a stale 60 s window.
         let answered = std::mem::take(&mut self.kimi_notification_tasks_this_scan);
-        let fresh_terminations = std::mem::take(&mut self.kimi_fresh_task_terminations);
+        let counted = std::mem::take(&mut self.kimi_counted_task_terminations);
         let terminated_ids: Vec<String> = self
             .kimi_active_task_ids
             .difference(&active_task_ids)
+            .filter(|task_id| !answered.contains(*task_id) && !counted.contains(*task_id))
             .cloned()
-            .chain(fresh_terminations)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|task_id| !answered.contains(task_id))
             .collect();
         let terminated = terminated_ids.len();
         self.kimi_active_task_ids = active_task_ids;
@@ -1246,8 +1229,7 @@ impl DurableRelay {
         self.kimi_held_native_turns.clear();
         self.kimi_task_settlements_pending.clear();
         self.kimi_notification_tasks_this_scan.clear();
-        self.kimi_fresh_task_terminations.clear();
-        self.kimi_deferred_native_turn = None;
+        self.kimi_counted_task_terminations.clear();
         self.kimi_task_window_deadline_at_ms = None;
         self.kimi_active_task_ids.clear();
         self.agent_terminal_tool_calls.clear();
