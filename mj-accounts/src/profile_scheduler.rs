@@ -1282,7 +1282,7 @@ fn sort_scored_pools<T: AsRef<ScheduledCandidate>>(scored: &mut [ScoredPool<T>])
 
 /// Physical account key for one Google profile, matching the reserve plan's
 /// account grouping when present and falling back to `profile_id`.
-fn google_account_key(
+pub(crate) fn google_account_key(
     profile_id: &str,
     reserves: &crate::weekly_reserve::CrossRoleReservePlan,
 ) -> String {
@@ -1291,6 +1291,21 @@ fn google_account_key(
         .iter()
         .find_map(|((pid, _), pool)| (pid == profile_id).then(|| pool.account_key.clone()))
         .unwrap_or_else(|| profile_id.to_owned())
+}
+
+/// True when the subscription has no usable headroom above `RESERVE_FLOOR_PCT`
+/// on its applying long window (or short window when no long window applies).
+fn google_pool_at_floor(cand: &ScheduledCandidate, now_seconds: i64) -> bool {
+    let CandidateQuota::Subscription { windows, .. } = &cand.quota else {
+        return false;
+    };
+    let evals = evaluate_applying_windows(windows, &cand.model, now_seconds);
+    let has_long = evals
+        .iter()
+        .any(|ev| ev.kind == crate::quota_telemetry::WindowKind::Long);
+    evals.iter().any(|ev| {
+        ev.h_w <= 0.0 && (!has_long || ev.kind == crate::quota_telemetry::WindowKind::Long)
+    })
 }
 
 /// Cold-start drain key when `QuotaTelemetrySnapshot::active_google_profile`
@@ -1352,16 +1367,14 @@ fn collapse_google_pools<T: AsRef<ScheduledCandidate>>(
             && pool.tier != 2;
         if !is_google_sub {
             other.push(pool);
-        } else if pool.tier == 4 && !pool.cross_role_reserved {
-            // At/below the 1% reserve floor or failing its own weekly runway:
-            // spent for normal routing so another live Google sub can take over.
+        } else if pool.tier == 4 && google_pool_at_floor(pool.item.as_ref(), ctx.now_seconds) {
+            // At/below the 1% reserve floor: no usable headroom left, so
+            // another live Google sub can take over. Subscriptions demoted to
+            // Tier 4 only by weekly-runway pacing or cross-role reserves still
+            // have quota left and stay in `live` so we never open a second
+            // Google sub while the first is not gone.
             google_spent.push(pool);
         } else {
-            // Live Google subscription (Tier 0, 1, 3, or Tier 4 only because
-            // another role reserved its weekly quota). Keeping cross-role-
-            // reserved accounts in `live` prevents a flexible role from
-            // opening a second Google sub while protected roles still draw
-            // from the active one.
             google_live.push(pool);
         }
     }
@@ -1426,8 +1439,10 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
 
     // Deduplicate standby weights per `(tier, binding_scope, account_key)` so
     // shared-login aliases on the same standby account never double-count.
-    let mut standby_weights: std::collections::BTreeMap<(u8, Option<String>, String), f64> =
-        std::collections::BTreeMap::new();
+    let mut standby_weights: std::collections::BTreeMap<
+        (u8, Option<String>, String),
+        (f64, String),
+    > = std::collections::BTreeMap::new();
     let mut active_pools = Vec::new();
     let mut standby_pools = Vec::new();
     for (acct, pool) in keyed {
@@ -1438,24 +1453,32 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
                 let scope = binding_window_scope(pool.item.as_ref());
                 let entry = standby_weights
                     .entry((pool.tier, scope, acct))
-                    .or_insert(0.0);
-                *entry = entry.max(pool.weight);
+                    .or_insert_with(|| (0.0, pool.item.as_ref().model.clone()));
+                if pool.weight > entry.0 {
+                    entry.0 = pool.weight;
+                    entry.1 = pool.item.as_ref().model.clone();
+                }
             }
             standby_pools.push(pool);
         }
     }
 
-    // Fold standby accounts' same-tier, same-scope weights onto the active
-    // profile's matching pool (exact Efraimidis–Spirakis equivalence:
-    // max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2)).
-    for pool in &mut active_pools {
-        let scope = binding_window_scope(pool.item.as_ref());
-        let extra: f64 = standby_weights
+    // Fold each standby account's same-tier weight onto the active profile's
+    // matching scope pool (or same-model pool when plans scope the same model
+    // differently), preserving exact Efraimidis–Spirakis equivalence:
+    // max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2).
+    for ((tier, scope, _), (weight, model)) in standby_weights {
+        let target_idx = active_pools
             .iter()
-            .filter(|((tier, s, _), _)| *tier == pool.tier && *s == scope)
-            .map(|(_, w)| *w)
-            .sum();
-        pool.weight += extra;
+            .position(|pool| pool.tier == tier && binding_window_scope(pool.item.as_ref()) == scope)
+            .or_else(|| {
+                active_pools
+                    .iter()
+                    .position(|pool| pool.tier == tier && pool.item.as_ref().model == model)
+            });
+        if let Some(idx) = target_idx {
+            active_pools[idx].weight += weight;
+        }
     }
 
     sort_scored_pools(&mut standby_pools);
@@ -3503,5 +3526,73 @@ mod tests {
         let mut reviewer_candidates = make_candidates();
         order_scheduled_candidates_by_draw(&mut reviewer_candidates, &[0.5, 0.5], &reviewer_ctx);
         assert_eq!(reviewer_candidates[0].profile_id, "agy-1");
+
+        // When active agy-1 enters Tier 4 because of weekly runway velocity
+        // (still 25% remaining > 1% floor), it is NOT gone: agy-2 stays in
+        // standby and subtle spills to paid dsh rather than opening agy-2.
+        let mut pacing_telemetry = crate::quota_telemetry::QuotaTelemetrySnapshot {
+            active_google_profile: Some("agy-1".into()),
+            ..Default::default()
+        };
+        pacing_telemetry.windows.insert(
+            crate::quota_telemetry::WindowKey {
+                profile_id: "agy-1".into(),
+                cache_identity: "id-agy-1".into(),
+                window_kind: crate::quota_telemetry::WindowKind::Long,
+                model_scope: Some("gemini,!argon".into()),
+            },
+            crate::quota_telemetry::WindowTelemetry {
+                trailing_60m_pct_per_hour: 40.0,
+                has_trailing_interval: true,
+                ..Default::default()
+            },
+        );
+        let pacing_ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("subtle"),
+            ranking_anchor: None,
+            telemetry: &pacing_telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let mut agy1_hot = scheduled_sub(
+            "agy-1",
+            HarnessKind::Antigravity,
+            "gemini-4-neon",
+            None,
+            Some(200),
+            vec![scoped_week_window(25, reset, Some("gemini,!argon"))],
+            None,
+            false,
+        );
+        agy1_hot.cache_identity = Some("id-agy-1".into());
+        let mut pacing_candidates = vec![
+            agy1_hot,
+            scheduled_sub(
+                "agy-2",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(100, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+            ScheduledCandidate {
+                profile_id: "dsh".into(),
+                harness: HarnessKind::Dsh,
+                model: "gemini-4-neon".into(),
+                effort: None,
+                quota: CandidateQuota::UsagePriced,
+                may_consume_credits: true,
+                cache_identity: None,
+            },
+        ];
+        order_scheduled_candidates_by_draw(&mut pacing_candidates, &[0.5, 0.5], &pacing_ctx);
+        assert_eq!(
+            pacing_candidates[0].profile_id, "dsh",
+            "weekly-runway Tier 4 on agy-1 (25% left) must spill to paid instead of opening agy-2"
+        );
     }
 }
