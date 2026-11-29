@@ -17,13 +17,23 @@ pub(crate) struct KimiTaskMonitor {
     consecutive_failures: u32,
     retry_at: tokio::time::Instant,
     last_warning: Option<String>,
-    /// Native turn changes observed before the relay recorded `SessionOpened`.
-    /// Feeding them earlier lets `session_setup` refuse the start and lose the
-    /// turn, so they wait for the first event after the session opens.
-    startup_turns: Option<Vec<acp::KimiNativeTurn>>,
+    /// Native turn changes and fresh task terminations observed before the
+    /// relay recorded `SessionOpened`. Feeding turns earlier lets
+    /// `session_setup` refuse the start and lose the turn, so both wait for the
+    /// first event after the session opens.
+    startup_turns: Option<StartupTurns>,
     /// The native turn the active prompt owns and the final usage/diagnostic
     /// observed for it, retained after a successor replaces it.
     prompt_tracking: Option<PromptNativeTurn>,
+}
+
+/// Native journal changes held back until the relay records `SessionOpened`.
+#[derive(Default)]
+struct StartupTurns {
+    turns: Vec<acp::KimiNativeTurn>,
+    /// `task.terminated` ids, including tasks that started and ended between
+    /// scans and therefore appear in no task-level snapshot.
+    terminations: Vec<String>,
 }
 
 /// The prompt-owned native turn while a prompt runs or its boundary is decided.
@@ -98,11 +108,11 @@ impl KimiTaskMonitor {
         let Some(identity) = tracking.turn.clone() else {
             return;
         };
-        if let Some(current) = follower
-            .current_turn()
-            .filter(|turn| identity.is_same_turn(turn))
-        {
-            tracking.turn = Some(current);
+        // A still-current turn has the freshest state; a turn a successor
+        // replaced in this scan only survives in the follower's retained final
+        // view, which carries the diagnostic the stale open view lacks.
+        if let Some(turn) = follower.turn_for(&identity) {
+            tracking.turn = Some(turn);
         }
         if let Some(usage) = follower.turn_usage_for(&identity) {
             tracking.usage = Some(usage);
@@ -142,14 +152,18 @@ impl KimiTaskMonitor {
     /// session. Called before the event that records readiness and releases
     /// queued prompts, so a startup notification turn is open first.
     fn flush_startup_turns(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
-        let Some(turns) = self.startup_turns.take() else {
+        let Some(held) = self.startup_turns.take() else {
             return Ok(());
         };
-        if !turns.is_empty() {
-            relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .kimi_native_turns_changed(&turns)?;
+        if held.turns.is_empty() && held.terminations.is_empty() {
+            return Ok(());
+        }
+        let mut state = relay.lock().expect("relay state lock poisoned");
+        if !held.turns.is_empty() {
+            state.kimi_native_turns_changed(&held.turns)?;
+        }
+        if !held.terminations.is_empty() {
+            state.kimi_native_tasks_terminated(held.terminations)?;
         }
         Ok(())
     }
@@ -173,7 +187,7 @@ impl KimiTaskMonitor {
         self.follower = None;
         self.consecutive_failures = 0;
         self.retry_at = tokio::time::Instant::now();
-        self.startup_turns = Some(Vec::new());
+        self.startup_turns = Some(StartupTurns::default());
         self.prompt_tracking = None;
         self.refresh(relay, true).await
     }
@@ -217,6 +231,7 @@ impl KimiTaskMonitor {
                 // together). The batch is what proves the new turn opened even
                 // when it has already ended by the time this scan runs.
                 let native_turns = follower.take_turn_batch();
+                let task_terminations = follower.take_task_terminations();
                 self.follower = Some(follower);
                 self.consecutive_failures = 0;
                 self.retry_at = tokio::time::Instant::now() + KIMI_TASK_POLL_INTERVAL;
@@ -227,12 +242,17 @@ impl KimiTaskMonitor {
                 // "background tasks empty, no turn" between them.
                 let active_prompt = {
                     let mut state = relay.lock().expect("relay state lock poisoned");
-                    match self.startup_turns.as_mut() {
+                    if let Some(held) = self.startup_turns.as_mut() {
                         // The relay has not recorded SessionOpened yet, so its
                         // `session_setup` gate would refuse a harness turn and
                         // the scan's opener would be lost. Hold the batch.
-                        Some(held) => held.extend(native_turns),
-                        None => state.kimi_native_turns_changed(&native_turns)?,
+                        held.turns.extend(native_turns);
+                        held.terminations.extend(task_terminations);
+                    } else {
+                        state.kimi_native_turns_changed(&native_turns)?;
+                        // After the turns: a notification turn in this scan
+                        // answers a termination it already accounts for.
+                        state.kimi_native_tasks_terminated(task_terminations)?;
                     }
                     state.kimi_native_agents_changed(&snapshot.native_agents)?;
                     state.kimi_background_tasks_changed(
@@ -497,6 +517,14 @@ mod tests {
         serde_json::json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":input,"output":output,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":time})
     }
 
+    fn task_started(task_id: &str, time: i64) -> serde_json::Value {
+        serde_json::json!({"type":"task.started","agentId":"main","info":{"taskId":task_id,"description":"background work","status":"running","detached":true,"startedAt":time,"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":time})
+    }
+
+    fn task_terminated(task_id: &str, time: i64) -> serde_json::Value {
+        serde_json::json!({"type":"task.terminated","agentId":"main","info":{"taskId":task_id,"description":"background work","status":"completed","detached":true,"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":time})
+    }
+
     fn prompt_command(text: &str) -> RelayCommand {
         use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
         RelayCommand::Prompt {
@@ -550,7 +578,7 @@ mod tests {
                 .unwrap()
                 .startup_turns
                 .as_ref()
-                .map(Vec::len),
+                .map(|held| held.turns.len()),
             Some(1),
             "the startup scan captured the notification opener"
         );
@@ -634,6 +662,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_task_that_starts_and_ends_before_session_open_arms_the_window_after_flush() {
+        let fixture = fixture("");
+        let mut durable =
+            DurableRelay::open(fixture._temp.path().join("relay"), SESSION, "1.0.0").unwrap();
+        durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+        durable.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+        durable
+            .record_observation(RelayObservation::AgentInitialized {
+                protocol_version: agent_client_protocol::schema::ProtocolVersion::V1,
+                capabilities: Box::default(),
+                agent_info: None,
+                runtime: None,
+            })
+            .unwrap();
+        let relay = Arc::new(RelayCell::new(durable));
+        let mut monitor = Some(KimiTaskMonitor::new(Ok(fixture.home.clone())));
+        let mut started = RuntimeEvent::SessionStarted {
+            native_session_id: SESSION.into(),
+            resumed: false,
+            execution_mode: None,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        };
+        prepare_kimi_runtime_event(&mut monitor, &relay, &mut started)
+            .await
+            .unwrap();
+
+        // The task starts and terminates between two polls, so the task-level
+        // snapshot never contains it; only the follower's fresh termination id
+        // reports it. It is held until the session-opened event flushes.
+        append(
+            &fixture.wire,
+            &[
+                task_started("bash-between-scans", 1_000),
+                task_terminated("bash-between-scans", 1_010),
+            ],
+        );
+        monitor
+            .as_mut()
+            .unwrap()
+            .refresh(&relay, true)
+            .await
+            .unwrap();
+        assert!(
+            !mj_core::activity::turn_imminent(
+                &relay.lock().unwrap().activity_facts(),
+                mj_core::clock::epoch_millis()
+            ),
+            "a termination observed during setup must not be fed before SessionOpened"
+        );
+
+        crate::worker_runtime::record_runtime_event(
+            &relay,
+            &mut std::collections::BTreeMap::new(),
+            started,
+        )
+        .unwrap();
+        let mut configured = RuntimeEvent::SessionConfigured {
+            config_options: Vec::new(),
+        };
+        prepare_kimi_runtime_event(&mut monitor, &relay, &mut configured)
+            .await
+            .unwrap();
+        assert!(
+            relay
+                .lock()
+                .unwrap()
+                .operational_state()
+                .background_commands
+                .is_empty(),
+            "no task-level snapshot ever contained the task"
+        );
+        assert!(
+            mj_core::activity::turn_imminent(
+                &relay.lock().unwrap().activity_facts(),
+                mj_core::clock::epoch_millis()
+            ),
+            "the flushed termination arms the notification-turn window"
+        );
+    }
+
+    #[tokio::test]
     async fn prompt_usage_and_failure_stay_with_the_prompt_owned_turn() {
         let fixture = fixture("");
         let mut durable =
@@ -661,13 +771,44 @@ mod tests {
             .await
             .unwrap();
 
-        // The boundary scan ends the prompt's turn and opens (and ends) Kimi's
-        // notification successor in the same append. Its different usage and
-        // failure must not become the prompt's.
+        // An earlier poll already identifies the prompt's own turn as open, so
+        // the boundary scan below only carries its final records; the stale
+        // open view is not enough to recover either usage or the failure.
+        append(&fixture.wire, &[prompt_turn(1, started + 1)]);
+        monitor
+            .as_mut()
+            .unwrap()
+            .refresh(&relay, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            monitor
+                .as_ref()
+                .unwrap()
+                .prompt_turn()
+                .and_then(|turn| turn.id),
+            Some(crate::acp::KimiNativeTurnId::Number(1)),
+            "the prompt's own turn is tracked while it is open"
+        );
+        assert!(monitor.as_ref().unwrap().prompt_diagnostic().is_none());
+        assert!(
+            monitor
+                .as_ref()
+                .unwrap()
+                .prompt_tracking
+                .as_ref()
+                .unwrap()
+                .usage
+                .is_none()
+        );
+
+        // The boundary scan ends the tracked prompt turn and opens (and ends)
+        // Kimi's notification successor in the same append. Its different
+        // usage and failure must not become the prompt's, and the prompt's own
+        // final usage/failure must come from the retained replacement record.
         append(
             &fixture.wire,
             &[
-                prompt_turn(1, started + 1),
                 turn_usage(started + 2, 10, 2),
                 turn_failed(1, started + 3, "prompt provider failure"),
                 notification_turn(2, started + 4),

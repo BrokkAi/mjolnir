@@ -2919,6 +2919,7 @@ impl DurableRelay {
             self.return_boundary_steer_after_turn_end(command_id)?;
             self.promote_held_harness_turn()?;
         }
+        self.reconcile_kimi_deferred_native_turn()?;
         self.promote_next_queued_command()?;
         Ok(ordinal)
     }
@@ -2947,6 +2948,7 @@ impl DurableRelay {
             self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
+        self.reconcile_kimi_deferred_native_turn()?;
         self.promote_next_queued_command()?;
         Ok(ordinal)
     }
@@ -3029,6 +3031,7 @@ impl DurableRelay {
             self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
+        self.reconcile_kimi_deferred_native_turn()?;
         if reason != mj_core::event_outcome::OutcomeReason::WorkerRestarted || self.is_acp_ready() {
             self.promote_next_queued_command()?;
         }

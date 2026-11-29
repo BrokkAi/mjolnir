@@ -437,6 +437,18 @@ pub struct DurableRelay {
     /// termination in the same scan is not counted after its successor turn
     /// already answered it. The monitor feeds turns before the task level.
     kimi_notification_tasks_this_scan: BTreeSet<String>,
+    /// Native `task.terminated` ids the follower reported for this scan even
+    /// though no task-level snapshot ever contained them (start and end in one
+    /// append). Merged with the active-level diff by the next task change.
+    kimi_fresh_task_terminations: BTreeSet<String>,
+    /// A native Kimi turn first seen while a configuration request was in
+    /// flight. `open_harness_turn_if_allowed` refuses then, so the opener is
+    /// retained until the request completes or fails, before queued work runs.
+    kimi_deferred_native_turn: Option<crate::acp::KimiNativeTurn>,
+    /// The fixed deadline of the current unmatched-termination window. The
+    /// public settle time is derived from this deadline, so a later turn
+    /// ending inside the window cannot reset its expiry.
+    kimi_task_window_deadline_at_ms: Option<i64>,
     /// Native task ids active at the previous scan, so a task that vanished
     /// from Kimi's task level is a termination rather than a first level.
     kimi_active_task_ids: BTreeSet<String>,
@@ -1226,6 +1238,9 @@ impl DurableRelay {
             kimi_held_native_turns: VecDeque::new(),
             kimi_task_settlements_pending: Vec::new(),
             kimi_notification_tasks_this_scan: BTreeSet::new(),
+            kimi_fresh_task_terminations: BTreeSet::new(),
+            kimi_deferred_native_turn: None,
+            kimi_task_window_deadline_at_ms: None,
             kimi_active_task_ids: BTreeSet::new(),
             background_work_known: None,
             handback_verdict_client: None,
@@ -1793,16 +1808,23 @@ impl DurableRelay {
             last_acp_activity_at_ms: self.acp_activity.last_at_ms(),
             current_step_started_at_ms: self.step_clock.started_at_ms(),
             idle_since_ms: self.snapshot.idle_since_ms,
-            // A settle only counts until the turn it promised has started:
-            // no turn open now, and none started since the settle.
-            task_settled_at_ms: self.task_settled_at_ms.filter(|settled| {
-                self.snapshot.active_prompt.is_none()
-                    && self.snapshot.harness_turn.is_none()
-                    && self
-                        .snapshot
-                        .activity_turn_started_at_ms
-                        .is_none_or(|started| *settled >= started)
-            }),
+            // Kimi's unmatched-termination window publishes the actual fixed
+            // deadline: the public settle time is deadline - window, so a
+            // later turn ending inside the window cannot extend it. Claude's
+            // settle only counts until the turn it promised has started.
+            task_settled_at_ms: if let Some(deadline) = self.kimi_task_window_deadline_at_ms {
+                (self.snapshot.active_prompt.is_none() && self.snapshot.harness_turn.is_none())
+                    .then_some(deadline.saturating_sub(mj_core::activity::IMMINENT_TURN_WINDOW_MS))
+            } else {
+                self.task_settled_at_ms.filter(|settled| {
+                    self.snapshot.active_prompt.is_none()
+                        && self.snapshot.harness_turn.is_none()
+                        && self
+                            .snapshot
+                            .activity_turn_started_at_ms
+                            .is_none_or(|started| *settled >= started)
+                })
+            },
             background_needed: None,
         };
         self.turn_context.set_background_inventory(
@@ -2524,6 +2546,8 @@ impl DurableRelay {
         self.end_checkpoint_hold()?;
         if self.can_open_harness_turn() {
             self.task_settled_at_ms = None;
+            // The gap this window described ends when a turn opens.
+            self.kimi_task_window_deadline_at_ms = None;
             self.append_relay_event(
                 None,
                 RelayObservation::HarnessTurnStarted {
@@ -2574,6 +2598,13 @@ impl DurableRelay {
             .find(|held| held.is_same_turn(turn))
         {
             *held = turn.clone();
+            return Ok(());
+        }
+
+        if let Some(deferred) = self.kimi_deferred_native_turn.as_mut()
+            && deferred.is_same_turn(turn)
+        {
+            *deferred = turn.clone();
             return Ok(());
         }
 
@@ -2733,6 +2764,62 @@ impl DurableRelay {
                 turn: turn.clone(),
                 owner: KimiNativeTurnOwner::Harness,
             });
+        } else if self.configuration_request_in_flight() {
+            // The harness turn admission refuses while a configuration request
+            // waits for its answer. Retain the opener and reconcile it when
+            // that request completes or fails, before queued work is released.
+            self.kimi_deferred_native_turn = Some(turn.clone());
+        }
+        Ok(())
+    }
+
+    /// Apply a native opener that was first seen while a configuration request
+    /// was in flight. Runs on the request's terminal event, before queue
+    /// promotion, so the harness turn it describes is open (or has already
+    /// settled) first.
+    fn reconcile_kimi_deferred_native_turn(&mut self) -> Result<()> {
+        if self.harness_turns != HarnessTurnPolicy::KimiNative {
+            return Ok(());
+        }
+        let Some(turn) = self.kimi_deferred_native_turn.take() else {
+            return Ok(());
+        };
+        if self.snapshot.harness_turn.is_some() {
+            // A newer turn (including a held successor applied at this same
+            // boundary) already owns the harness boundary; the deferred opener
+            // is superseded and must not replace its attribution.
+            return Ok(());
+        }
+        if self.snapshot.active_prompt.is_some() {
+            // The request completed while another prompt still owns the
+            // boundary; reconcile again when that prompt reaches its boundary.
+            self.kimi_deferred_native_turn = Some(turn);
+            return Ok(());
+        }
+        self.open_harness_turn_if_allowed()?;
+        if self.snapshot.harness_turn.is_some() {
+            self.kimi_native_turn = Some(KimiNativeTurnAttribution {
+                turn: turn.clone(),
+                owner: KimiNativeTurnOwner::Harness,
+            });
+            if turn.ended {
+                self.settle_kimi_native_turn(&turn)?;
+            }
+        } else if self.configuration_request_in_flight() {
+            // Another configuration request still owns the boundary.
+            self.kimi_deferred_native_turn = Some(turn);
+        }
+        Ok(())
+    }
+
+    /// Fresh `task.terminated` ids from the follower, including tasks that
+    /// started and ended between scans. The next task-level change merges them.
+    pub fn kimi_native_tasks_terminated(
+        &mut self,
+        ids: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        if self.harness_turns == HarnessTurnPolicy::KimiNative {
+            self.kimi_fresh_task_terminations.extend(ids);
         }
         Ok(())
     }
@@ -2772,7 +2859,7 @@ impl DurableRelay {
             // opened yet, so keep the gap covered after this settle. The
             // deadline was fixed when the gap first opened; an expired
             // termination is dropped here instead of re-arming forever.
-            self.arm_kimi_task_settlement_window();
+            self.refresh_kimi_task_window();
             self.persist_activity_transition()?;
         }
         Ok(())
@@ -2832,16 +2919,17 @@ impl DurableRelay {
         }
     }
 
-    /// Open the bounded notification-gap window for every settlement that has
-    /// not been answered yet. A settlement's deadline is fixed when its gap
-    /// first opens; later settles only re-arm while that deadline is still
-    /// ahead, so a failed or cancelled task whose notification turn never
-    /// arrives cannot keep extending the guard indefinitely.
-    fn arm_kimi_task_settlement_window(&mut self) {
+    /// Publish the unmatched-termination gap window from the fixed deadlines
+    /// of its settlements. A settlement's deadline is chosen when its gap
+    /// first opens; a later settle re-publishes that deadline rather than
+    /// resetting the clock, so a failed or cancelled task whose notification
+    /// turn never arrives cannot extend the guard.
+    fn refresh_kimi_task_window(&mut self) {
         let now = epoch_millis();
         self.kimi_task_settlements_pending
             .retain(|settlement| settlement.deadline_ms.is_none_or(|deadline| deadline > now));
         if self.kimi_task_settlements_pending.is_empty() {
+            self.kimi_task_window_deadline_at_ms = None;
             return;
         }
         for settlement in &mut self.kimi_task_settlements_pending {
@@ -2850,7 +2938,14 @@ impl DurableRelay {
                     Some(now.saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS));
             }
         }
-        self.note_task_settled();
+        // Stay protected while *any* unmatched settlement is still inside
+        // its own window: the public window must end at the latest deadline,
+        // not the earliest.
+        self.kimi_task_window_deadline_at_ms = self
+            .kimi_task_settlements_pending
+            .iter()
+            .filter_map(|settlement| settlement.deadline_ms)
+            .max();
     }
 
     fn digest_at(&self, ordinal: u64) -> Result<Option<String>> {

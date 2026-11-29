@@ -138,6 +138,9 @@ pub struct KimiWireFollower {
     /// `KimiNativeTurn` does not carry, so a caller can still read the final
     /// data of a turn after `current_turn()` has moved on to its successor.
     last_scan_turns: Vec<NativeTurn>,
+    /// Native task terminations observed by incremental appends, waiting for
+    /// the caller to drain them.
+    task_terminations: Vec<String>,
     stamp: Option<FileStamp>,
 }
 
@@ -155,6 +158,7 @@ impl KimiWireFollower {
             tracker: TaskTracker::default(),
             turn_changes: Vec::new(),
             last_scan_turns: Vec::new(),
+            task_terminations: Vec::new(),
             stamp: None,
         }
     }
@@ -198,22 +202,32 @@ impl KimiWireFollower {
 
     /// Token usage Kimi journalled for a turn the latest scan materialized.
     ///
-    /// This reads the retained scan, not only the current turn, so callers can
-    /// attribute usage to the prompt's turn after a successor replaced it.
+    /// A still-current turn reports its accumulated usage; a turn a successor
+    /// replaced reports the final usage retained by the scan that replaced it.
     pub fn turn_usage_for(&self, turn: &KimiNativeTurn) -> Option<mj_core::usage::TokenUsage> {
         let turn = self.scan_turn(turn)?;
         (!turn.usage.is_empty()).then(|| turn_token_usage(&turn.usage, turn.usage_unreadable))
     }
 
+    /// The latest known state of one turn identity.
+    ///
+    /// When the turn is still current this is the current turn. Once a
+    /// successor replaced it, this is the final state the last turn-changing
+    /// scan retained, including a diagnostic the replacement scan carried and
+    /// the retained view otherwise loses.
+    pub fn turn_for(&self, turn: &KimiNativeTurn) -> Option<KimiNativeTurn> {
+        self.scan_turn(turn).map(NativeTurn::view)
+    }
+
     fn scan_turn(&self, identity: &KimiNativeTurn) -> Option<&NativeTurn> {
-        self.last_scan_turns
-            .iter()
-            .find(|turn| turn.matches_view(identity))
+        self.tracker
+            .turn
+            .as_ref()
+            .filter(|turn| turn.matches_view(identity))
             .or_else(|| {
-                self.tracker
-                    .turn
-                    .as_ref()
-                    .filter(|turn| turn.matches_view(identity))
+                self.last_scan_turns
+                    .iter()
+                    .find(|turn| turn.matches_view(identity))
             })
     }
 
@@ -226,6 +240,17 @@ impl KimiWireFollower {
     /// (usage-only appends included) reports nothing.
     pub fn take_turn_batch(&mut self) -> Vec<KimiNativeTurn> {
         std::mem::take(&mut self.turn_changes)
+    }
+
+    /// Drain native `task.terminated` ids observed by incremental appends
+    /// since the previous call, in journal order.
+    ///
+    /// A complete scan (`open`/`rescan`) is history and reports nothing.  A
+    /// task that starts and terminates between two polls is included even
+    /// though no task-level snapshot ever contains it.  Duplicate ids are not
+    /// repeated.
+    pub fn take_task_terminations(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.task_terminations)
     }
 
     /// The current main-agent turn only; older failures cannot describe a new prompt.
@@ -307,6 +332,7 @@ impl KimiWireFollower {
                 .cloned(),
             ..TurnChanges::default()
         };
+        let mut fresh_terminations = Vec::new();
         parse_append(
             &mut candidate,
             &mut candidate_partial,
@@ -314,6 +340,7 @@ impl KimiWireFollower {
             &appended,
             &self.wire_path,
             &mut changes,
+            &mut fresh_terminations,
         )?;
 
         let offset = self
@@ -340,6 +367,11 @@ impl KimiWireFollower {
         }
         self.turn_changes
             .extend(changes.turns.iter().map(NativeTurn::view));
+        for task_id in fresh_terminations {
+            if !self.task_terminations.contains(&task_id) {
+                self.task_terminations.push(task_id);
+            }
+        }
         // A scan that reports no turn change must not erase the final data of
         // the prompt turn the boundary scan just reported.
         if !changes.turns.is_empty() {
@@ -366,6 +398,7 @@ impl KimiWireFollower {
             &bytes,
             &self.wire_path,
             &mut TurnChanges::default(),
+            &mut Vec::new(),
         )?;
         // A turn whose opener was already observed live keeps that provenance.
         // Everything else a complete scan materializes is history.
@@ -800,6 +833,7 @@ fn parse_complete(bytes: &[u8], path: &Path) -> Result<(TaskTracker, u64)> {
             line_number,
             path,
             &mut TurnChanges::default(),
+            &mut Vec::new(),
         )?;
         line_count = line_number + 1;
     }
@@ -862,6 +896,7 @@ fn parse_append(
     appended: &[u8],
     path: &Path,
     changes: &mut TurnChanges,
+    task_terminations: &mut Vec<String>,
 ) -> Result<()> {
     partial.extend_from_slice(appended);
     let mut start = 0;
@@ -873,7 +908,7 @@ fn parse_append(
         let line = &partial[start..index];
         ensure_line_size(line, path, line_number)?;
         let line = trim_cr(line);
-        parse_line(tracker, line, line_number, path, changes)?;
+        parse_line(tracker, line, line_number, path, changes, task_terminations)?;
         line_number += 1;
         start = index + 1;
     }
@@ -959,6 +994,7 @@ fn parse_line(
     line_number: u64,
     path: &Path,
     changes: &mut TurnChanges,
+    task_terminations: &mut Vec<String>,
 ) -> Result<()> {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(());
@@ -1095,6 +1131,12 @@ fn parse_line(
         )
     })?;
     if let Some(event) = event {
+        // A task can start and terminate between two scans, so its id never
+        // appears in a task-level snapshot.  The termination record itself is
+        // then the only evidence the caller gets.
+        if let TaskEventKind::Terminated { task_id, .. } = &event.kind {
+            task_terminations.push(task_id.clone());
+        }
         tracker.apply(event);
     }
     Ok(())
@@ -1702,6 +1744,24 @@ mod tests {
         );
         follower.refresh().unwrap();
         assert_eq!(follower.take_turn_batch().len(), 1);
+        let open = follower.current_turn().unwrap();
+        assert!(!open.ended);
+        assert!(follower.turn_usage_for(&open).is_none());
+
+        // Usage records alone do not change the turn identity or the retained
+        // scan, but the still-current turn has accumulated them.
+        append_records(
+            &path,
+            &[
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert!(follower.take_turn_batch().is_empty());
+        let usage = follower
+            .turn_usage_for(&open)
+            .expect("the current turn carries its accumulated usage");
+        assert_eq!((usage.input_tokens, usage.output_tokens), (10, 2));
 
         // One append: the prompt's turn ends, then Kimi's notification turn
         // opens. `current_turn()` moves to the notification turn before the
@@ -1709,7 +1769,6 @@ mod tests {
         append_records(
             &path,
             &[
-                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}),
                 json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"prompt provider failure"},"time":1002}),
                 json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":2,"trigger":"notify","time":1003}),
                 json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":700,"output":70,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1004}),
@@ -1734,6 +1793,12 @@ mod tests {
                 .map(|diagnostic| diagnostic.message.as_str()),
             Some("prompt provider failure")
         );
+        assert_eq!(
+            follower.turn_for(&issued),
+            Some(issued.clone()),
+            "the retained final view is the tracked identity's latest state"
+        );
+        assert_eq!(follower.turn_for(&current), Some(current.clone()));
         let usage = follower.turn_usage_for(&issued).unwrap();
         assert_eq!((usage.input_tokens, usage.output_tokens), (10, 2));
         assert_eq!(usage.scope, mj_core::usage::UsageScope::Turn);
@@ -2086,6 +2151,70 @@ mod tests {
 
         append_jsonl(&wire, &[start, terminate]);
         assert!(full_scan(&wire).unwrap().tasks.is_empty());
+    }
+
+    /// A task can start and terminate between two polls: no task-level
+    /// snapshot ever contains it, so the termination record itself must reach
+    /// the caller for the delayed notification turn that answers it.
+    #[test]
+    fn a_task_that_starts_and_terminates_between_polls_is_emitted_for_its_notification() {
+        let temp = tempfile::tempdir().unwrap();
+        let wire = temp.path().join("wire.jsonl");
+        fs::write(&wire, "").unwrap();
+        let mut follower = KimiWireFollower::open(&wire).unwrap();
+        assert!(follower.take_task_terminations().is_empty());
+
+        // Both records land in one append, so the active task level is empty
+        // before and after: the usual set difference cannot see the
+        // termination.
+        append_records(
+            &wire,
+            &[
+                lifecycle(TASK_STARTED, "bash-one-scan", None, true, "process"),
+                lifecycle(TASK_TERMINATED, "bash-one-scan", None, true, "process"),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert!(follower.snapshot().tasks.is_empty());
+        assert_eq!(
+            follower.take_task_terminations(),
+            ["bash-one-scan".to_owned()]
+        );
+
+        // The notification turn arrives in a later scan and names the same
+        // task, which is how the relay matches it to the held termination.
+        append_records(
+            &wire,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-one-scan","status":"completed","notificationId":"task:bash-one-scan:completed"},"trigger":"notify","promptId":"task:bash-one-scan:completed","turnId":1,"time":1000}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert!(follower.take_task_terminations().is_empty());
+        let turn = follower.current_turn().unwrap();
+        assert!(turn.notification);
+        assert_eq!(turn.notification_task_id.as_deref(), Some("bash-one-scan"));
+        assert_eq!(follower.take_turn_batch(), vec![turn]);
+
+        // A complete scan is history: it must not re-emit the termination.
+        follower.rescan().unwrap();
+        assert!(follower.take_task_terminations().is_empty());
+
+        // An append-only termination after a rescan is still fresh.  Detached
+        // agents are reported the same way as processes.
+        append_records(
+            &wire,
+            &[
+                lifecycle(TASK_STARTED, "bash-after-rescan", None, true, "agent"),
+                lifecycle(TASK_TERMINATED, "bash-after-rescan", None, true, "agent"),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert_eq!(
+            follower.take_task_terminations(),
+            ["bash-after-rescan".to_owned()]
+        );
+        assert!(follower.take_task_terminations().is_empty());
     }
 
     #[test]

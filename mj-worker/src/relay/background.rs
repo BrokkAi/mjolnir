@@ -600,7 +600,7 @@ impl DurableRelay {
                 // A task settled while the prompt ran and no successor covers
                 // the notification turn it promises: open the bounded gap now
                 // that no prompt is in flight.
-                self.arm_kimi_task_settlement_window();
+                self.refresh_kimi_task_window();
                 self.persist_activity_transition()?;
             }
         }
@@ -691,11 +691,15 @@ impl DurableRelay {
         // whose notification turn was already applied in this scan is
         // answered, and counting it would arm a stale 60 s window.
         let answered = std::mem::take(&mut self.kimi_notification_tasks_this_scan);
+        let fresh_terminations = std::mem::take(&mut self.kimi_fresh_task_terminations);
         let terminated_ids: Vec<String> = self
             .kimi_active_task_ids
             .difference(&active_task_ids)
-            .filter(|task_id| !answered.contains(*task_id))
             .cloned()
+            .chain(fresh_terminations)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|task_id| !answered.contains(task_id))
             .collect();
         let terminated = terminated_ids.len();
         self.kimi_active_task_ids = active_task_ids;
@@ -712,7 +716,7 @@ impl DurableRelay {
             if self.snapshot.active_prompt.is_none() && self.snapshot.harness_turn.is_none() {
                 // Nothing is running that could answer the terminations; open
                 // their bounded gap until the notification turns arrive.
-                self.arm_kimi_task_settlement_window();
+                self.refresh_kimi_task_window();
             }
         }
         self.kimi_observed_task_ids = observed_task_ids;
@@ -1242,6 +1246,9 @@ impl DurableRelay {
         self.kimi_held_native_turns.clear();
         self.kimi_task_settlements_pending.clear();
         self.kimi_notification_tasks_this_scan.clear();
+        self.kimi_fresh_task_terminations.clear();
+        self.kimi_deferred_native_turn = None;
+        self.kimi_task_window_deadline_at_ms = None;
         self.kimi_active_task_ids.clear();
         self.agent_terminal_tool_calls.clear();
         self.foreground_tools.clear();

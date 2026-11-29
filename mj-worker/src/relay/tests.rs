@@ -5783,6 +5783,265 @@ fn kimi_native_termination_answered_by_the_same_scan_does_not_arm_a_window() {
 }
 
 #[test]
+fn kimi_native_opener_during_a_config_request_is_reconciled_before_queue_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "config-cmd", set_config("model", "kimi-k3"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    assert!(
+        relay.snapshot.harness_turn.is_none(),
+        "a configuration request owns the boundary"
+    );
+    assert!(relay.kimi_deferred_native_turn.is_some());
+    submit_relay(&mut relay, "queued-after-config", prompt("next"));
+
+    relay
+        .record_command_completed("config-cmd", RelayCommandOutcome::Configured)
+        .unwrap();
+    let turn = relay
+        .snapshot
+        .autonomous_harness_turn()
+        .expect("the deferred opener is reconciled at config completion");
+    let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+    let config_completed = events
+        .iter()
+        .find(|event| {
+            matches!(
+                &event.observation,
+                RelayObservation::CommandCompleted { command_id, .. } if command_id == "config-cmd"
+            )
+        })
+        .expect("the config completion is journaled")
+        .ordinal;
+    assert!(turn.first_ordinal > config_completed);
+    assert_eq!(queued_command_ids(&relay), ["queued-after-config"]);
+    assert!(
+        relay.claim_pending_commands(true).unwrap().is_empty(),
+        "the reconciled harness turn holds queued work"
+    );
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, true)])
+        .unwrap();
+    assert_eq!(
+        relay.claim_pending_commands(true).unwrap()[0].command_id,
+        "queued-after-config"
+    );
+}
+
+#[test]
+fn kimi_native_opener_ending_during_a_config_request_settles_at_reconciliation() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "config-cmd", set_config("model", "kimi-k3"));
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, true)])
+        .unwrap();
+    assert!(kimi_harness_turn_events(&relay).is_empty());
+    relay
+        .record_command_completed("config-cmd", RelayCommandOutcome::Configured)
+        .unwrap();
+    let events = kimi_harness_turn_events(&relay);
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        events[0].1,
+        RelayObservation::HarnessTurnStarted { .. }
+    ));
+    assert!(matches!(
+        &events[1].1,
+        RelayObservation::HarnessTurnSettled { autonomous: Some(turn), .. }
+            if turn.start_ordinal == events[0].0 && turn.stop_reason == "end_turn"
+    ));
+    assert!(relay.snapshot.harness_turn.is_none());
+}
+
+#[test]
+fn kimi_native_config_failure_reconciles_the_deferred_opener() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "config-cmd", set_config("model", "kimi-k3"));
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(1, 1_000, false)])
+        .unwrap();
+    assert!(relay.snapshot.harness_turn.is_none());
+    relay
+        .record_command_rejected(
+            "config-cmd",
+            mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+            "configuration refused",
+        )
+        .unwrap();
+    assert!(
+        relay.snapshot.autonomous_harness_turn().is_some(),
+        "a failed configuration still reconciles the retained opener"
+    );
+}
+
+#[test]
+fn kimi_native_fresh_termination_started_and_ended_between_scans_is_counted() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    // The follower saw task.started + task.terminated in one append, so the
+    // active level never contained it.
+    relay
+        .kimi_native_tasks_terminated(["bash-between-scans".to_owned()])
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(Vec::new(), BTreeSet::new(), BTreeSet::new())
+        .unwrap();
+    assert_eq!(
+        relay
+            .kimi_task_settlements_pending
+            .iter()
+            .filter_map(|settlement| settlement.task_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["bash-between-scans"]
+    );
+    assert!(relay.activity_facts().task_settled_at_ms.is_some());
+
+    let mut notification = kimi_notification_turn(1, 1_000, false);
+    notification.notification_task_id = Some("bash-between-scans".into());
+    relay.kimi_native_turns_changed(&[notification]).unwrap();
+    assert!(relay.kimi_task_settlements_pending.is_empty());
+}
+
+#[test]
+fn kimi_native_fixed_window_does_not_reset_on_a_later_settle() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    let task = crate::acp::KimiBackgroundTask {
+        is_agent: false,
+        task_id: "bash-fixed-window".into(),
+        description: "background build".into(),
+        started_at_ms: 500,
+        parent_tool_call_id: None,
+    };
+    relay
+        .kimi_background_tasks_changed(
+            vec![task],
+            BTreeSet::new(),
+            BTreeSet::from(["bash-fixed-window".into()]),
+        )
+        .unwrap();
+    relay
+        .kimi_background_tasks_changed(
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::from(["bash-fixed-window".into()]),
+        )
+        .unwrap();
+    let deadline = relay
+        .kimi_task_window_deadline_at_ms
+        .expect("the gap publishes a fixed deadline");
+    let facts = relay.activity_facts();
+    assert_eq!(
+        facts.task_settled_at_ms,
+        Some(deadline - mj_core::activity::IMMINENT_TURN_WINDOW_MS),
+        "the public settle time is derived from the deadline"
+    );
+    // A later turn ending inside the window re-publishes the same deadline;
+    // it must not move the clock to now and extend the guard.
+    relay.refresh_kimi_task_window();
+    assert_eq!(relay.kimi_task_window_deadline_at_ms, Some(deadline));
+    assert_eq!(
+        relay.activity_facts().task_settled_at_ms,
+        Some(deadline - mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+    );
+    assert!(mj_core::activity::turn_imminent(&facts, deadline));
+    assert!(
+        !mj_core::activity::turn_imminent(&facts, deadline + 1),
+        "expiry is exactly the fixed deadline"
+    );
+    assert!(mj_core::activity::quiet_at(&facts, deadline + 1).is_yes());
+}
+
+#[test]
+fn kimi_native_staggered_windows_hold_until_the_latest_deadline_and_consume_by_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    let now = mj_core::clock::epoch_millis();
+    let early = now + 1_000;
+    let late = now + 59_000;
+    relay.kimi_task_settlements_pending = vec![
+        KimiTaskSettlement {
+            task_id: Some("bash-early".into()),
+            deadline_ms: Some(early),
+        },
+        KimiTaskSettlement {
+            task_id: Some("bash-late".into()),
+            deadline_ms: Some(late),
+        },
+    ];
+    relay.refresh_kimi_task_window();
+    assert_eq!(
+        relay.kimi_task_window_deadline_at_ms,
+        Some(late),
+        "the guard must last while any unmatched task is inside its window"
+    );
+    let facts = relay.activity_facts();
+    assert_eq!(
+        facts.task_settled_at_ms,
+        Some(late - mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+    );
+
+    // An unrelated turn ending inside the window re-publishes the latest
+    // fixed deadline; it must not reset the clock to now.
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, now, false)])
+        .unwrap();
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, now, true)])
+        .unwrap();
+    assert_eq!(relay.kimi_task_window_deadline_at_ms, Some(late));
+    let facts = relay.activity_facts();
+    assert_eq!(
+        facts.task_settled_at_ms,
+        Some(late - mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+    );
+    assert!(mj_core::activity::turn_imminent(&facts, late));
+    assert!(!mj_core::activity::turn_imminent(&facts, late + 1));
+
+    // The notification naming the late task consumes only that settlement;
+    // the earlier task's still-live window owns the public deadline.
+    let mut late_turn = kimi_notification_turn(2, now + 1, false);
+    late_turn.notification_task_id = Some("bash-late".into());
+    relay.kimi_native_turns_changed(&[late_turn]).unwrap();
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(2, now + 1, true)])
+        .unwrap();
+    assert_eq!(
+        relay
+            .kimi_task_settlements_pending
+            .iter()
+            .filter_map(|settlement| settlement.task_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["bash-early"]
+    );
+    assert_eq!(relay.kimi_task_window_deadline_at_ms, Some(early));
+    let facts = relay.activity_facts();
+    assert_eq!(
+        facts.task_settled_at_ms,
+        Some(early - mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+    );
+    assert!(mj_core::activity::turn_imminent(&facts, early));
+    assert!(!mj_core::activity::turn_imminent(&facts, early + 1));
+
+    let mut early_turn = kimi_notification_turn(3, now + 2, false);
+    early_turn.notification_task_id = Some("bash-early".into());
+    relay.kimi_native_turns_changed(&[early_turn]).unwrap();
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(3, now + 2, true)])
+        .unwrap();
+    assert!(relay.kimi_task_settlements_pending.is_empty());
+    assert!(relay.kimi_task_window_deadline_at_ms.is_none());
+    assert!(relay.activity_facts().task_settled_at_ms.is_none());
+}
+
+#[test]
 fn kimi_native_unmatched_termination_expires_instead_of_rearming() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = kimi_native_relay(temp.path());

@@ -2904,6 +2904,87 @@ async fn kimi_native_prompt_boundary_holds_the_wire_successor() {
     assert!(started > completed);
 }
 
+fn kimi_wire_task_record(kind: &str, task_id: &str, time: i64) -> serde_json::Value {
+    serde_json::json!({
+        "type": format!("task.{kind}"),
+        "agentId": "main",
+        "info": {
+            "taskId": task_id,
+            "description": "background build",
+            "status": if kind == "started" { "running" } else { "completed" },
+            "detached": true,
+            "startedAt": time,
+            "endedAt": if kind == "terminated" { serde_json::Value::from(time + 1) } else { serde_json::Value::Null },
+            "kind": "process",
+            "agentId": "main",
+        },
+        "time": time,
+    })
+}
+
+fn kimi_wire_notification_turn_for(task_id: &str, turn_id: u64, time: i64) -> serde_json::Value {
+    serde_json::json!({
+        "type": "turn.prompt",
+        "agentId": "main",
+        "turnId": turn_id,
+        "trigger": "notify",
+        "origin": {
+            "kind": "task",
+            "taskId": task_id,
+            "status": "completed",
+            "notificationId": format!("task:{task_id}:completed"),
+        },
+        "time": time,
+    })
+}
+
+#[tokio::test]
+async fn kimi_native_wire_task_that_starts_and_ends_between_scans_arms_the_gap() {
+    let temp = tempfile::tempdir().unwrap();
+    let (home, wire) = kimi_wire_fixture(&temp);
+    let relay = Arc::new(RelayCell::new(kimi_native_test_relay(
+        temp.path().join("relay"),
+    )));
+    let mut monitor = unix::KimiTaskMonitor::new(Ok(home));
+    monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
+    let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
+
+    // Both records arrive in one incremental append; the task level never
+    // contains the task, so only the follower's fresh termination reports it.
+    append_kimi_wire(
+        &wire,
+        &[
+            kimi_wire_task_record("started", "bash-one-scan", 1_000),
+            kimi_wire_task_record("terminated", "bash-one-scan", 1_001),
+        ],
+    );
+    monitor.refresh(&relay, true).await.unwrap();
+    {
+        let state = relay.lock().unwrap();
+        assert!(state.operational_state().background_commands.is_empty());
+        assert!(
+            state.operational_state().task_settled_at_ms.is_some(),
+            "the between-scans termination arms its notification gap"
+        );
+        assert!(state.operational_state().harness_turn.is_none());
+    }
+
+    append_kimi_wire(
+        &wire,
+        &[kimi_wire_notification_turn_for("bash-one-scan", 1, 1_002)],
+    );
+    monitor.refresh(&relay, true).await.unwrap();
+    let state = relay.lock().unwrap();
+    assert!(
+        state.operational_state().harness_turn.is_some(),
+        "the matching notification turn opens"
+    );
+    assert!(
+        state.operational_state().task_settled_at_ms.is_none(),
+        "the notification turn answers the termination"
+    );
+}
+
 #[tokio::test]
 async fn kimi_native_wire_split_started_then_origin_is_held() {
     let temp = tempfile::tempdir().unwrap();
