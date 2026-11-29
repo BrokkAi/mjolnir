@@ -216,6 +216,13 @@ pub struct QuotaTelemetrySnapshot {
     /// The refresh-time cross-role weekly reserve plan. Empty until the first
     /// refresh, which leaves every draw with zero reserve.
     pub weekly_reserves: Arc<crate::weekly_reserve::CrossRoleReservePlan>,
+    /// Currently active Google (Antigravity) subscription profile ID.
+    ///
+    /// Cautious interpretation of Google's TOS against load balancing across
+    /// multiple subscriptions: pool Google's total weight against other
+    /// providers, but draw from only one Google subscription until it is gone.
+    /// Hopefully temporary if Google's TOS clarifies.
+    pub active_google_profile: Option<String>,
 }
 
 impl QuotaTelemetrySnapshot {
@@ -1572,6 +1579,7 @@ struct QuotaTelemetryStoreInner {
     cell_costs: BTreeMap<CellCostKey, CellCostObservation>,
     role_demand: RoleDemandCache,
     weekly_reserves: Arc<crate::weekly_reserve::CrossRoleReservePlan>,
+    active_google_profile: Option<String>,
     next_reservation_id: u64,
     in_flight: BTreeMap<u64, PendingReservation>,
     committed_pending: BTreeMap<(String, String), (String, RecentPlacement)>,
@@ -1604,6 +1612,7 @@ impl QuotaTelemetryStoreInner {
             category_stats: self.category_stats.clone(),
             cell_costs: self.cell_costs.clone(),
             weekly_reserves: self.weekly_reserves.clone(),
+            active_google_profile: self.active_google_profile.clone(),
         }
     }
 }
@@ -1883,6 +1892,15 @@ impl QuotaTelemetryStore {
         let Some(first) = candidates.first() else {
             return Ok(None);
         };
+        // Latch the active Google subscription under the store write lock so
+        // concurrent, cross-scope, and cross-role draws keep draining the same
+        // subscription until it is gone (cautious Google TOS interpretation;
+        // hopefully temporary if Google's TOS clarifies).
+        if first.as_ref().harness == mj_core::config::HarnessKind::Antigravity
+            && decision.as_ref().is_none_or(|d| d.chosen_tier != 2)
+        {
+            guard.active_google_profile = Some(first.as_ref().profile_id.clone());
+        }
         let reservation_id = guard.next_reservation_id;
         guard.next_reservation_id = guard.next_reservation_id.saturating_add(1);
         guard.in_flight.insert(
@@ -4747,5 +4765,274 @@ mod tests {
             counters.paid_spill_weekly_unsafe, 0,
             "the reserve, not the pool's own runway, blocks the draw"
         );
+    }
+
+    #[test]
+    fn draw_and_reserve_latches_active_google_account_across_scopes_roles_and_rollover() {
+        use crate::profile_scheduler::{CandidateQuota, Placement};
+        use crate::weekly_reserve::{
+            CrossRoleReservePlan, PoolIdentity, PoolReserveAllocation, ProtectedGroupKey,
+            ReserveSolveStatus, RoleReserveMembership,
+        };
+        use mj_core::config::HarnessKind;
+
+        let now = 1_000_000;
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let store = QuotaTelemetryStore::new();
+        let pool1 = PoolIdentity {
+            account_key: "acct:agy-1".into(),
+            model_scope: Some("gemini,!argon".into()),
+        };
+        let pool2 = PoolIdentity {
+            account_key: "acct:agy-2".into(),
+            model_scope: Some("gemini,!argon".into()),
+        };
+        let reviewer_group: ProtectedGroupKey = BTreeSet::from([pool1.clone(), pool2.clone()]);
+        let mut plan = CrossRoleReservePlan {
+            computed_at_epoch_seconds: now,
+            status: ReserveSolveStatus::Solved {
+                pivots: 1,
+                solve_micros: 1,
+            },
+            ..Default::default()
+        };
+        plan.role_membership
+            .insert("subtle".into(), RoleReserveMembership::Flexible);
+        plan.reviewer_leg_membership.insert(
+            "gemini-4-neon".into(),
+            RoleReserveMembership::Protected(reviewer_group.clone()),
+        );
+        plan.profile_to_pool.insert(
+            ("agy-1".into(), Some("gemini,!argon".into())),
+            pool1.clone(),
+        );
+        plan.profile_to_pool.insert(
+            ("agy-2".into(), Some("gemini,!argon".into())),
+            pool2.clone(),
+        );
+        plan.pools.insert(pool1, PoolReserveAllocation::default());
+        plan.pools.insert(
+            pool2,
+            PoolReserveAllocation {
+                total_reserved_pct: 40.0,
+                by_group_pct: BTreeMap::from([(reviewer_group, 40.0)]),
+            },
+        );
+        install_reserve_plan(&store, plan);
+
+        let agy_window = |rem: u8, reset: i64, scope: &str| crate::quota::QuotaWindow {
+            label: "Week".into(),
+            remaining_percent: Some(rem),
+            duration_seconds: Some(7 * 86_400),
+            model_scope: Some(scope.into()),
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: Some(reset),
+        };
+        let make_agy =
+            |id: &str, model: &str, gem_rem: u8, gem_reset: i64, cl_rem: u8, cl_reset: i64| {
+                draw_candidate(
+                    id,
+                    HarnessKind::Antigravity,
+                    model,
+                    CandidateQuota::Subscription {
+                        monthly_price_usd: Some(200),
+                        windows: vec![
+                            agy_window(gem_rem, gem_reset, "gemini,!argon"),
+                            agy_window(cl_rem, cl_reset, "claude,gpt"),
+                        ],
+                        paid_credits: None,
+                        refreshed_at_epoch_seconds: now as u64,
+                    },
+                )
+            };
+
+        // 1. Cold start: both subs are at 100%, agy-2's earliest reset is sooner,
+        //    so Draw 1 picks agy-2 and latches `active_google_account`.
+        let mut draw1 = vec![
+            make_agy(
+                "agy-1",
+                "gemini-4-neon",
+                100,
+                now + 5 * 86_400,
+                100,
+                now + 3 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "gemini-4-neon",
+                100,
+                now + 2 * 86_400,
+                100,
+                now + 6 * 86_400,
+            ),
+        ];
+        let r1 = store
+            .draw_and_reserve(
+                &mut draw1,
+                Placement::Child,
+                Some("reviewer"),
+                None,
+                ranking,
+                now,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(draw1[0].profile_id, "agy-2");
+        assert_eq!(
+            store.snapshot().active_google_profile.as_deref(),
+            Some("agy-2")
+        );
+
+        // 2. Immediate cross-scope draw (Claude, 1s later before any quota poll)
+        //    stays on latched agy-2 even though agy-1's Claude window resets sooner.
+        let mut draw2 = vec![
+            make_agy(
+                "agy-1",
+                "claude-opus-5-5",
+                100,
+                now + 5 * 86_400,
+                100,
+                now + 3 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "claude-opus-5-5",
+                100,
+                now + 2 * 86_400,
+                100,
+                now + 6 * 86_400,
+            ),
+        ];
+        let r2 = store
+            .draw_and_reserve(
+                &mut draw2,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                ranking,
+                now + 1,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(draw2[0].profile_id, "agy-2");
+        r1.commit(None);
+        r2.commit(None);
+
+        // 3. When latched agy-2 drops into its cross-role reserve (35% < 40%),
+        //    subtle spills to paid dsh without opening untouched agy-1 or
+        //    clearing the latch on agy-2.
+        let mut draw3 = vec![
+            make_agy(
+                "agy-1",
+                "gemini-4-neon",
+                100,
+                now + 5 * 86_400,
+                100,
+                now + 5 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "gemini-4-neon",
+                35,
+                now + 2 * 86_400,
+                100,
+                now + 6 * 86_400,
+            ),
+            draw_candidate(
+                "dsh",
+                HarnessKind::Dsh,
+                "gemini-4-neon",
+                CandidateQuota::UsagePriced,
+            ),
+        ];
+        let r3 = store
+            .draw_and_reserve(
+                &mut draw3,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                ranking,
+                now + 2,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(draw3[0].profile_id, "dsh");
+        assert_eq!(
+            store.snapshot().active_google_profile.as_deref(),
+            Some("agy-2")
+        );
+        r3.commit(None);
+
+        // 4. Once agy-2 hits the 1% floor, draws roll over to agy-1 and latch it.
+        let mut draw4 = vec![
+            make_agy(
+                "agy-1",
+                "gemini-4-neon",
+                100,
+                now + 5 * 86_400,
+                100,
+                now + 5 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "gemini-4-neon",
+                1,
+                now + 2 * 86_400,
+                100,
+                now + 6 * 86_400,
+            ),
+        ];
+        let r4 = store
+            .draw_and_reserve(
+                &mut draw4,
+                Placement::Child,
+                Some("reviewer"),
+                None,
+                ranking,
+                now + 3,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(draw4[0].profile_id, "agy-1");
+        assert_eq!(
+            store.snapshot().active_google_profile.as_deref(),
+            Some("agy-1")
+        );
+        r4.commit(None);
+
+        // 5. After agy-2 resets back to 100%, draws remain locked on agy-1.
+        let mut draw5 = vec![
+            make_agy(
+                "agy-1",
+                "gemini-4-neon",
+                60,
+                now + 5 * 86_400,
+                100,
+                now + 5 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "gemini-4-neon",
+                100,
+                now + 7 * 86_400,
+                100,
+                now + 7 * 86_400,
+            ),
+        ];
+        let r5 = store
+            .draw_and_reserve(
+                &mut draw5,
+                Placement::Child,
+                Some("reviewer"),
+                None,
+                ranking,
+                now + 4,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(draw5[0].profile_id, "agy-1");
+        r5.commit(None);
     }
 }

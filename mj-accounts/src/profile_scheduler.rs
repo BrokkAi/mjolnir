@@ -430,55 +430,21 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
                 .then_with(|| a.1.remaining_pct.total_cmp(&b.1.remaining_pct))
                 .then_with(|| a.0.cmp(&b.0))
         });
-    // Active pools each draw one Efraimidis-Spirakis key. Standby Google
-    // subscriptions (see `consolidate_google_subscriptions`) inherit their
-    // active leader's key instead of rolling an independent draw, so Google
-    // competes against other providers at its combined pool weight while every
-    // Google draw lands on the single active subscription until it is gone.
-    let mut active_keys: std::collections::BTreeMap<(u8, String, Option<String>), f64> =
-        std::collections::BTreeMap::new();
-    let mut unit_idx = 0usize;
-    let mut raw_keys: Vec<Option<f64>> = Vec::with_capacity(scored.len());
-    for pool in &scored {
-        if pool.google_standby_rank == 0 {
+    let (scored, standby) = collapse_google_pools(scored, ctx);
+    let mut keyed: Vec<(f64, ScoredPool<T>)> = scored
+        .into_iter()
+        .enumerate()
+        .map(|(idx, pool)| {
             let unit = units
-                .get(unit_idx)
+                .get(idx)
                 .copied()
                 .unwrap_or(0.5)
                 .clamp(f64::MIN_POSITIVE, 1.0);
-            unit_idx += 1;
             let key = if matches!(pool.tier, 0..=4) && pool.weight > 0.0 {
                 unit.ln() / pool.weight
             } else {
                 f64::NEG_INFINITY
             };
-            active_keys.insert(
-                (
-                    pool.tier,
-                    pool.item.as_ref().profile_id.clone(),
-                    pool.binding_scope.clone(),
-                ),
-                key,
-            );
-            raw_keys.push(Some(key));
-        } else {
-            raw_keys.push(None);
-        }
-    }
-    let mut keyed: Vec<(f64, ScoredPool<T>)> = scored
-        .into_iter()
-        .zip(raw_keys)
-        .map(|(pool, drawn_key)| {
-            let key = drawn_key.unwrap_or_else(|| {
-                pool.google_leader
-                    .as_ref()
-                    .and_then(|(leader_profile, leader_scope)| {
-                        active_keys
-                            .get(&(pool.tier, leader_profile.clone(), leader_scope.clone()))
-                            .copied()
-                    })
-                    .unwrap_or(f64::NEG_INFINITY)
-            });
             (key, pool)
         })
         .collect();
@@ -494,7 +460,6 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
                     .total_cmp(&right.1.paid_cost_usd.unwrap_or(f64::INFINITY))
             })
             .then_with(|| right.0.total_cmp(&left.0))
-            .then_with(|| left.1.google_standby_rank.cmp(&right.1.google_standby_rank))
             .then_with(|| right.1.is_anchor.cmp(&left.1.is_anchor))
             .then_with(|| {
                 left.1
@@ -534,6 +499,7 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
         }
     });
     candidates.extend(keyed.into_iter().map(|(_, pool)| pool.item));
+    candidates.extend(standby);
     decision
 }
 
@@ -543,26 +509,11 @@ pub fn rank_scheduled_candidates<T: AsRef<ScheduledCandidate>>(
     candidates: &mut Vec<T>,
     ctx: &SchedulingContext<'_>,
 ) {
-    let mut scored = prepare_scored_pools(std::mem::take(candidates), ctx);
-    scored.sort_by(|left, right| {
-        left.tier
-            .cmp(&right.tier)
-            .then_with(|| {
-                left.paid_cost_usd
-                    .unwrap_or(f64::INFINITY)
-                    .total_cmp(&right.paid_cost_usd.unwrap_or(f64::INFINITY))
-            })
-            .then_with(|| right.weight.total_cmp(&left.weight))
-            .then_with(|| left.google_standby_rank.cmp(&right.google_standby_rank))
-            .then_with(|| right.is_anchor.cmp(&left.is_anchor))
-            .then_with(|| {
-                left.item
-                    .as_ref()
-                    .profile_id
-                    .cmp(&right.item.as_ref().profile_id)
-            })
-    });
+    let (mut scored, standby) =
+        collapse_google_pools(prepare_scored_pools(std::mem::take(candidates), ctx), ctx);
+    sort_scored_pools(&mut scored);
     candidates.extend(scored.into_iter().map(|pool| pool.item));
+    candidates.extend(standby);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -587,30 +538,6 @@ fn record_binding_failure(slot: &mut Option<BindingWindowFailure>, cand: Binding
     }
 }
 
-/// Deterministic drain priority for Google (Antigravity) subscriptions.
-/// Lower sorts first: finish whichever subscription is already partially
-/// consumed (lowest remaining percentage, including pending placements) before
-/// starting an untouched one; break ties by earliest weekly reset, then
-/// `profile_id`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct GoogleDrainKey {
-    min_remaining_pct: f64,
-    applying_remaining_pct: f64,
-    earliest_reset: i64,
-}
-
-impl GoogleDrainKey {
-    fn cmp_total(&self, other: &Self) -> std::cmp::Ordering {
-        self.min_remaining_pct
-            .total_cmp(&other.min_remaining_pct)
-            .then_with(|| {
-                self.applying_remaining_pct
-                    .total_cmp(&other.applying_remaining_pct)
-            })
-            .then_with(|| self.earliest_reset.cmp(&other.earliest_reset))
-    }
-}
-
 struct ScoredPool<T> {
     item: T,
     tier: u8,
@@ -622,18 +549,6 @@ struct ScoredPool<T> {
     /// Tier 4 because a cross-role reserve (not the role's own weekly runway)
     /// pushed this pool below Paid. Counted separately from weekly-unsafe.
     cross_role_reserved: bool,
-    /// Binding window scope `(profile_id, binding_scope)` used for pool dedup
-    /// and Google single-subscription consolidation.
-    binding_scope: Option<String>,
-    /// Populated for Google (Antigravity) non-paid pools to pick the single
-    /// active subscription to drain until exhausted.
-    google_drain_key: Option<GoogleDrainKey>,
-    /// `0` for normal pools and the single active Google subscription in a
-    /// tier; `1, 2, ...` for standby Google subscriptions held behind it.
-    google_standby_rank: usize,
-    /// `(leader_profile_id, leader_scope)` whose random draw key a standby
-    /// Google subscription inherits.
-    google_leader: Option<(String, Option<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1014,9 +929,9 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
 
     // 2. Price subscriptions in tasks per week and use the same units for peers.
     let pool_items: Vec<_> = pools
-        .into_iter()
+        .into_values()
         .map(
-            |((_, binding_scope), (_, paid_estimate, _, item, lookup, prior_usd, estimate_usd))| {
+            |(_, paid_estimate, _, item, lookup, prior_usd, estimate_usd)| {
                 let subscription = match &item.as_ref().quota {
                     CandidateQuota::Subscription {
                         monthly_price_usd, ..
@@ -1028,20 +943,13 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     }
                     _ => None,
                 };
-                (
-                    binding_scope,
-                    item,
-                    lookup,
-                    estimate_usd,
-                    subscription,
-                    paid_estimate,
-                )
+                (item, lookup, estimate_usd, subscription, paid_estimate)
             },
         )
         .collect();
     let mut log_sum = 0.0;
     let mut priced_count = 0;
-    for (_, _, _, _, subscription, _) in &pool_items {
+    for (_, _, _, subscription, _) in &pool_items {
         if let Some((_, Some(capacity))) = subscription {
             log_sum += capacity.ln();
             priced_count += 1;
@@ -1055,19 +963,19 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
 
     // 3. Score each pool, filtering out Exhausted (tier 6) and disallowed Paid.
     let mut scored = Vec::with_capacity(pool_items.len());
-    for (binding_scope, item, lookup, cand_est_usd, subscription, paid_estimate) in pool_items {
+    for (item, lookup, cand_est_usd, subscription, paid_estimate) in pool_items {
         let cand = item.as_ref();
         let is_anchor = ctx.ranking_anchor == Some(cand.profile_id.as_str());
 
-        let (tier, weight, binding_failure, cross_role_reserved, applying_rem) = match &cand.quota {
-            CandidateQuota::Unknown => (1u8, 1.0, None, false, None),
+        let (tier, weight, binding_failure, cross_role_reserved) = match &cand.quota {
+            CandidateQuota::Unknown => (1u8, 1.0, None, false),
             CandidateQuota::UsagePriced => {
                 let tp200_api = lookup
                     .as_ref()
                     .and_then(|l| l.tasks_per_200_api.or(l.tasks_per_200_sub))
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .unwrap_or(1.0);
-                (2u8, tp200_api, None, false, None)
+                (2u8, tp200_api, None, false)
             }
             CandidateQuota::Subscription {
                 windows,
@@ -1085,12 +993,12 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None, false, None)
+                        (2u8, tp200 * credit_w, None, false)
                     } else if windows.is_empty() && paid_credits.is_some() {
                         // Exhausted paid-only subscription with 0 credits.
                         continue;
                     } else {
-                        (1u8, 1.0, None, false, None)
+                        (1u8, 1.0, None, false)
                     }
                 } else if evals.iter().any(|e| e.remaining_pct <= 0.0) {
                     // Exhausted subscription: fall back to Paid credits if allowed, else drop (tier 6).
@@ -1103,7 +1011,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None, false, None)
+                        (2u8, tp200 * credit_w, None, false)
                     } else {
                         continue;
                     }
@@ -1150,8 +1058,6 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     let mut cross_role_reserve_failed = false;
                     let mut failing_tier3: Option<BindingWindowFailure> = None;
                     let mut failing_tier4: Option<BindingWindowFailure> = None;
-                    let mut applying_long_rem: Option<f64> = None;
-                    let mut applying_any_rem: Option<f64> = None;
 
                     for ev in &evals {
                         let is_long = ev.kind == crate::quota_telemetry::WindowKind::Long;
@@ -1240,17 +1146,6 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             })
                             .map(|placement| burn(placement_cost(placement)))
                             .sum();
-                        let remaining_after_pending = (ev.remaining_pct - reserved).max(0.0);
-                        applying_any_rem =
-                            Some(applying_any_rem.map_or(remaining_after_pending, |cur| {
-                                cur.min(remaining_after_pending)
-                            }));
-                        if is_long {
-                            applying_long_rem =
-                                Some(applying_long_rem.map_or(remaining_after_pending, |cur| {
-                                    cur.min(remaining_after_pending)
-                                }));
-                        }
                         let new_burn = burn(cand_est_usd);
                         let rem_eff = ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
                         let mut required: f64 = 0.0;
@@ -1337,13 +1232,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     } else {
                         (3u8, failing_tier3)
                     };
-                    (
-                        tier,
-                        weight,
-                        binding_failure,
-                        cross_role_reserved,
-                        applying_long_rem.or(applying_any_rem),
-                    )
+                    (tier, weight, binding_failure, cross_role_reserved)
                 }
             }
         };
@@ -1354,9 +1243,6 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
         } else {
             cand_est_usd.is_finite().then_some(cand_est_usd)
         };
-        let google_drain_key = (cand.harness == mj_core::config::HarnessKind::Antigravity
-            && tier != 2)
-            .then(|| google_drain_key_for_candidate(cand, applying_rem, ctx.now_seconds));
         scored.push(ScoredPool {
             item,
             paid_cost_usd,
@@ -1366,16 +1252,15 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
             is_anchor,
             binding_failure,
             cross_role_reserved,
-            binding_scope,
-            google_drain_key,
-            google_standby_rank: 0,
-            google_leader: None,
         });
     }
 
-    consolidate_google_subscriptions(&mut scored, ctx);
-
     // Deterministic pre-draw order so `units[i]` binds to a stable pool order.
+    sort_scored_pools(&mut scored);
+    scored
+}
+
+fn sort_scored_pools<T: AsRef<ScheduledCandidate>>(scored: &mut [ScoredPool<T>]) {
     scored.sort_by(|left, right| {
         left.tier
             .cmp(&right.tier)
@@ -1385,7 +1270,6 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     .total_cmp(&right.paid_cost_usd.unwrap_or(f64::INFINITY))
             })
             .then_with(|| right.weight.total_cmp(&left.weight))
-            .then_with(|| left.google_standby_rank.cmp(&right.google_standby_rank))
             .then_with(|| right.is_anchor.cmp(&left.is_anchor))
             .then_with(|| {
                 left.item
@@ -1394,219 +1278,189 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     .cmp(&right.item.as_ref().profile_id)
             })
     });
-    scored
 }
 
-fn google_drain_key_for_candidate(
-    cand: &ScheduledCandidate,
-    applying_rem: Option<f64>,
-    now_seconds: i64,
-) -> GoogleDrainKey {
-    let applying_remaining_pct = applying_rem.unwrap_or(100.0);
-    let CandidateQuota::Subscription { windows, .. } = &cand.quota else {
-        return GoogleDrainKey {
-            min_remaining_pct: applying_remaining_pct,
-            applying_remaining_pct,
-            earliest_reset: i64::MAX,
-        };
-    };
-    let window_state = |window: &crate::quota::QuotaWindow| -> (Option<f64>, i64) {
-        let kind = crate::quota_telemetry::WindowKind::from_window(window);
-        let default_duration = match kind {
-            crate::quota_telemetry::WindowKind::Short5h => 5 * 3600,
-            crate::quota_telemetry::WindowKind::Long => 7 * 86_400,
-        };
-        match window.resets_at_epoch_seconds {
-            Some(reset) if reset <= now_seconds => {
-                let duration = window
-                    .duration_seconds
-                    .filter(|d| *d > 0)
-                    .unwrap_or(default_duration);
-                (Some(100.0), reset.saturating_add(duration))
+/// Physical account key for one Google profile, matching the reserve plan's
+/// account grouping when present and falling back to `profile_id`.
+fn google_account_key(
+    profile_id: &str,
+    reserves: &crate::weekly_reserve::CrossRoleReservePlan,
+) -> String {
+    reserves
+        .profile_to_pool
+        .iter()
+        .find_map(|((pid, _), pool)| (pid == profile_id).then(|| pool.account_key.clone()))
+        .unwrap_or_else(|| profile_id.to_owned())
+}
+
+/// Cold-start drain key when `QuotaTelemetrySnapshot::active_google_profile`
+/// is unset (e.g. after daemon restart): finish the most-drained subscription
+/// first, preferring known quota over unknown, then earliest reset and
+/// `profile_id`.
+fn google_cold_start_key(cand: &ScheduledCandidate, now_seconds: i64) -> (i64, bool, i64, String) {
+    let mut min_rem = 100.0_f64;
+    let mut earliest_reset = i64::MAX;
+    if let CandidateQuota::Subscription { windows, .. } = &cand.quota {
+        for window in windows {
+            if crate::quota_telemetry::WindowKind::from_window(window)
+                != crate::quota_telemetry::WindowKind::Long
+            {
+                continue;
             }
-            Some(reset) => (window_remaining_pct(window), reset),
-            None => (window_remaining_pct(window), i64::MAX),
-        }
-    };
-    let has_long = windows.iter().any(|w| {
-        crate::quota_telemetry::WindowKind::from_window(w)
-            == crate::quota_telemetry::WindowKind::Long
-    });
-    let mut account_min_rem: Option<f64> = None;
-    let mut applying_earliest_reset: Option<i64> = None;
-    let mut account_earliest_reset: Option<i64> = None;
-    for window in windows {
-        let is_long = crate::quota_telemetry::WindowKind::from_window(window)
-            == crate::quota_telemetry::WindowKind::Long;
-        if has_long && !is_long {
-            continue;
-        }
-        let (rem, reset) = window_state(window);
-        if let Some(rem) = rem {
-            account_min_rem = Some(account_min_rem.map_or(rem, |cur| cur.min(rem)));
-        }
-        account_earliest_reset = Some(account_earliest_reset.map_or(reset, |cur| cur.min(reset)));
-        if crate::quota::window_applies(window, &cand.model) {
-            applying_earliest_reset =
-                Some(applying_earliest_reset.map_or(reset, |cur| cur.min(reset)));
-        }
-    }
-    let min_remaining_pct = account_min_rem.map_or(applying_remaining_pct, |rem| {
-        rem.min(applying_remaining_pct)
-    });
-    GoogleDrainKey {
-        min_remaining_pct,
-        applying_remaining_pct,
-        earliest_reset: applying_earliest_reset
-            .or(account_earliest_reset)
-            .unwrap_or(i64::MAX),
-    }
-}
-
-/// Special cautious rule for Google (Antigravity) subscriptions: consume one
-/// subscription at a time until it is exhausted/ineligible instead of load
-/// balancing across multiple Google subscriptions concurrently, because
-/// Google's TOS could be interpreted as prohibiting multi-subscription load
-/// balancing. We hope this restriction can be removed if Google's TOS is
-/// clarified.
-///
-/// Google still competes against other providers at its full combined pool
-/// weight: for each tier, all distinct Google accounts' weights fold into the
-/// single active Google subscription (exact Efraimidis-Spirakis equivalence),
-/// while standby Google subscriptions inherit the leader's draw key and sort
-/// strictly behind it.
-fn consolidate_google_subscriptions<T: AsRef<ScheduledCandidate>>(
-    scored: &mut [ScoredPool<T>],
-    ctx: &SchedulingContext<'_>,
-) {
-    let mut by_tier: std::collections::BTreeMap<u8, Vec<usize>> = std::collections::BTreeMap::new();
-    for (idx, pool) in scored.iter().enumerate() {
-        if pool.item.as_ref().harness == mj_core::config::HarnessKind::Antigravity && pool.tier != 2
-        {
-            by_tier.entry(pool.tier).or_default().push(idx);
-        }
-    }
-    for indices in by_tier.into_values() {
-        if indices.len() <= 1 {
-            continue;
-        }
-        let active_idx = *indices
-            .iter()
-            .min_by(|&&a, &&b| {
-                let pa = &scored[a];
-                let pb = &scored[b];
-                let ka = pa.google_drain_key.unwrap_or(GoogleDrainKey {
-                    min_remaining_pct: 100.0,
-                    applying_remaining_pct: 100.0,
-                    earliest_reset: i64::MAX,
-                });
-                let kb = pb.google_drain_key.unwrap_or(GoogleDrainKey {
-                    min_remaining_pct: 100.0,
-                    applying_remaining_pct: 100.0,
-                    earliest_reset: i64::MAX,
-                });
-                ka.cmp_total(&kb)
-                    .then_with(|| {
-                        pa.item
-                            .as_ref()
-                            .profile_id
-                            .cmp(&pb.item.as_ref().profile_id)
-                    })
-                    .then_with(|| pa.binding_scope.cmp(&pb.binding_scope))
-            })
-            .expect("indices non-empty");
-        let active_profile_id = scored[active_idx].item.as_ref().profile_id.clone();
-
-        let mut active_indices = Vec::new();
-        let mut standby_indices = Vec::new();
-        for &idx in &indices {
-            if scored[idx].item.as_ref().profile_id == active_profile_id {
-                active_indices.push(idx);
+            let elapsed = window
+                .resets_at_epoch_seconds
+                .is_some_and(|reset| reset <= now_seconds);
+            let rem = if elapsed {
+                100.0
             } else {
-                standby_indices.push(idx);
+                window_remaining_pct(window).unwrap_or(100.0)
+            };
+            min_rem = min_rem.min(rem);
+            if !elapsed && let Some(reset) = window.resets_at_epoch_seconds {
+                earliest_reset = earliest_reset.min(reset);
             }
-        }
-        if standby_indices.is_empty() {
-            continue;
-        }
-
-        // Sum weight across distinct physical Google accounts per scope so two
-        // profile aliases sharing one Google login never double-count weight.
-        let mut account_scope_weight: std::collections::BTreeMap<(String, Option<String>), f64> =
-            std::collections::BTreeMap::new();
-        for &idx in &indices {
-            let pool = &scored[idx];
-            let cand = pool.item.as_ref();
-            let account_key = ctx
-                .telemetry
-                .weekly_reserves
-                .pool_identity_for_profile(&cand.profile_id, pool.binding_scope.as_deref())
-                .map(|identity| identity.account_key)
-                .unwrap_or_else(|| cand.profile_id.clone());
-            account_scope_weight
-                .entry((account_key, pool.binding_scope.clone()))
-                .and_modify(|w| *w = w.max(pool.weight))
-                .or_insert(pool.weight);
-        }
-        let mut weight_by_scope: std::collections::BTreeMap<Option<String>, f64> =
-            std::collections::BTreeMap::new();
-        for ((_, scope), w) in account_scope_weight {
-            *weight_by_scope.entry(scope).or_default() += w;
-        }
-
-        let mut active_leader_by_scope: std::collections::BTreeMap<Option<String>, usize> =
-            std::collections::BTreeMap::new();
-        for &idx in &active_indices {
-            let scope = scored[idx].binding_scope.clone();
-            active_leader_by_scope.insert(scope.clone(), idx);
-            if let Some(total_w) = weight_by_scope.get(&scope) {
-                scored[idx].weight = total_w.max(f64::MIN_POSITIVE);
-            }
-        }
-        // Any standby scope not available on the active profile still adds to
-        // Google's total priority weight on the active profile's primary pool.
-        for (scope, extra_w) in &weight_by_scope {
-            if !active_leader_by_scope.contains_key(scope) {
-                scored[active_idx].weight =
-                    (scored[active_idx].weight + extra_w).max(f64::MIN_POSITIVE);
-            }
-        }
-
-        standby_indices.sort_by(|&a, &b| {
-            let pa = &scored[a];
-            let pb = &scored[b];
-            let ka = pa.google_drain_key.unwrap_or(GoogleDrainKey {
-                min_remaining_pct: 100.0,
-                applying_remaining_pct: 100.0,
-                earliest_reset: i64::MAX,
-            });
-            let kb = pb.google_drain_key.unwrap_or(GoogleDrainKey {
-                min_remaining_pct: 100.0,
-                applying_remaining_pct: 100.0,
-                earliest_reset: i64::MAX,
-            });
-            ka.cmp_total(&kb)
-                .then_with(|| {
-                    pa.item
-                        .as_ref()
-                        .profile_id
-                        .cmp(&pb.item.as_ref().profile_id)
-                })
-                .then_with(|| pa.binding_scope.cmp(&pb.binding_scope))
-        });
-        for (rank_offset, idx) in standby_indices.into_iter().enumerate() {
-            let leader_idx = active_leader_by_scope
-                .get(&scored[idx].binding_scope)
-                .copied()
-                .unwrap_or(active_idx);
-            let leader_profile = scored[leader_idx].item.as_ref().profile_id.clone();
-            let leader_scope = scored[leader_idx].binding_scope.clone();
-            let leader_weight = scored[leader_idx].weight;
-            scored[idx].google_standby_rank = rank_offset + 1;
-            scored[idx].google_leader = Some((leader_profile, leader_scope));
-            scored[idx].weight = leader_weight;
         }
     }
+    (
+        (min_rem * 1000.0).round() as i64,
+        matches!(cand.quota, CandidateQuota::Unknown),
+        earliest_reset,
+        cand.profile_id.clone(),
+    )
+}
+
+/// Consume one Google (Antigravity) subscription at a time until it is gone,
+/// while folding the same-tier weight of standby Google subscriptions onto the
+/// active one so Google keeps its total pool priority against other providers.
+///
+/// Cautious interpretation of Google's TOS against load balancing across
+/// multiple subscriptions; hopefully temporary if Google's TOS clarifies.
+///
+/// Returns `(active_scored, standby_items)` where `active_scored` holds at
+/// most one Google profile and preserves the deterministic pre-draw order, and
+/// `standby_items` are appended after `active_scored` only as launch-retry
+/// fallbacks.
+fn collapse_google_pools<T: AsRef<ScheduledCandidate>>(
+    scored: Vec<ScoredPool<T>>,
+    ctx: &SchedulingContext<'_>,
+) -> (Vec<ScoredPool<T>>, Vec<T>) {
+    let mut other = Vec::with_capacity(scored.len());
+    let mut google_live = Vec::new();
+    let mut google_spent = Vec::new();
+    for pool in scored {
+        let is_google_sub = pool.item.as_ref().harness == mj_core::config::HarnessKind::Antigravity
+            && pool.tier != 2;
+        if !is_google_sub {
+            other.push(pool);
+        } else if pool.tier == 4 && !pool.cross_role_reserved {
+            // At/below the 1% reserve floor or failing its own weekly runway:
+            // spent for normal routing so another live Google sub can take over.
+            google_spent.push(pool);
+        } else {
+            // Live Google subscription (Tier 0, 1, 3, or Tier 4 only because
+            // another role reserved its weekly quota). Keeping cross-role-
+            // reserved accounts in `live` prevents a flexible role from
+            // opening a second Google sub while protected roles still draw
+            // from the active one.
+            google_live.push(pool);
+        }
+    }
+
+    let mut standby = Vec::new();
+    let active_google = if !google_live.is_empty() {
+        let active = collapse_google_group(google_live, ctx, &mut standby);
+        sort_scored_pools(&mut google_spent);
+        standby.extend(google_spent.into_iter().map(|pool| pool.item));
+        active
+    } else {
+        collapse_google_group(google_spent, ctx, &mut standby)
+    };
+    other.extend(active_google);
+    sort_scored_pools(&mut other);
+    (other, standby)
+}
+
+fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
+    group: Vec<ScoredPool<T>>,
+    ctx: &SchedulingContext<'_>,
+    standby: &mut Vec<T>,
+) -> Vec<ScoredPool<T>> {
+    if group.len() <= 1 {
+        return group;
+    }
+    let reserves = &ctx.telemetry.weekly_reserves;
+    let keyed: Vec<(String, ScoredPool<T>)> = group
+        .into_iter()
+        .map(|pool| {
+            let acct = google_account_key(&pool.item.as_ref().profile_id, reserves);
+            (acct, pool)
+        })
+        .collect();
+
+    // Follow the store-latched active Google account while it remains in this
+    // group (resolving through the current reserve plan so refreshes never
+    // drift keys); otherwise fall back to the most-drained account.
+    let active_account = ctx
+        .telemetry
+        .active_google_profile
+        .as_deref()
+        .map(|profile_id| google_account_key(profile_id, reserves))
+        .filter(|active| keyed.iter().any(|(acct, _)| acct == active))
+        .unwrap_or_else(|| {
+            keyed
+                .iter()
+                .min_by_key(|(_, pool)| google_cold_start_key(pool.item.as_ref(), ctx.now_seconds))
+                .map(|(acct, _)| acct.clone())
+                .expect("group is non-empty")
+        });
+
+    // Within the active physical account, elect one canonical profile so
+    // shared-login aliases also draw from a single profile.
+    let active_profile = keyed
+        .iter()
+        .filter(|(acct, _)| *acct == active_account)
+        .map(|(_, pool)| pool.item.as_ref().profile_id.as_str())
+        .min()
+        .expect("active_account is present in group")
+        .to_owned();
+
+    // Deduplicate standby weights per `(tier, binding_scope, account_key)` so
+    // shared-login aliases on the same standby account never double-count.
+    let mut standby_weights: std::collections::BTreeMap<(u8, Option<String>, String), f64> =
+        std::collections::BTreeMap::new();
+    let mut active_pools = Vec::new();
+    let mut standby_pools = Vec::new();
+    for (acct, pool) in keyed {
+        if pool.item.as_ref().profile_id == active_profile {
+            active_pools.push(pool);
+        } else {
+            if acct != active_account {
+                let scope = binding_window_scope(pool.item.as_ref());
+                let entry = standby_weights
+                    .entry((pool.tier, scope, acct))
+                    .or_insert(0.0);
+                *entry = entry.max(pool.weight);
+            }
+            standby_pools.push(pool);
+        }
+    }
+
+    // Fold standby accounts' same-tier, same-scope weights onto the active
+    // profile's matching pool (exact Efraimidis–Spirakis equivalence:
+    // max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2)).
+    for pool in &mut active_pools {
+        let scope = binding_window_scope(pool.item.as_ref());
+        let extra: f64 = standby_weights
+            .iter()
+            .filter(|((tier, s, _), _)| *tier == pool.tier && *s == scope)
+            .map(|(_, w)| *w)
+            .sum();
+        pool.weight += extra;
+    }
+
+    sort_scored_pools(&mut standby_pools);
+    standby.extend(standby_pools.into_iter().map(|pool| pool.item));
+    active_pools
 }
 
 #[cfg(test)]
@@ -3418,400 +3272,236 @@ mod tests {
 
     #[test]
     fn google_consumes_one_sub_at_a_time_while_keeping_total_pool_weight() {
-        use crate::quota_telemetry::QuotaTelemetrySnapshot;
         use mj_core::config::HarnessKind;
         let now = 1_000_000;
-        let reset = now + 4 * 86_400;
-        let telemetry = QuotaTelemetrySnapshot::default();
+        let reset = now + 6 * 86_400;
         let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
-        let agy1 = scheduled_sub(
-            "agy1",
-            HarnessKind::Antigravity,
-            "gemini-4-neon",
-            None,
-            Some(200),
-            vec![scoped_week_window(30, reset, Some("gemini,!argon"))],
-            None,
-            false,
-        );
-        let agy2 = scheduled_sub(
-            "agy2",
-            HarnessKind::Antigravity,
-            "gemini-4-neon",
-            None,
-            Some(200),
-            vec![scoped_week_window(100, reset, Some("gemini,!argon"))],
-            None,
-            false,
-        );
-        let codex = scheduled_sub(
-            "codex",
-            HarnessKind::Codex,
-            "gpt-6.1-terra",
-            None,
-            Some(200),
-            vec![week_window(40, reset)],
-            None,
-            false,
-        );
+        let telemetry = crate::quota_telemetry::QuotaTelemetrySnapshot::default();
         let ctx = SchedulingContext {
-            placement: Placement::TopLevel,
-            category: Some("primary"),
-            // Even when anchored to the untouched standby sub, draws must
-            // stay on the partially consumed active sub.
-            ranking_anchor: Some("agy2"),
+            placement: Placement::Child,
+            category: Some("subtle"),
+            ranking_anchor: None,
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
             session_id: None,
         };
+        let make_agy = |id: &str, rem: u8, reset_at: i64| {
+            scheduled_sub(
+                id,
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(rem, reset_at, Some("gemini,!argon"))],
+                None,
+                false,
+            )
+        };
+        let make_codex = |rem: u8| {
+            scheduled_sub(
+                "codex-1",
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                None,
+                Some(200),
+                vec![scoped_week_window(rem, reset, None)],
+                None,
+                false,
+            )
+        };
 
-        // Measure each Google sub's solo weight against the same peer set so
-        // `peer_geom_mean_capacity` matches, then verify their combined pool
-        // weight lands on `agy1`.
-        let solo1 = prepare_scored_pools(vec![agy1.clone(), codex.clone()], &ctx);
-        let solo2 = prepare_scored_pools(vec![agy2.clone(), codex.clone()], &ctx);
-        let w_agy1 = solo1
-            .iter()
-            .find(|p| p.item.profile_id == "agy1")
-            .unwrap()
-            .weight;
-        let w_agy2 = solo2
-            .iter()
-            .find(|p| p.item.profile_id == "agy2")
-            .unwrap()
-            .weight;
-        let w_codex = solo1
-            .iter()
-            .find(|p| p.item.profile_id == "codex")
-            .unwrap()
-            .weight;
-        assert!(
-            w_agy1 < w_codex && w_agy1 + w_agy2 > w_codex,
-            "fixture requires solo agy1 ({w_agy1}) < codex ({w_codex}) < combined ({})",
-            w_agy1 + w_agy2
-        );
-
-        let combined = prepare_scored_pools(vec![agy1.clone(), agy2.clone(), codex.clone()], &ctx);
-        let active_agy = combined
-            .iter()
-            .find(|p| p.item.profile_id == "agy1")
-            .unwrap();
-        let standby_agy = combined
-            .iter()
-            .find(|p| p.item.profile_id == "agy2")
-            .unwrap();
-        assert_eq!(active_agy.google_standby_rank, 0);
-        assert_eq!(standby_agy.google_standby_rank, 1);
-        assert!(
-            (active_agy.weight - (w_agy1 + w_agy2)).abs() < 1e-6,
-            "active Google sub must carry combined pool weight: got {} expected {}",
-            active_agy.weight,
-            w_agy1 + w_agy2
-        );
-
-        // Deterministic ranking: Google wins over Codex using combined weight
-        // and selects `agy1` (not `agy2`).
-        let mut ranked = vec![agy1.clone(), agy2.clone(), codex.clone()];
+        // Combined Google weight (agy-1 at 60% + agy-2 at 100%) outranks
+        // codex-1 (at 40%), while only drawing from the more-drained agy-1 and
+        // keeping agy-2 in the standby tail for launch-retry fallbacks.
+        let mut ranked = vec![
+            make_agy("agy-1", 60, reset),
+            make_agy("agy-2", 100, reset),
+            make_codex(40),
+        ];
         rank_scheduled_candidates(&mut ranked, &ctx);
-        assert_eq!(ranked[0].profile_id, "agy1");
-        assert_eq!(ranked[1].profile_id, "agy2");
-        assert_eq!(ranked[2].profile_id, "codex");
+        let ranked_ids: Vec<_> = ranked.iter().map(|c| c.profile_id.as_str()).collect();
+        assert_eq!(ranked_ids, vec!["agy-1", "codex-1", "agy-2"]);
 
-        // Efraimidis-Spirakis grid: `agy2` is NEVER chosen, and Google's win
-        // rate reflects `(w_agy1 + w_agy2) / (w_agy1 + w_agy2 + w_codex)`.
-        let mut wins_agy1 = 0usize;
-        let mut wins_agy2 = 0usize;
-        let mut wins_codex = 0usize;
-        let grid = 25usize;
-        for i in 1..=grid {
-            for j in 1..=grid {
-                let u0 = (i as f64 - 0.5) / grid as f64;
-                let u1 = (j as f64 - 0.5) / grid as f64;
-                let mut candidates = vec![agy1.clone(), agy2.clone(), codex.clone()];
-                order_scheduled_candidates_by_draw(&mut candidates, &[u0, u1], &ctx);
-                match candidates[0].profile_id.as_str() {
-                    "agy1" => wins_agy1 += 1,
-                    "agy2" => wins_agy2 += 1,
-                    "codex" => wins_codex += 1,
-                    other => panic!("unexpected winner {other}"),
+        // Across a grid of Efraimidis-Spirakis draws, agy-2 is never drawn
+        // ahead of agy-1, and Google wins according to combined weight.
+        let mut google_wins = 0usize;
+        let mut total = 0usize;
+        for i in 1..=9 {
+            for j in 1..=9 {
+                let u0 = i as f64 / 10.0;
+                let u1 = j as f64 / 10.0;
+                let mut drawn = vec![
+                    make_agy("agy-1", 60, reset),
+                    make_agy("agy-2", 100, reset),
+                    make_codex(40),
+                ];
+                order_scheduled_candidates_by_draw(&mut drawn, &[u0, u1], &ctx);
+                assert_ne!(
+                    drawn[0].profile_id, "agy-2",
+                    "standby Google sub must never be drawn while agy-1 is live"
+                );
+                assert_eq!(
+                    drawn.last().map(|c| c.profile_id.as_str()),
+                    Some("agy-2"),
+                    "standby Google sub stays available as launch-retry fallback"
+                );
+                if drawn[0].profile_id == "agy-1" {
+                    google_wins += 1;
                 }
+                total += 1;
             }
         }
-        assert_eq!(
-            wins_agy2, 0,
-            "standby Google sub must never be drawn while agy1 is active"
-        );
-        let google_share = wins_agy1 as f64 / (wins_agy1 + wins_codex) as f64;
-        let expected_share = (w_agy1 + w_agy2) / (w_agy1 + w_agy2 + w_codex);
         assert!(
-            (google_share - expected_share).abs() < 0.04,
-            "Google share {google_share:.3} should match combined pool share {expected_share:.3}"
-        );
-    }
-
-    #[test]
-    fn google_switches_only_after_active_sub_is_gone_and_does_not_ping_pong_on_reset() {
-        use crate::quota_telemetry::QuotaTelemetrySnapshot;
-        use mj_core::config::HarnessKind;
-        let now = 1_000_000;
-        let reset = now + 4 * 86_400;
-        let telemetry = QuotaTelemetrySnapshot::default();
-        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
-        let ctx = SchedulingContext {
-            placement: Placement::TopLevel,
-            category: Some("primary"),
-            ranking_anchor: None,
-            telemetry: &telemetry,
-            power_ranking: ranking,
-            now_seconds: now,
-            session_id: None,
-        };
-
-        // Once agy1 is exhausted (0%), draws switch to agy2.
-        let mut after_exhaust = vec![
-            scheduled_sub(
-                "agy1",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(0, reset, Some("gemini,!argon"))],
-                None,
-                false,
-            ),
-            scheduled_sub(
-                "agy2",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(
-                    100,
-                    reset + 86_400,
-                    Some("gemini,!argon"),
-                )],
-                None,
-                false,
-            ),
-        ];
-        order_scheduled_candidates_by_draw(&mut after_exhaust, &[0.5], &ctx);
-        assert_eq!(after_exhaust.len(), 1);
-        assert_eq!(after_exhaust[0].profile_id, "agy2");
-
-        // When agy1 later resets back to 100% while agy2 is partially drained
-        // (60%), stay locked on agy2 until agy2 is gone.
-        let mut after_reset = vec![
-            scheduled_sub(
-                "agy1",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(100, reset, Some("gemini,!argon"))],
-                None,
-                false,
-            ),
-            scheduled_sub(
-                "agy2",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(
-                    60,
-                    reset + 86_400,
-                    Some("gemini,!argon"),
-                )],
-                None,
-                false,
-            ),
-        ];
-        order_scheduled_candidates_by_draw(&mut after_reset, &[0.1, 0.9], &ctx);
-        assert_eq!(after_reset[0].profile_id, "agy2");
-        assert_eq!(after_reset[1].profile_id, "agy1");
-    }
-
-    #[test]
-    fn google_drain_lock_spans_scopes_and_pending_placements() {
-        use crate::quota_telemetry::{QuotaTelemetrySnapshot, RecentPlacement};
-        use mj_core::config::HarnessKind;
-        let now = 1_000_000;
-        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
-
-        // Case A: agy1 is already consuming its Gemini bucket (40%), while its
-        // Claude bucket is still 100% and resets later than agy2. A Claude-only
-        // draw must still pick agy1 so we do not consume two Google subs at once.
-        let telemetry = QuotaTelemetrySnapshot::default();
-        let ctx = SchedulingContext {
-            placement: Placement::TopLevel,
-            category: Some("primary"),
-            ranking_anchor: None,
-            telemetry: &telemetry,
-            power_ranking: ranking,
-            now_seconds: now,
-            session_id: None,
-        };
-        let mut claude_draw = vec![
-            scheduled_sub(
-                "agy1",
-                HarnessKind::Antigravity,
-                "claude-opus-5-5",
-                None,
-                Some(200),
-                vec![
-                    scoped_week_window(40, now + 6 * 86_400, Some("gemini,!argon")),
-                    scoped_week_window(100, now + 6 * 86_400, Some("claude,gpt")),
-                ],
-                None,
-                false,
-            ),
-            scheduled_sub(
-                "agy2",
-                HarnessKind::Antigravity,
-                "claude-opus-5-5",
-                None,
-                Some(200),
-                vec![
-                    scoped_week_window(100, now + 2 * 86_400, Some("gemini,!argon")),
-                    scoped_week_window(100, now + 2 * 86_400, Some("claude,gpt")),
-                ],
-                None,
-                false,
-            ),
-        ];
-        order_scheduled_candidates_by_draw(&mut claude_draw, &[0.5], &ctx);
-        assert_eq!(
-            claude_draw[0].profile_id, "agy1",
-            "account-wide consumption keeps all scopes on the single active Google sub"
+            google_wins > total / 2,
+            "combined Google weight should beat codex-1 more than half the time (got {google_wins}/{total})"
         );
 
-        // Case B: both subs still report 100% before the next quota poll, but
-        // agy1 already has a recent placement recorded. Keep drawing agy1 even
-        // though agy2 resets sooner.
-        let mut pending_telemetry = QuotaTelemetrySnapshot::default();
-        pending_telemetry.recent_placements.insert(
-            "agy1".into(),
-            vec![RecentPlacement {
-                category: "primary".into(),
-                model: Some("gemini-4-neon".into()),
-                effort: None,
-                created_at_epoch_seconds: now,
-            }],
-        );
-        let pending_ctx = SchedulingContext {
-            telemetry: &pending_telemetry,
-            ..ctx
-        };
-        let mut pending_draw = vec![
-            scheduled_sub(
-                "agy1",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(
-                    100,
-                    now + 6 * 86_400,
-                    Some("gemini,!argon"),
-                )],
-                None,
-                false,
-            ),
-            scheduled_sub(
-                "agy2",
-                HarnessKind::Antigravity,
-                "gemini-4-neon",
-                None,
-                Some(200),
-                vec![scoped_week_window(
-                    100,
-                    now + 2 * 86_400,
-                    Some("gemini,!argon"),
-                )],
-                None,
-                false,
-            ),
-        ];
-        order_scheduled_candidates_by_draw(&mut pending_draw, &[0.5], &pending_ctx);
-        assert_eq!(
-            pending_draw[0].profile_id, "agy1",
-            "in-flight placement must lock draws onto agy1 before the next quota poll"
-        );
-    }
-
-    #[test]
-    fn google_shared_physical_login_does_not_double_count_pool_weight() {
-        use mj_core::config::HarnessKind;
-        let now = 1_000_000;
-        let reset = now + 4 * 86_400;
-        let shared = reserve_pool("acct:google-1", Some("gemini,!argon"));
-        let other = reserve_pool("acct:google-2", Some("gemini,!argon"));
-        let telemetry = reserve_snapshot(
-            &[],
+        // Shared-login aliases on the same Google account must not double-count
+        // weight against peers.
+        let pool1 = reserve_pool("id:acct-1", Some("gemini,!argon"));
+        let shared_telemetry = reserve_snapshot(
+            &[("subtle", RoleReserveMembership::Flexible)],
             &[],
             &[
-                ("agy1", Some("gemini,!argon"), shared.clone()),
-                ("agy1-alias", Some("gemini,!argon"), shared),
-                ("agy2", Some("gemini,!argon"), other),
+                ("agy-a", Some("gemini,!argon"), pool1.clone()),
+                ("agy-b", Some("gemini,!argon"), pool1.clone()),
             ],
-            &[],
+            &[(pool1, PoolReserveAllocation::default())],
         );
+        let shared_ctx = SchedulingContext {
+            telemetry: &shared_telemetry,
+            ..ctx
+        };
+        let (collapsed_shared, standby_shared) = collapse_google_pools(
+            prepare_scored_pools(
+                vec![make_agy("agy-a", 50, reset), make_agy("agy-b", 50, reset)],
+                &shared_ctx,
+            ),
+            &shared_ctx,
+        );
+        let single_weight =
+            prepare_scored_pools(vec![make_agy("agy-a", 50, reset)], &shared_ctx)[0].weight;
+        assert_eq!(collapsed_shared.len(), 1);
+        assert_eq!(standby_shared.len(), 1);
+        assert!(
+            (collapsed_shared[0].weight - single_weight).abs() < 1e-9,
+            "shared-login alias must not double-count account weight"
+        );
+
+        // Once agy-1 drops to the 1% reserve floor (spent), agy-2 takes over.
+        let mut after_floor = vec![make_agy("agy-1", 1, reset), make_agy("agy-2", 100, reset)];
+        order_scheduled_candidates_by_draw(&mut after_floor, &[0.5], &ctx);
+        assert_eq!(after_floor[0].profile_id, "agy-2");
+    }
+
+    #[test]
+    fn google_active_account_holds_standby_across_tiers_when_reserved() {
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let reset = now + 6 * 86_400;
         let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
-        let ctx = SchedulingContext {
-            placement: Placement::TopLevel,
-            category: Some("primary"),
+        let pool1 = reserve_pool("acct:agy-1", Some("gemini,!argon"));
+        let pool2 = reserve_pool("acct:agy-2", Some("gemini,!argon"));
+        let reviewer_group: ProtectedGroupKey = BTreeSet::from([pool1.clone(), pool2.clone()]);
+        let mut telemetry = reserve_snapshot(
+            &[("subtle", RoleReserveMembership::Flexible)],
+            &[(
+                "gemini-4-neon",
+                RoleReserveMembership::Protected(reviewer_group.clone()),
+            )],
+            &[
+                ("agy-1", Some("gemini,!argon"), pool1.clone()),
+                ("agy-2", Some("gemini,!argon"), pool2.clone()),
+            ],
+            &[
+                (
+                    pool1,
+                    PoolReserveAllocation {
+                        total_reserved_pct: 40.0,
+                        by_group_pct: BTreeMap::from([(reviewer_group, 40.0)]),
+                    },
+                ),
+                (pool2, PoolReserveAllocation::default()),
+            ],
+        );
+        telemetry.active_google_profile = Some("agy-1".into());
+
+        let make_candidates = || {
+            vec![
+                scheduled_sub(
+                    "agy-1",
+                    HarnessKind::Antigravity,
+                    "gemini-4-neon",
+                    None,
+                    Some(200),
+                    vec![scoped_week_window(35, reset, Some("gemini,!argon"))],
+                    None,
+                    false,
+                ),
+                scheduled_sub(
+                    "agy-2",
+                    HarnessKind::Antigravity,
+                    "gemini-4-neon",
+                    None,
+                    Some(200),
+                    vec![scoped_week_window(100, reset, Some("gemini,!argon"))],
+                    None,
+                    false,
+                ),
+                ScheduledCandidate {
+                    profile_id: "dsh".into(),
+                    harness: HarnessKind::Dsh,
+                    model: "gemini-4-neon".into(),
+                    effort: None,
+                    quota: CandidateQuota::UsagePriced,
+                    may_consume_credits: true,
+                    cache_identity: None,
+                },
+            ]
+        };
+
+        // Subtle sees active agy-1 in Tier 4 (cross-role reserved) and must
+        // spill to paid dsh rather than opening untouched agy-2 in Tier 0.
+        let subtle_ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("subtle"),
             ranking_anchor: None,
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
             session_id: None,
         };
-        let agy1 = scheduled_sub(
-            "agy1",
-            HarnessKind::Antigravity,
-            "gemini-4-neon",
-            None,
-            Some(200),
-            vec![scoped_week_window(50, reset, Some("gemini,!argon"))],
-            None,
-            false,
-        );
-        let agy1_alias = scheduled_sub(
-            "agy1-alias",
-            HarnessKind::Antigravity,
-            "gemini-4-neon",
-            None,
-            Some(200),
-            vec![scoped_week_window(50, reset, Some("gemini,!argon"))],
-            None,
-            false,
-        );
-        let agy2 = scheduled_sub(
-            "agy2",
-            HarnessKind::Antigravity,
-            "gemini-4-neon",
-            None,
-            Some(200),
-            vec![scoped_week_window(100, reset, Some("gemini,!argon"))],
-            None,
-            false,
-        );
-        let without_alias = prepare_scored_pools(vec![agy1.clone(), agy2.clone()], &ctx);
-        let with_alias = prepare_scored_pools(vec![agy1, agy1_alias, agy2], &ctx);
-        let w_without = without_alias
-            .iter()
-            .find(|p| p.item.profile_id == "agy1")
-            .unwrap()
-            .weight;
-        let w_with = with_alias
-            .iter()
-            .find(|p| p.item.profile_id == "agy1")
-            .unwrap()
-            .weight;
-        assert!(
-            (w_with - w_without).abs() < 1e-6,
-            "profile alias sharing a Google login must not double-count Google's weight: {w_with} vs {w_without}"
-        );
+        let mut subtle_candidates = make_candidates();
+        let decision = order_scheduled_candidates_by_draw_with_decision(
+            &mut subtle_candidates,
+            &[0.5, 0.5],
+            &subtle_ctx,
+        )
+        .expect("decision");
+        assert_eq!(subtle_candidates[0].profile_id, "dsh");
+        match decision.reason {
+            PlacementDecisionReason::PaidSpill {
+                sub_cross_role_reserved,
+                sub_exhausted_or_absent,
+                ..
+            } => {
+                assert_eq!(sub_cross_role_reserved, 1);
+                assert_eq!(
+                    sub_exhausted_or_absent, 0,
+                    "standby agy-2 is available, not exhausted"
+                );
+            }
+            other => panic!("expected paid spill over reserved active sub, got {other:?}"),
+        }
+
+        // Meanwhile reviewer still draws from active agy-1 in Tier 0.
+        let reviewer_ctx = SchedulingContext {
+            category: Some("reviewer"),
+            ..subtle_ctx
+        };
+        let mut reviewer_candidates = make_candidates();
+        order_scheduled_candidates_by_draw(&mut reviewer_candidates, &[0.5, 0.5], &reviewer_ctx);
+        assert_eq!(reviewer_candidates[0].profile_id, "agy-1");
     }
 }
