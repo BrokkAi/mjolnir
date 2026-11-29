@@ -189,6 +189,10 @@ pub(super) struct RuntimeStateOwner {
     /// Told when a reviewer child's session ends, so an open review does not
     /// wait forever for a report the child can no longer give.
     reviewer_ended: ReviewerEnded,
+    /// Wakes the quota telemetry task when `[subagents.*]` or `[review]`
+    /// changes, so refresh-time role protection follows an edited config
+    /// within seconds instead of the 10-minute poll.
+    pub(super) quota_reserve_refresh: Arc<tokio::sync::Notify>,
 }
 
 pub(super) struct RoleSyncRequest {
@@ -447,6 +451,9 @@ impl RuntimeStateOwner {
         if self.controller.config != config {
             self.config_snapshot = config.clone().into();
             self.controller.config = config;
+            // Role protection is classified from global config at refresh
+            // time; wake the telemetry task so the edit applies now.
+            self.quota_reserve_refresh.notify_one();
         }
         ack
     }
@@ -529,6 +536,7 @@ impl RuntimeStateOwner {
             credential_inputs: None,
             worker_inputs: Default::default(),
             reviewer_ended,
+            quota_reserve_refresh: Arc::new(tokio::sync::Notify::new()),
         }
     }
 

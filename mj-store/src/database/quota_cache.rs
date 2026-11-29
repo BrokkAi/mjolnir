@@ -192,6 +192,8 @@ mod tests {
         let path = dir.path().join("quota.sqlite3");
         let mut connection = open(&path).unwrap();
         let mut report = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: Some(100),
             banked_resets: None,
@@ -335,6 +337,8 @@ mod tests {
         // `w` weekly, `h` a 5-hour window only, `s` a model-scoped weekly only,
         // `f` a failed probe.
         let probe = |at: u64, kind: char| ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

@@ -859,6 +859,7 @@ impl RuntimeState {
             snapshot.quota_projections = self
                 .quota_telemetry
                 .projections_matching(&quota.report_stamps);
+            snapshot.reserve_solver_error = self.quota_telemetry.reserve_solver_error();
             if *quota.snapshot == snapshot {
                 return;
             }
@@ -872,11 +873,15 @@ impl RuntimeState {
         let projections = self
             .quota_telemetry
             .projections_matching(&quota.report_stamps);
-        if quota.snapshot.quota_projections == projections {
+        let reserve_solver_error = self.quota_telemetry.reserve_solver_error();
+        if quota.snapshot.quota_projections == projections
+            && quota.snapshot.reserve_solver_error == reserve_solver_error
+        {
             return;
         }
         let mut snapshot = (*quota.snapshot).clone();
         snapshot.quota_projections = projections;
+        snapshot.reserve_solver_error = reserve_solver_error;
         quota.snapshot = snapshot.into();
         drop(quota);
         self.publish_revision();

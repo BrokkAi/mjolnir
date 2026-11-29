@@ -1015,6 +1015,8 @@ fn settled_refresh_time() -> u64 {
 /// A profile quota with `remaining` percent of its weekly window left.
 fn weekly_quota(profile_id: &str, remaining: u8) -> ProfileQuota {
     ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -1059,6 +1061,8 @@ fn weekly_and_five_hour_quota(profile_id: &str, weekly: u8, five_hour: u8) -> Pr
 /// label in place of one.
 fn api_quota(profile_id: &str) -> ProfileQuota {
     ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -4360,6 +4364,8 @@ fn golden_dashboard_resource_panels() {
         BTreeMap::from([(
             "codex-1".into(),
             ProfileQuota {
+                account_identity_hash: None,
+
                 paid_credits: None,
                 monthly_price_usd: None,
                 banked_resets: None,
@@ -4388,6 +4394,8 @@ fn golden_dashboard_resource_panels() {
         BTreeMap::from([(
             "claude-1".into(),
             ProfileQuota {
+                account_identity_hash: None,
+
                 paid_credits: None,
                 monthly_price_usd: None,
                 banked_resets: None,
@@ -4461,6 +4469,8 @@ fn golden_dashboard_resource_panels() {
         claude_config.profiles["claude-1"].clone(),
     );
     let claude_quota = |profile_id: &str, fable: Option<u8>| ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -4543,6 +4553,8 @@ fn golden_dashboard_resource_panels() {
     );
 
     let quota = ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -4590,6 +4602,8 @@ fn golden_dashboard_resource_panels() {
     );
 
     let quota = ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: Some(1),

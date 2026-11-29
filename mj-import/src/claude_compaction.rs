@@ -965,6 +965,8 @@ mod tests {
 
     fn quota(id: &str, remaining: Option<u8>, error: Option<&str>, api: bool) -> ProfileQuota {
         ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

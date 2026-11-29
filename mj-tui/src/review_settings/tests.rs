@@ -153,6 +153,8 @@ fn api_quota(
     harness: mj_core::config::HarnessKind,
 ) -> mj_client::quota::ProfileQuota {
     mj_client::quota::ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,

@@ -105,6 +105,8 @@ fn child_progress_uses_the_published_turn_and_report_together() {
 
 fn quota(profile_id: &str, harness: HarnessKind, remaining: &[u8]) -> ProfileQuota {
     ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,
@@ -134,6 +136,8 @@ fn quota(profile_id: &str, harness: HarnessKind, remaining: &[u8]) -> ProfileQuo
 /// A pay-per-use profile's report: no windows, the API label instead.
 fn usage_priced(profile_id: &str) -> ProfileQuota {
     ProfileQuota {
+        account_identity_hash: None,
+
         paid_credits: None,
         monthly_price_usd: None,
         banked_resets: None,

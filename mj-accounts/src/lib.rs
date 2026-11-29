@@ -34,4 +34,5 @@ pub mod quota;
 mod quota_harness;
 pub mod quota_telemetry;
 pub mod review_selection;
+pub mod weekly_reserve;
 pub mod zai_usage;

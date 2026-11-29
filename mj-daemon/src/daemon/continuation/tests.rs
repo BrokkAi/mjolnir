@@ -939,6 +939,7 @@ fn quota_move_candidates_filter_model_health_and_keep_usage_priced_last() {
         Some("primary"),
         &telemetry,
         power_ranking,
+        None,
     )
     .unwrap();
     let ids: Vec<&str> = ordered.iter().map(|c| c.profile_id.as_str()).collect();
@@ -1504,6 +1505,8 @@ async fn quota_recovery_reads_full_owner_reports_without_requesting_another_prob
         limit: None,
     };
     let stored = ProfileQuota {
+        account_identity_hash: None,
+
         profile_id: "claude".into(),
         harness: HarnessKind::Claude,
         windows: vec![window("5H", None, 70, now + 3 * 3600)],
@@ -1865,6 +1868,8 @@ async fn quota_owner_wait_rechecks_identity_and_turn_without_holding_handoff() {
         }
         let reset = mj_core::clock::epoch_seconds() as i64 + 3600;
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: HarnessKind::Claude,
             windows: vec![QuotaWindow {
@@ -2720,6 +2725,8 @@ async fn quota_prepare_ignores_stale_profile_for_all_session_kinds() {
     let request =
         QuotaRefreshRequest::for_profile("profile-b", &profile, home.path().to_path_buf());
     let observed = ProfileQuota {
+        account_identity_hash: None,
+
         profile_id: "profile-b".into(),
         harness: HarnessKind::Claude,
         windows: vec![QuotaWindow {
@@ -3040,4 +3047,353 @@ async fn failed_move_publishes_notice_on_disconnect_and_releases_refused_wait() 
         "stale refusal must not loop under the same daemon admission"
     );
     remote.shutdown.shutdown().await.unwrap();
+}
+
+#[test]
+fn quota_move_prefers_unreserved_peers_and_keeps_reserved_peers_drawable() {
+    use crate::server::api::{CandidateQuota, SubagentCandidate};
+    use mj_controller::profile_scheduler::Placement;
+    use mj_controller::quota_telemetry::QuotaTelemetrySnapshot;
+    use mj_controller::weekly_reserve::{
+        CrossRoleReservePlan, PoolIdentity, PoolReserveAllocation, ProtectedGroupKey,
+        RoleReserveMembership,
+    };
+    use mj_core::config::{Config, HarnessKind, HarnessProfile};
+    use std::sync::Arc;
+
+    let now = 1_000_000;
+    let pool = |profile: &str| PoolIdentity {
+        account_key: format!("profile:{profile}"),
+        model_scope: None,
+    };
+    let plan_for = |reserved: &[(&str, f64, bool)]| {
+        let protected_pools: ProtectedGroupKey = reserved
+            .iter()
+            .map(|(profile, _, _)| pool(profile))
+            .collect();
+        let mut plan = CrossRoleReservePlan::default();
+        plan.role_membership
+            .insert("subtle".into(), RoleReserveMembership::Flexible);
+        plan.role_membership.insert(
+            "straightforward".into(),
+            RoleReserveMembership::Protected(protected_pools.clone()),
+        );
+        for (profile, pct, by_group) in reserved {
+            let identity = pool(profile);
+            plan.profile_to_pool
+                .insert(((*profile).into(), None), identity.clone());
+            plan.pools.insert(
+                identity,
+                PoolReserveAllocation {
+                    total_reserved_pct: *pct,
+                    by_group_pct: by_group
+                        .then(|| (protected_pools.clone(), *pct))
+                        .into_iter()
+                        .collect(),
+                },
+            );
+        }
+        QuotaTelemetrySnapshot {
+            weekly_reserves: Arc::new(plan),
+            ..Default::default()
+        }
+    };
+    let mut config = Config::default();
+    for id in ["source", "destination-a", "destination-b"] {
+        config.profiles.insert(
+            id.into(),
+            HarnessProfile::new(HarnessKind::Codex, format!("/home/{id}")),
+        );
+    }
+    let candidate = |id: &str, remaining: u8| SubagentCandidate {
+        profile_id: id.into(),
+        harness: HarnessKind::Codex,
+        choices: mj_core::worker_launch::ProfileConfig {
+            model: Some("gpt-6.1-terra".into()),
+            models: vec![mj_core::acp::SessionConfigChoice {
+                value: "gpt-6.1-terra".into(),
+                name: "gpt-6.1-terra".into(),
+                description: None,
+            }],
+            efforts: Vec::new(),
+            observed_at: 1,
+        },
+        may_consume_credits: false,
+        quota: CandidateQuota::Subscription {
+            monthly_price_usd: Some(200),
+            refreshed_at_epoch_seconds: now as u64,
+            paid_credits: None,
+            windows: vec![mj_controller::quota::QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(remaining),
+                duration_seconds: Some(7 * 86_400),
+                model_scope: None,
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(now + 6 * 86_400),
+            }],
+        },
+        unhealthy: Default::default(),
+        cache_identity: None,
+    };
+    let power_ranking = mj_controller::power_ranking::PowerRankingSnapshot::baseline();
+    // `subtle` is flexible: it must leave the reserve, yet a same-provider
+    // Move may still finish on a reserved peer when no unreserved peer exists.
+    let telemetry = plan_for(&[("destination-a", 100.0, true), ("destination-b", 0.0, true)]);
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Codex,
+        "gpt-6.1-terra",
+        vec![
+            candidate("destination-a", 100),
+            candidate("destination-b", 100),
+        ],
+        now,
+        Placement::Child,
+        Some("subtle"),
+        &telemetry,
+        power_ranking,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|candidate| candidate.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["destination-b", "destination-a"],
+        "an unreserved Tier 0 peer wins, and the reserved peer stays drawable"
+    );
+
+    let reserved_only = plan_for(&[
+        ("destination-a", 100.0, true),
+        ("destination-b", 100.0, true),
+    ]);
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Codex,
+        "gpt-6.1-terra",
+        vec![
+            candidate("destination-a", 100),
+            candidate("destination-b", 100),
+        ],
+        now,
+        Placement::Child,
+        Some("subtle"),
+        &reserved_only,
+        power_ranking,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ordered.len(),
+        2,
+        "Option B: a reserved-only peer set still completes the Move"
+    );
+}
+
+#[test]
+fn quota_move_uses_a_pinned_sessions_own_reserve() {
+    use crate::server::api::{CandidateQuota, SubagentCandidate};
+    use mj_controller::profile_scheduler::Placement;
+    use mj_controller::quota_telemetry::QuotaTelemetrySnapshot;
+    use mj_controller::weekly_reserve::{
+        CrossRoleReservePlan, PoolIdentity, PoolReserveAllocation, ProtectedGroupKey,
+        RoleReserveMembership,
+    };
+    use mj_core::config::{Config, HarnessKind, HarnessProfile};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let now = 1_000_000;
+    let pinned_pool = PoolIdentity {
+        account_key: "profile:gemini-pinned".into(),
+        model_scope: None,
+    };
+    let primary_pool = PoolIdentity {
+        account_key: "profile:codex".into(),
+        model_scope: None,
+    };
+    let pinned_group: ProtectedGroupKey = BTreeSet::from([pinned_pool.clone()]);
+    let mut plan = CrossRoleReservePlan::default();
+    plan.role_membership.insert(
+        "orchestrator".into(),
+        RoleReserveMembership::Protected(BTreeSet::from([primary_pool])),
+    );
+    plan.pinned_session_membership.insert(
+        "pinned-gemini".into(),
+        RoleReserveMembership::Protected(pinned_group.clone()),
+    );
+    plan.profile_to_pool
+        .insert(("gemini-pinned".into(), None), pinned_pool.clone());
+    plan.pools.insert(
+        pinned_pool,
+        PoolReserveAllocation {
+            total_reserved_pct: 100.0,
+            by_group_pct: BTreeMap::from([(pinned_group, 100.0)]),
+        },
+    );
+    let telemetry = QuotaTelemetrySnapshot {
+        weekly_reserves: Arc::new(plan),
+        ..Default::default()
+    };
+    let mut config = Config::default();
+    for id in ["source", "gemini-pinned", "gemini-paid"] {
+        config.profiles.insert(
+            id.into(),
+            HarnessProfile::new(HarnessKind::Antigravity, format!("/home/{id}")),
+        );
+    }
+    let candidate = |id: &str, quota: CandidateQuota| SubagentCandidate {
+        profile_id: id.into(),
+        harness: HarnessKind::Antigravity,
+        choices: mj_core::worker_launch::ProfileConfig {
+            model: Some("gemini-4-neon".into()),
+            models: vec![mj_core::acp::SessionConfigChoice {
+                value: "gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+                description: None,
+            }],
+            efforts: Vec::new(),
+            observed_at: 1,
+        },
+        may_consume_credits: false,
+        quota,
+        unhealthy: Default::default(),
+        cache_identity: None,
+    };
+    let subscription = || CandidateQuota::Subscription {
+        monthly_price_usd: Some(200),
+        refreshed_at_epoch_seconds: now as u64,
+        paid_credits: None,
+        windows: vec![mj_controller::quota::QuotaWindow {
+            label: "Week".into(),
+            remaining_percent: Some(80),
+            duration_seconds: Some(7 * 86_400),
+            model_scope: None,
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: Some(now + 5 * 86_400),
+        }],
+    };
+    let candidates = || {
+        vec![
+            candidate("gemini-pinned", subscription()),
+            candidate("gemini-paid", CandidateQuota::UsagePriced),
+        ]
+    };
+    let power_ranking = mj_controller::power_ranking::PowerRankingSnapshot::baseline();
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Antigravity,
+        "gemini-4-neon",
+        candidates(),
+        now,
+        Placement::Orchestrator,
+        Some("orchestrator"),
+        &telemetry,
+        power_ranking,
+        Some("pinned-gemini"),
+    )
+    .unwrap();
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|candidate| candidate.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-pinned", "gemini-paid"],
+        "a pinned orchestrator draws Tier 0 against its own reserved Gemini peer"
+    );
+    let ordered = quota::destinations(
+        &config,
+        "source",
+        HarnessKind::Antigravity,
+        "gemini-4-neon",
+        candidates(),
+        now,
+        Placement::Orchestrator,
+        Some("orchestrator"),
+        &telemetry,
+        power_ranking,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|candidate| candidate.profile_id.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-paid", "gemini-pinned"],
+        "without the session id the same peer is demoted behind its own reserve"
+    );
+}
+
+#[tokio::test]
+async fn quota_move_preserves_the_childs_stored_category() {
+    use mj_controller::controller::test_support::{IsolatedTest, test_name};
+
+    const CHILD: &str = "MJ_TEST_QUOTA_MOVE_CATEGORY";
+    const NAME: &str = "quota_move_preserves_the_childs_stored_category";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(module_path!(), NAME))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "quota-move-category")
+            .isolated_store(root.path())
+            .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_core::workspace::DEFAULT_WORKSPACE_ID;
+    let parent = crate::daemon::tests::runtime_test_session(
+        "parent",
+        workspace,
+        mj_core::state::SessionState::Running,
+    );
+    mj_controller::database::save_session(&parent).unwrap();
+    for (child, category) in [("subtle-child", Some("subtle")), ("legacy-child", None)] {
+        let session = crate::daemon::tests::runtime_test_session(
+            child,
+            workspace,
+            mj_core::state::SessionState::Running,
+        );
+        mj_controller::database::save_session(&session).unwrap();
+        mj_controller::database::register_subagent_with_startup(
+            &session,
+            &crate::daemon::tests::runtime_test_subagent(child, "parent"),
+            Vec::new(),
+            None,
+            category,
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        super::quota::stored_child_category("subtle-child")
+            .await
+            .as_deref(),
+        Some("subtle"),
+        "a same-provider Move must not collapse subtle into straightforward"
+    );
+    // A child registered by an older writer has no accounting category; its
+    // latest recorded turn selection answers instead.
+    rusqlite::Connection::open(mj_controller::database::database_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO session_turn_selections(session_id, command_id, category)
+             VALUES ('legacy-child', 'turn', 'straightforward')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        super::quota::stored_child_category("legacy-child")
+            .await
+            .as_deref(),
+        Some("straightforward")
+    );
 }

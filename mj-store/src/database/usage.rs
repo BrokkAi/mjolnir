@@ -177,6 +177,27 @@ pub fn load_session_turn_profile_model(
         .optional()?)
 }
 
+/// The accounting category recorded for a child session at registration
+/// (`subtle`, `straightforward`, `oracle`, ...). A child registered by an older
+/// writer has no accounting category, so its latest recorded turn selection
+/// answers instead; `None` when neither exists.
+pub fn load_subagent_category(child_session_id: &str) -> Result<Option<String>> {
+    let connection = open_reader(&database_path())?;
+    Ok(connection
+        .query_row(
+            "SELECT COALESCE(
+                 (SELECT category FROM subagent_accounting WHERE child_session_id=?1),
+                 (SELECT category FROM session_turn_selections
+                  WHERE session_id=?1 AND category IS NOT NULL
+                  ORDER BY rowid DESC LIMIT 1)
+             )",
+            [child_session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// The recorded turn profile and the session's current profile from one snapshot.
 pub fn load_session_turn_profile_current(
     session: &str,
@@ -761,6 +782,184 @@ fn recent_placements_since(
         }
     }
     Ok(placements)
+}
+
+/// One hour of completed-turn demand for one role on one profile and model,
+/// aggregated from `session_turn_usage` for weekly cross-role reserve planning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HourlyRoleDemandBucket {
+    pub hour_start_ms: i64,
+    /// The turn's profile: `COALESCE(s.profile, sess.last_profile)`, so a turn
+    /// whose selection predates the profile column still attributes to the
+    /// session's last profile. `None` when both are missing.
+    pub profile_id: Option<String>,
+    pub role: String,
+    pub model: Option<String>,
+    /// Populated only for `primary` and `orchestrator` turns so active
+    /// legacy-pinned sessions can be partitioned at solve time without
+    /// inflating ephemeral child bucket cardinality.
+    pub pinned_session_id: Option<String>,
+    pub priced_usd: f64,
+    pub priced_turns: u64,
+    pub unpriced_turns: u64,
+}
+
+// Match the expression indexed by `session_turn_usage_completed_time`
+// (migration 125) exactly so the time window reads as an index range scan.
+const HOURLY_ROLE_DEMAND_SQL: &str = "SELECT u.session_id, u.body, s.model, s.effort,
+            COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
+            a.kind, a.child_session_id IS NOT NULL
+    FROM session_turn_usage u
+    LEFT JOIN session_turn_selections s USING(session_id, command_id)
+    LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
+    LEFT JOIN sessions sess ON sess.session_id=u.session_id
+    WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
+    AND json_extract(u.body, '$.completed_at_ms') <= ?2";
+
+/// The canonical demand role of one completed turn, mirroring the usage
+/// report's category-first precedence and `canonical_observed_category`'s
+/// spelling. A child with no known category or kind is a `subagent`; a root
+/// session's turn is `primary`.
+fn hourly_demand_role(is_child: bool, category: Option<&str>, kind: Option<&str>) -> &'static str {
+    if let Some(role) = category.and_then(canonical_observed_category) {
+        return role;
+    }
+    if !is_child {
+        return "primary";
+    }
+    match kind {
+        Some("oracle") => "oracle",
+        Some("reviewer") => "reviewer",
+        _ => "subagent",
+    }
+}
+
+/// Load every completed turn in `[since_ms, until_ms]`, aggregated into hourly
+/// role demand buckets by `(hour, profile, role, model, pinned_session_id)`.
+pub fn load_hourly_role_demand_buckets(
+    since_ms: i64,
+    until_ms: i64,
+    catalogs: &mj_core::usage::model_catalog::ModelCatalogs,
+) -> Result<Vec<HourlyRoleDemandBucket>> {
+    load_hourly_role_demand_buckets_from(&database_path(), since_ms, until_ms, catalogs)
+}
+
+pub fn load_hourly_role_demand_buckets_from(
+    path: &Path,
+    since_ms: i64,
+    until_ms: i64,
+    catalogs: &mj_core::usage::model_catalog::ModelCatalogs,
+) -> Result<Vec<HourlyRoleDemandBucket>> {
+    let connection = open_reader(path)?;
+    hourly_role_demand_buckets(&connection, since_ms, until_ms, catalogs)
+}
+
+fn hourly_role_demand_buckets(
+    connection: &Connection,
+    since_ms: i64,
+    until_ms: i64,
+    catalogs: &mj_core::usage::model_catalog::ModelCatalogs,
+) -> Result<Vec<HourlyRoleDemandBucket>> {
+    #[derive(Default)]
+    struct Accum {
+        priced_ticks: u64,
+        priced_turns: u64,
+        unpriced_turns: u64,
+    }
+    type DemandKey = (
+        i64,
+        Option<String>,
+        &'static str,
+        Option<String>,
+        Option<String>,
+    );
+    let mut buckets: BTreeMap<DemandKey, Accum> = BTreeMap::new();
+    let mut statement = connection.prepare(HOURLY_ROLE_DEMAND_SQL)?;
+    let rows = statement.query_map(params![since_ms, until_ms], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            UsageSelection {
+                model: row.get(2)?,
+                effort: row.get(3)?,
+            },
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, bool>(7)?,
+        ))
+    })?;
+    for row in rows {
+        let (session_id, body, selection, profile_id, category, kind, is_child) = row?;
+        let turn = deserialize_turn_outcome(&body)?;
+        let role = hourly_demand_role(is_child, category.as_deref(), kind.as_deref());
+        let model = selection
+            .model
+            .clone()
+            .map(|model| catalogs.priced_model(profile_id.as_deref(), model));
+        let pinned_session_id =
+            matches!(role, "primary" | "orchestrator").then_some(session_id.clone());
+        let key = (
+            mj_core::usage::hour_start_ms(turn.completed_at_ms),
+            profile_id.clone(),
+            role,
+            model,
+            pinned_session_id,
+        );
+        let accum = buckets.entry(key).or_default();
+        let priced = match turn.usage {
+            Some(usage) if usage.scope == UsageScope::Turn => {
+                let mut attributed = BTreeMap::new();
+                attribute(&usage, selection, &mut attributed)?;
+                let mut sum = 0u64;
+                let mut known = !attributed.is_empty();
+                for (attributed_selection, totals) in &attributed {
+                    let attributed_model = attributed_selection
+                        .model
+                        .clone()
+                        .map(|model| catalogs.priced_model(profile_id.as_deref(), model));
+                    match estimate_model_cost(&usage, attributed_model.as_deref(), totals)? {
+                        Some(part) => {
+                            sum = sum
+                                .checked_add(part)
+                                .context("hourly demand cost overflow")?
+                        }
+                        None => known = false,
+                    }
+                }
+                known.then_some(sum)
+            }
+            _ => None,
+        };
+        match priced {
+            Some(ticks) => {
+                accum.priced_ticks = accum
+                    .priced_ticks
+                    .checked_add(ticks)
+                    .context("hourly demand cost overflow")?;
+                accum.priced_turns += 1;
+            }
+            None => accum.unpriced_turns += 1,
+        }
+    }
+    Ok(buckets
+        .into_iter()
+        .map(
+            |((hour_start_ms, profile_id, role, model, pinned_session_id), accum)| {
+                HourlyRoleDemandBucket {
+                    hour_start_ms,
+                    profile_id,
+                    role: role.into(),
+                    model,
+                    pinned_session_id,
+                    priced_usd: accum.priced_ticks as f64
+                        / mj_core::usage::USD_TICKS_PER_DOLLAR as f64,
+                    priced_turns: accum.priced_turns,
+                    unpriced_turns: accum.unpriced_turns,
+                }
+            },
+        )
+        .collect())
 }
 
 /// Bounded query for local category burn switchover (`N >= min_samples`).
@@ -1755,6 +1954,360 @@ mod tests {
             (subtle.mean_api_usd - 1.0).abs() < 1e-6,
             "expected $1.00 for 10^10 USD ticks, got {}",
             subtle.mean_api_usd
+        );
+        Ok(())
+    }
+
+    fn insert_demand_turn(
+        connection: &Connection,
+        session: &str,
+        command: &str,
+        ordinal: u64,
+        completed_at_ms: i64,
+        usage: serde_json::Value,
+    ) -> Result<()> {
+        let turn: MaterializedTurnOutcome = serde_json::from_value(serde_json::json!({
+            "command_id": command, "completed_ordinal": ordinal,
+            "completed_at_ms": completed_at_ms,
+            "outcome": {"kind":"completed","stop_reason":"EndTurn"},
+            "usage": usage
+        }))?;
+        connection.execute(
+            "INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+             VALUES (?1, ?2, ?3, 0, ?4)",
+            params![session, command, ordinal, serialize_turn_outcome(&turn)?],
+        )?;
+        Ok(())
+    }
+
+    // 500,000 input tokens on gpt-6.2-sol at $2 / 1M tokens prices to $1.00.
+    fn priced_demand_usage() -> serde_json::Value {
+        serde_json::json!({"scope":"turn","total_tokens":500_000,"input_tokens":500_000,"output_tokens":0})
+    }
+
+    fn insert_demand_selection(
+        connection: &Connection,
+        session: &str,
+        command: &str,
+        model: Option<&str>,
+        profile: Option<&str>,
+    ) -> Result<()> {
+        connection.execute(
+            "INSERT INTO session_turn_selections(session_id, command_id, model, profile)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session, command, model, profile],
+        )?;
+        Ok(())
+    }
+
+    fn bucket(
+        hour_start_ms: i64,
+        profile: Option<&str>,
+        role: &str,
+        model: Option<&str>,
+        pinned: Option<&str>,
+        totals: (f64, u64, u64),
+    ) -> HourlyRoleDemandBucket {
+        HourlyRoleDemandBucket {
+            hour_start_ms,
+            profile_id: profile.map(str::to_owned),
+            role: role.into(),
+            model: model.map(str::to_owned),
+            pinned_session_id: pinned.map(str::to_owned),
+            priced_usd: totals.0,
+            priced_turns: totals.1,
+            unpriced_turns: totals.2,
+        }
+    }
+
+    #[test]
+    fn hourly_role_demand_query_uses_the_completed_time_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("demand-index.sqlite3");
+        let connection = open(&path)?;
+        let mut statement =
+            connection.prepare(&format!("EXPLAIN QUERY PLAN {HOURLY_ROLE_DEMAND_SQL}"))?;
+        let plan = statement
+            .query_map(params![0i64, 1i64], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(
+            plan.iter().any(|detail| {
+                detail.contains("SEARCH u USING INDEX session_turn_usage_completed_time")
+            }),
+            "hourly demand query does not range-scan the completed-time index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|detail| detail.contains("SCAN u")),
+            "hourly demand query falls back to a full table scan: {plan:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hourly_role_demand_buckets_classify_pin_price_and_aggregate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("demand.sqlite3");
+        let hour = 1_800_000_000_000; // an exact clock-hour boundary
+        let catalogs = mj_core::usage::model_catalog::ModelCatalogs::default();
+        for id in [
+            "root", "orch", "rev", "brief", "oracle", "subtle", "sf", "worker",
+        ] {
+            save_session_to(&path, &super::super::tests::session(id, "project"))?;
+        }
+        let connection = open(&path)?;
+        connection.execute_batch(
+            "INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category, kind)
+             VALUES ('orch','root','manage','supervisor',NULL),
+                    ('rev','root','review',NULL,'reviewer'),
+                    ('brief','root','brief','brief_writer',NULL),
+                    ('oracle','root','consult',NULL,'oracle'),
+                    ('subtle','root','think','subtle','worker'),
+                    ('sf','root','work','straightforward','worker'),
+                    ('worker','root','work',NULL,'worker');",
+        )?;
+        for (index, session) in ["orch", "rev", "brief", "oracle", "subtle", "sf", "worker"]
+            .into_iter()
+            .enumerate()
+        {
+            let command = format!("c-{session}");
+            insert_demand_selection(
+                &connection,
+                session,
+                &command,
+                Some("gpt-6.2-sol"),
+                Some("codex"),
+            )?;
+            insert_demand_turn(
+                &connection,
+                session,
+                &command,
+                index as u64 + 1,
+                hour + 100,
+                priced_demand_usage(),
+            )?;
+        }
+        // The root aggregates a priced and an unpriced turn into separate model
+        // buckets in one hour, plus a second priced turn in the next hour.
+        insert_demand_selection(
+            &connection,
+            "root",
+            "r1",
+            Some("gpt-6.2-sol"),
+            Some("codex"),
+        )?;
+        insert_demand_turn(
+            &connection,
+            "root",
+            "r1",
+            8,
+            hour + 100,
+            priced_demand_usage(),
+        )?;
+        insert_demand_selection(
+            &connection,
+            "root",
+            "r2",
+            Some("custom-model"),
+            Some("codex"),
+        )?;
+        insert_demand_turn(
+            &connection,
+            "root",
+            "r2",
+            9,
+            hour + 200,
+            priced_demand_usage(),
+        )?;
+        insert_demand_selection(
+            &connection,
+            "root",
+            "r3",
+            Some("gpt-6.2-sol"),
+            Some("codex"),
+        )?;
+        insert_demand_turn(
+            &connection,
+            "root",
+            "r3",
+            10,
+            hour + mj_core::usage::HOUR_MS + 100,
+            priced_demand_usage(),
+        )?;
+        drop(connection);
+
+        let buckets = load_hourly_role_demand_buckets_from(
+            &path,
+            hour,
+            hour + 2 * mj_core::usage::HOUR_MS - 1,
+            &catalogs,
+        )?;
+        let expected = vec![
+            bucket(
+                hour,
+                Some("codex"),
+                "brief_writer",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "oracle",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "orchestrator",
+                Some("gpt-6.2-sol"),
+                Some("orch"),
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "primary",
+                Some("custom-model"),
+                Some("root"),
+                (0.0, 0, 1),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "primary",
+                Some("gpt-6.2-sol"),
+                Some("root"),
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "reviewer",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "straightforward",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "subagent",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour,
+                Some("codex"),
+                "subtle",
+                Some("gpt-6.2-sol"),
+                None,
+                (1.0, 1, 0),
+            ),
+            bucket(
+                hour + mj_core::usage::HOUR_MS,
+                Some("codex"),
+                "primary",
+                Some("gpt-6.2-sol"),
+                Some("root"),
+                (1.0, 1, 0),
+            ),
+        ];
+        assert_eq!(buckets, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn hourly_role_demand_buckets_recover_profiles_and_leave_ghosts_unattributed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("demand-profiles.sqlite3");
+        let hour = 1_800_000_000_000;
+        let catalogs = mj_core::usage::model_catalog::ModelCatalogs::default();
+        let mut orphan = super::super::tests::session("orphan", "project");
+        orphan.last_profile = "codex2".into();
+        let mut withsel = super::super::tests::session("withsel", "project");
+        withsel.last_profile = "codex2".into();
+        save_session_to(&path, &orphan)?;
+        save_session_to(&path, &withsel)?;
+        let connection = open(&path)?;
+        let ws: String =
+            connection.query_row("SELECT workspace_id FROM workspaces LIMIT 1", [], |r| {
+                r.get(0)
+            })?;
+        // A turn body remains after a destroyed session's operational row: the
+        // context satisfies the foreign key, but no `sessions` row is left to
+        // recover a profile from.
+        connection.execute(
+            "INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+             VALUES ('ghost', 'b1', ?1, '2026-11-23T00:00:00Z', 'codex')",
+            params![ws],
+        )?;
+        // No selection row at all: the session's last profile must carry the turn.
+        insert_demand_turn(
+            &connection,
+            "orphan",
+            "o1",
+            1,
+            hour + 100,
+            priced_demand_usage(),
+        )?;
+        // The selection's own profile wins over the session's current one.
+        insert_demand_selection(&connection, "withsel", "w1", None, Some("codex3"))?;
+        insert_demand_turn(
+            &connection,
+            "withsel",
+            "w1",
+            1,
+            hour + 100,
+            priced_demand_usage(),
+        )?;
+        insert_demand_turn(
+            &connection,
+            "ghost",
+            "g1",
+            1,
+            hour + 100,
+            priced_demand_usage(),
+        )?;
+        drop(connection);
+
+        let buckets = load_hourly_role_demand_buckets_from(
+            &path,
+            hour,
+            hour + mj_core::usage::HOUR_MS - 1,
+            &catalogs,
+        )?;
+        assert_eq!(
+            buckets,
+            vec![
+                bucket(hour, None, "primary", None, Some("ghost"), (0.0, 0, 1)),
+                bucket(
+                    hour,
+                    Some("codex2"),
+                    "primary",
+                    None,
+                    Some("orphan"),
+                    (0.0, 0, 1)
+                ),
+                bucket(
+                    hour,
+                    Some("codex3"),
+                    "primary",
+                    None,
+                    Some("withsel"),
+                    (0.0, 0, 1)
+                ),
+            ]
         );
         Ok(())
     }

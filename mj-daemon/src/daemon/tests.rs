@@ -1017,6 +1017,8 @@ async fn published_quota_reaches_an_attached_client_through_the_runtime_feed() {
         resets_at_epoch_seconds: Some(now + 24 * 3600),
     };
     let report = |ts: u64, remaining: u8| mj_client::quota::ProfileQuota {
+        account_identity_hash: None,
+
         monthly_price_usd: None,
         paid_credits: None,
         banked_resets: None,

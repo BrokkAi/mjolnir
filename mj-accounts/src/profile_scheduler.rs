@@ -73,7 +73,9 @@ impl CandidateQuota {
     }
 }
 
-fn scheduling_report(
+/// The report scheduling trusts for one publication: a clean latest probe,
+/// else a schedulable `last_good` during a transient failure.
+pub fn scheduling_report(
     publication: &crate::quota::QuotaReportPublication,
     now_seconds: i64,
 ) -> Option<&crate::quota::ProfileQuota> {
@@ -313,6 +315,9 @@ pub struct SchedulingContext<'a> {
     pub telemetry: &'a crate::quota_telemetry::QuotaTelemetrySnapshot,
     pub power_ranking: &'a crate::power_ranking::PowerRankingSnapshot,
     pub now_seconds: i64,
+    /// The session this draw is for, when known. Pinned sessions resolve
+    /// their own synthetic reserve group instead of their role's.
+    pub session_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +327,7 @@ pub enum PlacementDecisionReason {
     PaidSpill {
         sub_5h_unsafe: usize,
         sub_weekly_unsafe: usize,
+        sub_cross_role_reserved: usize,
         sub_exhausted_or_absent: usize,
     },
     UnsafeSubscriptionFallback,
@@ -395,7 +401,12 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
         .collect();
     let sub_weekly: BTreeSet<_> = scored
         .iter()
-        .filter(|p| p.tier == 4)
+        .filter(|p| p.tier == 4 && !p.cross_role_reserved)
+        .map(|p| p.item.as_ref().profile_id.clone())
+        .collect();
+    let sub_cross_role_reserved: BTreeSet<_> = scored
+        .iter()
+        .filter(|p| p.tier == 4 && p.cross_role_reserved)
         .map(|p| p.item.as_ref().profile_id.clone())
         .collect();
     let available_subs: BTreeSet<_> = scored
@@ -464,6 +475,7 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
             2 => PlacementDecisionReason::PaidSpill {
                 sub_5h_unsafe: sub_5h.len(),
                 sub_weekly_unsafe: sub_weekly.len(),
+                sub_cross_role_reserved: sub_cross_role_reserved.len(),
                 sub_exhausted_or_absent: exhausted,
             },
             _ => PlacementDecisionReason::UnsafeSubscriptionFallback,
@@ -546,6 +558,9 @@ struct ScoredPool<T> {
     paid_cost_usd: Option<f64>,
     estimated_cost_usd: Option<f64>,
     binding_failure: Option<BindingWindowFailure>,
+    /// Tier 4 because a cross-role reserve (not the role's own weekly runway)
+    /// pushed this pool below Paid. Counted separately from weekly-unsafe.
+    cross_role_reserved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -777,6 +792,20 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
     let category = ctx.category.unwrap_or("primary");
     let cat_stats = ctx.telemetry.category_stats(category);
     let canonical_category = canonical_observed_category(category).unwrap_or(category);
+    // Protection is decided once at refresh time and looked up by role, never
+    // inferred from the candidates that survived this draw.
+    let mut candidate_models: Vec<String> = raw_candidates
+        .iter()
+        .map(|item| item.as_ref().model.clone())
+        .collect();
+    candidate_models.sort();
+    candidate_models.dedup();
+    let candidate_models: Vec<&str> = candidate_models.iter().map(String::as_str).collect();
+    let caller_membership = ctx.telemetry.resolve_caller_membership(
+        canonical_category,
+        &candidate_models,
+        ctx.session_id,
+    );
 
     // 1. Price every eligible candidate before pool-first deduplication so
     // live cost observations can beat benchmark throughput on paid pools.
@@ -950,15 +979,15 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
         let cand = item.as_ref();
         let is_anchor = ctx.ranking_anchor == Some(cand.profile_id.as_str());
 
-        let (tier, weight, binding_failure) = match &cand.quota {
-            CandidateQuota::Unknown => (1u8, 1.0, None),
+        let (tier, weight, binding_failure, cross_role_reserved) = match &cand.quota {
+            CandidateQuota::Unknown => (1u8, 1.0, None, false),
             CandidateQuota::UsagePriced => {
                 let tp200_api = lookup
                     .as_ref()
                     .and_then(|l| l.tasks_per_200_api.or(l.tasks_per_200_sub))
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .unwrap_or(1.0);
-                (2u8, tp200_api, None)
+                (2u8, tp200_api, None, false)
             }
             CandidateQuota::Subscription {
                 windows,
@@ -976,12 +1005,12 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None)
+                        (2u8, tp200 * credit_w, None, false)
                     } else if windows.is_empty() && paid_credits.is_some() {
                         // Exhausted paid-only subscription with 0 credits.
                         continue;
                     } else {
-                        (1u8, 1.0, None)
+                        (1u8, 1.0, None, false)
                     }
                 } else if evals.iter().any(|e| e.remaining_pct <= 0.0) {
                     // Exhausted subscription: fall back to Paid credits if allowed, else drop (tier 6).
@@ -994,7 +1023,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             .and_then(|l| l.tasks_per_200_sub.or(l.tasks_per_200_api))
                             .filter(|v| v.is_finite() && *v > 0.0)
                             .unwrap_or(1.0);
-                        (2u8, tp200 * credit_w, None)
+                        (2u8, tp200 * credit_w, None, false)
                     } else {
                         continue;
                     }
@@ -1035,59 +1064,106 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     let mut u_5h: Option<f64> = None;
                     let mut all_above_reserve = true;
                     let mut five_hour_safe = true;
-                    let mut weekly_safe = true;
+                    // Kept apart so a pool demoted earlier for its own runway
+                    // or floor never counts as a cross-role spill.
+                    let mut unreserved_weekly_safe = true;
+                    let mut cross_role_reserve_failed = false;
                     let mut failing_tier3: Option<BindingWindowFailure> = None;
                     let mut failing_tier4: Option<BindingWindowFailure> = None;
 
                     for ev in &evals {
+                        let is_long = ev.kind == crate::quota_telemetry::WindowKind::Long;
+                        let cross_role_reserve = if is_long {
+                            ctx.telemetry.cross_role_reserve_pct(
+                                &cand.profile_id,
+                                ev.model_scope.as_deref(),
+                                &caller_membership,
+                            )
+                        } else {
+                            0.0
+                        };
+                        // Smooth reserve taper: `u_w = h_w / f_w`, so scaling by
+                        // the effective headroom over the raw headroom keeps the
+                        // same pace fraction while the quadratic weight collapses
+                        // as unreserved surplus shrinks.
+                        let eff_h_w = (ev.remaining_pct - RESERVE_FLOOR_PCT - cross_role_reserve)
+                            .max(0.0)
+                            / 100.0;
+                        let ev_u_w = if cross_role_reserve > 0.0 {
+                            if ev.h_w > 0.0 {
+                                ev.u_w * (eff_h_w / ev.h_w)
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            ev.u_w
+                        };
                         match ev.kind {
                             crate::quota_telemetry::WindowKind::Long => {
-                                u_long = Some(u_long.map_or(ev.u_w, |cur| cur.min(ev.u_w)));
+                                u_long = Some(u_long.map_or(ev_u_w, |cur| cur.min(ev_u_w)));
                             }
                             crate::quota_telemetry::WindowKind::Short5h => {
                                 u_5h = Some(u_5h.map_or(ev.u_w, |cur| cur.min(ev.u_w)));
                             }
                         }
-                        let mut runway_margin: Option<f64> = None;
-                        if ev.t_left_hours > 0.0 {
-                            let wt = ctx.telemetry.window_telemetry(
-                                &cand.profile_id,
-                                cand.cache_identity.as_deref(),
+                        let wt = ctx.telemetry.window_telemetry(
+                            &cand.profile_id,
+                            cand.cache_identity.as_deref(),
+                            ev.kind,
+                            ev.model_scope.as_deref(),
+                        );
+                        let v_60m = if ev.reset_elapsed {
+                            0.0
+                        } else {
+                            wt.map_or(0.0, |t| t.trailing_60m_pct_per_hour)
+                        };
+                        let second_to_last = wt.and_then(|t| t.second_to_last_clean_ts);
+                        let ratio = wt.and_then(|t| t.five_hour_to_weekly_ratio);
+                        let burn = |usd| {
+                            mean_burn_for_window_pct(
+                                usd,
                                 ev.kind,
-                                ev.model_scope.as_deref(),
-                            );
-                            let v_60m = if ev.reset_elapsed {
-                                0.0
-                            } else {
-                                wt.map_or(0.0, |t| t.trailing_60m_pct_per_hour)
-                            };
-                            let second_to_last = wt.and_then(|t| t.second_to_last_clean_ts);
-                            let ratio = wt.and_then(|t| t.five_hour_to_weekly_ratio);
-                            let burn = |usd| {
-                                mean_burn_for_window_pct(
-                                    usd,
-                                    ev.kind,
-                                    pricing.weekly_budget,
-                                    pricing.budget_price(),
-                                    pricing.plan_price,
-                                    ratio,
-                                )
-                            };
-                            let reserved: f64 = ctx
-                                .telemetry
-                                .qualifying_placements(
-                                    &cand.profile_id,
+                                pricing.weekly_budget,
+                                pricing.budget_price(),
+                                pricing.plan_price,
+                                ratio,
+                            )
+                        };
+                        // Placements are recorded per profile, but one physical
+                        // account's members share a single allowance: a draw
+                        // on a peer profile spends the same pool and must be
+                        // charged to it here. A placement only spends a scoped
+                        // window when its recorded model belongs to that
+                        // window's scope; without a model it stays
+                        // conservatively charged.
+                        let reserved: f64 = ctx
+                            .telemetry
+                            .weekly_reserves
+                            .pool_member_profiles(&cand.profile_id, ev.model_scope.as_deref())
+                            .into_iter()
+                            .flat_map(|member| {
+                                ctx.telemetry.qualifying_placements(
+                                    member,
                                     second_to_last,
                                     ev.cycle_start,
                                     ctx.now_seconds,
                                 )
-                                .map(|placement| burn(placement_cost(placement)))
-                                .sum();
-                            let new_burn = burn(cand_est_usd);
-                            let rem_eff =
-                                ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
-                            let required =
-                                v_60m * cat_stats.runway_duration_hours.min(ev.t_left_hours);
+                            })
+                            .filter(|placement| {
+                                ev.model_scope.as_deref().is_none_or(|scope| {
+                                    placement.model.as_deref().is_none_or(|model| {
+                                        mj_core::config::model_matches_scope(model, scope)
+                                    })
+                                })
+                            })
+                            .map(|placement| burn(placement_cost(placement)))
+                            .sum();
+                        let new_burn = burn(cand_est_usd);
+                        let rem_eff = ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
+                        let mut required: f64 = 0.0;
+                        let mut runway_margin: Option<f64> = None;
+                        if ev.t_left_hours > 0.0 {
+                            required = v_60m * cat_stats.runway_duration_hours.min(ev.t_left_hours);
                             let margin = rem_eff - required;
                             runway_margin = Some(margin);
                             if margin < 0.0 {
@@ -1102,10 +1178,26 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                                         record_binding_failure(&mut failing_tier3, failure);
                                     }
                                     crate::quota_telemetry::WindowKind::Long => {
-                                        weekly_safe = false;
+                                        unreserved_weekly_safe = false;
                                         record_binding_failure(&mut failing_tier4, failure);
                                     }
                                 }
+                            }
+                        }
+                        if is_long {
+                            let eff_above_reserve =
+                                ev.remaining_pct - RESERVE_FLOOR_PCT - cross_role_reserve > 0.0;
+                            let margin = rem_eff - cross_role_reserve - required;
+                            if cross_role_reserve > 0.0 && (!eff_above_reserve || margin < 0.0) {
+                                cross_role_reserve_failed = true;
+                                record_binding_failure(
+                                    &mut failing_tier4,
+                                    BindingWindowFailure {
+                                        kind: ev.kind,
+                                        remaining_pct: ev.remaining_pct,
+                                        margin_pct: margin,
+                                    },
+                                );
                             }
                         }
                         if ev.h_w <= 0.0 {
@@ -1133,10 +1225,18 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     }
                     .max(f64::MIN_POSITIVE);
 
+                    // A pool is a cross-role spill only when the reserve is
+                    // what demoted it: it must sit above the floor and pass
+                    // its own weekly runway unaided.
+                    let weekly_safe = unreserved_weekly_safe && !cross_role_reserve_failed;
+                    let cross_role_reserved =
+                        all_above_reserve && unreserved_weekly_safe && cross_role_reserve_failed;
                     // Tier 2 (Unified Paid) intentionally precedes Tier 3/4
                     // single-task runway-unsafe and 1%-floor subscriptions so
-                    // bursts spill before stranding turns (distinct from any
-                    // deferred multi-day cross-role reserve).
+                    // bursts spill before stranding turns. A pool whose only
+                    // failure is the cross-role reserve is demoted below Paid
+                    // (Tier 4) so flexible roles route to unreserved
+                    // subscriptions and paid API first.
                     let (tier, binding_failure) = if !all_above_reserve || !weekly_safe {
                         (4u8, failing_tier4)
                     } else if five_hour_safe {
@@ -1144,7 +1244,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     } else {
                         (3u8, failing_tier3)
                     };
-                    (tier, weight, binding_failure)
+                    (tier, weight, binding_failure, cross_role_reserved)
                 }
             }
         };
@@ -1163,6 +1263,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
             weight,
             is_anchor,
             binding_failure,
+            cross_role_reserved,
         });
     }
 
@@ -1190,7 +1291,13 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weekly_reserve::{
+        CrossRoleReservePlan, PoolIdentity, PoolReserveAllocation, ProtectedGroupKey,
+        RoleReserveMembership,
+    };
     use mj_client::quota::PaidCredits;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     fn candidate(quota: CandidateQuota, may_consume_credits: bool) -> SubagentCandidate {
         SubagentCandidate {
@@ -1253,6 +1360,8 @@ mod tests {
         error: Option<&str>,
     ) -> crate::quota::ProfileQuota {
         crate::quota::ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             monthly_price_usd: Some(200),
@@ -1505,6 +1614,7 @@ mod tests {
             telemetry: &QuotaTelemetrySnapshot::default(),
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let ctx = SchedulingContext {
             telemetry: &telemetry,
@@ -1673,6 +1783,7 @@ mod tests {
                     telemetry,
                     power_ranking,
                     now_seconds: now,
+                    session_id: None,
                 },
             )
         };
@@ -1817,6 +1928,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -1909,6 +2021,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -1993,6 +2106,7 @@ mod tests {
                     telemetry,
                     power_ranking: ranking,
                     now_seconds: now,
+                    session_id: None,
                 },
             )[0]
             .tier
@@ -2014,6 +2128,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![cand.clone(), paid.clone()];
         let decision =
@@ -2114,6 +2229,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![sub, paid];
         let decision =
@@ -2172,6 +2288,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: &ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             ScheduledCandidate {
@@ -2276,6 +2393,7 @@ mod tests {
             telemetry: &learned_telemetry,
             power_ranking: &ranking,
             now_seconds: now,
+            session_id: None,
         };
         let paid_entry = |model: &str| ScheduledCandidate {
             profile_id: "dsh".into(),
@@ -2304,6 +2422,7 @@ mod tests {
             telemetry: &telemetry,
             power_ranking: ranking,
             now_seconds: now,
+            session_id: None,
         };
         let mut candidates = vec![
             scheduled_sub(
@@ -2354,6 +2473,625 @@ mod tests {
                 .map(|c| c.profile_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["codex-1"]
+        );
+    }
+
+    fn scoped_week_window(
+        remaining: u8,
+        resets_at: i64,
+        scope: Option<&str>,
+    ) -> crate::quota::QuotaWindow {
+        crate::quota::QuotaWindow {
+            model_scope: scope.map(str::to_owned),
+            ..week_window(remaining, resets_at)
+        }
+    }
+
+    fn short_window(remaining: u8, resets_at: i64) -> crate::quota::QuotaWindow {
+        crate::quota::QuotaWindow {
+            label: "5h".into(),
+            remaining_percent: Some(remaining),
+            duration_seconds: Some(5 * 3600),
+            model_scope: None,
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: Some(resets_at),
+        }
+    }
+
+    fn reserve_pool(account: &str, scope: Option<&str>) -> PoolIdentity {
+        PoolIdentity {
+            account_key: account.into(),
+            model_scope: scope.map(str::to_owned),
+        }
+    }
+
+    fn reserve_group(pools: &[PoolIdentity]) -> ProtectedGroupKey {
+        pools.iter().cloned().collect()
+    }
+
+    fn reserve_allocation(
+        total_reserved_pct: f64,
+        group: &ProtectedGroupKey,
+    ) -> PoolReserveAllocation {
+        PoolReserveAllocation {
+            total_reserved_pct,
+            by_group_pct: [(group.clone(), total_reserved_pct)].into(),
+        }
+    }
+
+    fn reserve_snapshot(
+        roles: &[(&str, RoleReserveMembership)],
+        legs: &[(&str, RoleReserveMembership)],
+        profile_pools: &[(&str, Option<&str>, PoolIdentity)],
+        pools: &[(PoolIdentity, PoolReserveAllocation)],
+    ) -> crate::quota_telemetry::QuotaTelemetrySnapshot {
+        let plan = CrossRoleReservePlan {
+            profile_to_pool: profile_pools
+                .iter()
+                .map(|(profile, scope, pool)| {
+                    (
+                        (profile.to_string(), scope.map(str::to_owned)),
+                        pool.clone(),
+                    )
+                })
+                .collect(),
+            role_membership: roles
+                .iter()
+                .map(|(role, membership)| (role.to_string(), membership.clone()))
+                .collect(),
+            reviewer_leg_membership: legs
+                .iter()
+                .map(|(model, membership)| (model.to_string(), membership.clone()))
+                .collect(),
+            pools: pools.iter().cloned().collect(),
+            ..Default::default()
+        };
+        crate::quota_telemetry::QuotaTelemetrySnapshot {
+            weekly_reserves: Arc::new(plan),
+            ..Default::default()
+        }
+    }
+
+    fn usage_priced(
+        profile: &str,
+        harness: mj_core::config::HarnessKind,
+        model: &str,
+    ) -> ScheduledCandidate {
+        ScheduledCandidate {
+            profile_id: profile.into(),
+            harness,
+            model: model.into(),
+            effort: None,
+            quota: CandidateQuota::UsagePriced,
+            may_consume_credits: false,
+            cache_identity: None,
+        }
+    }
+
+    fn draw_for(
+        telemetry: &crate::quota_telemetry::QuotaTelemetrySnapshot,
+        ranking: &crate::power_ranking::PowerRankingSnapshot,
+        category: &str,
+        placement: Placement,
+        candidates: &mut Vec<ScheduledCandidate>,
+        now: i64,
+    ) -> PlacementDecision {
+        let ctx = SchedulingContext {
+            placement,
+            category: Some(category),
+            ranking_anchor: None,
+            telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        draw_scheduled_candidates_with_decision(candidates, &ctx)
+            .unwrap()
+            .expect("a candidate is drawable")
+    }
+
+    #[test]
+    fn cross_role_reserve_steers_flexible_subtle_to_unreserved_then_paid() {
+        use crate::quota_telemetry::{WindowKey, WindowKind, WindowTelemetry};
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let codex_pool = reserve_pool("acct:codex", None);
+        let group = reserve_group(std::slice::from_ref(&codex_pool));
+        let protected = RoleReserveMembership::Protected(group.clone());
+        let mut telemetry = reserve_snapshot(
+            &[
+                ("subtle", RoleReserveMembership::Flexible),
+                ("primary", protected.clone()),
+                ("orchestrator", protected.clone()),
+                ("reviewer", protected.clone()),
+            ],
+            &[("gpt-6.1-terra", protected.clone())],
+            &[("codex5", None, codex_pool.clone())],
+            &[(codex_pool.clone(), reserve_allocation(50.0, &group))],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let codex = scheduled_sub(
+            "codex5",
+            HarnessKind::Codex,
+            "gpt-6.1-terra",
+            None,
+            Some(200),
+            vec![week_window(51, now + 6 * 86_400)],
+            None,
+            false,
+        );
+        let kimi = scheduled_sub(
+            "kimi",
+            HarnessKind::Kimi,
+            "kimi-k3",
+            None,
+            Some(200),
+            vec![week_window(67, now + 3 * 86_400)],
+            None,
+            false,
+        );
+        let dsh = usage_priced("dsh", HarnessKind::Dsh, "deepseek-flash");
+
+        // OpenAI sits behind the reserve in Tier 4; Moonshot is the unreserved
+        // subscription winner and dsh is the paid fallback.
+        let decision = draw_for(
+            &telemetry,
+            ranking,
+            "subtle",
+            Placement::Child,
+            &mut vec![codex.clone(), kimi.clone(), dsh.clone()],
+            now,
+        );
+        assert_eq!(
+            (decision.chosen_profile.as_str(), decision.chosen_tier),
+            ("kimi", 0)
+        );
+
+        // A 5h-unsafe Moonshot drops to Tier 3, so the paid API spills first
+        // and the reserve is reported as the binding reason.
+        let mut unsafe_kimi = kimi;
+        let CandidateQuota::Subscription { windows, .. } = &mut unsafe_kimi.quota else {
+            unreachable!()
+        };
+        windows.push(short_window(5, now + 3600));
+        telemetry.windows.insert(
+            WindowKey {
+                profile_id: "kimi".into(),
+                cache_identity: "id-kimi".into(),
+                window_kind: WindowKind::Short5h,
+                model_scope: None,
+            },
+            WindowTelemetry {
+                trailing_60m_pct_per_hour: 100.0,
+                ..WindowTelemetry::default()
+            },
+        );
+        let decision = draw_for(
+            &telemetry,
+            ranking,
+            "subtle",
+            Placement::Child,
+            &mut vec![codex.clone(), unsafe_kimi, dsh],
+            now,
+        );
+        assert_eq!(
+            (decision.chosen_profile.as_str(), decision.chosen_tier),
+            ("dsh", 2)
+        );
+        match decision.reason {
+            PlacementDecisionReason::PaidSpill {
+                sub_5h_unsafe,
+                sub_weekly_unsafe,
+                sub_cross_role_reserved,
+                ..
+            } => {
+                assert!(sub_5h_unsafe > 0, "Moonshot is 5h-unsafe");
+                assert_eq!(
+                    sub_weekly_unsafe, 0,
+                    "the reserve is not the pool's own runway"
+                );
+                assert!(sub_cross_role_reserved > 0, "OpenAI is reserve-blocked");
+            }
+            other => panic!("expected a paid spill, got {other:?}"),
+        }
+
+        // Subscription-only roles may draw against their own reserved share.
+        for (category, placement) in [
+            ("primary", Placement::TopLevel),
+            ("orchestrator", Placement::Orchestrator),
+            ("reviewer", Placement::Child),
+        ] {
+            let decision = draw_for(
+                &telemetry,
+                ranking,
+                category,
+                placement,
+                &mut vec![codex.clone()],
+                now,
+            );
+            assert_eq!(
+                (decision.chosen_profile.as_str(), decision.chosen_tier),
+                ("codex5", 0),
+                "{category} owns the reserve"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_role_reserve_membership_survives_cooled_peers() {
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let codex5_pool = reserve_pool("acct:codex5", None);
+        let codex2_pool = reserve_pool("acct:codex2", None);
+        let group = reserve_group(&[codex5_pool.clone(), codex2_pool.clone()]);
+        let protected = RoleReserveMembership::Protected(group.clone());
+        let telemetry = reserve_snapshot(
+            &[
+                ("subtle", RoleReserveMembership::Flexible),
+                ("reviewer", protected.clone()),
+            ],
+            &[("gpt-6.1-terra", protected.clone())],
+            &[
+                ("codex5", None, codex5_pool.clone()),
+                ("codex2", None, codex2_pool.clone()),
+            ],
+            &[
+                (codex5_pool, reserve_allocation(50.0, &group)),
+                (codex2_pool, reserve_allocation(50.0, &group)),
+            ],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let codex5 = scheduled_sub(
+            "codex5",
+            HarnessKind::Codex,
+            "gpt-6.1-terra",
+            None,
+            Some(200),
+            vec![week_window(51, now + 6 * 86_400)],
+            None,
+            false,
+        );
+        let codex2 = scheduled_sub(
+            "codex2",
+            HarnessKind::Codex,
+            "gpt-6.1-terra",
+            None,
+            Some(200),
+            vec![week_window(51, now + 6 * 86_400)],
+            None,
+            false,
+        );
+
+        // dsh and kimi are temporarily absent: subtle must still resolve
+        // Flexible from the refresh-time plan and keep OpenAI in Tier 4.
+        let decision = draw_for(
+            &telemetry,
+            ranking,
+            "subtle",
+            Placement::Child,
+            &mut vec![codex5.clone()],
+            now,
+        );
+        assert_eq!(
+            decision.chosen_tier, 4,
+            "cooled peers do not relax protection"
+        );
+
+        // One cooled Codex peer must not drop the reviewer leg to Flexible:
+        // the remaining account still belongs to the protected group.
+        let decision = draw_for(
+            &telemetry,
+            ranking,
+            "reviewer",
+            Placement::Child,
+            &mut vec![codex2],
+            now,
+        );
+        assert_eq!(
+            (decision.chosen_profile.as_str(), decision.chosen_tier),
+            ("codex2", 0),
+            "the protected reviewer group still owns this pool"
+        );
+    }
+
+    #[test]
+    fn cross_role_reserve_tapers_tier_zero_weight_quadratically() {
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let reserved_pool = reserve_pool("acct:reserved", None);
+        let free_pool = reserve_pool("acct:free", None);
+        let telemetry = reserve_snapshot(
+            &[("subtle", RoleReserveMembership::Flexible)],
+            &[],
+            &[
+                ("reserved", None, reserved_pool.clone()),
+                ("free", None, free_pool.clone()),
+            ],
+            &[(
+                reserved_pool,
+                PoolReserveAllocation {
+                    total_reserved_pct: 25.0,
+                    by_group_pct: BTreeMap::new(),
+                },
+            )],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let reset = now + 3 * 86_400 + 12 * 3600;
+        let mut candidates = vec![
+            scheduled_sub(
+                "reserved",
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                None,
+                Some(200),
+                vec![week_window(31, reset)],
+                None,
+                false,
+            ),
+            scheduled_sub(
+                "free",
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                None,
+                Some(200),
+                vec![week_window(55, reset)],
+                None,
+                false,
+            ),
+        ];
+        let ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("subtle"),
+            ranking_anchor: None,
+            telemetry: &telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
+        let weight = |id: &str| {
+            scores
+                .iter()
+                .find(|score| score.item.profile_id == id)
+                .unwrap()
+                .weight
+        };
+        assert_eq!(scores.iter().map(|score| score.tier).max(), Some(0));
+        assert!(
+            weight("reserved") < weight("free") * 0.05,
+            "5% surplus above the reserve must taper far below an unreserved 55% peer: {} vs {}",
+            weight("reserved"),
+            weight("free")
+        );
+    }
+
+    #[test]
+    fn protected_roles_stay_drawable_in_tier_four_during_shortage() {
+        use crate::quota_telemetry::{WindowKey, WindowKind, WindowTelemetry};
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let codex_pool = reserve_pool("acct:codex", None);
+        let group = reserve_group(std::slice::from_ref(&codex_pool));
+        let mut telemetry = reserve_snapshot(
+            &[("primary", RoleReserveMembership::Protected(group.clone()))],
+            &[],
+            &[("codex5", None, codex_pool.clone())],
+            &[(codex_pool, reserve_allocation(50.0, &group))],
+        );
+        telemetry.windows.insert(
+            WindowKey {
+                profile_id: "codex5".into(),
+                cache_identity: "id-codex5".into(),
+                window_kind: WindowKind::Long,
+                model_scope: None,
+            },
+            WindowTelemetry {
+                trailing_60m_pct_per_hour: 100.0,
+                ..WindowTelemetry::default()
+            },
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let decision = draw_for(
+            &telemetry,
+            ranking,
+            "primary",
+            Placement::TopLevel,
+            &mut vec![scheduled_sub(
+                "codex5",
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                None,
+                Some(200),
+                vec![week_window(10, now + 6 * 86_400)],
+                None,
+                false,
+            )],
+            now,
+        );
+        assert_eq!(decision.chosen_tier, 4, "shortage demotes, never drops");
+        assert_eq!(
+            decision.reason,
+            PlacementDecisionReason::UnsafeSubscriptionFallback
+        );
+    }
+
+    #[test]
+    fn scoped_antigravity_reserve_does_not_gate_argon() {
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let gemini_pool = reserve_pool("acct:agy", Some("gemini,!argon"));
+        let argon_pool = reserve_pool("acct:agy", Some("argon,g1-pro"));
+        let group = reserve_group(std::slice::from_ref(&gemini_pool));
+        let telemetry = reserve_snapshot(
+            &[("subtle", RoleReserveMembership::Flexible)],
+            &[],
+            &[
+                ("agy", Some("gemini,!argon"), gemini_pool.clone()),
+                ("agy", Some("argon,g1-pro"), argon_pool.clone()),
+            ],
+            &[
+                (gemini_pool, reserve_allocation(40.0, &group)),
+                (
+                    argon_pool,
+                    PoolReserveAllocation {
+                        total_reserved_pct: 0.0,
+                        by_group_pct: BTreeMap::new(),
+                    },
+                ),
+            ],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let reset = now + 3 * 86_400;
+        let mut candidates = vec![
+            scheduled_sub(
+                "agy",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(40, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+            scheduled_sub(
+                "agy",
+                HarnessKind::Antigravity,
+                "gemini-pro-orchestrator-g1-pro",
+                None,
+                Some(200),
+                vec![scoped_week_window(40, reset, Some("argon,g1-pro"))],
+                None,
+                false,
+            ),
+        ];
+        let ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("subtle"),
+            ranking_anchor: None,
+            telemetry: &telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
+        let tier = |model: &str| {
+            scores
+                .iter()
+                .find(|score| score.item.model == model)
+                .unwrap()
+                .tier
+        };
+        assert_eq!(
+            tier("gemini-4-neon"),
+            4,
+            "the Gemini-scoped reserve gates Gemini"
+        );
+        assert_eq!(
+            tier("gemini-pro-orchestrator-g1-pro"),
+            0,
+            "the Argon scope carries no reserve"
+        );
+    }
+
+    // Hard-won: d1711baa8: a peer profile's placement was charged against
+    // every scoped window of the shared login, not only the window whose scope
+    // its model belongs to.
+    #[test]
+    fn peer_placements_only_charge_the_scope_their_model_belongs_to() {
+        use crate::database::CellCostKey;
+        use crate::quota_telemetry::RecentPlacement;
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let reset = now + 6 * 86_400;
+        let gemini_pool = reserve_pool("acct:agy", Some("gemini,!argon"));
+        let gpt_pool = reserve_pool("acct:agy", Some("claude,gpt"));
+        let mut telemetry = reserve_snapshot(
+            &[("straightforward", RoleReserveMembership::Flexible)],
+            &[],
+            &[
+                ("agy-a", Some("gemini,!argon"), gemini_pool.clone()),
+                ("agy-b", Some("gemini,!argon"), gemini_pool.clone()),
+                ("agy-a", Some("claude,gpt"), gpt_pool.clone()),
+                ("agy-b", Some("claude,gpt"), gpt_pool.clone()),
+            ],
+            &[
+                (gemini_pool, PoolReserveAllocation::default()),
+                (gpt_pool, PoolReserveAllocation::default()),
+            ],
+        );
+        // A run-away observed Gemini cost makes the peer placement dominate
+        // each window's headroom when it is charged there.
+        telemetry.cell_costs.insert(
+            CellCostKey {
+                category: "subtle".into(),
+                model: "gemini-4-neon".into(),
+                effort: None,
+            },
+            CellCostObservation {
+                total_api_usd: 1_000_000.0,
+                sample_count: 1_000,
+            },
+        );
+        telemetry.recent_placements.insert(
+            "agy-a".into(),
+            vec![RecentPlacement {
+                category: "subtle".into(),
+                model: Some("gemini-4-neon".into()),
+                effort: None,
+                created_at_epoch_seconds: now,
+            }],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let mut candidates = vec![
+            scheduled_sub(
+                "agy-b",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(20, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+            scheduled_sub(
+                "agy-b",
+                HarnessKind::Antigravity,
+                "gpt-6.1-sol",
+                None,
+                Some(200),
+                vec![scoped_week_window(20, reset, Some("claude,gpt"))],
+                None,
+                false,
+            ),
+        ];
+        let ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("straightforward"),
+            ranking_anchor: None,
+            telemetry: &telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
+        let tier = |model: &str| {
+            scores
+                .iter()
+                .find(|score| score.item.model == model)
+                .unwrap()
+                .tier
+        };
+        assert_eq!(
+            tier("gemini-4-neon"),
+            4,
+            "the peer's Gemini placement spends the shared Gemini window"
+        );
+        assert_eq!(
+            tier("gpt-6.1-sol"),
+            0,
+            "the Gemini placement must not charge the peer's GPT window"
         );
     }
 }

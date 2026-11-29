@@ -234,6 +234,10 @@ impl Policy {
         catalog.set_publisher(Arc::new(move || {
             if let Some(state) = weak_state.upgrade() {
                 state.publish_revision();
+                // Newly discovered models change which roles and pools a
+                // reserve can protect; recompute instead of waiting for the
+                // ten-minute poll.
+                state.quota_reserve_refresh.notify_one();
             }
         }));
         let weak_state = Arc::downgrade(&state);
@@ -562,6 +566,7 @@ impl Policy {
                 quota_projections: Vec::new(),
                 probing: self.probing.clone(),
                 cycles: self.cycles,
+                reserve_solver_error: None,
             },
             stamps,
         );
@@ -1317,6 +1322,8 @@ mod tests {
                 cache_identity: "old-profile".into(),
                 last_good: None,
                 report: Some(ProfileQuota {
+                    account_identity_hash: None,
+
                     profile_id: "codex".into(),
                     harness: mj_core::config::HarnessKind::Codex,
                     windows: Vec::new(),
@@ -1334,6 +1341,8 @@ mod tests {
         let outcome = mj_controller::quota::QuotaRefreshOutcome {
             cache_identity: "old-profile".into(),
             report: ProfileQuota {
+                account_identity_hash: None,
+
                 profile_id: "codex".into(),
                 harness: mj_core::config::HarnessKind::Codex,
                 windows: Vec::new(),
@@ -1391,6 +1400,8 @@ mod tests {
         assert_eq!(batch.forced_probes.len(), 1);
         pending.clear();
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![],
@@ -1455,6 +1466,8 @@ mod tests {
         ]);
         let probing = ["b".to_owned()].into_iter().collect();
         let report = |refreshed_at| ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "b".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![],
@@ -1499,6 +1512,8 @@ mod tests {
     #[test]
     fn failed_probe_keeps_the_last_good_reading() {
         let good = ProfileQuota {
+            account_identity_hash: None,
+
             profile_id: "claude".into(),
             harness: mj_core::config::HarnessKind::Claude,
             windows: vec![mj_controller::quota::QuotaWindow {
@@ -1566,6 +1581,8 @@ mod tests {
     #[test]
     fn published_quota_snapshot_keeps_claude_fable_and_hides_other_scopes() {
         let report = ProfileQuota {
+            account_identity_hash: None,
+
             paid_credits: None,
             monthly_price_usd: None,
             banked_resets: None,

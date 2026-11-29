@@ -299,6 +299,11 @@ pub struct ProfileQuotaProjection {
     pub sustainable_pct_per_hour: Option<f64>,
     pub pace_ratio: Option<f64>,
     pub projected_exhaustion_epoch_seconds: Option<i64>,
+    /// Weekly percentage points reserved for subscription-only roles on this
+    /// profile's physical pool at the last telemetry refresh. `None` for short
+    /// windows, unreserved pools, and older daemons (additive wire field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_percent: Option<u8>,
 }
 
 impl PartialEq for ProfileQuotaProjection {
@@ -309,6 +314,7 @@ impl PartialEq for ProfileQuotaProjection {
             && self.is_weekly_window == other.is_weekly_window
             && self.remaining_percent == other.remaining_percent
             && self.resets_at_epoch_seconds == other.resets_at_epoch_seconds
+            && self.reserved_percent == other.reserved_percent
             && self.observed_pct_per_hour.map(f64::to_bits)
                 == other.observed_pct_per_hour.map(f64::to_bits)
             && self.sustainable_pct_per_hour.map(f64::to_bits)

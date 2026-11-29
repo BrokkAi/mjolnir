@@ -41,6 +41,9 @@ pub struct CodexUsageReport {
     pub banked_resets: Option<u64>,
     pub primary: Option<CodexUsageWindow>,
     pub secondary: Option<CodexUsageWindow>,
+    /// PII-free hash of the ChatGPT account the rate limits belong to, used to
+    /// coalesce profiles that share one login.
+    pub account_identity_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +197,9 @@ impl CodexUsageClient {
             .await?;
         let limits = self.read_result(limits_id).await?;
         let account_plan = account.pointer("/account/planType").and_then(Value::as_str);
-        parse_report(&limits, account_plan)
+        let mut report = parse_report(&limits, account_plan)?;
+        report.account_identity_hash = account_identity_hash(&account);
+        Ok(report)
     }
 
     async fn send_request(&mut self, method: &str, params: Value) -> Result<u64, QueryError> {
@@ -643,6 +648,17 @@ fn classify_account(result: &Value) -> Result<(), QueryError> {
     }
 }
 
+/// The PII-free identity of the account behind an `account/read` answer: the
+/// first non-empty of its stable id fields, hashed so the raw identifier
+/// (which can be an email address) is never stored.
+fn account_identity_hash(result: &Value) -> Option<String> {
+    ["/account/accountId", "/account/id", "/account/email"]
+        .iter()
+        .find_map(|path| result.pointer(path).and_then(Value::as_str))
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| mj_client::quota::hash_account_identity(HarnessKind::Codex, id))
+}
+
 fn parse_report(
     result: &Value,
     account_plan: Option<&str>,
@@ -687,6 +703,7 @@ fn parse_snapshot(snapshot: &Value, account_plan: Option<&str>) -> Option<CodexU
         banked_resets: None,
         primary: snapshot.get("primary").and_then(parse_window),
         secondary: snapshot.get("secondary").and_then(parse_window),
+        account_identity_hash: None,
     };
     if report.primary.is_none() && report.secondary.is_none() && report.paid_credits.is_none() {
         None
@@ -761,6 +778,45 @@ fn window_label(minutes: Option<i64>) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_logins_hash_to_one_identity_without_storing_the_raw_id() {
+        let first = json!({"account": {"type": "chatgpt", "accountId": "acct-123"}});
+        // A second profile on the same login sees the same stable id, so the
+        // two reports coalesce onto one physical account.
+        let second = json!({"account": {"type": "chatgpt", "accountId": "acct-123"}});
+        assert_eq!(
+            account_identity_hash(&first),
+            account_identity_hash(&second)
+        );
+        let by_email = json!({"account": {"type": "chatgpt", "email": "owner@example.com"}});
+        let hash = account_identity_hash(&by_email).expect("email identifies the account");
+        assert_eq!(
+            hash,
+            mj_client::quota::hash_account_identity(HarnessKind::Codex, "owner@example.com")
+        );
+        assert!(!hash.contains("owner@example.com"));
+        // Field precedence: a stable account id wins over the email.
+        let both = json!({"account": {
+            "type": "chatgpt", "accountId": "acct-123", "email": "owner@example.com"
+        }});
+        assert_eq!(account_identity_hash(&both), account_identity_hash(&first));
+        assert_ne!(
+            account_identity_hash(&first),
+            account_identity_hash(
+                &json!({"account": {"type": "chatgpt", "accountId": "acct-456"}})
+            )
+        );
+        // No usable identifier: no hash, never a fabricated one.
+        assert_eq!(
+            account_identity_hash(&json!({"account": {"type": "chatgpt", "email": "  "}})),
+            None
+        );
+        assert_eq!(
+            account_identity_hash(&json!({"account": {"type": "chatgpt"}})),
+            None
+        );
+    }
 
     #[cfg(unix)]
     fn test_cache_root(temp: &tempfile::TempDir) -> PathBuf {
