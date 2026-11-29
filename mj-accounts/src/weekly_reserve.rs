@@ -1528,7 +1528,11 @@ fn credits_positive(credits: &PaidCredits) -> bool {
 }
 
 /// Whether the profile is a globally eligible paid fallback: usage-priced by
-/// report or harness, or a subscription allowed to spend usable credits.
+/// report or harness, or a windowless subscription allowed to spend usable
+/// credits. A subscription that still carries included windows is a
+/// subscription pool, not a paid fallback: the scheduler must drain the
+/// included balance before it may divert load onto credits, so a
+/// subscription-only role keeps its protection.
 fn profile_is_paid_fallback(profile: &ReserveProfileInput) -> bool {
     let billing = profile.report.as_ref().map_or_else(
         || mj_client::quota::harness_billing(profile.harness),
@@ -1538,11 +1542,10 @@ fn profile_is_paid_fallback(profile: &ReserveProfileInput) -> bool {
         QuotaBilling::Usage => true,
         QuotaBilling::Subscription => {
             profile.may_consume_credits
-                && profile
-                    .report
-                    .as_ref()
-                    .and_then(|report| report.paid_credits.as_ref())
-                    .is_some_and(credits_positive)
+                && profile.report.as_ref().is_some_and(|report| {
+                    report.windows.is_empty()
+                        && report.paid_credits.as_ref().is_some_and(credits_positive)
+                })
         }
         QuotaBilling::Unknown => false,
     }
@@ -1637,6 +1640,10 @@ fn pool_weekly_budget_usd(
 struct RoleResolution {
     role: String,
     membership: RoleReserveMembership,
+    /// The role's eligible subscription pools, even when it is `Flexible`.
+    /// Legacy pin detection uses them to tell a still-configured primary pool
+    /// from one the current config no longer offers.
+    eligible_pools: ProtectedGroupKey,
     target_harness: Option<HarnessKind>,
     target_model: Option<String>,
 }
@@ -1644,14 +1651,19 @@ struct RoleResolution {
 /// Classify one role's choices: `Protected` with the exact pool set when at
 /// least one eligible subscription pool exists and no globally eligible paid
 /// fallback does, else `Flexible`. Decided once here from global config and
-/// live reports, never from a draw's surviving candidates.
+/// live reports, never from a draw's surviving candidates. With
+/// `delegation_only`, only pools and profiles whose harness receives
+/// Mjolnir's delegation tools can serve the role.
 fn resolve_role(
     role: &str,
     choices: &[ReserveRoleChoice],
     all_choices: &[SessionConfigChoice],
     pools: &[PhysicalPool],
     profiles: &[ReserveProfileInput],
+    delegation_only: bool,
 ) -> RoleResolution {
+    let harness_allowed =
+        |harness: HarnessKind| !delegation_only || harness.supports_delegation_tools();
     let resolved: Vec<(String, &ReserveRoleChoice)> = choices
         .iter()
         .map(|choice| (model_catalog::model_id(all_choices, &choice.model), choice))
@@ -1667,25 +1679,28 @@ fn resolve_role(
     let eligible: ProtectedGroupKey = pools
         .iter()
         .filter(|pool| {
-            resolved.iter().any(|(identity, choice)| {
-                pool_matches_choice(pool, choice, identity)
-                    && pool.member_profiles.iter().any(|member| {
-                        profile_by_id.get(member.as_str()).is_some_and(|profile| {
-                            profile_offers_choice(profile, choice, identity).is_some()
+            harness_allowed(pool.harness)
+                && resolved.iter().any(|(identity, choice)| {
+                    pool_matches_choice(pool, choice, identity)
+                        && pool.member_profiles.iter().any(|member| {
+                            profile_by_id.get(member.as_str()).is_some_and(|profile| {
+                                profile_offers_choice(profile, choice, identity).is_some()
+                            })
                         })
-                    })
-            })
+                })
         })
         .map(|pool| pool.identity.clone())
         .collect();
-    let has_paid_fallback = profiles.iter().any(|profile| {
-        resolved
-            .iter()
-            .any(|(identity, choice)| profile_offers_choice(profile, choice, identity).is_some())
-            && profile_is_paid_fallback(profile)
-    });
+    let has_paid_fallback = profiles
+        .iter()
+        .filter(|profile| harness_allowed(profile.harness))
+        .any(|profile| {
+            resolved.iter().any(|(identity, choice)| {
+                profile_offers_choice(profile, choice, identity).is_some()
+            }) && profile_is_paid_fallback(profile)
+        });
     let membership = if !eligible.is_empty() && !has_paid_fallback {
-        RoleReserveMembership::Protected(eligible)
+        RoleReserveMembership::Protected(eligible.clone())
     } else {
         RoleReserveMembership::Flexible
     };
@@ -1695,19 +1710,25 @@ fn resolve_role(
             .or_else(|| {
                 pools
                     .iter()
-                    .find(|pool| pool_matches_choice(pool, choice, identity))
+                    .find(|pool| {
+                        harness_allowed(pool.harness) && pool_matches_choice(pool, choice, identity)
+                    })
                     .map(|pool| pool.harness)
             })
             .or_else(|| {
                 profiles
                     .iter()
-                    .find(|profile| profile_offers_choice(profile, choice, identity).is_some())
+                    .find(|profile| {
+                        harness_allowed(profile.harness)
+                            && profile_offers_choice(profile, choice, identity).is_some()
+                    })
                     .map(|profile| profile.harness)
             })
     });
     RoleResolution {
         role: role.to_owned(),
         membership,
+        eligible_pools: eligible,
         target_harness,
         target_model: resolved.first().map(|(identity, _)| identity.clone()),
     }
@@ -1752,8 +1773,11 @@ fn benchmark_scale(
 /// Roles (`primary` covering `primary` + `orchestrator`, `reviewer` split by
 /// configured leg model, `brief_writer`, `oracle`, `straightforward`,
 /// `subtle`) are classified once as `Flexible` or `Protected(exact pool
-/// set)`. Active `primary`/`orchestrator` sessions pinned to a subscription
-/// profile outside `P(primary)` get a synthetic protected group over their
+/// set)`. `orchestrator` shares `[subagents].primary`'s choices but resolves
+/// only over harnesses that receive delegation tools, so a non-delegating
+/// paid peer cannot strip protection from its subscription pools. Active
+/// `primary`/`orchestrator` sessions pinned to a subscription profile outside
+/// the eligible primary pools get a synthetic protected group over their
 /// same-provider Move peer set, and their turns are excluded from
 /// `Configured(primary)` demand. Each protected group's uncensored demand
 /// rate (`max(rate_24h, rate_7d)` times `k_eff(G)`) feeds the certified
@@ -1810,6 +1834,7 @@ pub fn build_cross_role_reserve_plan(
                         &all_choices,
                         pools,
                         profiles,
+                        false,
                     )
                 })
                 .collect();
@@ -1839,10 +1864,31 @@ pub fn build_cross_role_reserve_plan(
             }
             resolutions.append(&mut legs);
         } else {
-            let resolved = resolve_role(&input.role, &input.choices, &all_choices, pools, profiles);
+            let resolved = resolve_role(
+                &input.role,
+                &input.choices,
+                &all_choices,
+                pools,
+                profiles,
+                false,
+            );
             if input.role == "primary" {
-                // `orchestrator` uses `[subagents].primary` (config.rs).
-                role_membership.insert("orchestrator".to_owned(), resolved.membership.clone());
+                // `orchestrator` uses `[subagents].primary` (config.rs), but
+                // only a harness that receives delegation tools can run
+                // orchestrator turns.
+                let orchestrator_resolved = resolve_role(
+                    "orchestrator",
+                    &input.choices,
+                    &all_choices,
+                    pools,
+                    profiles,
+                    true,
+                );
+                role_membership.insert(
+                    "orchestrator".to_owned(),
+                    orchestrator_resolved.membership.clone(),
+                );
+                resolutions.push(orchestrator_resolved);
             }
             role_membership.insert(input.role.clone(), resolved.membership.clone());
             resolutions.push(resolved);
@@ -1852,15 +1898,24 @@ pub fn build_cross_role_reserve_plan(
         .get("primary")
         .cloned()
         .unwrap_or(RoleReserveMembership::Flexible);
-    let primary_pools: ProtectedGroupKey = match &primary_membership {
-        RoleReserveMembership::Protected(key) => key.clone(),
-        RoleReserveMembership::Flexible => BTreeSet::new(),
-    };
+    let orchestrator_membership = role_membership
+        .get("orchestrator")
+        .cloned()
+        .unwrap_or(RoleReserveMembership::Flexible);
+    // Every pool the configured primary choices can still reach, whether the
+    // role is protected or made flexible by a paid fallback. A primary session
+    // already running on one of these is not a legacy pin.
+    let primary_eligible_pools: ProtectedGroupKey = resolutions
+        .iter()
+        .filter(|resolution| resolution.role == "primary" || resolution.role == "orchestrator")
+        .flat_map(|resolution| resolution.eligible_pools.iter().cloned())
+        .collect();
 
     // Synthetic pinned groups: an active primary/orchestrator session on a
-    // subscription profile outside P(primary) reserves across its
-    // same-provider Move peer set (every enabled subscription pool of that
-    // harness offering the session's model).
+    // subscription profile disjoint from the pools the current primary
+    // configuration can still reach reserves across its same-provider Move
+    // peer set (every enabled subscription pool of that harness offering the
+    // session's model).
     let mut pinned_groups: BTreeMap<
         String,
         (ProtectedGroupKey, Option<String>, Option<HarnessKind>),
@@ -1894,7 +1949,9 @@ pub fn build_cross_role_reserve_plan(
             })
             .map(|pool| pool.identity.clone())
             .collect();
-        if session_profile_pools.is_empty() || !session_profile_pools.is_disjoint(&primary_pools) {
+        if session_profile_pools.is_empty()
+            || !session_profile_pools.is_disjoint(&primary_eligible_pools)
+        {
             continue;
         }
         let session_choice = ReserveRoleChoice {
@@ -1951,10 +2008,15 @@ pub fn build_cross_role_reserve_plan(
                     attribute(key, target, bucket);
                     continue;
                 }
-                if let RoleReserveMembership::Protected(key) = &primary_membership {
+                let (membership, role) = if bucket.role == "orchestrator" {
+                    (&orchestrator_membership, "orchestrator")
+                } else {
+                    (&primary_membership, "primary")
+                };
+                if let RoleReserveMembership::Protected(key) = membership {
                     let target = resolutions
                         .iter()
-                        .find(|resolution| resolution.role == "primary")
+                        .find(|resolution| resolution.role == role)
                         .and_then(|resolution| {
                             resolution
                                 .target_model
@@ -3263,6 +3325,245 @@ mod reserve_lp_tests {
                 "{effort:?} is served by the paid fallback"
             );
         }
+    }
+
+    // Hard-won: d1711baa8: a subscription with included weekly windows was
+    // treated as a paid fallback, draining no subscription balance and
+    // stripping protection from a subscription-only role.
+    #[test]
+    fn included_subscription_windows_keep_credits_from_flexing_a_role() {
+        let reset = TEST_NOW + 144 * 3600;
+        let codex_pool = PoolIdentity {
+            account_key: "acct:hash-codex".into(),
+            model_scope: None,
+        };
+        let credit_profile = |profile_id: &str, windows: Vec<QuotaWindow>| {
+            let mut profile = sub_profile(
+                profile_id,
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                windows,
+                Some("hash-codex"),
+                Some(200),
+            );
+            profile.may_consume_credits = true;
+            profile.report.as_mut().expect("report").paid_credits = Some(PaidCredits::Unlimited);
+            profile
+        };
+        let subscription = sub_profile(
+            "codex-sub",
+            HarnessKind::Codex,
+            &["gpt-6.1-terra"],
+            vec![week_window(Some(80), Some(reset), None)],
+            Some("hash-codex"),
+            Some(200),
+        );
+        let buckets = spread_buckets("primary", "codex-sub", "gpt-6.1-terra", 50.0, 168, None);
+        let plan_for = |profiles: &[ReserveProfileInput]| {
+            build_cross_role_reserve_plan(
+                &[role("primary", &[("gpt-6.1-terra", HarnessKind::Codex)])],
+                profiles,
+                PowerRankingSnapshot::baseline(),
+                &buckets,
+                &BTreeMap::new(),
+                &budgets(&[("OpenAI", Some(200), 1000.0)]),
+                &BTreeMap::new(),
+                0.5,
+                TEST_NOW,
+            )
+        };
+        let included = plan_for(&[credit_profile(
+            "codex-sub",
+            vec![week_window(Some(40), Some(reset), None)],
+        )]);
+        assert_eq!(
+            included.role_membership["primary"],
+            RoleReserveMembership::Protected(BTreeSet::from([codex_pool.clone()])),
+            "a subscription with included windows stays protected despite usable credits"
+        );
+        assert!(
+            included.pools[&codex_pool].total_reserved_pct > 0.0,
+            "the protected role still reserves its own demand"
+        );
+        let credit_only = credit_profile("codex-credit", Vec::new());
+        assert_eq!(
+            plan_for(&[subscription.clone(), credit_only]).role_membership["primary"],
+            RoleReserveMembership::Flexible,
+            "a windowless credit-only profile is still a paid fallback"
+        );
+        let usage = api_profile("codex-api", HarnessKind::Codex, &["gpt-6.1-terra"]);
+        assert_eq!(
+            plan_for(&[subscription, usage]).role_membership["primary"],
+            RoleReserveMembership::Flexible,
+            "a usage-priced profile is still a paid fallback"
+        );
+    }
+
+    // Hard-won: d1711baa8: `orchestrator` copied primary's membership
+    // wholesale, so a paid non-delegating choice made the orchestrator
+    // Flexible even though it can only run on the delegating subscription
+    // harness.
+    #[test]
+    fn orchestrator_resolves_only_over_delegation_capable_harnesses() {
+        let profiles = vec![
+            api_profile("kimi-paid", HarnessKind::Kimi, &["kimi-k3.1-pro"]),
+            sub_profile(
+                "agy",
+                HarnessKind::Antigravity,
+                &["gemini-4-neon"],
+                vec![week_window(Some(80), Some(TEST_NOW + 144 * 3600), None)],
+                Some("hash-agy"),
+                None,
+            ),
+        ];
+        let roles = vec![role(
+            "primary",
+            &[
+                ("kimi-k3.1-pro", HarnessKind::Kimi),
+                ("gemini-4-neon", HarnessKind::Antigravity),
+            ],
+        )];
+        let buckets = spread_buckets(
+            "orchestrator",
+            "agy",
+            "gemini-4-neon",
+            200.0 / 168.0,
+            168,
+            None,
+        );
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("Google", None, 1000.0)]),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        let agy_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: None,
+        };
+        assert_eq!(
+            plan.role_membership["primary"],
+            RoleReserveMembership::Flexible,
+            "the usage-priced Kimi choice makes primary paid-flexible"
+        );
+        assert_eq!(
+            plan.role_membership["orchestrator"],
+            RoleReserveMembership::Protected(BTreeSet::from([agy_pool.clone()])),
+            "orchestrator can only run on the delegating Antigravity harness"
+        );
+        assert!(
+            plan.pools[&agy_pool].total_reserved_pct > 0.0,
+            "orchestrator turns reserve the Antigravity subscription"
+        );
+    }
+
+    // Hard-won: d1711baa8: eligible primary pools came only from a Protected
+    // membership, so a flexible primary made every active primary session on
+    // a still-configured subscription pool look like a legacy pin.
+    #[test]
+    fn legacy_pin_detection_keeps_pools_the_current_primary_still_offers() {
+        let reset = TEST_NOW + 144 * 3600;
+        let profiles = vec![
+            api_profile("dsh", HarnessKind::Dsh, &["deepseek-flash"]),
+            sub_profile(
+                "codex",
+                HarnessKind::Codex,
+                &["gpt-6.1-sol"],
+                vec![week_window(Some(80), Some(reset), None)],
+                Some("hash-codex"),
+                Some(200),
+            ),
+            sub_profile(
+                "agy",
+                HarnessKind::Antigravity,
+                &["gemini-4-neon"],
+                vec![week_window(Some(80), Some(reset), None)],
+                Some("hash-agy"),
+                None,
+            ),
+        ];
+        let roles = vec![role(
+            "primary",
+            &[
+                ("deepseek-flash", HarnessKind::Dsh),
+                ("gpt-6.1-sol", HarnessKind::Codex),
+            ],
+        )];
+        let mut buckets = spread_buckets(
+            "primary",
+            "codex",
+            "gpt-6.1-sol",
+            100.0 / 168.0,
+            168,
+            Some("session-primary"),
+        );
+        buckets.extend(spread_buckets(
+            "orchestrator",
+            "agy",
+            "gemini-4-neon",
+            200.0 / 168.0,
+            168,
+            Some("session-legacy"),
+        ));
+        let pinned = BTreeMap::from([
+            (
+                "session-primary".to_owned(),
+                ("codex".to_owned(), Some("gpt-6.1-sol".to_owned())),
+            ),
+            (
+                "session-legacy".to_owned(),
+                ("agy".to_owned(), Some("gemini-4-neon".to_owned())),
+            ),
+        ]);
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &budgets(&[("OpenAI", Some(200), 1000.0), ("Google", None, 1000.0)]),
+            &pinned,
+            0.5,
+            TEST_NOW,
+        );
+        let codex_pool = PoolIdentity {
+            account_key: "acct:hash-codex".into(),
+            model_scope: None,
+        };
+        let agy_pool = PoolIdentity {
+            account_key: "acct:hash-agy".into(),
+            model_scope: None,
+        };
+        assert_eq!(
+            plan.role_membership["primary"],
+            RoleReserveMembership::Flexible
+        );
+        assert!(
+            !plan
+                .pinned_session_membership
+                .contains_key("session-primary"),
+            "a primary session on a still-offered pool is not a legacy pin"
+        );
+        assert!(
+            plan.pools
+                .get(&codex_pool)
+                .is_none_or(|allocation| allocation.total_reserved_pct == 0.0),
+            "the primary session on Codex must reserve none of its own pool"
+        );
+        assert_eq!(
+            plan.pinned_session_membership["session-legacy"],
+            RoleReserveMembership::Protected(BTreeSet::from([agy_pool.clone()])),
+            "a session on a pool the config no longer offers stays pinned"
+        );
+        assert!(
+            plan.pools[&agy_pool].total_reserved_pct > 0.0,
+            "the legacy Antigravity session still reserves its own pool"
+        );
     }
 
     // Hard-won: a1d2df9: a pool's first advertised model with API-only pricing

@@ -1132,7 +1132,10 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                         // Placements are recorded per profile, but one physical
                         // account's members share a single allowance: a draw
                         // on a peer profile spends the same pool and must be
-                        // charged to it here.
+                        // charged to it here. A placement only spends a scoped
+                        // window when its recorded model belongs to that
+                        // window's scope; without a model it stays
+                        // conservatively charged.
                         let reserved: f64 = ctx
                             .telemetry
                             .weekly_reserves
@@ -1145,6 +1148,13 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                                     ev.cycle_start,
                                     ctx.now_seconds,
                                 )
+                            })
+                            .filter(|placement| {
+                                ev.model_scope.as_deref().is_none_or(|scope| {
+                                    placement.model.as_deref().is_none_or(|model| {
+                                        mj_core::config::model_matches_scope(model, scope)
+                                    })
+                                })
                             })
                             .map(|placement| burn(placement_cost(placement)))
                             .sum();
@@ -2982,6 +2992,106 @@ mod tests {
             tier("gemini-pro-orchestrator-g1-pro"),
             0,
             "the Argon scope carries no reserve"
+        );
+    }
+
+    // Hard-won: d1711baa8: a peer profile's placement was charged against
+    // every scoped window of the shared login, not only the window whose scope
+    // its model belongs to.
+    #[test]
+    fn peer_placements_only_charge_the_scope_their_model_belongs_to() {
+        use crate::database::CellCostKey;
+        use crate::quota_telemetry::RecentPlacement;
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let reset = now + 6 * 86_400;
+        let gemini_pool = reserve_pool("acct:agy", Some("gemini,!argon"));
+        let gpt_pool = reserve_pool("acct:agy", Some("claude,gpt"));
+        let mut telemetry = reserve_snapshot(
+            &[("straightforward", RoleReserveMembership::Flexible)],
+            &[],
+            &[
+                ("agy-a", Some("gemini,!argon"), gemini_pool.clone()),
+                ("agy-b", Some("gemini,!argon"), gemini_pool.clone()),
+                ("agy-a", Some("claude,gpt"), gpt_pool.clone()),
+                ("agy-b", Some("claude,gpt"), gpt_pool.clone()),
+            ],
+            &[
+                (gemini_pool, PoolReserveAllocation::default()),
+                (gpt_pool, PoolReserveAllocation::default()),
+            ],
+        );
+        // A run-away observed Gemini cost makes the peer placement dominate
+        // each window's headroom when it is charged there.
+        telemetry.cell_costs.insert(
+            CellCostKey {
+                category: "subtle".into(),
+                model: "gemini-4-neon".into(),
+                effort: None,
+            },
+            CellCostObservation {
+                total_api_usd: 1_000_000.0,
+                sample_count: 1_000,
+            },
+        );
+        telemetry.recent_placements.insert(
+            "agy-a".into(),
+            vec![RecentPlacement {
+                category: "subtle".into(),
+                model: Some("gemini-4-neon".into()),
+                effort: None,
+                created_at_epoch_seconds: now,
+            }],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let mut candidates = vec![
+            scheduled_sub(
+                "agy-b",
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(20, reset, Some("gemini,!argon"))],
+                None,
+                false,
+            ),
+            scheduled_sub(
+                "agy-b",
+                HarnessKind::Antigravity,
+                "gpt-6.1-sol",
+                None,
+                Some(200),
+                vec![scoped_week_window(20, reset, Some("claude,gpt"))],
+                None,
+                false,
+            ),
+        ];
+        let ctx = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("straightforward"),
+            ranking_anchor: None,
+            telemetry: &telemetry,
+            power_ranking: ranking,
+            now_seconds: now,
+            session_id: None,
+        };
+        let scores = prepare_scored_pools(std::mem::take(&mut candidates), &ctx);
+        let tier = |model: &str| {
+            scores
+                .iter()
+                .find(|score| score.item.model == model)
+                .unwrap()
+                .tier
+        };
+        assert_eq!(
+            tier("gemini-4-neon"),
+            4,
+            "the peer's Gemini placement spends the shared Gemini window"
+        );
+        assert_eq!(
+            tier("gpt-6.1-sol"),
+            0,
+            "the Gemini placement must not charge the peer's GPT window"
         );
     }
 }
