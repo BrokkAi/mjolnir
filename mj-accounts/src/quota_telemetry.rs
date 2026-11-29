@@ -1583,7 +1583,10 @@ struct QuotaTelemetryStoreInner {
     cell_costs: BTreeMap<CellCostKey, CellCostObservation>,
     role_demand: RoleDemandCache,
     weekly_reserves: Arc<crate::weekly_reserve::CrossRoleReservePlan>,
-    committed_google_profile: Option<String>,
+    /// Last committed Google subscription `(reservation_id, profile_id)`.
+    /// Storing the monotonic reservation ID prevents an older in-flight
+    /// reservation from eclipsing or overwriting a newer committed rollover.
+    committed_google_profile: Option<(u64, String)>,
     next_reservation_id: u64,
     in_flight: BTreeMap<u64, PendingReservation>,
     committed_pending: BTreeMap<(String, String), (String, RecentPlacement)>,
@@ -1591,40 +1594,19 @@ struct QuotaTelemetryStoreInner {
 
 impl QuotaTelemetryStoreInner {
     fn active_google_profile(&self) -> Option<String> {
+        let committed_id = self.committed_google_profile.as_ref().map(|(id, _)| *id);
         self.in_flight
-            .values()
+            .iter()
             .rev()
-            .find_map(|pending| pending.google_profile.clone())
-            .or_else(|| self.committed_google_profile.clone())
-    }
-
-    fn google_profile_has_known_remaining_quota(&self, profile_id: &str) -> bool {
-        let acct = crate::profile_scheduler::google_account_key(profile_id, &self.weekly_reserves);
-        let mut saw_long = false;
-        let mut any_long_live = false;
-        let mut any_short_live = false;
-        for entry in &self.projections {
-            if crate::profile_scheduler::google_account_key(
-                &entry.projection.profile_id,
-                &self.weekly_reserves,
-            ) != acct
-            {
-                continue;
-            }
-            let live = f64::from(entry.projection.remaining_percent)
-                > crate::profile_scheduler::RESERVE_FLOOR_PCT;
-            if entry.projection.is_short_window {
-                any_short_live |= live;
-            } else {
-                saw_long = true;
-                any_long_live |= live;
-            }
-        }
-        if saw_long {
-            any_long_live
-        } else {
-            any_short_live
-        }
+            .find(|(id, pending)| {
+                pending.google_profile.is_some() && committed_id.is_none_or(|cid| **id > cid)
+            })
+            .and_then(|(_, pending)| pending.google_profile.clone())
+            .or_else(|| {
+                self.committed_google_profile
+                    .as_ref()
+                    .map(|(_, profile)| profile.clone())
+            })
     }
 
     fn build_snapshot(&self) -> QuotaTelemetrySnapshot {
@@ -1732,8 +1714,13 @@ impl PlacementReservation {
                     | PlacementDecisionReason::UnknownQuota => {}
                 }
             }
-            if let Some(google_profile) = pending.google_profile {
-                guard.committed_google_profile = Some(google_profile);
+            if let Some(google_profile) = pending.google_profile
+                && guard
+                    .committed_google_profile
+                    .as_ref()
+                    .is_none_or(|(cid, _)| self.reservation_id > *cid)
+            {
+                guard.committed_google_profile = Some((self.reservation_id, google_profile));
             }
             let key = (
                 session_id.unwrap_or_else(|| format!("__unkeyed-{}", self.reservation_id)),
@@ -1876,18 +1863,6 @@ impl QuotaTelemetryStore {
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let current_active_google = guard.active_google_profile();
-        let input_had_active_google = current_active_google.as_deref().is_some_and(|active| {
-            let active_acct =
-                crate::profile_scheduler::google_account_key(active, &guard.weekly_reserves);
-            candidates.iter().any(|cand| {
-                cand.as_ref().harness == mj_core::config::HarnessKind::Antigravity
-                    && crate::profile_scheduler::google_account_key(
-                        &cand.as_ref().profile_id,
-                        &guard.weekly_reserves,
-                    ) == active_acct
-            })
-        });
         let snapshot = guard.build_snapshot();
         let ctx = crate::profile_scheduler::SchedulingContext {
             placement,
@@ -1949,28 +1924,12 @@ impl QuotaTelemetryStore {
             return Ok(None);
         };
         // Tentatively bind the chosen Google subscription to this in-flight
-        // reservation so concurrent draws share it and an abandoned reservation
-        // rolls back on drop. When another Google account is already latched
-        // and was merely absent from this request's candidate subset while
-        // still holding known remaining quota, keep the existing latch instead
-        // of oscillating across disjoint subsets.
-        let google_profile = if first.as_ref().harness == mj_core::config::HarnessKind::Antigravity
-            && decision.as_ref().is_none_or(|d| d.chosen_tier != 2)
-        {
-            let chosen_id = first.as_ref().profile_id.as_str();
-            let preserve_existing = current_active_google.as_deref().is_some_and(|active| {
-                let active_acct =
-                    crate::profile_scheduler::google_account_key(active, &guard.weekly_reserves);
-                let chosen_acct =
-                    crate::profile_scheduler::google_account_key(chosen_id, &guard.weekly_reserves);
-                active_acct != chosen_acct
-                    && !input_had_active_google
-                    && guard.google_profile_has_known_remaining_quota(active)
-            });
-            (!preserve_existing).then(|| chosen_id.to_owned())
-        } else {
-            None
-        };
+        // reservation so concurrent draws share it, an abandoned reservation
+        // rolls back on drop, and commit updates `committed_google_profile`
+        // monotonically by reservation ID.
+        let google_profile = (first.as_ref().harness == mj_core::config::HarnessKind::Antigravity
+            && decision.as_ref().is_none_or(|d| d.chosen_tier != 2))
+        .then(|| first.as_ref().profile_id.clone());
         let reservation_id = guard.next_reservation_id;
         guard.next_reservation_id = guard.next_reservation_id.saturating_add(1);
         guard.in_flight.insert(
@@ -5036,59 +4995,7 @@ mod tests {
         );
         r3.commit(None);
 
-        // 3b. A candidate subset that omits active agy-2 while projections
-        //     still show agy-2 has usable quota serves from agy-1 without
-        //     overwriting the committed latch on agy-2.
-        store
-            .inner
-            .write()
-            .unwrap()
-            .projections
-            .push(StampedQuotaProjection {
-                cache_identity: "id-agy-2".into(),
-                refreshed_at_epoch_seconds: now as u64,
-                projection: mj_core::usage::ProfileQuotaProjection {
-                    profile_id: "agy-2".into(),
-                    window_label: "Week".into(),
-                    is_short_window: false,
-                    is_weekly_window: Some(true),
-                    remaining_percent: 80,
-                    resets_at_epoch_seconds: Some(now + 2 * 86_400),
-                    observed_pct_per_hour: None,
-                    sustainable_pct_per_hour: None,
-                    pace_ratio: None,
-                    projected_exhaustion_epoch_seconds: None,
-                    reserved_percent: None,
-                },
-            });
-        let mut subset_draw = vec![make_agy(
-            "agy-1",
-            "gemini-4-neon",
-            100,
-            now + 5 * 86_400,
-            100,
-            now + 5 * 86_400,
-        )];
-        let r_sub = store
-            .draw_and_reserve(
-                &mut subset_draw,
-                Placement::Child,
-                Some("reviewer"),
-                None,
-                ranking,
-                now + 2,
-            )
-            .unwrap()
-            .expect("reservation");
-        assert_eq!(subset_draw[0].profile_id, "agy-1");
-        r_sub.commit(None);
-        assert_eq!(
-            store.snapshot().active_google_profile.as_deref(),
-            Some("agy-2"),
-            "a subset draw omitting a still-live active Google account must preserve the latch"
-        );
-
-        // 3c. An abandoned (dropped without commit) rollover reservation must
+        // 3b. An abandoned (dropped without commit) rollover reservation must
         //     roll back the provisional latch to the last committed account.
         let mut abandoned_draw = vec![
             make_agy(
@@ -5132,7 +5039,39 @@ mod tests {
             "dropping an uncommitted reservation must restore the last committed account"
         );
 
-        // 4. Once agy-2 hits the 1% floor and commits, draws roll over to agy-1 and latch it.
+        // 4. An older still-pending reservation on agy-2 must not eclipse or
+        //    overwrite a newer committed rollover to agy-1 (even when committed late).
+        let mut stale_pending_draw = vec![
+            make_agy(
+                "agy-1",
+                "gemini-4-neon",
+                100,
+                now + 5 * 86_400,
+                100,
+                now + 5 * 86_400,
+            ),
+            make_agy(
+                "agy-2",
+                "gemini-4-neon",
+                10,
+                now + 2 * 86_400,
+                100,
+                now + 6 * 86_400,
+            ),
+        ];
+        let r_old_agy2 = store
+            .draw_and_reserve(
+                &mut stale_pending_draw,
+                Placement::Child,
+                Some("reviewer"),
+                None,
+                ranking,
+                now + 3,
+            )
+            .unwrap()
+            .expect("reservation");
+        assert_eq!(stale_pending_draw[0].profile_id, "agy-2");
+
         let mut draw4 = vec![
             make_agy(
                 "agy-1",
@@ -5163,11 +5102,18 @@ mod tests {
             .unwrap()
             .expect("reservation");
         assert_eq!(draw4[0].profile_id, "agy-1");
+        r4.commit(None);
         assert_eq!(
             store.snapshot().active_google_profile.as_deref(),
-            Some("agy-1")
+            Some("agy-1"),
+            "still-pending older reservation on agy-2 must not eclipse committed agy-1"
         );
-        r4.commit(None);
+        r_old_agy2.commit(None);
+        assert_eq!(
+            store.snapshot().active_google_profile.as_deref(),
+            Some("agy-1"),
+            "late commit of older agy-2 reservation must not overwrite committed agy-1"
+        );
 
         // 5. After agy-2 resets back to 100%, draws remain locked on agy-1.
         let mut draw5 = vec![

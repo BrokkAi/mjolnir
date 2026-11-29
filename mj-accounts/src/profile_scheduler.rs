@@ -1282,7 +1282,7 @@ fn sort_scored_pools<T: AsRef<ScheduledCandidate>>(scored: &mut [ScoredPool<T>])
 
 /// Physical account key for one Google profile, matching the reserve plan's
 /// account grouping when present and falling back to `profile_id`.
-pub(crate) fn google_account_key(
+fn google_account_key(
     profile_id: &str,
     reserves: &crate::weekly_reserve::CrossRoleReservePlan,
 ) -> String {
