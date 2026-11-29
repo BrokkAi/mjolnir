@@ -555,7 +555,7 @@ impl DurableRelay {
 
     /// Whether any harness has a successor turn held for the prompt boundary.
     pub(super) fn has_held_harness_turn(&self) -> bool {
-        self.kimi_held_native_turn.is_some() || self.has_held_claude_turn()
+        !self.kimi_held_native_turns.is_empty() || self.has_held_claude_turn()
     }
 
     /// Restore adapter order before queue promotion, under the relay's owner lock.
@@ -588,15 +588,20 @@ impl DurableRelay {
         // holds queued work until the successor settles.
         if self.harness_turns == HarnessTurnPolicy::KimiNative {
             self.consume_kimi_prompt_turn();
-            if let Some(turn) = self.kimi_held_native_turn.take() {
-                self.apply_kimi_native_turn(&turn)?;
-                // A successor that already ended settled inside the apply.
-                self.kimi_task_settled_pending = false;
-            } else {
-                // A task settled while the prompt ran and nothing covers the
-                // notification turn it promises: publish the gap at the
-                // boundary now that no prompt is in flight.
-                self.apply_pending_kimi_task_settle();
+            let held: Vec<_> = self.kimi_held_native_turns.drain(..).collect();
+            for turn in held {
+                // A notification successor already consumed its termination
+                // when it was queued.
+                self.apply_kimi_native_turn(&turn, turn.notification)?;
+            }
+            if !self.kimi_task_settlements_pending.is_empty()
+                && self.snapshot.harness_turn.is_none()
+            {
+                // A task settled while the prompt ran and no successor covers
+                // the notification turn it promises: open the bounded gap now
+                // that no prompt is in flight.
+                self.arm_kimi_task_settlement_window();
+                self.persist_activity_transition()?;
             }
         }
         Ok(())
@@ -682,18 +687,32 @@ impl DurableRelay {
         // are included: Kimi notifies for both detached agents and processes.
         let active_task_ids: BTreeSet<String> =
             tasks.iter().map(|task| task.task_id.clone()).collect();
-        let terminated = !self.kimi_active_task_ids.is_subset(&active_task_ids);
+        // The monitor feeds native turns before the task level. A termination
+        // whose notification turn was already applied in this scan is
+        // answered, and counting it would arm a stale 60 s window.
+        let answered = std::mem::take(&mut self.kimi_notification_tasks_this_scan);
+        let terminated_ids: Vec<String> = self
+            .kimi_active_task_ids
+            .difference(&active_task_ids)
+            .filter(|task_id| !answered.contains(*task_id))
+            .cloned()
+            .collect();
+        let terminated = terminated_ids.len();
         self.kimi_active_task_ids = active_task_ids;
-        if terminated && self.harness_turns == HarnessTurnPolicy::KimiNative {
-            if self.snapshot.active_prompt.is_some() {
-                // The prompt owns the boundary. A held successor already covers
-                // the turn the termination promises; otherwise the prompt
-                // boundary applies the settle.
-                if self.kimi_held_native_turn.is_none() {
-                    self.kimi_task_settled_pending = true;
-                }
-            } else {
-                self.note_task_settled();
+        if terminated > 0 && self.harness_turns == HarnessTurnPolicy::KimiNative {
+            self.kimi_task_settlements_pending
+                .extend(
+                    terminated_ids
+                        .into_iter()
+                        .map(|task_id| KimiTaskSettlement {
+                            task_id: Some(task_id),
+                            deadline_ms: None,
+                        }),
+                );
+            if self.snapshot.active_prompt.is_none() && self.snapshot.harness_turn.is_none() {
+                // Nothing is running that could answer the terminations; open
+                // their bounded gap until the notification turns arrive.
+                self.arm_kimi_task_settlement_window();
             }
         }
         self.kimi_observed_task_ids = observed_task_ids;
@@ -1220,8 +1239,9 @@ impl DurableRelay {
         self.kimi_observed_task_ids.clear();
         self.kimi_observed_tool_ids.clear();
         self.kimi_native_turn = None;
-        self.kimi_held_native_turn = None;
-        self.kimi_task_settled_pending = false;
+        self.kimi_held_native_turns.clear();
+        self.kimi_task_settlements_pending.clear();
+        self.kimi_notification_tasks_this_scan.clear();
         self.kimi_active_task_ids.clear();
         self.agent_terminal_tool_calls.clear();
         self.foreground_tools.clear();

@@ -3176,7 +3176,11 @@ impl ApiBackend {
             }
             ReportState::Delivered(_) | ReportState::Fallback => return Ok(ReportNudge::NotOwed),
         };
-        let is_follow_up = matches!(command, RelayCommand::HoldFollowUp { .. });
+        let follow_up_kind = match &command {
+            RelayCommand::HoldFollowUp { kind, .. } => Some(*kind),
+            _ => None,
+        };
+        let is_follow_up = follow_up_kind.is_some();
         let submitted = async {
             let handle = self
                 .sessions
@@ -3203,6 +3207,21 @@ impl ApiBackend {
                 Ok(ReportNudge::Pending)
             }
             Err(error) => {
+                // The worker rechecks a processes-exited wake against its own
+                // task inventory; the observation that decided the wake can
+                // predate the settle it answers. When the wake was refused as
+                // "not now" (unconfirmed, so not a definite stale refusal) and
+                // the worker's live view still expects its own turn, wait for
+                // the window to end instead of retrying on a failure timer.
+                if follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
+                    && error
+                        .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                        .is_some()
+                    && let Some(recheck_at_ms) =
+                        self.live_turn_imminent_until_ms(child_session_id).await
+                {
+                    return Ok(ReportNudge::Holding { recheck_at_ms });
+                }
                 if error
                     .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
                     .is_some()
@@ -3253,6 +3272,23 @@ impl ApiBackend {
                 Ok(ReportNudge::NotOwed)
             }
         }
+    }
+
+    /// The worker's own answer, read now, to whether a harness turn of its own
+    /// may be about to open. A submitted wake can be refused on that fact
+    /// before the observation that decided the wake caught up with it.
+    async fn live_turn_imminent_until_ms(&self, child_session_id: &str) -> Option<i64> {
+        let handle = self
+            .session_handle(child_session_id.to_owned())
+            .await
+            .ok()
+            .flatten()?;
+        let view = handle.view();
+        let snapshot = view.snapshot.as_ref().filter(|_| view.connected)?;
+        mj_controller::session_manager::turn_imminent_until_ms(
+            &snapshot.operational,
+            mj_core::clock::epoch_millis(),
+        )
     }
 
     /// The processes a handback reminder names, for a child whose worker can

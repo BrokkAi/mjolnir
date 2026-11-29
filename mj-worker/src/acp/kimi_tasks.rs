@@ -105,6 +105,10 @@ pub struct KimiNativeTurn {
     /// The opener was Kimi's own notification turn: `trigger: "notify"` or
     /// `origin.kind: "task"`.
     pub notification: bool,
+    /// The native task this notification turn answers, when the opener names
+    /// one: `origin.taskId`, else the task id in `origin.notificationId` or
+    /// `promptId` shaped `task:<id>:<status>`.
+    pub notification_task_id: Option<String>,
 }
 
 impl KimiNativeTurn {
@@ -129,6 +133,11 @@ pub struct KimiWireFollower {
     partial: Vec<u8>,
     tracker: TaskTracker,
     turn_changes: Vec<KimiNativeTurn>,
+    /// Full turns materialized by the most recent successful scan, including
+    /// a turn that scan replaced.  Retained with the usage and diagnostic that
+    /// `KimiNativeTurn` does not carry, so a caller can still read the final
+    /// data of a turn after `current_turn()` has moved on to its successor.
+    last_scan_turns: Vec<NativeTurn>,
     stamp: Option<FileStamp>,
 }
 
@@ -145,6 +154,7 @@ impl KimiWireFollower {
             partial: Vec::new(),
             tracker: TaskTracker::default(),
             turn_changes: Vec::new(),
+            last_scan_turns: Vec::new(),
             stamp: None,
         }
     }
@@ -168,6 +178,43 @@ impl KimiWireFollower {
     /// The main-agent turn the latest scan reports.
     pub fn current_turn(&self) -> Option<KimiNativeTurn> {
         self.tracker.turn.as_ref().map(NativeTurn::view)
+    }
+
+    /// The newest prompt-owned turn at or after `started_at_ms` that the most
+    /// recent successful scan materialized.
+    ///
+    /// Unlike [`current_turn`](Self::current_turn), this still finds a turn
+    /// the scan replaced with a successor, which is how a prompt's own final
+    /// state survives the notification turn that opened after it.  Kimi's own
+    /// notification turns are never prompt-owned.
+    pub fn last_scan_prompt_turn_since(&self, started_at_ms: i64) -> Option<KimiNativeTurn> {
+        self.last_scan_turns
+            .iter()
+            .chain(self.tracker.turn.iter())
+            .filter(|turn| turn.started_at_ms >= started_at_ms && !turn.notification)
+            .max_by_key(|turn| turn.started_at_ms)
+            .map(NativeTurn::view)
+    }
+
+    /// Token usage Kimi journalled for a turn the latest scan materialized.
+    ///
+    /// This reads the retained scan, not only the current turn, so callers can
+    /// attribute usage to the prompt's turn after a successor replaced it.
+    pub fn turn_usage_for(&self, turn: &KimiNativeTurn) -> Option<mj_core::usage::TokenUsage> {
+        let turn = self.scan_turn(turn)?;
+        (!turn.usage.is_empty()).then(|| turn_token_usage(&turn.usage, turn.usage_unreadable))
+    }
+
+    fn scan_turn(&self, identity: &KimiNativeTurn) -> Option<&NativeTurn> {
+        self.last_scan_turns
+            .iter()
+            .find(|turn| turn.matches_view(identity))
+            .or_else(|| {
+                self.tracker
+                    .turn
+                    .as_ref()
+                    .filter(|turn| turn.matches_view(identity))
+            })
     }
 
     /// Drain the main-agent turn changes materialized since the previous call.
@@ -293,6 +340,11 @@ impl KimiWireFollower {
         }
         self.turn_changes
             .extend(changes.turns.iter().map(NativeTurn::view));
+        // A scan that reports no turn change must not erase the final data of
+        // the prompt turn the boundary scan just reported.
+        if !changes.turns.is_empty() {
+            self.last_scan_turns = changes.turns;
+        }
         Ok(KimiWireRefresh::Updated(self.snapshot()))
     }
 
@@ -337,6 +389,7 @@ impl KimiWireFollower {
         if let Some(turn) = self.tracker.turn.as_ref() {
             self.turn_changes.push(turn.view());
         }
+        self.last_scan_turns = self.tracker.turn.iter().cloned().collect();
         Ok(self.snapshot())
     }
 }
@@ -480,6 +533,8 @@ struct NativeTurn {
     baseline: bool,
     /// This turn's opener was Kimi's own notification turn.
     notification: bool,
+    /// The native task a notification turn answers.
+    notification_task_id: Option<String>,
     /// Turn-scoped consumption per model, as Kimi journalled it.
     usage: BTreeMap<String, NativeUsage>,
     /// A usage record this build cannot read; the turn total is then a floor,
@@ -497,6 +552,7 @@ impl NativeTurn {
             diagnostic: self.diagnostic.clone(),
             baseline: self.baseline,
             notification: self.notification,
+            notification_task_id: self.notification_task_id.clone(),
         }
     }
 
@@ -504,6 +560,13 @@ impl NativeTurn {
         match (&self.id, &other.id) {
             (Some(left), Some(right)) => left == right,
             _ => self.started_at_ms == other.started_at_ms,
+        }
+    }
+
+    fn matches_view(&self, turn: &KimiNativeTurn) -> bool {
+        match (&self.id, &turn.id) {
+            (Some(left), Some(right)) => left == right,
+            _ => self.started_at_ms == turn.started_at_ms,
         }
     }
 }
@@ -858,6 +921,38 @@ fn is_notification_turn(record: &Value) -> bool {
             == Some("task")
 }
 
+/// The native task a notification turn answers.
+fn notification_task_id(record: &Value) -> Option<String> {
+    if !is_notification_turn(record) {
+        return None;
+    }
+    let origin = record.get("origin");
+    let task_id = origin
+        .and_then(|origin| origin.get("taskId"))
+        .and_then(Value::as_str)
+        .filter(|task_id| !task_id.is_empty())
+        .or_else(|| {
+            origin
+                .and_then(|origin| origin.get("notificationId"))
+                .and_then(Value::as_str)
+                .and_then(task_id_from_notification)
+        })
+        .or_else(|| {
+            record
+                .get("promptId")
+                .and_then(Value::as_str)
+                .and_then(task_id_from_notification)
+        })?;
+    Some(task_id.to_owned())
+}
+
+/// `task:<id>:<status>` -> `<id>`.
+fn task_id_from_notification(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("task:")?;
+    let (task_id, status) = rest.rsplit_once(':')?;
+    (!task_id.is_empty() && !status.is_empty()).then_some(task_id)
+}
+
 fn parse_line(
     tracker: &mut TaskTracker,
     line: &[u8],
@@ -894,6 +989,7 @@ fn parse_line(
         // An earlier Kimi wrote no `turnId` on the prompt record either.
         let id = record.get("turnId").and_then(native_turn_id);
         let notification = is_notification_turn(&record);
+        let task_id = notification_task_id(&record);
         if event_type != "turn.ended" {
             // A second opener of the turn already open adds nothing, but a
             // later record may carry the notification origin the first one
@@ -905,12 +1001,17 @@ fn parse_line(
                     .as_ref()
                     .is_some_and(|turn| !turn.ended && turn.id == id)
             {
-                if let Some(turn) = tracker.turn.as_mut()
-                    && notification
-                    && !turn.notification
-                {
-                    turn.notification = true;
-                    changes.changed = true;
+                if let Some(turn) = tracker.turn.as_mut() {
+                    if notification && !turn.notification {
+                        turn.notification = true;
+                        changes.changed = true;
+                    }
+                    if turn.notification_task_id.is_none()
+                        && let Some(task_id) = task_id.as_ref()
+                    {
+                        turn.notification_task_id = Some(task_id.clone());
+                        changes.changed = true;
+                    }
                 }
                 return Ok(());
             }
@@ -936,6 +1037,7 @@ fn parse_line(
                     diagnostic: None,
                     baseline: false,
                     notification,
+                    notification_task_id: task_id,
                     usage: BTreeMap::new(),
                     usage_unreadable: false,
                 });
@@ -1435,6 +1537,7 @@ mod tests {
         assert_eq!(turn.diagnostic, None);
         assert!(turn.baseline, "a complete scan materialized this turn");
         assert!(!turn.notification);
+        assert_eq!(turn.notification_task_id, None);
         assert_eq!(
             follower.turn_usage_since(1000).unwrap().output_tokens,
             5,
@@ -1461,6 +1564,7 @@ mod tests {
         assert_eq!(turn.started_at_ms, 1019);
         assert!(!turn.ended);
         assert!(turn.notification);
+        assert_eq!(turn.notification_task_id.as_deref(), Some("bash-r5ae"));
         assert!(!turn.baseline, "an incremental append opened this turn");
         assert!(follower.turn_usage_since(1019).is_none());
         assert_eq!(follower.take_turn_batch(), vec![turn.clone()]);
@@ -1497,6 +1601,7 @@ mod tests {
         assert!(turn.ended);
         assert!(turn.failed);
         assert_eq!(turn.diagnostic, None);
+        assert_eq!(turn.notification_task_id, None);
         assert_eq!(follower.take_turn_batch(), vec![turn]);
     }
 
@@ -1577,6 +1682,80 @@ mod tests {
         assert!(batch[0].ended);
         assert_eq!(batch[1].id, Some(KimiNativeTurnId::Number(3)));
         assert!(!batch[1].ended);
+    }
+
+    /// The boundary scan can end a prompt's turn and open its successor in
+    /// the same append. The successor replaces `current_turn()`, so the
+    /// prompt's final usage and diagnostic must be readable from the scan that
+    /// materialized them.
+    #[test]
+    fn retained_scan_reports_the_replaced_prompt_turns_final_usage_and_diagnostic() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        fs::write(&path, "").unwrap();
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_prompt","turnId":1,"time":1000}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        // One append: the prompt's turn ends, then Kimi's notification turn
+        // opens. `current_turn()` moves to the notification turn before the
+        // monitor can read the prompt turn again.
+        append_records(
+            &path,
+            &[
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}),
+                json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"prompt provider failure"},"time":1002}),
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":2,"trigger":"notify","time":1003}),
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":700,"output":70,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1004}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert_eq!(follower.take_turn_batch().len(), 2);
+        let current = follower.current_turn().unwrap();
+        assert_eq!(current.id, Some(KimiNativeTurnId::Number(2)));
+        assert!(current.notification);
+
+        let issued = follower
+            .last_scan_prompt_turn_since(1000)
+            .expect("the prompt-owned turn from the boundary scan");
+        assert_eq!(issued.id, Some(KimiNativeTurnId::Number(1)));
+        assert!(issued.ended);
+        assert!(issued.failed);
+        assert_eq!(
+            issued
+                .diagnostic
+                .as_ref()
+                .map(|diagnostic| diagnostic.message.as_str()),
+            Some("prompt provider failure")
+        );
+        let usage = follower.turn_usage_for(&issued).unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens), (10, 2));
+        assert_eq!(usage.scope, mj_core::usage::UsageScope::Turn);
+        // The successor's own usage is not the prompt's.
+        let successor_usage = follower.turn_usage_for(&current).unwrap();
+        assert_eq!(
+            (successor_usage.input_tokens, successor_usage.output_tokens),
+            (700, 70)
+        );
+
+        // A scan with no turn change keeps the boundary scan's final data.
+        follower.refresh().unwrap();
+        assert!(follower.take_turn_batch().is_empty());
+        assert_eq!(
+            follower
+                .last_scan_prompt_turn_since(1000)
+                .and_then(|turn| turn.diagnostic)
+                .map(|diagnostic| diagnostic.message),
+            Some("prompt provider failure".to_owned())
+        );
+        let usage = follower.turn_usage_for(&issued).unwrap();
+        assert_eq!(usage.output_tokens, 2);
     }
 
     /// A turn that opens and closes between two polls is still reported, and
@@ -1740,8 +1919,58 @@ mod tests {
         );
         assert!(!turn.ended);
         assert!(turn.notification);
+        assert_eq!(turn.notification_task_id.as_deref(), Some("bash-r5ae"));
         assert_eq!(follower.turn_usage_since(100).unwrap().output_tokens, 5);
         assert_eq!(follower.take_turn_batch(), vec![turn]);
+    }
+
+    #[test]
+    fn notification_task_identity_merges_and_falls_back_to_the_notification_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.started","agentId":"main","turnId":"turn-n","time":100}),
+                // No `origin.taskId`; the notification id states the task.
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","notificationId":"task:agent-7:completed"},"trigger":"notify","promptId":"task:agent-7:completed","turnId":"turn-n","time":101}),
+            ],
+        );
+        let follower = KimiWireFollower::open(&path).unwrap();
+        let turn = follower.current_turn().unwrap();
+        assert!(turn.notification);
+        assert_eq!(turn.notification_task_id.as_deref(), Some("agent-7"));
+
+        // The prompt id is the last fallback when the opener has no origin
+        // task identity at all.
+        let fallback = temp.path().join("fallback.jsonl");
+        append_jsonl(
+            &fallback,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task"},"trigger":"notify","promptId":"task:bash-9:completed","turnId":9,"time":200}),
+            ],
+        );
+        let follower = KimiWireFollower::open(&fallback).unwrap();
+        assert_eq!(
+            follower
+                .current_turn()
+                .unwrap()
+                .notification_task_id
+                .as_deref(),
+            Some("bash-9")
+        );
+
+        // A non-notification turn never gets a task identity, even with a
+        // task-shaped prompt id.
+        let user = temp.path().join("user.jsonl");
+        append_jsonl(
+            &user,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"trigger":"normal","promptId":"task:fake:completed","turnId":10,"time":300}),
+            ],
+        );
+        let follower = KimiWireFollower::open(&user).unwrap();
+        assert_eq!(follower.current_turn().unwrap().notification_task_id, None);
     }
 
     #[test]

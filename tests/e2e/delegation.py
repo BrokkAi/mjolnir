@@ -341,6 +341,18 @@ def main():
     catalog_proxy = None
     glide_proxy = None
     cli = None
+    failed = False
+
+    def finalize_lab_trace(outcome, failure=None):
+        # This driver uses Lab.prepare rather than Lab.run, so the trace the
+        # watchdog and finish facts read is ours to finalize. Only the Kimi
+        # mode opts into that; other modes keep their previous behavior.
+        lab.trace["finished_at"] = lab.timestamp()
+        lab.trace["outcome"] = outcome
+        if failure is not None:
+            lab.trace["failure"] = failure
+        lab.write_trace()
+
     try:
         lab.prepare(fake_acp_prompt_delay_ms=10000)
         bridge = lab.runtime_root / "fake_acp.py"
@@ -2304,6 +2316,11 @@ def main():
             ),
             flush=True,
         )
+    except BaseException as error:
+        failed = True
+        if args.kimi_self_turn_only:
+            finalize_lab_trace("failed", str(error))
+        raise
     finally:
         try:
             if args.unanswered_wake_only and cli is not None:
@@ -2322,7 +2339,45 @@ def main():
                 if server is not None:
                     server.shutdown()
                     server.server_close()
-            lab.cleanup_owned()
+            if args.kimi_self_turn_only:
+                cleanup_error = None
+                try:
+                    lab.cleanup_owned()
+                except BaseException as error:
+                    cleanup_error = error
+                leak = lab.leak_report()
+                if not failed:
+                    # This finally owns the outcome, and only after cleanup:
+                    # a failed cleanup or a surviving process is never
+                    # recorded as success.
+                    if cleanup_error is not None:
+                        finalize_lab_trace(
+                            "failed", f"process cleanup failed: {cleanup_error}"
+                        )
+                    elif leak:
+                        finalize_lab_trace("failed", leak)
+                    else:
+                        finalize_lab_trace("passed")
+                elif cleanup_error is not None or leak:
+                    # The body's failure must surface unchanged; keep the
+                    # cleanup problem in the trace without replacing it.
+                    detail = (
+                        str(cleanup_error)
+                        if cleanup_error is not None
+                        else leak
+                    )
+                    failure = lab.trace.get("failure", "")
+                    lab.trace["failure"] = (
+                        f"{failure}\nprocess cleanup: {detail}"
+                    ).strip()
+                    lab.write_trace()
+                if not failed:
+                    if cleanup_error is not None:
+                        raise cleanup_error
+                    if leak:
+                        raise RuntimeError(leak)
+            else:
+                lab.cleanup_owned()
         if quota_only:
             assert not (leak := lab.leak_report()), leak
 

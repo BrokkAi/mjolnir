@@ -1898,6 +1898,19 @@ mod tests {
             tasks: Vec<mj_core::relay::BackgroundCommand>,
             queued: bool,
         ) {
+            self.child_ended_with_settle(turn, tasks, queued, None)
+                .await;
+        }
+
+        /// [`Self::child_ended_with`] carrying the worker's own task-settle
+        /// fact, so a harness turn of the child's own may be about to open.
+        async fn child_ended_with_settle(
+            &self,
+            turn: &mj_core::state::MaterializedTurnOutcome,
+            tasks: Vec<mj_core::relay::BackgroundCommand>,
+            queued: bool,
+            task_settled_at_ms: Option<i64>,
+        ) {
             let mut view = crate::daemon::tests::ready_startup_view();
             let snapshot = view.snapshot.as_mut().unwrap();
             snapshot.materialized.last_turn_outcome = Some(turn.clone());
@@ -1915,6 +1928,7 @@ mod tests {
             // The journal position marks which publication the actor serves.
             let mut operational = (*snapshot.operational).clone();
             operational.background_commands = tasks;
+            operational.task_settled_at_ms = task_settled_at_ms;
             operational.latest_ordinal = turn.completed_ordinal;
             snapshot.operational = operational.into();
             self.manager
@@ -2292,6 +2306,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["hold-wake-20"]
         );
+        assert_eq!(held.parks.parks.load(Ordering::SeqCst), 0);
+        assert_eq!(held.told(), 0);
+    }
+
+    // The observation that decided a hold can predate the worker's task settle.
+    // The send then goes out with no window in its observation; the worker
+    // rechecks its own view, refuses it as "not now", and the daemon must defer
+    // to the end of that window instead of ending the hold or retrying on the
+    // failure timer.
+    #[tokio::test]
+    async fn a_stale_observation_wake_waits_for_the_workers_own_turn_window() {
+        if !isolated(
+            "a_stale_observation_wake_waits_for_the_workers_own_turn_window",
+            "delegation-stale-observation",
+        ) {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let mut held = HeldChild::new("stale observation child").await;
+        let now = mj_core::clock::epoch_millis();
+        let reminder = mj_core::subagent::handback_reminder_command_id(10);
+        let turn = turn_at(&reminder, 20, now, Some(one_running_process()));
+        // The worker has published the settle; the observation the daemon
+        // decided from did not carry it.
+        held.child_ended_with_settle(&turn, Vec::new(), false, Some(now))
+            .await;
+        let reopen_at = now
+            .saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+            .saturating_add(1);
+
+        let (done, sent) = held
+            .settle_failing(liveness(20, 0), &turn, None, vec![failure(true, false)])
+            .await;
+        assert!(
+            matches!(
+                &done,
+                Ok(ChildCompletion::Held { recheck_at_ms }) if *recheck_at_ms == reopen_at
+            ),
+            "a stale observation must defer to the worker's turn window"
+        );
+        assert_eq!(sent.len(), 1, "the wake was attempted once");
+        assert_eq!(sent[0].1, "hold-wake-20");
         assert_eq!(held.parks.parks.load(Ordering::SeqCst), 0);
         assert_eq!(held.told(), 0);
     }

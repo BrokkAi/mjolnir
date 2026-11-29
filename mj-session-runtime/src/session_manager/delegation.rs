@@ -27,6 +27,30 @@ pub struct DelegationObservation {
     pub turn_imminent_until_ms: Option<i64>,
 }
 
+/// When a harness turn of the session's own may be about to open, from the
+/// worker's published facts: one millisecond past
+/// [`mj_core::activity::IMMINENT_TURN_WINDOW_MS`], so a recheck at that time
+/// sees the window as over. `None` when no such turn is expected.
+///
+/// The worker owns the fact (see [`mj_core::activity::turn_imminent`]); the
+/// daemon reads the same derivation from the observation that decided a hold,
+/// and from the live view when a submitted wake is refused on it.
+#[must_use]
+pub fn turn_imminent_until_ms(
+    operational: &mj_core::relay::RelayOperationalState,
+    now_ms: i64,
+) -> Option<i64> {
+    let imminent = mj_core::activity::turn_imminent(&operational.facts(), now_ms);
+    operational
+        .task_settled_at_ms
+        .filter(|_| imminent)
+        .map(|settled| {
+            settled
+                .saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS)
+                .saturating_add(1)
+        })
+}
+
 impl DelegationObservation {
     /// The handback requests this session's worker queue holds that the worker
     /// has not completed. The queue owns a request until the daemon executes it.
@@ -45,21 +69,8 @@ impl DelegationObservation {
 
     pub fn from_view(view: &ManagedSessionView) -> Option<Self> {
         let snapshot = view.snapshot.as_ref()?;
-        let operational = &snapshot.operational;
-        // The worker's own answer, so a delayed harness notification turn is
-        // held under the same rule the worker uses for park and upgrade. One
-        // millisecond past the window, so the recheck sees it as over.
-        let imminent =
-            mj_core::activity::turn_imminent(&operational.facts(), mj_core::clock::epoch_millis());
-        let turn_imminent_until_ms =
-            operational
-                .task_settled_at_ms
-                .filter(|_| imminent)
-                .map(|settled| {
-                    settled
-                        .saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS)
-                        .saturating_add(1)
-                });
+        let imminent_until_ms =
+            turn_imminent_until_ms(&snapshot.operational, mj_core::clock::epoch_millis());
         Some(Self {
             requests: snapshot.subagent_requests.clone(),
             completed: snapshot
@@ -94,7 +105,7 @@ impl DelegationObservation {
                 .operational
                 .undelivered_mailbox_event_keys
                 .clone(),
-            turn_imminent_until_ms,
+            turn_imminent_until_ms: imminent_until_ms,
         })
     }
 }

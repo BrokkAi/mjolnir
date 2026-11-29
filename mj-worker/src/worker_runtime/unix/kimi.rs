@@ -17,6 +17,22 @@ pub(crate) struct KimiTaskMonitor {
     consecutive_failures: u32,
     retry_at: tokio::time::Instant,
     last_warning: Option<String>,
+    /// Native turn changes observed before the relay recorded `SessionOpened`.
+    /// Feeding them earlier lets `session_setup` refuse the start and lose the
+    /// turn, so they wait for the first event after the session opens.
+    startup_turns: Option<Vec<acp::KimiNativeTurn>>,
+    /// The native turn the active prompt owns and the final usage/diagnostic
+    /// observed for it, retained after a successor replaces it.
+    prompt_tracking: Option<PromptNativeTurn>,
+}
+
+/// The prompt-owned native turn while a prompt runs or its boundary is decided.
+struct PromptNativeTurn {
+    command_id: String,
+    started_at_ms: i64,
+    turn: Option<acp::KimiNativeTurn>,
+    usage: Option<mj_core::usage::TokenUsage>,
+    diagnostic: Option<mj_core::diagnostic::TurnDiagnostic>,
 }
 
 impl KimiTaskMonitor {
@@ -28,6 +44,8 @@ impl KimiTaskMonitor {
             consecutive_failures: 0,
             retry_at: tokio::time::Instant::now(),
             last_warning: None,
+            startup_turns: None,
+            prompt_tracking: None,
         }
     }
 
@@ -41,12 +59,109 @@ impl KimiTaskMonitor {
             .filter(|turn| turn.started_at_ms >= started_at_ms && !turn.notification)
     }
 
+    /// Start (or keep) tracking the native turn the active prompt owns.
+    fn track_prompt(&mut self, command_id: &str, started_at_ms: i64) {
+        let same = self.prompt_tracking.as_ref().is_some_and(|tracking| {
+            tracking.command_id == command_id && tracking.started_at_ms == started_at_ms
+        });
+        if !same {
+            self.prompt_tracking = Some(PromptNativeTurn {
+                command_id: command_id.to_owned(),
+                started_at_ms,
+                turn: None,
+                usage: None,
+                diagnostic: None,
+            });
+        }
+        self.capture_prompt_turn_data();
+    }
+
+    /// Read the current or just-replaced prompt turn's final data from the
+    /// follower. Called after every successful scan, so the data survives the
+    /// successor opener that replaces the turn before the boundary refresh.
+    fn capture_prompt_turn_data(&mut self) {
+        let Some(follower) = self.follower.as_ref() else {
+            return;
+        };
+        let Some(tracking) = self.prompt_tracking.as_mut() else {
+            return;
+        };
+        if tracking.turn.is_none() {
+            tracking.turn = follower
+                .last_scan_prompt_turn_since(tracking.started_at_ms)
+                .or_else(|| {
+                    follower.current_turn().filter(|turn| {
+                        turn.started_at_ms >= tracking.started_at_ms && !turn.notification
+                    })
+                });
+        }
+        let Some(identity) = tracking.turn.clone() else {
+            return;
+        };
+        if let Some(current) = follower
+            .current_turn()
+            .filter(|turn| identity.is_same_turn(turn))
+        {
+            tracking.turn = Some(current);
+        }
+        if let Some(usage) = follower.turn_usage_for(&identity) {
+            tracking.usage = Some(usage);
+        }
+        if let Some(diagnostic) = tracking
+            .turn
+            .as_ref()
+            .and_then(|turn| turn.diagnostic.clone())
+        {
+            tracking.diagnostic = Some(diagnostic);
+        }
+    }
+
+    fn prompt_turn(&self) -> Option<acp::KimiNativeTurn> {
+        self.prompt_tracking.as_ref()?.turn.clone()
+    }
+
+    fn prompt_diagnostic(&self) -> Option<mj_core::diagnostic::TurnDiagnostic> {
+        self.prompt_tracking.as_ref()?.diagnostic.clone()
+    }
+
+    /// Take the prompt's final native data, but only for the prompt that just
+    /// reached its boundary.
+    fn take_prompt_turn_data(&mut self, command_id: &str) -> Option<PromptNativeTurn> {
+        if self
+            .prompt_tracking
+            .as_ref()
+            .is_some_and(|tracking| tracking.command_id == command_id)
+        {
+            self.prompt_tracking.take()
+        } else {
+            None
+        }
+    }
+
+    /// Publish native turns held back until the relay had recorded the opened
+    /// session. Called before the event that records readiness and releases
+    /// queued prompts, so a startup notification turn is open first.
+    fn flush_startup_turns(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
+        let Some(turns) = self.startup_turns.take() else {
+            return Ok(());
+        };
+        if !turns.is_empty() {
+            relay
+                .lock()
+                .expect("relay state lock poisoned")
+                .kimi_native_turns_changed(&turns)?;
+        }
+        Ok(())
+    }
+
     fn detach(&mut self) {
         self.native_session_id = None;
         self.follower = None;
         self.consecutive_failures = 0;
         self.retry_at = tokio::time::Instant::now();
         self.last_warning = None;
+        self.startup_turns = None;
+        self.prompt_tracking = None;
     }
 
     pub(crate) async fn attach(
@@ -58,6 +173,8 @@ impl KimiTaskMonitor {
         self.follower = None;
         self.consecutive_failures = 0;
         self.retry_at = tokio::time::Instant::now();
+        self.startup_turns = Some(Vec::new());
+        self.prompt_tracking = None;
         self.refresh(relay, true).await
     }
 
@@ -108,14 +225,30 @@ impl KimiTaskMonitor {
                 // level: a driverless opener and the task termination that
                 // caused it can be in one snapshot, and no reader may observe
                 // "background tasks empty, no turn" between them.
-                let mut state = relay.lock().expect("relay state lock poisoned");
-                state.kimi_native_turns_changed(&native_turns)?;
-                state.kimi_native_agents_changed(&snapshot.native_agents)?;
-                state.kimi_background_tasks_changed(
-                    snapshot.tasks,
-                    snapshot.provider_tool_ids,
-                    snapshot.observed_task_ids,
-                )
+                let active_prompt = {
+                    let mut state = relay.lock().expect("relay state lock poisoned");
+                    match self.startup_turns.as_mut() {
+                        // The relay has not recorded SessionOpened yet, so its
+                        // `session_setup` gate would refuse a harness turn and
+                        // the scan's opener would be lost. Hold the batch.
+                        Some(held) => held.extend(native_turns),
+                        None => state.kimi_native_turns_changed(&native_turns)?,
+                    }
+                    state.kimi_native_agents_changed(&snapshot.native_agents)?;
+                    state.kimi_background_tasks_changed(
+                        snapshot.tasks,
+                        snapshot.provider_tool_ids,
+                        snapshot.observed_task_ids,
+                    )?;
+                    state
+                        .operational_state()
+                        .active_prompt
+                        .map(|prompt| (prompt.command_id, prompt.started_at_ms))
+                };
+                if let Some((command_id, started_at_ms)) = active_prompt {
+                    self.track_prompt(&command_id, started_at_ms);
+                }
+                Ok(())
             }
             Ok(Err(error)) => self.record_failure(relay, error),
             Err(error) => self.record_failure(
@@ -159,24 +292,24 @@ impl KimiTaskMonitor {
 /// failure, such as a refused login, is exactly when the whole turn can still
 /// be in flight (#1132).
 ///
-/// `prompt_turn` is the turn an earlier poll already saw this prompt open.
-/// Once a different turn replaces it the prompt's turn ended, and a successor
-/// is already visible; there is deliberately no wait for a successor that has
-/// not appeared, because Kimi opens it only after the background task ends.
+/// The tracked prompt turn is the identity an earlier poll (or the boundary
+/// refresh) already saw this prompt own. Once a different turn replaces it the
+/// prompt's turn ended, and a successor is already visible; there is
+/// deliberately no wait for a successor that has not appeared, because Kimi
+/// opens it only after the background task ends.
 async fn await_turn_end(
     monitor: &mut KimiTaskMonitor,
     relay: &Arc<RelayCell>,
     started: i64,
     even_if_unjournalled: bool,
-    prompt_turn: Option<&acp::KimiNativeTurn>,
 ) -> Result<()> {
     for _ in 0..KIMI_TURN_END_POLLS {
         let current = monitor.prompt_turn_since(started);
-        if prompt_turn.is_some_and(|prompt| {
-            !current
+        if let Some(tracked) = monitor.prompt_turn()
+            && !current
                 .as_ref()
-                .is_some_and(|turn| prompt.is_same_turn(turn))
-        }) {
+                .is_some_and(|turn| tracked.is_same_turn(turn))
+        {
             break;
         }
         match current.as_ref().map(|turn| turn.ended) {
@@ -201,6 +334,17 @@ pub(crate) async fn prepare_kimi_runtime_event(
     let Some(monitor) = monitor.as_mut() else {
         return Ok(());
     };
+    // A turn batch observed before SessionOpened is held back. The next event
+    // is prepared after the relay recorded SessionOpened, and before that event
+    // can release queued prompts, so flush it now.
+    if !matches!(
+        event,
+        RuntimeEvent::SessionStarted { .. }
+            | RuntimeEvent::HarnessRestarting { .. }
+            | RuntimeEvent::Stopped
+    ) {
+        monitor.flush_startup_turns(relay)?;
+    }
     match event {
         RuntimeEvent::SessionStarted {
             native_session_id, ..
@@ -213,26 +357,19 @@ pub(crate) async fn prepare_kimi_runtime_event(
         RuntimeEvent::Warning { message }
             if message.contains(mj_core::acp::PROMPT_EMPTY_RESPONSE_MARKER) =>
         {
-            let started = relay
+            let prompt = relay
                 .lock()
                 .expect("relay state lock poisoned")
                 .operational_state()
                 .active_prompt
-                .map(|prompt| prompt.started_at_ms);
-            let Some(started) = started else {
+                .map(|prompt| (prompt.command_id, prompt.started_at_ms));
+            let Some((command_id, started)) = prompt else {
                 return Ok(());
             };
-            // The turn this prompt opened, when an earlier poll already saw
-            // it; captured before the boundary refresh so an opener that
-            // replaces it there is recognized as the successor.
-            let prompt_turn = monitor.prompt_turn_since(started);
+            monitor.track_prompt(&command_id, started);
             monitor.refresh(relay, true).await?;
-            await_turn_end(monitor, relay, started, true, prompt_turn.as_ref()).await?;
-            if let Some(native) = monitor
-                .follower
-                .as_ref()
-                .and_then(|follower| follower.turn_diagnostic_since(started))
-            {
+            await_turn_end(monitor, relay, started, true).await?;
+            if let Some(native) = monitor.prompt_diagnostic() {
                 *message = format!("prompt failed: {}", native.message);
             }
             Ok(())
@@ -243,35 +380,35 @@ pub(crate) async fn prepare_kimi_runtime_event(
             usage,
             diagnostic,
         } => {
-            let started = relay
+            let prompt = relay
                 .lock()
                 .expect("relay state lock poisoned")
                 .operational_state()
                 .active_prompt
                 .filter(|prompt| prompt.command_id == *request_id)
-                .map(|prompt| prompt.started_at_ms);
-            // The turn this prompt opened, when an earlier poll already saw
-            // it; captured before the boundary refresh so an opener that
-            // replaces it there is recognized as the successor.
-            let prompt_turn = started.and_then(|started| monitor.prompt_turn_since(started));
+                .map(|prompt| (prompt.command_id, prompt.started_at_ms));
+            if let Some((command_id, started)) = &prompt {
+                monitor.track_prompt(command_id, *started);
+            }
             monitor.refresh(relay, true).await?;
             // The last step's usage can still be in flight when the prompt
             // response arrives; the turn end follows every record of the turn.
-            if let Some(started) = started {
+            if let Some((_, started)) = &prompt {
                 let unanswered = stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON;
-                await_turn_end(monitor, relay, started, unanswered, prompt_turn.as_ref()).await?;
+                await_turn_end(monitor, relay, *started, unanswered).await?;
             }
+            // Usage and a provider failure belong to the native turn this
+            // prompt owned, never to the notification successor that may have
+            // replaced it before the boundary refresh.
+            let native = monitor.take_prompt_turn_data(request_id);
             // The ACP prompt response carries no usage, so the native records
             // are the only report of what the turn spent (#1064).
             if usage.is_none()
-                && let Some(native) =
-                    started.and_then(|started| monitor.follower.as_ref()?.turn_usage_since(started))
+                && let Some(native) = native.as_ref().and_then(|native| native.usage.clone())
             {
                 *usage = Some(native);
             }
-            if let Some(native) = started
-                .and_then(|started| monitor.follower.as_ref()?.turn_diagnostic_since(started))
-            {
+            if let Some(native) = native.and_then(|native| native.diagnostic) {
                 *stop_reason = if native.is_usage_limit() {
                     mj_core::diagnostic::QUOTA_STOP_REASON.into()
                 } else {
@@ -286,5 +423,302 @@ pub(crate) async fn prepare_kimi_runtime_event(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay::test_support::submit_relay;
+    use crate::relay::{
+        BackgroundWorkPolicy, HarnessTurnPolicy, RELAY_EVENT_GENESIS_DIGEST, RelayCommandOutcome,
+    };
+
+    const SESSION: &str = "018f9dd2-a3b4-7c8d-9000-123456789abc";
+
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        home: PathBuf,
+        wire: PathBuf,
+    }
+
+    fn fixture(wire: &str) -> Fixture {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("kimi");
+        let session = home.join("sessions/workspace").join(SESSION);
+        let wire_path = session.join("agents/main/wire.jsonl");
+        std::fs::create_dir_all(wire_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            session.join("state.json"),
+            serde_json::json!({"id":SESSION}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("session_index.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({"sessionId":SESSION,"sessionDir":session})
+            ),
+        )
+        .unwrap();
+        std::fs::write(&wire_path, wire).unwrap();
+        Fixture {
+            _temp: temp,
+            home,
+            wire: wire_path,
+        }
+    }
+
+    fn append(wire: &Path, records: &[serde_json::Value]) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new().append(true).open(wire).unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+
+    fn prompt_turn(id: u64, time: i64) -> serde_json::Value {
+        serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":format!("msg_{id}"),"turnId":id,"trigger":"normal","time":time})
+    }
+
+    fn notification_turn(id: u64, time: i64) -> serde_json::Value {
+        serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":id,"trigger":"notify","time":time})
+    }
+
+    fn turn_ended(id: u64, time: i64) -> serde_json::Value {
+        serde_json::json!({"type":"turn.ended","agentId":"main","turnId":id,"reason":"completed","time":time})
+    }
+
+    fn turn_failed(id: u64, time: i64, message: &str) -> serde_json::Value {
+        serde_json::json!({"type":"turn.ended","agentId":"main","turnId":id,"reason":"failed","error":{"message":message},"time":time})
+    }
+
+    fn turn_usage(time: i64, input: u64, output: u64) -> serde_json::Value {
+        serde_json::json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":input,"output":output,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":time})
+    }
+
+    fn prompt_command(text: &str) -> RelayCommand {
+        use agent_client_protocol::v1::schema::{ContentBlock, TextContent};
+        RelayCommand::Prompt {
+            prompt: vec![ContentBlock::Text(TextContent::new(text))],
+        }
+    }
+
+    fn event_count(relay: &Arc<RelayCell>, predicate: impl Fn(&RelayObservation) -> bool) -> usize {
+        relay
+            .lock()
+            .unwrap()
+            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+            .unwrap()
+            .iter()
+            .filter(|event| predicate(&event.observation))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_startup_notification_turn_is_held_until_the_session_opens() {
+        let fixture = fixture(&format!("{}\n", notification_turn(1, 1_000)));
+        let mut durable =
+            DurableRelay::open(fixture._temp.path().join("relay"), SESSION, "1.0.0").unwrap();
+        durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+        durable.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+        durable
+            .record_observation(RelayObservation::AgentInitialized {
+                protocol_version: agent_client_protocol::schema::ProtocolVersion::V1,
+                capabilities: Box::default(),
+                agent_info: None,
+                runtime: None,
+            })
+            .unwrap();
+        let relay = Arc::new(RelayCell::new(durable));
+        let mut monitor = Some(KimiTaskMonitor::new(Ok(fixture.home.clone())));
+
+        // The monitor attaches while the relay is still setting the session up.
+        let mut started = RuntimeEvent::SessionStarted {
+            native_session_id: SESSION.into(),
+            resumed: false,
+            execution_mode: None,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        };
+        prepare_kimi_runtime_event(&mut monitor, &relay, &mut started)
+            .await
+            .unwrap();
+        assert_eq!(
+            monitor
+                .as_ref()
+                .unwrap()
+                .startup_turns
+                .as_ref()
+                .map(Vec::len),
+            Some(1),
+            "the startup scan captured the notification opener"
+        );
+        assert_eq!(
+            event_count(&relay, |observation| matches!(
+                observation,
+                RelayObservation::HarnessTurnStarted { .. }
+            )),
+            0,
+            "a batch fed during session setup must not be drained by a refused admission"
+        );
+        assert!(
+            relay
+                .lock()
+                .unwrap()
+                .operational_state()
+                .harness_turn
+                .is_none()
+        );
+
+        // The coordinator records the event (SessionOpened), then prepares
+        // readiness; the held opener must be open before queued work can run.
+        crate::worker_runtime::record_runtime_event(
+            &relay,
+            &mut std::collections::BTreeMap::new(),
+            started,
+        )
+        .unwrap();
+        let mut configured = RuntimeEvent::SessionConfigured {
+            config_options: Vec::new(),
+        };
+        prepare_kimi_runtime_event(&mut monitor, &relay, &mut configured)
+            .await
+            .unwrap();
+        assert!(
+            monitor.as_ref().unwrap().startup_turns.is_none(),
+            "the readiness event flushed the startup batch"
+        );
+        assert_eq!(
+            event_count(&relay, |observation| matches!(
+                observation,
+                RelayObservation::HarnessTurnStarted { .. }
+            )),
+            1
+        );
+        assert!(
+            relay
+                .lock()
+                .unwrap()
+                .operational_state()
+                .harness_turn
+                .is_some()
+        );
+        // A prompt submitted after the flush cannot become the active prompt:
+        // the startup notification turn already owns the boundary.
+        submit_relay(
+            &mut relay.lock().unwrap(),
+            "startup-prompt",
+            prompt_command("startup"),
+        );
+        assert!(
+            relay
+                .lock()
+                .unwrap()
+                .claim_pending_commands(true)
+                .unwrap()
+                .is_empty(),
+            "the startup notification turn holds the queued prompt"
+        );
+
+        append(&fixture.wire, &[turn_ended(1, 1_010)]);
+        monitor
+            .as_mut()
+            .unwrap()
+            .refresh(&relay, true)
+            .await
+            .unwrap();
+        let claimed = relay.lock().unwrap().claim_pending_commands(true).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].command_id, "startup-prompt");
+    }
+
+    #[tokio::test]
+    async fn prompt_usage_and_failure_stay_with_the_prompt_owned_turn() {
+        let fixture = fixture("");
+        let mut durable =
+            DurableRelay::open(fixture._temp.path().join("relay"), SESSION, "1.0.0").unwrap();
+        durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+        durable.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+        durable
+            .record_observation(RelayObservation::SessionConfigured {
+                config_options: Vec::new(),
+            })
+            .unwrap();
+        submit_relay(&mut durable, "boundary-prompt", prompt_command("work"));
+        assert_eq!(durable.claim_pending_commands(true).unwrap().len(), 1);
+        let started = durable
+            .operational_state()
+            .active_prompt
+            .unwrap()
+            .started_at_ms;
+        let relay = Arc::new(RelayCell::new(durable));
+        let mut monitor = Some(KimiTaskMonitor::new(Ok(fixture.home.clone())));
+        monitor
+            .as_mut()
+            .unwrap()
+            .attach(SESSION.into(), &relay)
+            .await
+            .unwrap();
+
+        // The boundary scan ends the prompt's turn and opens (and ends) Kimi's
+        // notification successor in the same append. Its different usage and
+        // failure must not become the prompt's.
+        append(
+            &fixture.wire,
+            &[
+                prompt_turn(1, started + 1),
+                turn_usage(started + 2, 10, 2),
+                turn_failed(1, started + 3, "prompt provider failure"),
+                notification_turn(2, started + 4),
+                turn_usage(started + 5, 700, 70),
+                turn_failed(2, started + 6, "successor provider failure"),
+            ],
+        );
+        let mut event = RuntimeEvent::PromptFinished {
+            request_id: "boundary-prompt".into(),
+            stop_reason: "end_turn".into(),
+            usage: None,
+            diagnostic: None,
+        };
+        prepare_kimi_runtime_event(&mut monitor, &relay, &mut event)
+            .await
+            .unwrap();
+        let RuntimeEvent::PromptFinished {
+            stop_reason,
+            usage,
+            diagnostic,
+            ..
+        } = &event
+        else {
+            panic!("prepare must keep the prompt event");
+        };
+        assert_eq!(stop_reason, "error");
+        assert_eq!(usage.as_ref().unwrap().output_tokens, 2);
+        assert_eq!(
+            diagnostic.as_ref().unwrap().message,
+            "prompt provider failure"
+        );
+
+        crate::worker_runtime::record_runtime_event(
+            &relay,
+            &mut std::collections::BTreeMap::new(),
+            event,
+        )
+        .unwrap();
+        let relay = relay.lock().unwrap();
+        let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+        assert!(events.iter().any(|event| matches!(
+            &event.observation,
+            RelayObservation::CommandCompleted {
+                outcome:
+                    RelayCommandOutcome::Prompt {
+                        usage: Some(usage),
+                        diagnostic: Some(diagnostic),
+                        ..
+                    },
+                ..
+            } if usage.output_tokens == 2 && diagnostic.message == "prompt provider failure"
+        )));
     }
 }

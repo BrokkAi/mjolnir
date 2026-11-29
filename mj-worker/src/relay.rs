@@ -93,9 +93,30 @@ enum KimiNativeTurnOwner {
     Prompt,
     /// The turn is open as a harness turn.
     Harness,
-    /// The turn's boundary has been journaled, or it is history: the same
-    /// identity must never open or settle another harness turn.
-    Consumed,
+    /// The prompt boundary consumed the turn. Kimi can announce one turn first
+    /// as a plain `turn.started` and only later as its notification
+    /// `turn.prompt`; a split origin that arrives after the boundary reveals
+    /// the turn was Kimi's own work, so it may still be classified as live.
+    ConsumedAtPromptBoundary,
+    /// A harness-turn boundary was journaled for this identity. It is never
+    /// reopened, whatever a later record says.
+    ConsumedSettled,
+    /// A complete scan materialized this turn already ended: history from
+    /// before this worker could observe it.
+    ConsumedHistory,
+}
+
+/// One Kimi background task that settled without its notification turn yet
+/// observed.
+#[derive(Debug, Clone)]
+struct KimiTaskSettlement {
+    /// The task that settled, when the scan named it. A notification turn
+    /// consumes only its own termination when the journal identifies it.
+    task_id: Option<String>,
+    /// When this settlement's covered gap expires. `None` while a turn is
+    /// still running: the 60 s window starts only when the gap opens, so a
+    /// termination never has to survive arbitrarily long work.
+    deadline_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -401,14 +422,21 @@ pub struct DurableRelay {
     /// Process-local by design: a restart forgets it, and the first baseline
     /// scan reports the journalled turn without replaying an old boundary.
     kimi_native_turn: Option<KimiNativeTurnAttribution>,
-    /// A successor native turn observed while a prompt still owned the
-    /// boundary. It becomes a harness turn only after the prompt's terminal
-    /// event, so the projection sees Completion before the start.
-    kimi_held_native_turn: Option<crate::acp::KimiNativeTurn>,
-    /// A Kimi background task settled while a prompt ran. `note_task_settled`
-    /// cannot publish the gap while a prompt is in flight; the prompt boundary
-    /// applies it when no held successor covers the promised turn.
-    kimi_task_settled_pending: bool,
+    /// Successor native turns observed while a prompt still owned the
+    /// boundary, in journal order. It becomes harness turns only after the
+    /// prompt's terminal event, so the projection sees Completion before the
+    /// starts.
+    kimi_held_native_turns: VecDeque<crate::acp::KimiNativeTurn>,
+    /// Kimi background tasks that settled and whose notification turn this
+    /// worker has not observed yet. The running turn covers the gap while it
+    /// lasts; the first settle or prompt boundary after it opens a bounded
+    /// window (`IMMINENT_TURN_WINDOW_MS`) per settlement, and an unmatched
+    /// settlement expires instead of re-arming on every later turn.
+    kimi_task_settlements_pending: Vec<KimiTaskSettlement>,
+    /// Notification task ids observed in the current monitor scan, so a task
+    /// termination in the same scan is not counted after its successor turn
+    /// already answered it. The monitor feeds turns before the task level.
+    kimi_notification_tasks_this_scan: BTreeSet<String>,
     /// Native task ids active at the previous scan, so a task that vanished
     /// from Kimi's task level is a termination rather than a first level.
     kimi_active_task_ids: BTreeSet<String>,
@@ -1195,8 +1223,9 @@ impl DurableRelay {
             kimi_observed_task_ids: BTreeSet::new(),
             kimi_observed_tool_ids: BTreeSet::new(),
             kimi_native_turn: None,
-            kimi_held_native_turn: None,
-            kimi_task_settled_pending: false,
+            kimi_held_native_turns: VecDeque::new(),
+            kimi_task_settlements_pending: Vec::new(),
+            kimi_notification_tasks_this_scan: BTreeSet::new(),
             kimi_active_task_ids: BTreeSet::new(),
             background_work_known: None,
             handback_verdict_client: None,
@@ -2495,8 +2524,6 @@ impl DurableRelay {
         self.end_checkpoint_hold()?;
         if self.can_open_harness_turn() {
             self.task_settled_at_ms = None;
-            // A task settle's promised turn is here when the harness opened it.
-            self.kimi_task_settled_pending = false;
             self.append_relay_event(
                 None,
                 RelayObservation::HarnessTurnStarted {
@@ -2527,20 +2554,56 @@ impl DurableRelay {
         {
             return Ok(());
         }
+        self.kimi_notification_tasks_this_scan.clear();
         for turn in turns {
-            self.apply_kimi_native_turn(turn)?;
+            self.apply_kimi_native_turn(turn, false)?;
         }
         Ok(())
     }
 
-    fn apply_kimi_native_turn(&mut self, turn: &crate::acp::KimiNativeTurn) -> Result<()> {
+    fn apply_kimi_native_turn(
+        &mut self,
+        turn: &crate::acp::KimiNativeTurn,
+        held_already_counted: bool,
+    ) -> Result<()> {
+        // A held successor can change state (for example it ends) before the
+        // prompt boundary applies it; keep that state for the held start.
+        if let Some(held) = self
+            .kimi_held_native_turns
+            .iter_mut()
+            .find(|held| held.is_same_turn(turn))
+        {
+            *held = turn.clone();
+            return Ok(());
+        }
+
+        let mut reclassify_as_live = false;
         if let Some(attribution) = self.kimi_native_turn.clone() {
             if attribution.turn.is_same_turn(turn) {
+                // Kimi can announce one turn first as a plain `turn.started`
+                // and only later as its notification `turn.prompt`. The
+                // follower merges the origin onto the same identity.
+                let origin_upgraded = turn.notification && !attribution.turn.notification;
                 match attribution.owner {
+                    KimiNativeTurnOwner::Prompt if origin_upgraded => {
+                        if self.snapshot.active_prompt.is_some() {
+                            // The prompt still owns the boundary, but the turn
+                            // is Kimi's own work: hold the successor for the
+                            // boundary instead of leaving it prompt-owned.
+                            self.kimi_native_turn = None;
+                            self.hold_kimi_successor(turn);
+                            return Ok(());
+                        }
+                        // The boundary passed between the split records;
+                        // classify the now-known notification turn as live.
+                        self.kimi_native_turn = None;
+                        reclassify_as_live = true;
+                    }
                     KimiNativeTurnOwner::Prompt => {
                         if let Some(attribution) = self.kimi_native_turn.as_mut() {
                             attribution.turn = turn.clone();
                         }
+                        return Ok(());
                     }
                     KimiNativeTurnOwner::Harness => {
                         if turn.ended {
@@ -2548,69 +2611,86 @@ impl DurableRelay {
                         } else if let Some(attribution) = self.kimi_native_turn.as_mut() {
                             attribution.turn = turn.clone();
                         }
+                        return Ok(());
                     }
-                    KimiNativeTurnOwner::Consumed => {}
+                    KimiNativeTurnOwner::ConsumedAtPromptBoundary if origin_upgraded => {
+                        // The split origin reveals that the turn the prompt
+                        // boundary consumed was Kimi's notification turn. The
+                        // boundary has passed, so treat it as a live opener.
+                        self.kimi_native_turn = None;
+                        reclassify_as_live = true;
+                    }
+                    KimiNativeTurnOwner::ConsumedAtPromptBoundary
+                    | KimiNativeTurnOwner::ConsumedSettled
+                    | KimiNativeTurnOwner::ConsumedHistory => return Ok(()),
+                }
+            } else {
+                match attribution.owner {
+                    KimiNativeTurnOwner::Prompt => {
+                        // The prompt owns the boundary. A newer turn while it
+                        // runs is a successor: hold it until the prompt's
+                        // terminal event. A baseline turn is history from a
+                        // complete scan, not a successor of this prompt.
+                        if !turn.baseline {
+                            self.hold_kimi_successor(turn);
+                        }
+                        return Ok(());
+                    }
+                    KimiNativeTurnOwner::Harness => {
+                        // Never leave a harness turn open past its native end.
+                        // A batch carries its final record first and settles it
+                        // with its own reason.
+                        let replaced = attribution.turn;
+                        self.settle_kimi_native_turn(&replaced)?;
+                    }
+                    KimiNativeTurnOwner::ConsumedAtPromptBoundary
+                    | KimiNativeTurnOwner::ConsumedSettled
+                    | KimiNativeTurnOwner::ConsumedHistory => {
+                        self.kimi_native_turn = None;
+                    }
+                }
+            }
+        }
+
+        if !reclassify_as_live {
+            // Replayed relay state can hold a harness turn with no native
+            // attribution (worker restart): adopt this scan's turn as its
+            // identity first, then settle it if the journal says it ended.
+            if self.snapshot.harness_turn.is_some() {
+                self.kimi_native_turn = Some(KimiNativeTurnAttribution {
+                    turn: turn.clone(),
+                    owner: KimiNativeTurnOwner::Harness,
+                });
+                if turn.ended {
+                    self.settle_kimi_native_turn(turn)?;
                 }
                 return Ok(());
             }
-            match attribution.owner {
-                KimiNativeTurnOwner::Prompt => {
-                    // The prompt owns the boundary. A newer turn while it runs
-                    // is a successor: hold it until the prompt's terminal event.
-                    // A baseline turn is history from a complete scan, not a
-                    // successor of this prompt.
-                    if !turn.baseline {
-                        self.kimi_held_native_turn = Some(turn.clone());
-                    }
-                    return Ok(());
-                }
-                KimiNativeTurnOwner::Harness => {
-                    // Never leave a harness turn open past its native end. The
-                    // replacement proves the old turn ended; a batch carries
-                    // its final record first and settles it with its own reason.
-                    let replaced = attribution.turn;
-                    self.settle_kimi_native_turn(&replaced)?;
-                }
-                KimiNativeTurnOwner::Consumed => {
-                    self.kimi_native_turn = None;
-                }
+
+            if turn.baseline && turn.ended {
+                // A complete scan's ended turn is history: it happened before
+                // this worker could observe it, so it must not publish a finish.
+                self.kimi_native_turn = Some(KimiNativeTurnAttribution {
+                    turn: turn.clone(),
+                    owner: KimiNativeTurnOwner::ConsumedHistory,
+                });
+                return Ok(());
             }
         }
 
-        // Replayed relay state can hold a harness turn with no native
-        // attribution (worker restart): adopt this scan's turn as its identity
-        // first, then settle it if the journal says it ended.
-        if self.snapshot.harness_turn.is_some() {
-            self.kimi_native_turn = Some(KimiNativeTurnAttribution {
-                turn: turn.clone(),
-                owner: KimiNativeTurnOwner::Harness,
-            });
-            if turn.ended {
-                self.settle_kimi_native_turn(turn)?;
-            }
-            return Ok(());
-        }
-
-        if turn.baseline && turn.ended {
-            // A complete scan's ended turn is history: it happened before this
-            // worker could observe it, so it must not publish a finish.
-            self.kimi_native_turn = Some(KimiNativeTurnAttribution {
-                turn: turn.clone(),
-                owner: KimiNativeTurnOwner::Consumed,
-            });
-            return Ok(());
-        }
-
-        // A baseline turn that is still open is handled exactly like an
-        // incremental opener. In particular the first scan after a monitor
-        // attach can find Kimi's notification turn already open while a prompt
-        // of ours is in flight; that opener must be held for the boundary, not
-        // offered to `open_harness_turn_if_allowed`, which refuses while the
-        // prompt owns the turn.
+        // An opener that is still open is handled identically whether it came
+        // from a complete scan or an incremental append. In particular the
+        // first scan after a monitor attach can find Kimi's notification turn
+        // already open while a prompt of ours is in flight; that opener must
+        // be held for the boundary, not offered to
+        // `open_harness_turn_if_allowed`, which refuses while the prompt owns
+        // the turn.
         if self.snapshot.active_prompt.is_some() {
-            if turn.notification {
-                // Kimi's own follow-up work: hold it until the prompt boundary.
-                self.kimi_held_native_turn = Some(turn.clone());
+            // A turn observed after a held successor is itself a successor in
+            // journal order, even when it is a normal deferred-wake opener; it
+            // must never be attributed to the running prompt.
+            if turn.notification || !self.kimi_held_native_turns.is_empty() {
+                self.hold_kimi_successor(turn);
             } else {
                 // The prompt's own native turn, even when `turn.ended` trailed
                 // the ACP prompt response. The prompt boundary owns it.
@@ -2622,15 +2702,20 @@ impl DurableRelay {
             return Ok(());
         }
 
-        if turn.baseline {
+        if turn.notification && !held_already_counted {
+            self.note_kimi_notification_turn(turn);
+        }
+
+        if turn.baseline && !reclassify_as_live {
             // An open baseline turn is the design's restart-resume case.
             self.open_kimi_harness_turn(turn)?;
             return Ok(());
         }
 
         if turn.ended {
-            // It opened and ended between scans: journal the boundary once so
-            // its outcome (and a child's finish) is published exactly once.
+            // It opened and ended between scans (or its origin arrived after
+            // the prompt boundary): journal the boundary once so its outcome
+            // (and a child's finish) is published exactly once.
             self.open_kimi_harness_turn(turn)?;
             if self.snapshot.harness_turn.is_some() {
                 self.settle_kimi_native_turn(turn)?;
@@ -2658,7 +2743,7 @@ impl DurableRelay {
             // feed cannot open one later.
             self.kimi_native_turn = Some(KimiNativeTurnAttribution {
                 turn: turn.clone(),
-                owner: KimiNativeTurnOwner::Consumed,
+                owner: KimiNativeTurnOwner::ConsumedSettled,
             });
             return Ok(());
         }
@@ -2680,11 +2765,14 @@ impl DurableRelay {
         self.settle_harness_turn(Some("kimi".to_owned()), stop_reason)?;
         self.kimi_native_turn = Some(KimiNativeTurnAttribution {
             turn: turn.clone(),
-            owner: KimiNativeTurnOwner::Consumed,
+            owner: KimiNativeTurnOwner::ConsumedSettled,
         });
-        if self.kimi_task_settled_pending {
-            self.kimi_task_settled_pending = false;
-            self.note_task_settled();
+        if !self.kimi_task_settlements_pending.is_empty() {
+            // An unmatched termination remains: its notification turn has not
+            // opened yet, so keep the gap covered after this settle. The
+            // deadline was fixed when the gap first opened; an expired
+            // termination is dropped here instead of re-arming forever.
+            self.arm_kimi_task_settlement_window();
             self.persist_activity_transition()?;
         }
         Ok(())
@@ -2696,17 +2784,73 @@ impl DurableRelay {
         if let Some(attribution) = self.kimi_native_turn.as_mut()
             && attribution.owner == KimiNativeTurnOwner::Prompt
         {
-            attribution.owner = KimiNativeTurnOwner::Consumed;
+            attribution.owner = KimiNativeTurnOwner::ConsumedAtPromptBoundary;
         }
     }
 
-    /// A task settled while a prompt ran and no successor turn arrived. The
-    /// prompt boundary now applies the gap the settle promised.
-    fn apply_pending_kimi_task_settle(&mut self) {
-        if self.kimi_task_settled_pending {
-            self.kimi_task_settled_pending = false;
-            self.note_task_settled();
+    /// Queue a successor observed before the prompt boundary, keeping journal
+    /// order and updating a repeated identity in place.
+    fn hold_kimi_successor(&mut self, turn: &crate::acp::KimiNativeTurn) {
+        if let Some(existing) = self
+            .kimi_held_native_turns
+            .iter_mut()
+            .find(|held| held.is_same_turn(turn))
+        {
+            *existing = turn.clone();
+            return;
         }
+        if turn.notification {
+            self.note_kimi_notification_turn(turn);
+        }
+        let mut held = turn.clone();
+        held.baseline = false;
+        self.kimi_held_native_turns.push_back(held);
+    }
+
+    /// One Kimi notification turn now answers one settled background task.
+    ///
+    /// When the journal names the task, only that termination is consumed: a
+    /// notification for a task this worker never saw settle must not hide an
+    /// unrelated termination. Older records without the identity fall back to
+    /// consuming the oldest matched settlement.
+    fn note_kimi_notification_turn(&mut self, turn: &crate::acp::KimiNativeTurn) {
+        if let Some(task_id) = turn.notification_task_id.clone() {
+            self.kimi_notification_tasks_this_scan.insert(task_id);
+        }
+        if let Some(task_id) = turn.notification_task_id.as_deref() {
+            if let Some(index) = self
+                .kimi_task_settlements_pending
+                .iter()
+                .position(|settlement| settlement.task_id.as_deref() == Some(task_id))
+            {
+                self.kimi_task_settlements_pending.remove(index);
+            }
+            return;
+        }
+        if !self.kimi_task_settlements_pending.is_empty() {
+            self.kimi_task_settlements_pending.remove(0);
+        }
+    }
+
+    /// Open the bounded notification-gap window for every settlement that has
+    /// not been answered yet. A settlement's deadline is fixed when its gap
+    /// first opens; later settles only re-arm while that deadline is still
+    /// ahead, so a failed or cancelled task whose notification turn never
+    /// arrives cannot keep extending the guard indefinitely.
+    fn arm_kimi_task_settlement_window(&mut self) {
+        let now = epoch_millis();
+        self.kimi_task_settlements_pending
+            .retain(|settlement| settlement.deadline_ms.is_none_or(|deadline| deadline > now));
+        if self.kimi_task_settlements_pending.is_empty() {
+            return;
+        }
+        for settlement in &mut self.kimi_task_settlements_pending {
+            if settlement.deadline_ms.is_none() {
+                settlement.deadline_ms =
+                    Some(now.saturating_add(mj_core::activity::IMMINENT_TURN_WINDOW_MS));
+            }
+        }
+        self.note_task_settled();
     }
 
     fn digest_at(&self, ordinal: u64) -> Result<Option<String>> {

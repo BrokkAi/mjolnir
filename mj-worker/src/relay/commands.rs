@@ -1745,10 +1745,23 @@ impl DurableRelay {
                     None,
                 )));
             }
-            // The completion is still current; the worker cannot take a prompt
-            // right now. Resending the same command can succeed later, so this
-            // is retryable and, unlike a stale completion, does not end the hold.
-            if !mj_core::activity::can_submit(&self.activity_facts())
+            // The completion is still current. A processes-exited wake also
+            // waits while the harness may be about to start a turn of its own:
+            // admitting it now would either be deferred behind that turn or,
+            // once the turn exists, make this completion permanently stale.
+            // Together with the ordinary availability blockers this is
+            // retryable, so the daemon keeps the hold and retries the same id.
+            let facts = self.activity_facts();
+            let imminent_turn =
+                matches!(
+                    &command,
+                    RelayCommand::HoldFollowUp {
+                        kind: mj_core::subagent::HoldFollowUpKind::ProcessesExited,
+                        ..
+                    }
+                ) && mj_core::activity::turn_imminent(&facts, mj_core::clock::epoch_millis());
+            if imminent_turn
+                || !mj_core::activity::can_submit(&facts)
                 || self.pending_close_barrier_id().is_some()
             {
                 return Ok(Err(relay_protocol_error(

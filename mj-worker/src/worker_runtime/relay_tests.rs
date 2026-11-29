@@ -2537,6 +2537,16 @@ fn kimi_wire_prompt_turn(turn_id: u64, time: i64) -> serde_json::Value {
     })
 }
 
+/// A turn opener that carries no origin, as `turn.started` does.
+fn kimi_wire_started_turn(turn_id: u64, time: i64) -> serde_json::Value {
+    serde_json::json!({
+        "type": "turn.started",
+        "agentId": "main",
+        "turnId": turn_id,
+        "time": time,
+    })
+}
+
 /// Kimi's own notification turn, which no ACP prompt owns.
 fn kimi_wire_notification_turn(turn_id: u64, time: i64) -> serde_json::Value {
     serde_json::json!({
@@ -2589,6 +2599,22 @@ fn kimi_native_test_relay(root: PathBuf) -> DurableRelay {
     durable
 }
 
+/// Release the native turns a monitor buffers until the relay records the
+/// opened session, exactly as the first non-startup prepared event does.
+async fn flush_kimi_startup_turns(
+    monitor: unix::KimiTaskMonitor,
+    relay: &Arc<RelayCell>,
+) -> unix::KimiTaskMonitor {
+    let mut monitor = Some(monitor);
+    let mut event = RuntimeEvent::SessionConfigured {
+        config_options: Vec::new(),
+    };
+    unix::prepare_kimi_runtime_event(&mut monitor, relay, &mut event)
+        .await
+        .unwrap();
+    monitor.expect("the monitor stays attached")
+}
+
 #[tokio::test]
 async fn kimi_native_wire_turn_opens_and_settles_the_relay_turn() {
     let temp = tempfile::tempdir().unwrap();
@@ -2598,6 +2624,7 @@ async fn kimi_native_wire_turn_opens_and_settles_the_relay_turn() {
     )));
     let mut monitor = unix::KimiTaskMonitor::new(Ok(home));
     monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
+    let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     assert!(
         relay
             .lock()
@@ -2664,6 +2691,7 @@ async fn kimi_native_wire_failure_settles_with_the_error_stop_reason() {
     )));
     let mut monitor = unix::KimiTaskMonitor::new(Ok(home));
     monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
+    let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     append_kimi_wire(&wire, &[kimi_wire_notification_turn(1, 1_000)]);
     monitor.refresh(&relay, true).await.unwrap();
     append_kimi_wire(&wire, &[kimi_wire_turn_end(1, true, 1_100)]);
@@ -2690,6 +2718,7 @@ async fn kimi_native_wire_replacement_batch_settles_then_opens_in_order() {
     )));
     let mut monitor = unix::KimiTaskMonitor::new(Ok(home));
     monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
+    let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     append_kimi_wire(&wire, &[kimi_wire_notification_turn(1, 1_000)]);
     monitor.refresh(&relay, true).await.unwrap();
     let first = {
@@ -2876,6 +2905,114 @@ async fn kimi_native_prompt_boundary_holds_the_wire_successor() {
 }
 
 #[tokio::test]
+async fn kimi_native_wire_split_started_then_origin_is_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let (home, wire) = kimi_wire_fixture(&temp);
+    let mut durable = kimi_native_test_relay(temp.path().join("relay"));
+    submit(&mut durable, "wake-prompt", prompt("wake"));
+    assert_eq!(durable.claim_pending_commands(true).unwrap().len(), 1);
+    let started = durable
+        .operational_state()
+        .active_prompt
+        .unwrap()
+        .started_at_ms;
+    let relay = Arc::new(RelayCell::new(durable));
+    let mut monitor = Some(unix::KimiTaskMonitor::new(Ok(home)));
+    monitor
+        .as_mut()
+        .unwrap()
+        .attach(SESSION_ID.into(), &relay)
+        .await
+        .unwrap();
+    // The turn is announced first with no origin (normal ownership).
+    append_kimi_wire(&wire, &[kimi_wire_started_turn(1, started)]);
+    monitor
+        .as_mut()
+        .unwrap()
+        .refresh(&relay, true)
+        .await
+        .unwrap();
+    {
+        let state = relay.lock().unwrap();
+        assert!(state.operational_state().harness_turn.is_none());
+        assert!(
+            !state
+                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(
+                    event.observation,
+                    RelayObservation::HarnessTurnStarted { .. }
+                ))
+        );
+    }
+    // The notification `turn.prompt` for the same identity upgrades the split
+    // announcement; it must be held, not left prompt-owned.
+    append_kimi_wire(&wire, &[kimi_wire_notification_turn(1, started)]);
+    monitor
+        .as_mut()
+        .unwrap()
+        .refresh(&relay, true)
+        .await
+        .unwrap();
+    {
+        let state = relay.lock().unwrap();
+        assert!(state.operational_state().harness_turn.is_none());
+        assert!(
+            !state
+                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(
+                    event.observation,
+                    RelayObservation::HarnessTurnStarted { .. }
+                ))
+        );
+    }
+    let mut event = RuntimeEvent::PromptFinished {
+        request_id: "wake-prompt".into(),
+        stop_reason: "end_turn".into(),
+        usage: None,
+        diagnostic: None,
+    };
+    unix::prepare_kimi_runtime_event(&mut monitor, &relay, &mut event)
+        .await
+        .unwrap();
+    unix::record_runtime_event(&relay, &mut BTreeMap::new(), event).unwrap();
+    let state = relay.lock().unwrap();
+    assert!(
+        state.operational_state().harness_turn.is_some(),
+        "the split notification turn opens after the boundary"
+    );
+    let events = state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+    let completed = events
+        .iter()
+        .find(|event| {
+            matches!(
+                &event.observation,
+                RelayObservation::CommandCompleted {
+                    command_id,
+                    ..
+                } if command_id == "wake-prompt"
+            )
+        })
+        .expect("the prompt completion is journaled")
+        .ordinal;
+    let started_ordinal = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.observation,
+                RelayObservation::HarnessTurnStarted { .. }
+            )
+        })
+        .map(|event| event.ordinal)
+        .next_back()
+        .expect("the held successor started");
+    assert!(started_ordinal > completed);
+}
+
+#[tokio::test]
 async fn kimi_native_first_scan_holds_an_already_open_notification_turn() {
     let temp = tempfile::tempdir().unwrap();
     let (home, wire) = kimi_wire_fixture(&temp);
@@ -2978,6 +3115,7 @@ async fn kimi_native_termination_and_opener_in_one_scan_leave_no_idle_gap() {
     )));
     let mut monitor = unix::KimiTaskMonitor::new(Ok(home));
     monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
+    let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     assert_eq!(
         relay
             .lock()
