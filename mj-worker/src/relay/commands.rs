@@ -1745,10 +1745,23 @@ impl DurableRelay {
                     None,
                 )));
             }
-            // The completion is still current; the worker cannot take a prompt
-            // right now. Resending the same command can succeed later, so this
-            // is retryable and, unlike a stale completion, does not end the hold.
-            if !mj_core::activity::can_submit(&self.activity_facts())
+            // The completion is still current. A processes-exited wake also
+            // waits while the harness may be about to start a turn of its own:
+            // admitting it now would either be deferred behind that turn or,
+            // once the turn exists, make this completion permanently stale.
+            // Together with the ordinary availability blockers this is
+            // retryable, so the daemon keeps the hold and retries the same id.
+            let facts = self.activity_facts();
+            let imminent_turn =
+                matches!(
+                    &command,
+                    RelayCommand::HoldFollowUp {
+                        kind: mj_core::subagent::HoldFollowUpKind::ProcessesExited,
+                        ..
+                    }
+                ) && mj_core::activity::turn_imminent(&facts, mj_core::clock::epoch_millis());
+            if imminent_turn
+                || !mj_core::activity::can_submit(&facts)
                 || self.pending_close_barrier_id().is_some()
             {
                 return Ok(Err(relay_protocol_error(
@@ -2904,8 +2917,9 @@ impl DurableRelay {
         }
         if finishes_turn {
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
+        self.apply_held_kimi_turns()?;
         self.promote_next_queued_command()?;
         Ok(ordinal)
     }
@@ -2931,9 +2945,10 @@ impl DurableRelay {
         if command == RelayCommandKind::Prompt {
             self.persist_activity_transition()?;
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
+        self.apply_held_kimi_turns()?;
         self.promote_next_queued_command()?;
         Ok(ordinal)
     }
@@ -3013,9 +3028,10 @@ impl DurableRelay {
         if command == RelayCommandKind::Prompt {
             self.persist_activity_transition()?;
             self.return_boundary_steer_after_turn_end(command_id)?;
-            self.promote_held_claude_turn()?;
+            self.promote_held_harness_turn()?;
         }
         self.settle_held_writes()?;
+        self.apply_held_kimi_turns()?;
         if reason != mj_core::event_outcome::OutcomeReason::WorkerRestarted || self.is_acp_ready() {
             self.promote_next_queued_command()?;
         }

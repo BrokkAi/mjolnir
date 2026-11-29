@@ -11,6 +11,7 @@ import re
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -44,6 +45,267 @@ HELD_PROMPTS = (
     "Hold DeepSeek Codex turn for deferred mailbox delivery.",
 )
 
+# The fake Kimi writes this marker in a child's spawn prompt to start the
+# driverless notification turn (#1705). The token names the run.
+KIMI_SELF_TURN_MARKER = "kimi-self-turn-token="
+
+# The worker validates a seeded managed Kimi install by the install id in the
+# compiler's pin, so derive it from that source instead of repeating a version
+# that silently stops matching when the pin moves.
+KIMI_INSTALL_ID = re.search(
+    r'HarnessKind::Kimi => HarnessPin \{\s*install_id: "([^"]+)"',
+    (Path(__file__).resolve().parents[2] / "mj-core/src/harness_runtime.rs").read_text(),
+).group(1)
+
+
+def kimi_fake_harness_script():
+    """A Kimi Code ACP server with its native wire journal, for #1705.
+
+    The pinned harness advertises its native session through `session/new`,
+    journals every main-agent turn in `agents/main/wire.jsonl`, and - unlike
+    the real harness - can script the notification turn a Kimi process starts
+    on its own. That turn sends no ACP frames at all, so the worker can know
+    it only from the journal.
+    """
+    return (
+        "#!"
+        + sys.executable
+        + "\n"
+        + r'''
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+
+SESSION_ID = uuid.uuid4().hex
+HOME = os.environ.get("KIMI_CODE_HOME") or os.path.join(
+    os.environ.get("HOME", "."), ".kimi-code"
+)
+SESSION_DIR = os.path.join(HOME, "sessions", "self-turn-" + SESSION_ID)
+WIRE = os.path.join(SESSION_DIR, "agents", "main", "wire.jsonl")
+CONFIG_OPTIONS = [
+    {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "kimi-fixture",
+        "options": [{"value": "kimi-fixture", "name": "Kimi fixture"}],
+    },
+    {
+        "id": "effort",
+        "name": "Reasoning effort",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "high",
+        "options": [
+            {"value": "high", "name": "High fixture"},
+            {"value": "low", "name": "Low fixture"},
+        ],
+    },
+]
+TURN = 0
+TOKEN = "unknown"
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def log_event(payload):
+    with open(
+        os.path.join(HOME, "fixture-kimi-events.jsonl"), "a", encoding="utf-8"
+    ) as out:
+        out.write(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def send(payload):
+    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def journal(record):
+    with open(WIRE, "a", encoding="utf-8") as out:
+        out.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def write_marker(name, text):
+    with open(os.path.join(HOME, name), "w", encoding="utf-8") as marker:
+        marker.write(text + "\n")
+
+
+def start_turn(origin=None, prompt_id=None, trigger=None):
+    global TURN
+    TURN += 1
+    record = {
+        "type": "turn.prompt",
+        "agentId": "main",
+        "input": [],
+        "turnId": TURN,
+        "time": now_ms(),
+    }
+    if origin is not None:
+        record["origin"] = origin
+    if prompt_id is not None:
+        record["promptId"] = prompt_id
+    if trigger is not None:
+        record["trigger"] = trigger
+    journal(record)
+    return TURN
+
+
+def end_turn(turn, prompt_id=None):
+    journal(
+        {
+            "type": "turn.ended",
+            "agentId": "main",
+            "turnId": turn,
+            "reason": "completed",
+            "time": now_ms(),
+        }
+    )
+    if prompt_id is not None:
+        journal(
+            {
+                "type": "prompt.completed",
+                "agentId": "main",
+                "promptId": prompt_id,
+                "reason": "completed",
+                "time": now_ms(),
+            }
+        )
+
+
+def finish_notification_turn(turn, deadline_seconds=900):
+    """Close the driverless turn when the scenario releases it.
+
+    No ACP frame is sent, before or after this marker: the journal is the
+    only sign of the turn.
+    """
+    release = os.path.join(HOME, "fixture-self-turn-release")
+    deadline = time.monotonic() + deadline_seconds
+    while time.monotonic() < deadline:
+        if os.path.exists(release):
+            end_turn(turn)
+            write_marker("fixture-self-turn-ended", str(turn))
+            log_event({"event": "notification-turn-ended", "turn": turn})
+            return
+        time.sleep(0.05)
+    write_marker("fixture-self-turn-timeout", str(turn))
+
+
+def prompt_text(message):
+    blocks = message.get("params", {}).get("prompt", [])
+    return " ".join(
+        block.get("text", "") for block in blocks if block.get("type") == "text"
+    )
+
+
+def prompt_id(message):
+    value = message.get("params", {}).get("messageId")
+    return value if isinstance(value, str) and value else None
+
+
+def say(text):
+    send(
+        {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": SESSION_ID,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text},
+                },
+            },
+        }
+    )
+
+
+def prepare_native_session():
+    os.makedirs(os.path.dirname(WIRE), exist_ok=True)
+    with open(os.path.join(SESSION_DIR, "state.json"), "w", encoding="utf-8") as state:
+        json.dump({"id": SESSION_ID, "cwd": os.getcwd()}, state)
+    with open(os.path.join(HOME, "session_index.jsonl"), "a", encoding="utf-8") as index:
+        index.write(json.dumps({"sessionId": SESSION_ID, "sessionDir": SESSION_DIR}) + "\n")
+    with open(WIRE, "a", encoding="utf-8") as wire:
+        wire.write("")
+
+
+prepare_native_session()
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    ident = message.get("id")
+    if method == "initialize":
+        result = {"protocolVersion": 1}
+    elif method in ("session/new", "session/load"):
+        result = {"sessionId": SESSION_ID, "configOptions": CONFIG_OPTIONS}
+    elif method == "session/set_config_option":
+        params = message.get("params", {})
+        for option in CONFIG_OPTIONS:
+            if option["id"] == params.get("configId"):
+                option["currentValue"] = params.get("value")
+        result = {"configOptions": CONFIG_OPTIONS}
+    elif method == "session/prompt":
+        text = prompt_text(message)
+        with open(os.path.join(HOME, "fixture-prompt.txt"), "a", encoding="utf-8") as prompts:
+            prompts.write(text + "\n")
+        log_event({"event": "prompt", "text": text})
+        turn = start_turn(origin={"kind": "user"}, prompt_id=prompt_id(message))
+        match = re.search(r"kimi-self-turn-token=([A-Za-z0-9-]+)", text)
+        if match is not None:
+            TOKEN = match.group(1)
+            log_event({"event": "spawn-turn", "turn": turn, "token": TOKEN})
+            # Let the monitor see this prompt's own native turn before it ends.
+            time.sleep(1.0)
+            # The notification opener must be durable before the empty
+            # EndTurn. The worker therefore reads the prompt's completion and
+            # the successor turn from the same journal state, and holds the
+            # successor start until the prompt boundary.
+            end_turn(turn, prompt_id(message))
+            successor = start_turn(origin={"kind": "task"}, trigger="notify")
+            write_marker(
+                "fixture-self-turn-open",
+                json.dumps({"turn": successor, "token": TOKEN}),
+            )
+            log_event(
+                {"event": "self-turn-opened", "turn": successor, "token": TOKEN}
+            )
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+            threading.Thread(
+                target=finish_notification_turn, args=(successor,), daemon=True
+            ).start()
+            continue
+        if "[handback reminder]" in text:
+            kind = "handback-reminder"
+            reply = "final self-turn report " + TOKEN
+        elif "Message from your parent agent:" in text:
+            kind = "mailbox-wake"
+            # A Kimi child receives no handback tool, so this follow-up turn's
+            # last message is the child's report. If the tool is available and
+            # a reminder follows, that turn answers the same text.
+            reply = "final self-turn report " + TOKEN
+        else:
+            kind = "reply"
+            reply = "reliability reply: " + text
+        say(reply)
+        end_turn(turn, prompt_id(message))
+        log_event({"event": "reply", "text": reply, "kind": kind})
+        send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+        continue
+    elif ident is None:
+        continue
+    else:
+        result = {}
+    send({"jsonrpc": "2.0", "id": ident, "result": result})
+'''
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -55,6 +317,7 @@ def main():
     parser.add_argument("--restart-regression-only", action="store_true")
     parser.add_argument("--missing-child-cwd-only", action="store_true")
     parser.add_argument("--create-restart-only", action="store_true")
+    parser.add_argument("--kimi-self-turn-only", action="store_true")
     quota_modes = parser.add_mutually_exclusive_group()
     quota_modes.add_argument("--child-quota-only", action="store_true")
     quota_modes.add_argument("--top-level-quota-only", action="store_true")
@@ -78,6 +341,18 @@ def main():
     catalog_proxy = None
     glide_proxy = None
     cli = None
+    failed = False
+
+    def finalize_lab_trace(outcome, failure=None):
+        # This driver uses Lab.prepare rather than Lab.run, so the trace the
+        # watchdog and finish facts read is ours to finalize. Only the Kimi
+        # mode opts into that; other modes keep their previous behavior.
+        lab.trace["finished_at"] = lab.timestamp()
+        lab.trace["outcome"] = outcome
+        if failure is not None:
+            lab.trace["failure"] = failure
+        lab.write_trace()
+
     try:
         lab.prepare(fake_acp_prompt_delay_ms=10000)
         bridge = lab.runtime_root / "fake_acp.py"
@@ -284,6 +559,66 @@ def main():
                 "tokens": {"access_token": "fixture-token"},
             }))
         config_path = lab.config / "config.toml"
+        if args.kimi_self_turn_only:
+            # A host-local worker resolves the managed harness pin before
+            # PATH, so the fake Kimi harness must be installed where the real
+            # one would be. The cache root is the lab's XDG_CACHE_HOME.
+            kimi_bridge = lab.runtime_root / "fake_kimi.py"
+            kimi_script = kimi_fake_harness_script()
+            compile(kimi_script, str(kimi_bridge), "exec")
+            kimi_bridge.write_text(kimi_script)
+            kimi_bridge.chmod(0o700)
+            managed_kimi = (
+                lab.runtime_root
+                / "cache"
+                / "mjolnir"
+                / "harnesses"
+                / "kimi"
+                / KIMI_INSTALL_ID
+            )
+            (managed_kimi / "bin").mkdir(parents=True)
+            (managed_kimi / "bin" / "kimi").symlink_to(kimi_bridge)
+            (managed_kimi / "mj-harness.json").write_text(
+                json.dumps(
+                    {"schema": 1, "harness": "kimi", "install_id": KIMI_INSTALL_ID}
+                )
+                + "\n"
+            )
+            kimi_home = lab.runtime_root / "kimi-profile"
+            kimi_home.mkdir()
+            profile_environment = {
+                "HOME": str(lab.runtime_root / "home"),
+                "XDG_CONFIG_HOME": str(lab.runtime_root / "home" / ".config"),
+                "XDG_DATA_HOME": str(lab.runtime_root / "home" / ".local" / "share"),
+                "XDG_CACHE_HOME": str(lab.runtime_root / "cache"),
+                "PATH": str(lab.runtime_root / "bin"),
+            }
+            environment_text = ", ".join(
+                f"{key} = {json.dumps(value)}"
+                for key, value in profile_environment.items()
+            )
+            fixture_config = config_path.read_text()
+            # Only the fake Kimi profile advertises this model, so a spawned
+            # child is Kimi even though the Codex fixture profile is enabled.
+            assert '[subagents.straightforward]\nmodel = "tiny"' in fixture_config
+            fixture_config = fixture_config.replace(
+                '[subagents.straightforward]\nmodel = "tiny"',
+                '[subagents.straightforward]\nmodel = "kimi-fixture"',
+                1,
+            )
+            assert '[subagents.subtle]\nmodel = "subtle-fixture"' in fixture_config
+            fixture_config = fixture_config.replace(
+                '[subagents.subtle]\nmodel = "subtle-fixture"',
+                '[subagents.subtle]\nmodel = "kimi-fixture"',
+                1,
+            )
+            config_path.write_text(
+                fixture_config
+                + "\n[profiles.fake-kimi]\n"
+                + 'kind = "kimi"\n'
+                + f"home = {json.dumps(str(kimi_home))}\n"
+                + f"environment = {{ {environment_text} }}\n"
+            )
 
         def add_replacement_profile():
             replacement_home = lab.runtime_root / "profile-replacement"
@@ -1033,6 +1368,309 @@ def main():
             })
             return reply["value"]["Snapshot"]["projection"]["metadata"]
 
+        # Hard-won: #1705: Kimi's driverless notification turn sends no ACP
+        # frames, so only its native journal can keep the child busy. The
+        # fixture writes the opener before the empty EndTurn; the worker must
+        # hold the successor turn across the prompt boundary, keep the worker,
+        # and report the follow-up turn's answer rather than the empty spawn
+        # turn. A queued parent message proves the wake neither collides with
+        # nor finishes the self-turn, and the same scenario runs across a
+        # daemon replacement.
+        if args.kimi_self_turn_only:
+            def api_post(path, payload):
+                # The session-control actions live on the loopback HTTP API
+                # (`api-endpoint.json`); `daemon.json` is the separate process
+                # control endpoint that serves only management actions.
+                endpoint = json.loads(
+                    (lab.data / "api-endpoint.json").read_text()
+                )
+                request = urllib.request.Request(
+                    f"http://{endpoint['address']}{path}",
+                    method="POST",
+                    data=json.dumps(payload).encode(),
+                    headers={
+                        "Authorization": "Bearer " + endpoint["token"],
+                        "Content-Type": "application/json",
+                    },
+                )
+                with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+                    return json.loads(response.read() or b"null")
+
+            def kimi_profile_ready():
+                try:
+                    frame = api_post("/api/v1/runtime/changes", {
+                        "cursor": None, "wait": False, "subagent_parents": [],
+                    })
+                    profiles = frame["Snapshot"]["projection"]["metadata"][
+                        "profile_capabilities"
+                    ]["profiles"]
+                except (
+                    json.JSONDecodeError,
+                    KeyError,
+                    OSError,
+                    TypeError,
+                    urllib.error.URLError,
+                ):
+                    return False
+                # Profile capability keys are opaque identities, so find the
+                # Kimi entry by the model only its fake advertises.
+                for profile in profiles.values():
+                    choices = profile.get("choices") or {}
+                    if (
+                        choices.get("status") == "ready"
+                        and (choices.get("value") or {}).get("model")
+                        == "kimi-fixture"
+                    ):
+                        return True
+                return False
+
+            wait_for("the fake Kimi profile to publish its model", kimi_profile_ready)
+            # A Kimi session cannot be a Mjolnir parent (its harness owns its
+            # own delegation), but a Codex parent can spawn a Kimi child when
+            # the configured child model is only offered by the Kimi profile.
+            wait_worker_ready(parent)
+            tool(parent, "list_agents")
+
+            def wait_fixture_file(session, name):
+                deadline = time.monotonic() + WAIT_SECONDS
+                while time.monotonic() < deadline:
+                    for path in lab.runtime_root.rglob(name):
+                        if session in path.parts:
+                            return path
+                    time.sleep(0.05)
+                raise RuntimeError(f"fixture file did not appear: {session}, {name}")
+
+            def fixture_events(session):
+                events = []
+                for path in lab.runtime_root.rglob("fixture-kimi-events.jsonl"):
+                    if session not in path.parts:
+                        continue
+                    for line in path.read_text().splitlines():
+                        try:
+                            events.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            # The harness appends one event per write, so a
+                            # reader can catch the last line mid-append.
+                            continue
+                return events
+
+            def wait_fixture_event(session, description, predicate):
+                deadline = time.monotonic() + WAIT_SECONDS
+                while time.monotonic() < deadline:
+                    if any(predicate(event) for event in fixture_events(session)):
+                        return
+                    time.sleep(0.05)
+                raise RuntimeError(
+                    f"fixture event did not appear: {session}, {description}"
+                )
+
+            def finish_reports(finished_child):
+                with sqlite3.connect(
+                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
+                ) as database:
+                    rows = database.execute(
+                        "SELECT event_json, accepted_at FROM mailbox_outbox "
+                        "WHERE target_session_id=? "
+                        "AND event_key LIKE 'subagent-finished-%' "
+                        "ORDER BY created_at, event_key",
+                        (parent,),
+                    ).fetchall()
+                reports = []
+                for raw, accepted_at in rows:
+                    body = json.loads(raw).get("body") or {}
+                    if body.get("type") != "subagent_finished":
+                        continue
+                    report = body.get("report") or {}
+                    if report.get("child_session_id") != finished_child:
+                        continue
+                    reports.append({"report": report, "accepted_at": accepted_at})
+                return reports
+
+            def watch_self_turn(session, worker_root, worker_pid):
+                violations = []
+                stopped = threading.Event()
+
+                def watch():
+                    while not stopped.is_set():
+                        try:
+                            with sqlite3.connect(
+                                f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
+                            ) as database:
+                                row = database.execute(
+                                    "SELECT state, last_error FROM sessions "
+                                    "WHERE session_id=?",
+                                    (session,),
+                                ).fetchone()
+                        except sqlite3.Error:
+                            row = None
+                        if row and str(row[0]).lower() in ("parked", "error", "lost"):
+                            violations.append(
+                                {"state": row[0], "last_error": row[1]}
+                            )
+                            return
+                        try:
+                            current_pid = int(
+                                (worker_root / "worker.pid").read_text().strip()
+                            )
+                        except (OSError, ValueError):
+                            current_pid = None
+                        if current_pid != worker_pid:
+                            violations.append(
+                                {"worker_pid": current_pid, "expected": worker_pid}
+                            )
+                            return
+                        if not reliability_lab.process_is_running(worker_pid):
+                            violations.append({"worker_dead": worker_pid})
+                            return
+                        stopped.wait(0.05)
+
+                thread = threading.Thread(target=watch, daemon=True)
+                thread.start()
+                return stopped, thread, violations
+
+            def run_self_turn_case(token, restart):
+                final = f"final self-turn report {token}"
+                instructions = (
+                    "Start the background task fixture, then wait for its "
+                    "notification before reporting. "
+                    + KIMI_SELF_TURN_MARKER
+                    + token
+                )
+                child = tool(parent, "spawn", {
+                    "task_name": f"kimi-self-turn-{token}",
+                    "task_type": "straightforward",
+                    "instructions": instructions,
+                })["child_session_id"]
+                wait_prompt(child, KIMI_SELF_TURN_MARKER + token)
+                worker_root = endpoint(child).parent
+                pid_file = worker_root / "worker.pid"
+                deadline = time.monotonic() + WAIT_SECONDS
+                while not pid_file.exists():
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f"child worker never wrote its pid: {child}")
+                    time.sleep(0.05)
+                worker_pid = int(pid_file.read_text().strip())
+
+                def self_turn_open():
+                    state = worker_status(child)
+                    return (
+                        state.get("harness_turn") is not None
+                        and state.get("active_prompt") is None
+                    )
+
+                wait_for(
+                    "the notification turn to open as a harness turn",
+                    self_turn_open,
+                )
+                open_marker = wait_fixture_file(child, "fixture-self-turn-open")
+                wire = wait_fixture_file(child, "wire.jsonl")
+                turn_events = [
+                    record["type"]
+                    for record in (
+                        json.loads(line)
+                        for line in wire.read_text().splitlines()
+                        if line.strip()
+                    )
+                    if record.get("type") in ("turn.prompt", "turn.ended")
+                ]
+                # The notification opener is on disk before the empty spawn
+                # EndTurn, so the worker reads both from the same journal state
+                # at the prompt boundary.
+                assert turn_events[-3:] == [
+                    "turn.prompt", "turn.ended", "turn.prompt",
+                ], turn_events
+                stopped, watcher, violations = watch_self_turn(
+                    child, worker_root, worker_pid
+                )
+                try:
+                    message = f"message queued during the self-turn {token}"
+                    queued = tool(parent, "send_message", {
+                        "child_session_id": child, "message": message,
+                    })
+                    assert queued["status"] == "queued", queued
+                    assert queued["via"] == "mailbox", queued
+                    wait_mailbox_acceptance(child, message)
+                    restarted = None
+                    if restart:
+                        started = time.monotonic()
+                        cli("daemon", "restart")
+                        restarted = time.monotonic() - started
+                        assert restarted < 30, (
+                            "daemon replacement waited for the self-turn: "
+                            f"{restarted}"
+                        )
+                        wait_worker_ready(child)
+                        state = worker_status(child)
+                        assert state.get("harness_turn") is not None, state
+                        assert int(pid_file.read_text().strip()) == worker_pid
+                    assert not violations, violations
+                    release = open_marker.with_name(
+                        "fixture-self-turn-release.tmp"
+                    )
+                    release.write_text(token)
+                    release.replace(
+                        open_marker.with_name("fixture-self-turn-release")
+                    )
+                    wait_fixture_file(child, "fixture-self-turn-ended")
+                    wait_prompt(child, message)
+                    wait_fixture_event(
+                        child,
+                        "the queued message answered",
+                        lambda event: event.get("event") == "reply"
+                        and event.get("kind") == "mailbox-wake"
+                        and event.get("text") == final,
+                    )
+                    stopped.set()
+                    watcher.join(timeout=WAIT_SECONDS)
+                    assert not violations, violations
+                finally:
+                    stopped.set()
+                    watcher.join(timeout=WAIT_SECONDS)
+                wait_report(parent, child, final)
+                reports = [item["report"] for item in finish_reports(child)]
+                assert reports, f"no finish report for {child}"
+                # The empty spawn turn and the driverless turn never publish
+                # a finish; the follow-up prompt-owned turn is the answer. A
+                # Kimi child has no handback tool, so that answer is the last
+                # message of the queued-wake turn.
+                assert all(
+                    report.get("output") == final for report in reports
+                ), reports
+                assert all(
+                    report.get("state") == "completed"
+                    and report.get("finished") is True
+                    for report in reports
+                ), reports
+                assert all(
+                    (report.get("failure") or {}).get("kind")
+                    != "mailbox_unanswered"
+                    for report in reports
+                ), reports
+                assert finish_reports(child)[-1]["accepted_at"] is not None, reports
+                with sqlite3.connect(
+                    f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
+                ) as database:
+                    harness_rows = database.execute(
+                        "SELECT count(*) FROM materialized_transcript_items "
+                        "WHERE session_id=? "
+                        "AND stable_id LIKE 'harness-turn:%'",
+                        (child,),
+                    ).fetchone()[0]
+                assert harness_rows >= 1, harness_rows
+                return {"child": child, "restart_seconds": restarted}
+
+            plain = run_self_turn_case("plain", restart=False)
+            restarted = run_self_turn_case("restart", restart=True)
+            print(json.dumps({
+                "instance": args.instance,
+                "artifacts": str(lab.root),
+                "result": "passed",
+                "parent": parent,
+                "plain": plain,
+                "restart": restarted,
+            }), flush=True)
+            return
+
         continuation = (
             "Continue the unfinished work already requested by the user, following their latest instructions. "
             "This message supplies no new approval or missing information. "
@@ -1678,6 +2316,11 @@ def main():
             ),
             flush=True,
         )
+    except BaseException as error:
+        failed = True
+        if args.kimi_self_turn_only:
+            finalize_lab_trace("failed", str(error))
+        raise
     finally:
         try:
             if args.unanswered_wake_only and cli is not None:
@@ -1696,7 +2339,45 @@ def main():
                 if server is not None:
                     server.shutdown()
                     server.server_close()
-            lab.cleanup_owned()
+            if args.kimi_self_turn_only:
+                cleanup_error = None
+                try:
+                    lab.cleanup_owned()
+                except BaseException as error:
+                    cleanup_error = error
+                leak = lab.leak_report()
+                if not failed:
+                    # This finally owns the outcome, and only after cleanup:
+                    # a failed cleanup or a surviving process is never
+                    # recorded as success.
+                    if cleanup_error is not None:
+                        finalize_lab_trace(
+                            "failed", f"process cleanup failed: {cleanup_error}"
+                        )
+                    elif leak:
+                        finalize_lab_trace("failed", leak)
+                    else:
+                        finalize_lab_trace("passed")
+                elif cleanup_error is not None or leak:
+                    # The body's failure must surface unchanged; keep the
+                    # cleanup problem in the trace without replacing it.
+                    detail = (
+                        str(cleanup_error)
+                        if cleanup_error is not None
+                        else leak
+                    )
+                    failure = lab.trace.get("failure", "")
+                    lab.trace["failure"] = (
+                        f"{failure}\nprocess cleanup: {detail}"
+                    ).strip()
+                    lab.write_trace()
+                if not failed:
+                    if cleanup_error is not None:
+                        raise cleanup_error
+                    if leak:
+                        raise RuntimeError(leak)
+            else:
+                lab.cleanup_owned()
         if quota_only:
             assert not (leak := lab.leak_report()), leak
 

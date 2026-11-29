@@ -980,6 +980,9 @@ fn harness_turn_policy_for(harness: HarnessKind) -> crate::relay::HarnessTurnPol
         HarnessKind::Claude => crate::relay::HarnessTurnPolicy::ClaudeAdapter,
         HarnessKind::Codex => crate::relay::HarnessTurnPolicy::CodexAdapter,
         HarnessKind::Antigravity => crate::relay::HarnessTurnPolicy::Antigravity,
+        // Kimi reports its own follow-up turns in the native journal, fed by
+        // `KimiTaskMonitor`; there is no ACP signal for them (#1705).
+        HarnessKind::Kimi => crate::relay::HarnessTurnPolicy::KimiNative,
         _ => crate::relay::HarnessTurnPolicy::Disabled,
     }
 }

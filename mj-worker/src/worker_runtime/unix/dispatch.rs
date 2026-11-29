@@ -604,6 +604,10 @@ fn run_relay_coordinator(
                         .expect("Kimi poll branch is guarded")
                         .refresh(&relay, false)
                         .await?;
+                    // A harness turn Kimi started or settled is visible only in
+                    // its native journal; a driverless turn sends no ACP event
+                    // that would otherwise run this after the refresh.
+                    dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
                 }
                 reply = async { antigravity_refresh.as_mut().expect("guarded refresh receiver").recv().await }, if antigravity_refresh.is_some() => {
                     if let Some(reply) = reply {

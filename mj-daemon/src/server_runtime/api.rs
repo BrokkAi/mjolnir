@@ -3080,9 +3080,10 @@ impl ApiBackend {
     /// run, the follow-up that is due. The parent's completion report waits
     /// for that prompt's turn, including after daemon recovery.
     ///
-    /// The caller passes the turn, the worker's liveness and what is queued
-    /// or running from the live snapshot it just saw: the store's copy can
-    /// lag it, and deciding from an older turn could skip a prompt the parent
+    /// The caller passes the turn, the worker's liveness, what is queued or
+    /// running and whether a harness turn of the worker's own may be about to
+    /// open, all from the live snapshot it just saw: the store's copy can lag
+    /// it, and deciding from an older turn could skip a prompt the parent
     /// needs.
     pub async fn remind_subagent_to_hand_back(
         &self,
@@ -3091,6 +3092,7 @@ impl ApiBackend {
         last_turn: &mj_core::state::MaterializedTurnOutcome,
         liveness: &mj_core::subagent::Liveness,
         in_flight: &[String],
+        turn_imminent_until_ms: Option<i64>,
     ) -> Result<ReportNudge> {
         // A prompt already queued or running is the child's next task; its
         // report supersedes this turn's. A queued hold follow-up stays judged:
@@ -3110,13 +3112,14 @@ impl ApiBackend {
             move || mj_controller::database::load_subagent_report(&child_id)
         })
         .await?;
+        let now_ms = mj_core::clock::epoch_millis();
         let state = mj_core::subagent::report_state(
             handback_tool,
             &report,
             Some(last_turn),
             liveness,
             &[],
-            mj_core::clock::epoch_millis(),
+            now_ms,
         );
         let (command_id, command) = match state {
             ReportState::Pending { remind: true } => (
@@ -3135,26 +3138,49 @@ impl ApiBackend {
                 give_up_at_ms,
                 follow_up: None,
                 ..
-            } => return Ok(ReportNudge::Holding { give_up_at_ms }),
+            } => {
+                return Ok(ReportNudge::Holding {
+                    recheck_at_ms: give_up_at_ms,
+                });
+            }
             ReportState::Held {
                 waiting_on,
                 follow_up: Some(kind),
                 ..
-            } => (
-                mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
-                RelayCommand::HoldFollowUp {
-                    completed_command_id: last_turn.command_id.clone(),
-                    completed_ordinal: last_turn.completed_ordinal,
-                    kind,
-                    running: match kind {
-                        mj_core::subagent::HoldFollowUpKind::ProcessesExited => Vec::new(),
-                        mj_core::subagent::HoldFollowUpKind::GiveUp => waiting_on,
+            } => {
+                // A background task settled and the harness may already be
+                // starting the turn it answers with. A prompt sent now would
+                // race that turn: Kimi answers one with an empty EndTurn and
+                // runs its text only after its own turn, so the child would be
+                // woken twice and late. Wait for the turn to open, or for the
+                // window to end if it never does; the next observation, or
+                // the recheck the caller schedules, judges the hold again.
+                if kind == mj_core::subagent::HoldFollowUpKind::ProcessesExited
+                    && let Some(recheck_at_ms) = turn_imminent_until_ms
+                    && now_ms < recheck_at_ms
+                {
+                    return Ok(ReportNudge::Holding { recheck_at_ms });
+                }
+                (
+                    mj_core::subagent::hold_follow_up_command_id(kind, last_turn.completed_ordinal),
+                    RelayCommand::HoldFollowUp {
+                        completed_command_id: last_turn.command_id.clone(),
+                        completed_ordinal: last_turn.completed_ordinal,
+                        kind,
+                        running: match kind {
+                            mj_core::subagent::HoldFollowUpKind::ProcessesExited => Vec::new(),
+                            mj_core::subagent::HoldFollowUpKind::GiveUp => waiting_on,
+                        },
                     },
-                },
-            ),
+                )
+            }
             ReportState::Delivered(_) | ReportState::Fallback => return Ok(ReportNudge::NotOwed),
         };
-        let is_follow_up = matches!(command, RelayCommand::HoldFollowUp { .. });
+        let follow_up_kind = match &command {
+            RelayCommand::HoldFollowUp { kind, .. } => Some(*kind),
+            _ => None,
+        };
+        let is_follow_up = follow_up_kind.is_some();
         let submitted = async {
             let handle = self
                 .sessions
@@ -3181,6 +3207,21 @@ impl ApiBackend {
                 Ok(ReportNudge::Pending)
             }
             Err(error) => {
+                // The worker rechecks a processes-exited wake against its own
+                // task inventory; the observation that decided the wake can
+                // predate the settle it answers. When the wake was refused as
+                // "not now" (unconfirmed, so not a definite stale refusal) and
+                // the worker's live view still expects its own turn, wait for
+                // the window to end instead of retrying on a failure timer.
+                if follow_up_kind == Some(mj_core::subagent::HoldFollowUpKind::ProcessesExited)
+                    && error
+                        .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
+                        .is_some()
+                    && let Some(recheck_at_ms) =
+                        self.live_turn_imminent_until_ms(child_session_id).await
+                {
+                    return Ok(ReportNudge::Holding { recheck_at_ms });
+                }
                 if error
                     .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
                     .is_some()
@@ -3231,6 +3272,23 @@ impl ApiBackend {
                 Ok(ReportNudge::NotOwed)
             }
         }
+    }
+
+    /// The worker's own answer, read now, to whether a harness turn of its own
+    /// may be about to open. A submitted wake can be refused on that fact
+    /// before the observation that decided the wake caught up with it.
+    async fn live_turn_imminent_until_ms(&self, child_session_id: &str) -> Option<i64> {
+        let handle = self
+            .session_handle(child_session_id.to_owned())
+            .await
+            .ok()
+            .flatten()?;
+        let view = handle.view();
+        let snapshot = view.snapshot.as_ref().filter(|_| view.connected)?;
+        mj_controller::session_manager::turn_imminent_until_ms(
+            &snapshot.operational,
+            mj_core::clock::epoch_millis(),
+        )
     }
 
     /// The processes a handback reminder names, for a child whose worker can
@@ -3473,9 +3531,10 @@ pub enum ReportNudge {
     /// not marked done: a queue that drops it is seen on the next observation
     /// and it is sent again under the same id.
     FollowUpSent,
-    /// The child waits on processes it started. Nothing is reported or
-    /// stopped before this time, unless the worker's liveness changes first.
-    Holding { give_up_at_ms: i64 },
+    /// The child waits on processes it started, or on a harness turn of its
+    /// own that may be about to open. Nothing is reported or stopped before
+    /// this time, unless the worker publishes a change first.
+    Holding { recheck_at_ms: i64 },
 }
 
 /// The notice that tells a parent one message to its child was not delivered:

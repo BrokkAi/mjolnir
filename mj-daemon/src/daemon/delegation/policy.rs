@@ -1054,6 +1054,7 @@ mod tests {
                 }),
                 work_liveness: None,
                 undelivered_mailbox_event_keys: Vec::new(),
+                turn_imminent_until_ms: None,
             };
             if warning_seen_first {
                 schedule_observed_credential_syncs(

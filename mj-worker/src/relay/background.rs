@@ -553,8 +553,13 @@ impl DurableRelay {
         })
     }
 
+    /// Whether any harness has a successor turn held for the prompt boundary.
+    pub(super) fn has_held_harness_turn(&self) -> bool {
+        !self.kimi_held_native_turns.is_empty() || self.has_held_claude_turn()
+    }
+
     /// Restore adapter order before queue promotion, under the relay's owner lock.
-    pub(super) fn promote_held_claude_turn(&mut self) -> Result<()> {
+    pub(super) fn promote_held_harness_turn(&mut self) -> Result<()> {
         if self.snapshot.active_prompt.is_some() {
             return Ok(());
         }
@@ -576,6 +581,14 @@ impl DurableRelay {
                     .expect("held task exists")
                     .state = AirTaskState::Turn(Some(turn.first_ordinal));
             }
+        }
+        // Kimi's successor was observed while its prompt still owned the
+        // boundary. The prompt's terminal event is now journaled, so opening
+        // the successor here keeps the durable order Completion -> start and
+        // holds queued work until the successor settles.
+        if self.harness_turns == HarnessTurnPolicy::KimiNative {
+            self.consume_kimi_prompt_turn();
+            self.apply_held_kimi_turns()?;
         }
         Ok(())
     }
@@ -653,6 +666,41 @@ impl DurableRelay {
             )
         {
             return Ok(());
+        }
+        // Kimi answers a finishing background task with a turn of its own. The
+        // first level of a scan is not evidence of a termination, so only a task
+        // that was active in the previous level and is gone now counts. Agents
+        // are included: Kimi notifies for both detached agents and processes.
+        let active_task_ids: BTreeSet<String> =
+            tasks.iter().map(|task| task.task_id.clone()).collect();
+        // The monitor feeds native turns before the task level. A termination
+        // whose notification turn was already applied in this scan is
+        // answered, and counting it would arm a stale 60 s window.
+        let answered = std::mem::take(&mut self.kimi_notification_tasks_this_scan);
+        let counted = std::mem::take(&mut self.kimi_counted_task_terminations);
+        let terminated_ids: Vec<String> = self
+            .kimi_active_task_ids
+            .difference(&active_task_ids)
+            .filter(|task_id| !answered.contains(*task_id) && !counted.contains(*task_id))
+            .cloned()
+            .collect();
+        let terminated = terminated_ids.len();
+        self.kimi_active_task_ids = active_task_ids;
+        if terminated > 0 && self.harness_turns == HarnessTurnPolicy::KimiNative {
+            self.kimi_task_settlements_pending
+                .extend(
+                    terminated_ids
+                        .into_iter()
+                        .map(|task_id| KimiTaskSettlement {
+                            task_id: Some(task_id),
+                            deadline_ms: None,
+                        }),
+                );
+            if self.snapshot.active_prompt.is_none() && self.snapshot.harness_turn.is_none() {
+                // Nothing is running that could answer the terminations; open
+                // their bounded gap until the notification turns arrive.
+                self.refresh_kimi_task_window();
+            }
         }
         self.kimi_observed_task_ids = observed_task_ids;
         self.kimi_observed_tool_ids = observed_tool_call_ids;
@@ -1177,6 +1225,13 @@ impl DurableRelay {
         self.kimi_provisional_tasks.clear();
         self.kimi_observed_task_ids.clear();
         self.kimi_observed_tool_ids.clear();
+        self.kimi_native_turn = None;
+        self.kimi_held_native_turns.clear();
+        self.kimi_task_settlements_pending.clear();
+        self.kimi_notification_tasks_this_scan.clear();
+        self.kimi_counted_task_terminations.clear();
+        self.kimi_task_window_deadline_at_ms = None;
+        self.kimi_active_task_ids.clear();
         self.agent_terminal_tool_calls.clear();
         self.foreground_tools.clear();
         if self.background_work == BackgroundWorkPolicy::KimiTasks {
