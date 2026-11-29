@@ -1106,47 +1106,53 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                                 u_5h = Some(u_5h.map_or(ev.u_w, |cur| cur.min(ev.u_w)));
                             }
                         }
-                        let mut reserved: f64 = 0.0;
-                        let mut new_burn: f64 = 0.0;
-                        let mut required: f64 = 0.0;
-                        let mut runway_margin: Option<f64> = None;
-                        if ev.t_left_hours > 0.0 {
-                            let wt = ctx.telemetry.window_telemetry(
-                                &cand.profile_id,
-                                cand.cache_identity.as_deref(),
+                        let wt = ctx.telemetry.window_telemetry(
+                            &cand.profile_id,
+                            cand.cache_identity.as_deref(),
+                            ev.kind,
+                            ev.model_scope.as_deref(),
+                        );
+                        let v_60m = if ev.reset_elapsed {
+                            0.0
+                        } else {
+                            wt.map_or(0.0, |t| t.trailing_60m_pct_per_hour)
+                        };
+                        let second_to_last = wt.and_then(|t| t.second_to_last_clean_ts);
+                        let ratio = wt.and_then(|t| t.five_hour_to_weekly_ratio);
+                        let burn = |usd| {
+                            mean_burn_for_window_pct(
+                                usd,
                                 ev.kind,
-                                ev.model_scope.as_deref(),
-                            );
-                            let v_60m = if ev.reset_elapsed {
-                                0.0
-                            } else {
-                                wt.map_or(0.0, |t| t.trailing_60m_pct_per_hour)
-                            };
-                            let second_to_last = wt.and_then(|t| t.second_to_last_clean_ts);
-                            let ratio = wt.and_then(|t| t.five_hour_to_weekly_ratio);
-                            let burn = |usd| {
-                                mean_burn_for_window_pct(
-                                    usd,
-                                    ev.kind,
-                                    pricing.weekly_budget,
-                                    pricing.budget_price(),
-                                    pricing.plan_price,
-                                    ratio,
-                                )
-                            };
-                            reserved = ctx
-                                .telemetry
-                                .qualifying_placements(
-                                    &cand.profile_id,
+                                pricing.weekly_budget,
+                                pricing.budget_price(),
+                                pricing.plan_price,
+                                ratio,
+                            )
+                        };
+                        // Placements are recorded per profile, but one physical
+                        // account's members share a single allowance: a draw
+                        // on a peer profile spends the same pool and must be
+                        // charged to it here.
+                        let reserved: f64 = ctx
+                            .telemetry
+                            .weekly_reserves
+                            .pool_member_profiles(&cand.profile_id, ev.model_scope.as_deref())
+                            .into_iter()
+                            .flat_map(|member| {
+                                ctx.telemetry.qualifying_placements(
+                                    member,
                                     second_to_last,
                                     ev.cycle_start,
                                     ctx.now_seconds,
                                 )
-                                .map(|placement| burn(placement_cost(placement)))
-                                .sum();
-                            new_burn = burn(cand_est_usd);
-                            let rem_eff =
-                                ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
+                            })
+                            .map(|placement| burn(placement_cost(placement)))
+                            .sum();
+                        let new_burn = burn(cand_est_usd);
+                        let rem_eff = ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
+                        let mut required: f64 = 0.0;
+                        let mut runway_margin: Option<f64> = None;
+                        if ev.t_left_hours > 0.0 {
                             required = v_60m * cat_stats.runway_duration_hours.min(ev.t_left_hours);
                             let margin = rem_eff - required;
                             runway_margin = Some(margin);
@@ -1169,8 +1175,6 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                             }
                         }
                         if is_long {
-                            let rem_eff =
-                                ev.remaining_pct - RESERVE_FLOOR_PCT - reserved - new_burn;
                             let eff_above_reserve =
                                 ev.remaining_pct - RESERVE_FLOOR_PCT - cross_role_reserve > 0.0;
                             let margin = rem_eff - cross_role_reserve - required;

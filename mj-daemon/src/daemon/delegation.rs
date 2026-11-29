@@ -305,8 +305,13 @@ fn spawn_quota_telemetry_refresh(
                             .sessions
                             .get(id)
                             .and_then(|view| view.operational.as_ref())
-                            .and_then(|operational| operational.config.get("model"))
-                            .cloned();
+                            .and_then(|operational| {
+                                mj_core::acp::EffectiveSessionConfig::from_operational(
+                                    &operational.config,
+                                    &operational.config_options,
+                                )
+                                .model
+                            });
                         pinned.insert(id.clone(), (record.last_profile.clone(), model));
                     }
                     (controller.config.clone(), pinned)
@@ -315,10 +320,8 @@ fn spawn_quota_telemetry_refresh(
                 // Discovered capabilities are authoritative once the daemon's
                 // catalogue has them; the global discovery cache only fills
                 // profiles still pending there.
-                let catalog_snapshot = state
-                    .profile_catalog
-                    .get()
-                    .map(|catalog| catalog.snapshot());
+                let catalog = state.profile_catalog.get();
+                let catalog_snapshot = catalog.as_ref().map(|catalog| catalog.snapshot());
                 let fallback_models = mj_controller::profile_config::advertised_models();
                 let mut advertised_models: BTreeMap<
                     String,
@@ -340,6 +343,29 @@ fn spawn_quota_telemetry_refresh(
                     });
                     if let Some(models) = discovered.or_else(|| fallback_models.get(id).cloned()) {
                         advertised_models.insert(id.clone(), models);
+                    }
+                }
+                // The effort lists each advertised launch value is known to
+                // serve, from the same catalogue the subagent API consults. A
+                // confirmed empty list means the model has no efforts; a
+                // missing value means discovery has not answered yet.
+                let mut advertised_efforts: BTreeMap<String, BTreeMap<String, Vec<String>>> =
+                    BTreeMap::new();
+                if let Some(catalog) = catalog {
+                    for (id, models) in &advertised_models {
+                        let efforts: BTreeMap<String, Vec<String>> = models
+                            .iter()
+                            .filter_map(|choice| {
+                                let known = catalog.cached_model_efforts(id, &choice.value)?;
+                                Some((
+                                    choice.value.clone(),
+                                    known.iter().map(|effort| effort.value.clone()).collect(),
+                                ))
+                            })
+                            .collect();
+                        if !efforts.is_empty() {
+                            advertised_efforts.insert(id.clone(), efforts);
+                        }
                     }
                 }
                 let (profiles, projection_reports, reserve_reports): (Vec<_>, Vec<_>, Vec<_>) = {
@@ -387,6 +413,7 @@ fn spawn_quota_telemetry_refresh(
                         mj_controller::quota_telemetry::ReserveRefreshInputs {
                             config: &config,
                             advertised_models: &advertised_models,
+                            advertised_efforts: &advertised_efforts,
                             power_ranking: &power_ranking,
                             pinned_sessions: &pinned_sessions,
                             reserve_reports: &reserve_reports,

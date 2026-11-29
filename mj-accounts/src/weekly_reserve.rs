@@ -111,6 +111,31 @@ impl CrossRoleReservePlan {
             .get(&(profile_id.to_owned(), model_scope.map(str::to_owned)))
             .cloned()
     }
+
+    /// Every profile whose window belongs to the same physical pool as
+    /// `profile_id`, sorted and deduplicated. A profile with no mapped pool
+    /// stands alone, so callers can always sum its placements.
+    pub fn pool_member_profiles<'a>(
+        &'a self,
+        profile_id: &'a str,
+        model_scope: Option<&str>,
+    ) -> Vec<&'a str> {
+        let Some(pool) = self
+            .profile_to_pool
+            .get(&(profile_id.to_owned(), model_scope.map(str::to_owned)))
+        else {
+            return vec![profile_id];
+        };
+        let mut members: Vec<&str> = self
+            .profile_to_pool
+            .iter()
+            .filter(|(_, member_pool)| *member_pool == pool)
+            .map(|((member, _), _)| member.as_str())
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        members
+    }
 }
 
 /// The rolling reservation horizon: one weekly allowance cycle.
@@ -145,11 +170,13 @@ const DEGENERATE_BLAND_THRESHOLD: usize = 16;
 
 /// A configured model choice for one role. `harness` is `None` when the
 /// choice may run on any harness that offers the model, so every eligible
-/// pool participates in classification and paid-fallback checks.
+/// pool participates in classification and paid-fallback checks. `effort` is
+/// the configured effort a profile must be known to serve, when one is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReserveRoleChoice {
     pub harness: Option<HarnessKind>,
     pub model: String,
+    pub effort: Option<String>,
 }
 
 /// One configured role and its ordered choices. `reviewer` carries one choice
@@ -170,6 +197,10 @@ pub struct ReserveProfileInput {
     /// Advertised model choices from profile discovery, preserving launch
     /// values and display names so aliases resolve through `model_catalog`.
     pub models: Vec<SessionConfigChoice>,
+    /// Known effort values keyed by launch value. An absent value means the
+    /// profile's efforts for that model are unknown; an empty vec means a
+    /// completed discovery found none.
+    pub model_efforts: BTreeMap<String, Vec<String>>,
     /// The latest quota report, when the daemon has one.
     pub report: Option<ProfileQuota>,
 }
@@ -1544,16 +1575,27 @@ fn pool_matches_choice(pool: &PhysicalPool, choice: &ReserveRoleChoice, identity
     pool_offers_choice(pool, choice, identity).is_some()
 }
 
-/// A profile is eligible for a role choice when it runs an allowed harness and
-/// advertises the resolved model identity.
+/// A profile is eligible for a role choice when it runs an allowed harness,
+/// advertises the resolved model identity, and is known to serve the
+/// configured effort. Unknown efforts (no completed discovery for the launch
+/// value) stay eligible, matching the server's subagent selection; a known
+/// list, including an empty one meaning no efforts, must contain the request.
 fn profile_offers_choice(
     profile: &ReserveProfileInput,
     choice: &ReserveRoleChoice,
     identity: &str,
 ) -> Option<ModelOffer> {
-    choice_matches_harness(profile.harness, choice)
-        .then(|| model_catalog::offer(&profile.models, identity, &choice.model))
-        .flatten()
+    if !choice_matches_harness(profile.harness, choice) {
+        return None;
+    }
+    let offer = model_catalog::offer(&profile.models, identity, &choice.model)?;
+    if let Some(requested) = choice.effort.as_deref()
+        && let Some(known) = profile.model_efforts.get(&offer.value)
+        && !known.iter().any(|effort| effort == requested)
+    {
+        return None;
+    }
+    Some(offer)
 }
 
 /// The API-USD one account buys with 100% of a pool's weekly allowance:
@@ -1574,17 +1616,20 @@ fn pool_weekly_budget_usd(
     }
     let positive = |v: &f64| v.is_finite() && *v > 0.0;
     // A pool may advertise aliases whose launch values have no benchmark, so
-    // fall back across its choices to the first priced identity.
-    let lookup = pool.models.iter().find_map(|choice| {
-        power_ranking.lookup(&model_catalog::choice_model_id(choice), None, pool.harness)
-    })?;
-    let p_eff = pool
-        .monthly_price_usd
-        .filter(|price| *price > 0)
-        .map(f64::from)
-        .or(lookup.plan_usd_per_month.filter(positive))
-        .unwrap_or(200.0);
-    effective_weekly_budget_usd(lookup.weekly_budget_usd, p_eff, lookup.plan_usd_per_month)
+    // fall back across its choices to the first priced identity. A model with
+    // only API pricing has no weekly budget, which must not stop the search
+    // before a later model that has one.
+    pool.models.iter().find_map(|choice| {
+        let lookup =
+            power_ranking.lookup(&model_catalog::choice_model_id(choice), None, pool.harness)?;
+        let p_eff = pool
+            .monthly_price_usd
+            .filter(|price| *price > 0)
+            .map(f64::from)
+            .or(lookup.plan_usd_per_month.filter(positive))
+            .unwrap_or(200.0);
+        effective_weekly_budget_usd(lookup.weekly_budget_usd, p_eff, lookup.plan_usd_per_month)
+    })
 }
 
 /// A role's protection decision plus the model its historical demand is
@@ -1611,12 +1656,25 @@ fn resolve_role(
         .iter()
         .map(|choice| (model_catalog::model_id(all_choices, &choice.model), choice))
         .collect();
+    let profile_by_id: BTreeMap<&str, &ReserveProfileInput> = profiles
+        .iter()
+        .map(|profile| (profile.profile_id.as_str(), profile))
+        .collect();
+    // A pool is eligible only when at least one of its member profiles can
+    // actually serve the choice. Pools advertise the union of their members'
+    // models, so this keeps one effort (and harness) rule for subscription
+    // pools and paid fallbacks alike.
     let eligible: ProtectedGroupKey = pools
         .iter()
         .filter(|pool| {
-            resolved
-                .iter()
-                .any(|(identity, choice)| pool_matches_choice(pool, choice, identity))
+            resolved.iter().any(|(identity, choice)| {
+                pool_matches_choice(pool, choice, identity)
+                    && pool.member_profiles.iter().any(|member| {
+                        profile_by_id.get(member.as_str()).is_some_and(|profile| {
+                            profile_offers_choice(profile, choice, identity).is_some()
+                        })
+                    })
+            })
         })
         .map(|pool| pool.identity.clone())
         .collect();
@@ -1842,6 +1900,7 @@ pub fn build_cross_role_reserve_plan(
         let session_choice = ReserveRoleChoice {
             harness: Some(profile.harness),
             model: session_model.clone(),
+            effort: None,
         };
         let peer_set: ProtectedGroupKey = pools
             .iter()
@@ -2463,6 +2522,7 @@ mod reserve_lp_tests {
             harness,
             may_consume_credits: false,
             models: models.iter().map(|m| choice(m, m)).collect(),
+            model_efforts: BTreeMap::new(),
             report: Some(report(profile_id, harness, windows, identity_hash, price)),
         }
     }
@@ -2481,6 +2541,7 @@ mod reserve_lp_tests {
                 .map(|&(model, harness)| ReserveRoleChoice {
                     harness: Some(harness),
                     model: model.into(),
+                    effort: None,
                 })
                 .collect(),
         }
@@ -2495,6 +2556,7 @@ mod reserve_lp_tests {
                 .map(|model| ReserveRoleChoice {
                     harness: None,
                     model: (*model).into(),
+                    effort: None,
                 })
                 .collect(),
         }
@@ -2998,6 +3060,7 @@ mod reserve_lp_tests {
                 harness: HarnessKind::Claude,
                 may_consume_credits: false,
                 models: vec![choice("opus", "Claude Opus 5.5")],
+                model_efforts: BTreeMap::new(),
                 report: Some(report(
                     "claude",
                     HarnessKind::Claude,
@@ -3011,6 +3074,7 @@ mod reserve_lp_tests {
                 harness: HarnessKind::Antigravity,
                 may_consume_credits: false,
                 models: vec![choice("claude-opus-5-5", "Claude Opus 5.5")],
+                model_efforts: BTreeMap::new(),
                 report: Some(report(
                     "agy",
                     HarnessKind::Antigravity,
@@ -3037,6 +3101,7 @@ mod reserve_lp_tests {
                 choices: vec![ReserveRoleChoice {
                     harness: None,
                     model: "Claude Opus 5.5".into(),
+                    effort: None,
                 }],
             },
         ];
@@ -3136,6 +3201,122 @@ mod reserve_lp_tests {
         );
     }
 
+    /// A role whose single model choice may run on any harness offering it.
+    fn role_with_effort(name: &str, model: &str, effort: Option<&str>) -> ReserveRoleInput {
+        ReserveRoleInput {
+            role: name.into(),
+            choices: vec![ReserveRoleChoice {
+                harness: None,
+                model: model.into(),
+                effort: effort.map(str::to_owned),
+            }],
+        }
+    }
+
+    // Hard-won: a1d2df9: a paid fallback that cannot serve the configured
+    // effort still made a subscription-only role Flexible.
+    #[test]
+    fn a_paid_fallback_without_the_configured_effort_keeps_the_role_protected() {
+        let reset = TEST_NOW + 5 * 86_400;
+        let mut dsh = api_profile("dsh", HarnessKind::Dsh, &["gpt-6.1-terra"]);
+        dsh.model_efforts.insert(
+            "gpt-6.1-terra".into(),
+            vec!["low".to_owned(), "medium".to_owned()],
+        );
+        let profiles = vec![
+            sub_profile(
+                "codex",
+                HarnessKind::Codex,
+                &["gpt-6.1-terra"],
+                vec![week_window(Some(50), Some(reset), None)],
+                Some("hash-codex"),
+                Some(200),
+            ),
+            dsh,
+        ];
+        let codex_pool = PoolIdentity {
+            account_key: "acct:hash-codex".into(),
+            model_scope: None,
+        };
+        let plan_for = |effort: Option<&str>| {
+            build_cross_role_reserve_plan(
+                &[role_with_effort("primary", "gpt-6.1-terra", effort)],
+                &profiles,
+                PowerRankingSnapshot::baseline(),
+                &[],
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                0.5,
+                TEST_NOW,
+            )
+        };
+        assert_eq!(
+            plan_for(Some("xhigh")).role_membership["primary"],
+            RoleReserveMembership::Protected(BTreeSet::from([codex_pool.clone()])),
+            "a paid fallback with no xhigh effort is not a paid fallback"
+        );
+        for effort in [Some("medium"), None] {
+            assert_eq!(
+                plan_for(effort).role_membership["primary"],
+                RoleReserveMembership::Flexible,
+                "{effort:?} is served by the paid fallback"
+            );
+        }
+    }
+
+    // Hard-won: a1d2df9: a pool's first advertised model with API-only pricing
+    // stopped the weekly-budget search, excluding the pool from LP supply.
+    #[test]
+    fn a_pool_finds_a_weekly_budget_past_a_model_with_only_api_pricing() {
+        let reset = TEST_NOW + 5 * 86_400;
+        // `muse-ember-1.0` sorts first and has an API rate but no weekly
+        // subscription budget; the `opus` alias sorts after it and resolves to
+        // a model that does have one.
+        let profiles = vec![ReserveProfileInput {
+            profile_id: "claude".into(),
+            harness: HarnessKind::Claude,
+            may_consume_credits: false,
+            models: vec![
+                choice("muse-ember-1.0", "Muse Ember 1.0"),
+                choice("opus", "Claude Opus 5.5"),
+            ],
+            model_efforts: BTreeMap::new(),
+            report: Some(report(
+                "claude",
+                HarnessKind::Claude,
+                vec![week_window(Some(100), Some(reset), None)],
+                Some("hash-claude"),
+                Some(200),
+            )),
+        }];
+        let roles = vec![role("primary", &[("Claude Opus 5.5", HarnessKind::Claude)])];
+        let buckets = spread_buckets("primary", "claude", "claude-opus-5-5", 20.0, 168, None);
+        let plan = build_cross_role_reserve_plan(
+            &roles,
+            &profiles,
+            PowerRankingSnapshot::baseline(),
+            &buckets,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            0.5,
+            TEST_NOW,
+        );
+        assert!(
+            matches!(plan.status, ReserveSolveStatus::Solved { .. }),
+            "{:?}",
+            plan.status
+        );
+        let pool = plan
+            .pool_identity_for_profile("claude", None)
+            .expect("claude pool");
+        assert!(
+            plan.pools[&pool].total_reserved_pct > 0.0,
+            "the pool with a valid weekly budget must still be reserved"
+        );
+    }
+
     // Hard-won: ac0842d: a pinned orchestrator was excluded whenever any pool
     // of its profile overlapped the current primary, dropping its own reserve.
     #[test]
@@ -3149,6 +3330,7 @@ mod reserve_lp_tests {
                 choice("gpt-6.1-sol", "GPT-6.1 Sol"),
                 choice("gemini-4-neon", "Gemini 4 Neon"),
             ],
+            model_efforts: BTreeMap::new(),
             report: Some(report(
                 "agy",
                 HarnessKind::Antigravity,

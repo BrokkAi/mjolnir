@@ -853,29 +853,63 @@ fn weekly_consumption_with_coverage(
     consumption_with_coverage(history, spans, weekly_reading)
 }
 
-fn consumption_with_coverage(
+/// `(consumed percentage points, covered seconds, measured intervals)`, where
+/// each interval is in epoch seconds.
+type WeeklyIntervalCoverage = (f64, i64, Vec<(i64, i64)>);
+
+/// 7-day weekly percentage points consumed over `spans`, with the intervals
+/// whose probes actually measured them. Each interval is the probe pair's
+/// `(from, to)` clipped to the span, so a caller can pair demand booked in an
+/// hour with the time the account was observed.
+fn weekly_consumption_with_intervals(
+    history: &[ProfileQuota],
+    scope: Option<&str>,
+    spans: &[(i64, i64)],
+) -> Option<WeeklyIntervalCoverage> {
+    let intervals = measured_intervals(history, spans, |report| {
+        sample_for_window(report, weekly_window_for_scope(report, scope)?)
+    });
+    let covered: i64 = intervals
+        .iter()
+        .map(|interval| interval.end - interval.start)
+        .sum();
+    (covered > 0).then(|| {
+        (
+            intervals
+                .iter()
+                .map(|interval| interval.used_pct)
+                .sum::<f64>(),
+            covered,
+            intervals
+                .iter()
+                .map(|interval| (interval.start, interval.end))
+                .collect(),
+        )
+    })
+}
+
+/// One probe pair's measured interval, clipped to the measured spans, and the
+/// share of that pair's use falling inside it.
+struct MeasuredInterval {
+    start: i64,
+    end: i64,
+    used_pct: f64,
+}
+
+/// Every interval between consecutive probes whose use can be measured,
+/// clipped to `spans`. This is the only implementation of the interval
+/// validation both the weekly measurement and the empirical calibration use:
+/// a deadline that moved without elapsing, a fall in use with no reset, probes
+/// more than one weekly period apart, and an unreadable reset split all reject
+/// an interval here.
+fn measured_intervals(
     history: &[ProfileQuota],
     spans: &[(i64, i64)],
     reading: impl Fn(&ProfileQuota) -> Option<SamplePoint>,
-) -> Option<(WeeklyConsumption, i64)> {
-    let duration: i64 = spans
-        .iter()
-        .map(|&(since, until)| until.saturating_sub(since).max(0))
-        .sum();
-    if duration == 0 {
-        return None;
-    }
+) -> Vec<MeasuredInterval> {
     let mut readings: Vec<SamplePoint> = history.iter().filter_map(reading).collect();
     readings.sort_by_key(|reading| reading.ts);
-    // Seconds of `from..to` inside the span.
-    let inside = |from: i64, to: i64| {
-        spans
-            .iter()
-            .map(|&(since, until)| (to.min(until) - from.max(since)).max(0))
-            .sum::<i64>()
-    };
-    let mut covered = 0i64;
-    let mut consumed_pct = 0.0;
+    let mut intervals = Vec::new();
     for pair in readings.windows(2) {
         let (prev, cur) = (&pair[0], &pair[1]);
         if cur.ts <= prev.ts || cur.ts - prev.ts > WEEKLY_PERIOD_SECONDS {
@@ -897,10 +931,40 @@ fn consumption_with_coverage(
         if cur.ts <= from {
             continue;
         }
-        let overlap = inside(from, cur.ts);
-        covered += overlap;
-        consumed_pct += used * overlap as f64 / (cur.ts - from) as f64;
+        for &(since, until) in spans {
+            let start = from.max(since);
+            let end = cur.ts.min(until);
+            if end <= start {
+                continue;
+            }
+            intervals.push(MeasuredInterval {
+                start,
+                end,
+                used_pct: used * (end - start) as f64 / (cur.ts - from) as f64,
+            });
+        }
     }
+    intervals
+}
+
+fn consumption_with_coverage(
+    history: &[ProfileQuota],
+    spans: &[(i64, i64)],
+    reading: impl Fn(&ProfileQuota) -> Option<SamplePoint>,
+) -> Option<(WeeklyConsumption, i64)> {
+    let duration: i64 = spans
+        .iter()
+        .map(|&(since, until)| until.saturating_sub(since).max(0))
+        .sum();
+    if duration == 0 {
+        return None;
+    }
+    let intervals = measured_intervals(history, spans, reading);
+    let covered: i64 = intervals
+        .iter()
+        .map(|interval| interval.end - interval.start)
+        .sum();
+    let consumed_pct: f64 = intervals.iter().map(|interval| interval.used_pct).sum();
     (covered > 0).then(|| {
         (
             WeeklyConsumption {
@@ -910,6 +974,47 @@ fn consumption_with_coverage(
             covered,
         )
     })
+}
+
+/// Seconds of `[start, end)` covered by `intervals`, which
+/// [`measured_intervals`] emits in ascending start order. Overlaps are merged
+/// defensively and the result is clamped to the requested span.
+fn measured_overlap_seconds(intervals: &[(i64, i64)], start: i64, end: i64) -> i64 {
+    let mut covered = 0i64;
+    let mut cursor = start;
+    for &(from, until) in intervals {
+        let from = from.max(cursor);
+        let until = until.min(end);
+        if until > from {
+            covered += until - from;
+            cursor = until;
+        }
+    }
+    covered.clamp(0, end.saturating_sub(start).max(0))
+}
+
+/// The advertised catalog shapes that decide how a turn prices, keyed by
+/// profile: each choice's launch value and resolved identity, sorted and
+/// deduplicated. A change to any of them can reprice demand already cached.
+fn catalog_fingerprint(catalogs: &ModelCatalogs) -> BTreeMap<String, Vec<(String, String)>> {
+    catalogs
+        .0
+        .iter()
+        .map(|(profile_id, choices)| {
+            let mut pairs: Vec<(String, String)> = choices
+                .iter()
+                .map(|choice| {
+                    (
+                        choice.value.clone(),
+                        mj_core::model_catalog::choice_model_id(choice),
+                    )
+                })
+                .collect();
+            pairs.sort();
+            pairs.dedup();
+            (profile_id.clone(), pairs)
+        })
+        .collect()
 }
 
 /// Rolling 168-hour in-memory cache of hourly role-demand buckets, refreshed
@@ -923,6 +1028,9 @@ pub struct RoleDemandCache {
     pub last_full_load_epoch_seconds: Option<i64>,
     /// When the last successful refresh finished; `None` until the first one.
     pub last_refresh_epoch_seconds: Option<i64>,
+    /// The catalog fingerprint the cached hours were priced with. A different
+    /// fingerprint relights aliases, so the whole window must be reloaded.
+    pub last_catalog_fingerprint: Option<BTreeMap<String, Vec<(String, String)>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -953,6 +1061,9 @@ pub struct ReserveRefreshInputs<'a> {
     pub config: &'a mj_core::config::Config,
     /// Each profile's newest advertised model list.
     pub advertised_models: &'a BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>>,
+    /// Known effort values per profile and model launch value; an absent model
+    /// or profile means efforts are unknown, an empty list that none exist.
+    pub advertised_efforts: &'a BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub power_ranking: &'a crate::power_ranking::PowerRankingSnapshot,
     /// Active top-level and orchestrator sessions mapped to
     /// `(profile_id, current model)`.
@@ -1004,19 +1115,6 @@ fn weekly_window_for_scope<'a>(
             && window.model_scope.as_deref() == scope
             && window.is_weekly_or_longer()
     })
-}
-
-/// 7-day weekly percentage points consumed, with resets split cleanly by
-/// [`consumption_with_coverage`].
-fn weekly_consumed_pct(
-    history: &[ProfileQuota],
-    scope: Option<&str>,
-    spans: &[(i64, i64)],
-) -> Option<f64> {
-    consumption_with_coverage(history, spans, |report| {
-        sample_for_window(report, weekly_window_for_scope(report, scope)?)
-    })
-    .map(|(consumption, _)| consumption.basis_points as f64 / 100.0)
 }
 
 /// Hours in the trailing week whose end had a fresh weekly reading at
@@ -1085,6 +1183,12 @@ fn reserve_roles(config: &mj_core::config::Config) -> Vec<crate::weekly_reserve:
                 Some(ReserveRoleChoice {
                     harness: None,
                     model: model.to_owned(),
+                    effort: choice
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|effort| !effort.is_empty())
+                        .map(str::to_owned),
                 })
             })
             .collect();
@@ -1115,6 +1219,7 @@ fn reserve_roles(config: &mj_core::config::Config) -> Vec<crate::weekly_reserve:
 fn reserve_profiles(
     config: &mj_core::config::Config,
     advertised_models: &BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>>,
+    advertised_efforts: &BTreeMap<String, BTreeMap<String, Vec<String>>>,
     reports: &[(String, String, ProfileQuota)],
 ) -> Vec<crate::weekly_reserve::ReserveProfileInput> {
     let report_by_profile: BTreeMap<&str, &ProfileQuota> = reports
@@ -1159,6 +1264,10 @@ fn reserve_profiles(
                 harness: profile.kind,
                 may_consume_credits: profile.load_balancing_may_consume_credits,
                 models,
+                model_efforts: advertised_efforts
+                    .get(profile_id)
+                    .cloned()
+                    .unwrap_or_default(),
                 report: report_by_profile
                     .get(profile_id.as_str())
                     .map(|r| (*r).clone()),
@@ -1169,7 +1278,7 @@ fn reserve_profiles(
 
 /// One [`EmpiricalBudgetInput`] per physical pool: the account's measured
 /// 7-day consumption (deduplicated across the profiles sharing the login) and
-/// the summed API-USD of every profile drawing on it.
+/// the API-USD of the turns booked while those probes were measuring it.
 fn empirical_budget_inputs(
     resolution: &crate::weekly_reserve::PhysicalPoolResolution,
     histories: &BTreeMap<String, Vec<ProfileQuota>>,
@@ -1183,18 +1292,33 @@ fn empirical_budget_inputs(
         .iter()
         .filter_map(|pool| {
             let provider_name = provider_name_for_harness(pool.harness)?;
-            let consumed_pct = pool
+            // Members of one physical account report the same allowance, so
+            // the best-covered member measures it once instead of double
+            // counting. That member's measured intervals also decide which
+            // hours of demand priced against it: a late-starting profile's
+            // earlier turns were never observed by its probes.
+            let (consumed_pct, _covered, intervals) = pool
                 .member_profiles
                 .iter()
                 .filter_map(|profile_id| {
                     let history = histories.get(profile_id)?;
-                    weekly_consumed_pct(history, pool.identity.model_scope.as_deref(), &span)
+                    weekly_consumption_with_intervals(
+                        history,
+                        pool.identity.model_scope.as_deref(),
+                        &span,
+                    )
                 })
-                .reduce(f64::max)?;
+                .max_by(|left, right| {
+                    left.1
+                        .cmp(&right.1)
+                        .then_with(|| left.0.total_cmp(&right.0))
+                })?;
             // Attribute each turn to at most the one scoped pool its model
             // belongs to. Summing by profile alone would count one
-            // Antigravity profile's USD on every scoped pool.
-            let (mut priced_usd, mut priced_turns, mut unpriced_turns) = (0.0, 0u64, 0u64);
+            // Antigravity profile's USD on every scoped pool. Partial hours at
+            // a measured edge count pro rata, and turn ratios stay fractional
+            // until the pool is summed so a partial hour never rounds to zero.
+            let (mut priced_usd, mut priced_turns, mut unpriced_turns) = (0.0, 0.0f64, 0.0f64);
             for bucket in demand_buckets {
                 let Some(profile_id) = bucket.profile_id.as_deref() else {
                     continue;
@@ -1214,17 +1338,27 @@ fn empirical_budget_inputs(
                 {
                     continue;
                 }
-                priced_usd += bucket.priced_usd;
-                priced_turns += bucket.priced_turns;
-                unpriced_turns += bucket.unpriced_turns;
+                let hour_start = bucket.hour_start_ms.div_euclid(1000);
+                let overlap = measured_overlap_seconds(
+                    &intervals,
+                    hour_start,
+                    hour_start.saturating_add(3600),
+                );
+                if overlap == 0 {
+                    continue;
+                }
+                let fraction = overlap as f64 / 3600.0;
+                priced_usd += bucket.priced_usd * fraction;
+                priced_turns += bucket.priced_turns as f64 * fraction;
+                unpriced_turns += bucket.unpriced_turns as f64 * fraction;
             }
             Some(EmpiricalBudgetInput {
                 provider_name: provider_name.to_owned(),
                 monthly_price_usd: pool.monthly_price_usd,
                 consumed_pct,
                 priced_usd,
-                priced_turns,
-                unpriced_turns,
+                priced_turns: priced_turns.round() as u64,
+                unpriced_turns: unpriced_turns.round() as u64,
             })
         })
         .collect()
@@ -1261,7 +1395,12 @@ fn compute_cross_role_reserve_plan(
     use crate::weekly_reserve::{
         build_cross_role_reserve_plan, calibrate_empirical_weekly_budgets, resolve_physical_pools,
     };
-    let profiles = reserve_profiles(request.config, request.advertised_models, reserve_reports);
+    let profiles = reserve_profiles(
+        request.config,
+        request.advertised_models,
+        request.advertised_efforts,
+        reserve_reports,
+    );
     let resolution = resolve_physical_pools(&profiles, now);
     let empirical_inputs = empirical_budget_inputs(&resolution, histories, demand_buckets, now);
     let empirical_budgets = calibrate_empirical_weekly_budgets(&empirical_inputs)
@@ -2221,24 +2360,30 @@ impl QuotaTelemetryStore {
         now_seconds: i64,
         mut load: impl FnMut(i64, i64, &ModelCatalogs) -> anyhow::Result<Vec<HourlyRoleDemandBucket>>,
     ) -> anyhow::Result<()> {
-        let last_refresh = {
+        let (last_refresh, last_fingerprint) = {
             let guard = self
                 .inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.role_demand.last_refresh_epoch_seconds
+            (
+                guard.role_demand.last_refresh_epoch_seconds,
+                guard.role_demand.last_catalog_fingerprint.clone(),
+            )
         };
+        let fingerprint = catalog_fingerprint(catalogs);
         let now_ms = now_seconds.saturating_mul(1000);
         let current_hour = hour_start_ms(now_ms);
         let horizon_start = current_hour.saturating_sub(168 * HOUR_MS);
-        // A missing clock (first run), a clock that stepped backwards, or a
-        // gap reaching the 168-hour horizon cannot be repaired by a tail
-        // reload; reload the whole window instead.
-        let full_load = last_refresh.is_none_or(|last_ts| {
-            now_seconds < last_ts
-                || hour_start_ms(last_ts.saturating_mul(1000)).saturating_sub(HOUR_MS)
-                    <= horizon_start
-        });
+        // A missing clock (first run), a clock that stepped backwards, a gap
+        // reaching the 168-hour horizon, or a changed catalog cannot be
+        // repaired by a tail reload; reload the whole window instead. A
+        // relit alias reprices turns cached hours earlier.
+        let full_load = last_fingerprint.as_ref() != Some(&fingerprint)
+            || last_refresh.is_none_or(|last_ts| {
+                now_seconds < last_ts
+                    || hour_start_ms(last_ts.saturating_mul(1000)).saturating_sub(HOUR_MS)
+                        <= horizon_start
+            });
         let tail_start = last_refresh.map(|last_ts| {
             hour_start_ms(last_ts.saturating_mul(1000))
                 .saturating_sub(HOUR_MS)
@@ -2276,6 +2421,7 @@ impl QuotaTelemetryStore {
         }
         cache.hours.retain(|hour, _| *hour >= horizon_start);
         cache.last_refresh_epoch_seconds = Some(now_seconds);
+        cache.last_catalog_fingerprint = Some(fingerprint);
         Ok(())
     }
 
@@ -3577,11 +3723,12 @@ mod tests {
                 reserve_probe(now, 70, now + 3 * 86_400),
             ]
         };
-        // $400 booked on `codex` and $200 on `codex-review` over 24 hours,
-        // all against one shared login: the summed USD pairs with ONE
-        // 40-point weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+        // $400 booked on `codex` and $200 on `codex-review` over the 24
+        // completed hours, all against one shared login: the summed USD pairs
+        // with ONE 40-point weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+        // The current, still-running hour is outside the measured interval.
         let mut uniform_demand = Vec::new();
-        for back in 0..24 {
+        for back in 1..=24 {
             let hour = current_hour - back * HOUR_MS;
             uniform_demand.push(reserve_demand_bucket(hour, "codex", 400.0 / 24.0, 1, 0));
             uniform_demand.push(reserve_demand_bucket(
@@ -3603,6 +3750,7 @@ mod tests {
                 ReserveRefreshInputs {
                     config: &config,
                     advertised_models: &advertised,
+                    advertised_efforts: &BTreeMap::new(),
                     power_ranking,
                     pinned_sessions: &pinned,
                     reserve_reports: &reports,
@@ -3759,6 +3907,7 @@ mod tests {
                     ReserveRefreshInputs {
                         config: &config,
                         advertised_models: &advertised,
+                        advertised_efforts: &BTreeMap::new(),
                         power_ranking,
                         pinned_sessions: &pinned,
                         reserve_reports: &reports,
@@ -3866,7 +4015,9 @@ mod tests {
             "identity-agy".to_owned(),
             combined(50, now),
         )];
-        let demand_buckets: Vec<HourlyRoleDemandBucket> = (0..24)
+        // The 24 completed hours lie inside the measured week; the current
+        // hour is still running and was never measured.
+        let demand_buckets: Vec<HourlyRoleDemandBucket> = (1..=24)
             .flat_map(|back| {
                 let hour = hour_start_ms(now * 1000) - back * HOUR_MS;
                 [
@@ -3881,7 +4032,7 @@ mod tests {
                 ]
             })
             .collect();
-        let profiles = reserve_profiles(&config, &advertised, &reports);
+        let profiles = reserve_profiles(&config, &advertised, &BTreeMap::new(), &reports);
         let resolution = crate::weekly_reserve::resolve_physical_pools(&profiles, now);
         assert_eq!(resolution.pools.len(), 2, "one pool per scoped window");
         let inputs = empirical_budget_inputs(&resolution, &histories, &demand_buckets, now);
@@ -4000,6 +4151,7 @@ mod tests {
             ReserveRefreshInputs {
                 config: &config,
                 advertised_models: &advertised,
+                advertised_efforts: &BTreeMap::new(),
                 power_ranking,
                 pinned_sessions: &pinned,
                 reserve_reports: &reserve_reports,
@@ -4098,6 +4250,7 @@ mod tests {
             ReserveRefreshInputs {
                 config: &config,
                 advertised_models: &advertised,
+                advertised_efforts: &BTreeMap::new(),
                 power_ranking,
                 pinned_sessions: &pinned,
                 reserve_reports: &reports,
@@ -4209,6 +4362,390 @@ mod tests {
                 recovered_hour.saturating_sub(HOUR_MS),
                 steady_seconds * 1000,
             ))
+        );
+    }
+
+    // Hard-won: a1d2df9: a refreshed catalog relit an alias, but cached hours
+    // kept the unpriced demand they were priced with before discovery.
+    #[test]
+    fn role_demand_cache_reloads_fully_when_the_catalog_changes() {
+        use std::cell::RefCell;
+
+        let store = QuotaTelemetryStore::new();
+        let hour = HOUR_MS * 500_000;
+        let first_seconds = hour / 1000 + 600;
+        let calls: RefCell<Vec<(i64, i64)>> = RefCell::new(Vec::new());
+        let empty = ModelCatalogs::default();
+        store
+            .refresh_role_demand_buckets_with_loader(&empty, first_seconds, |since, until, _| {
+                calls.borrow_mut().push((since, until));
+                // The alias is unknown to the empty catalog, so the turn is
+                // cached with no price.
+                Ok(vec![demand_bucket(
+                    hour - 167 * HOUR_MS,
+                    "reviewer",
+                    0.0,
+                    1,
+                )])
+            })
+            .unwrap();
+        assert_eq!(calls.borrow()[0].0, first_seconds * 1000 - 168 * HOUR_MS);
+        assert_eq!(
+            store.role_demand_cache().hours[&(hour - 167 * HOUR_MS)][0].priced_usd,
+            0.0
+        );
+
+        // Discovery now advertises `opus` -> "Claude Opus 5.5". The cached
+        // window must be reloaded whole, not just its trailing two hours.
+        let populated = ModelCatalogs(BTreeMap::from([(
+            "claude".to_owned(),
+            vec![mj_core::acp::SessionConfigChoice {
+                value: "opus".into(),
+                name: "Claude Opus 5.5".into(),
+                description: None,
+            }],
+        )]));
+        let later_seconds = first_seconds + 600;
+        store
+            .refresh_role_demand_buckets_with_loader(
+                &populated,
+                later_seconds,
+                |since, until, _| {
+                    calls.borrow_mut().push((since, until));
+                    Ok(vec![demand_bucket(
+                        hour - 167 * HOUR_MS,
+                        "reviewer",
+                        12.5,
+                        1,
+                    )])
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            calls.borrow()[1],
+            (later_seconds * 1000 - 168 * HOUR_MS, later_seconds * 1000),
+            "a catalog change reloads the full 168-hour window"
+        );
+        assert_eq!(
+            store.role_demand_cache().hours[&(hour - 167 * HOUR_MS)][0].priced_usd,
+            12.5,
+            "the repriced hour replaces the cached one"
+        );
+
+        // An unchanged catalog is an ordinary tail refresh again.
+        let steady_seconds = later_seconds + 600;
+        store
+            .refresh_role_demand_buckets_with_loader(
+                &populated,
+                steady_seconds,
+                |since, until, _| {
+                    calls.borrow_mut().push((since, until));
+                    Ok(Vec::new())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            calls.borrow()[2],
+            (
+                hour_start_ms(later_seconds * 1000).saturating_sub(HOUR_MS),
+                steady_seconds * 1000,
+            )
+        );
+    }
+
+    #[test]
+    fn empirical_budget_inputs_pair_demand_only_with_measured_intervals() {
+        use crate::weekly_reserve::calibrate_empirical_weekly_budgets;
+
+        let now = hour_start_ms(1_700_000_000_000) / 1000;
+        let reset = now + 5 * 86_400;
+        let mut config = mj_core::config::Config::default();
+        let mut profile = mj_core::config::HarnessProfile::new(HarnessKind::Codex, "/home/late");
+        profile.enabled = true;
+        config.profiles.insert("late".into(), profile);
+        let advertised: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>> =
+            BTreeMap::from([("late".to_owned(), vec![scoped_choice("gpt-6.1-terra")])]);
+        let reports = vec![(
+            "late".to_owned(),
+            "identity-late".to_owned(),
+            reserve_refresh_report("late", HarnessKind::Codex, 75, reset, Some(200), None, now),
+        )];
+        // The account's probes only start two days ago and measured 25 points
+        // of use there.
+        let histories = BTreeMap::from([(
+            "late".to_owned(),
+            vec![
+                reserve_probe(now - 2 * 86_400, 100, reset),
+                reserve_probe(now, 75, reset),
+            ],
+        )]);
+        // The 7 completed days: the newest 48 hourly buckets lie inside the
+        // measured intervals, the older 120 lie before the first probe.
+        let mut demand_buckets = Vec::new();
+        for back in 1..=48 {
+            demand_buckets.push(reserve_demand_bucket(
+                now * 1000 - back * HOUR_MS,
+                "late",
+                400.0 / 48.0,
+                1,
+                0,
+            ));
+        }
+        for back in 49..=168 {
+            demand_buckets.push(reserve_demand_bucket(
+                now * 1000 - back * HOUR_MS,
+                "late",
+                1000.0 / 120.0,
+                1,
+                0,
+            ));
+        }
+        let profiles = reserve_profiles(&config, &advertised, &BTreeMap::new(), &reports);
+        let resolution = crate::weekly_reserve::resolve_physical_pools(&profiles, now);
+        assert_eq!(resolution.pools.len(), 1);
+        let inputs = empirical_budget_inputs(&resolution, &histories, &demand_buckets, now);
+        assert_eq!(inputs.len(), 1);
+        assert!(
+            (inputs[0].consumed_pct - 25.0).abs() < 1e-9,
+            "measured consumption: {}",
+            inputs[0].consumed_pct
+        );
+        assert!(
+            (inputs[0].priced_usd - 400.0).abs() < 1e-6,
+            "only the demand inside the measured intervals pairs with the 25 points: {}",
+            inputs[0].priced_usd
+        );
+        let calibration = calibrate_empirical_weekly_budgets(&inputs);
+        let budget = calibration[&("OpenAI".to_owned(), Some(200))].empirical_weekly_budget_usd;
+        assert!(
+            (budget - 1600.0).abs() < 1e-6,
+            "400 USD over 25 measured points buys 1600, never 5600: {budget}"
+        );
+    }
+
+    /// Install the refresh-time reserve plan the LP produces in production.
+    fn install_reserve_plan(
+        store: &QuotaTelemetryStore,
+        plan: crate::weekly_reserve::CrossRoleReservePlan,
+    ) {
+        store
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .weekly_reserves = Arc::new(plan);
+    }
+
+    fn reserve_plan_for_shared_pool(
+        profiles: &[&str],
+        pool: &crate::weekly_reserve::PoolIdentity,
+        reserved_pct: f64,
+    ) -> crate::weekly_reserve::CrossRoleReservePlan {
+        use crate::weekly_reserve::{
+            CrossRoleReservePlan, PoolReserveAllocation, ProtectedGroupKey, RoleReserveMembership,
+        };
+        let group = ProtectedGroupKey::from([pool.clone()]);
+        CrossRoleReservePlan {
+            profile_to_pool: profiles
+                .iter()
+                .map(|profile| ((profile.to_string(), None), pool.clone()))
+                .collect(),
+            role_membership: BTreeMap::from([(
+                "subtle".to_owned(),
+                RoleReserveMembership::Flexible,
+            )]),
+            pools: BTreeMap::from([(
+                pool.clone(),
+                PoolReserveAllocation {
+                    total_reserved_pct: reserved_pct,
+                    by_group_pct: BTreeMap::from([(group, reserved_pct)]),
+                },
+            )]),
+            ..Default::default()
+        }
+    }
+
+    fn draw_candidate(
+        profile_id: &str,
+        harness: HarnessKind,
+        model: &str,
+        quota: crate::profile_scheduler::CandidateQuota,
+    ) -> crate::profile_scheduler::ScheduledCandidate {
+        crate::profile_scheduler::ScheduledCandidate {
+            profile_id: profile_id.into(),
+            harness,
+            model: model.into(),
+            effort: None,
+            quota,
+            may_consume_credits: false,
+            cache_identity: Some(format!("identity-{profile_id}")),
+        }
+    }
+
+    fn subscription_week(remaining: u8, resets_at: Option<i64>) -> QuotaWindow {
+        QuotaWindow {
+            label: "Week".into(),
+            remaining_percent: Some(remaining),
+            duration_seconds: Some(7 * 86_400),
+            model_scope: None,
+            used: None,
+            limit: None,
+            resets: None,
+            resets_at_epoch_seconds: resets_at,
+        }
+    }
+
+    // Hard-won: a1d2df9: profiles sharing one physical account kept separate
+    // placement ledgers, so a peer's in-flight draw did not stop the next draw
+    // from spending into the account's cross-role reserve.
+    #[test]
+    fn an_in_flight_draw_counts_against_a_peer_profiles_shared_pool_reserve() {
+        use crate::profile_scheduler::{CandidateQuota, Placement};
+
+        let now = 1_700_000_000i64;
+        let reset = now + 6 * 86_400;
+        let pool = crate::weekly_reserve::PoolIdentity {
+            account_key: "acct:codex".into(),
+            model_scope: None,
+        };
+        let store = QuotaTelemetryStore::new();
+        install_reserve_plan(
+            &store,
+            reserve_plan_for_shared_pool(&["codex", "codex-alias"], &pool, 10.0),
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let codex_subscription = |profile: &str| {
+            draw_candidate(
+                profile,
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                CandidateQuota::Subscription {
+                    monthly_price_usd: Some(100),
+                    windows: vec![subscription_week(12, Some(reset))],
+                    paid_credits: None,
+                    refreshed_at_epoch_seconds: now as u64,
+                },
+            )
+        };
+        // OpenCode has no benchmark row for DeepSeek Flash, so it contributes
+        // no cell to the prior scale: one `subtle` turn stays a ~0.78% burn.
+        let paid = draw_candidate(
+            "opencode",
+            HarnessKind::OpenCode,
+            "deepseek-flash",
+            CandidateQuota::UsagePriced,
+        );
+
+        // 12% remaining, a 10% reserve and the 1% floor leave 1% unreserved:
+        // the first draw fits at Tier 0 and is held in flight.
+        let mut first = vec![codex_subscription("codex")];
+        let held = store
+            .draw_and_reserve(
+                &mut first,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                ranking,
+                now,
+            )
+            .unwrap()
+            .expect("a reservable candidate");
+        assert_eq!(
+            first[0].profile_id, "codex",
+            "the shared pool is a safe subscription draw"
+        );
+
+        // The held draw belongs to `codex` and spends the same physical
+        // account, so scoring `codex-alias` must charge it and leave the
+        // reserve short instead of drawing into it.
+        let mut second = vec![codex_subscription("codex-alias"), paid];
+        let reservation = store
+            .draw_and_reserve(
+                &mut second,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                ranking,
+                now,
+            )
+            .unwrap()
+            .expect("a reservable candidate");
+        assert_eq!(
+            second[0].profile_id, "opencode",
+            "the peer's in-flight draw blocks the reserve"
+        );
+        reservation.commit(None);
+        let counters = store.snapshot().paid_spill_counters;
+        assert_eq!(counters.sub_cross_role_reserved, 1);
+        drop(held);
+    }
+
+    // Hard-won: a1d2df9: an undated weekly window skipped the pending-burn
+    // accounting entirely, so it enforced no cross-role reserve at all.
+    #[test]
+    fn an_undated_weekly_window_still_enforces_the_reserve_after_pending_burn() {
+        use crate::profile_scheduler::{CandidateQuota, Placement};
+
+        let now = 1_700_000_000i64;
+        let pool = crate::weekly_reserve::PoolIdentity {
+            account_key: "acct:codex".into(),
+            model_scope: None,
+        };
+        let store = QuotaTelemetryStore::new();
+        install_reserve_plan(
+            &store,
+            reserve_plan_for_shared_pool(&["codex"], &pool, 10.0),
+        );
+        // One `subtle` turn is estimated at ~5% of the weekly budget, above the
+        // 4% left unreserved by 15% remaining, a 10% reserve and the 1% floor.
+        store.replace_category_stats(BTreeMap::from([(
+            "subtle".to_owned(),
+            CategoryBurnStats {
+                mean_api_usd: 22.2,
+                runway_duration_hours: 1.0,
+                local_sample_count: 200,
+            },
+        )]));
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let mut candidates = vec![
+            draw_candidate(
+                "codex",
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                CandidateQuota::Subscription {
+                    monthly_price_usd: Some(100),
+                    windows: vec![subscription_week(15, None)],
+                    paid_credits: None,
+                    refreshed_at_epoch_seconds: now as u64,
+                },
+            ),
+            draw_candidate(
+                "opencode",
+                HarnessKind::OpenCode,
+                "deepseek-flash",
+                CandidateQuota::UsagePriced,
+            ),
+        ];
+        let reservation = store
+            .draw_and_reserve(
+                &mut candidates,
+                Placement::Child,
+                Some("subtle"),
+                None,
+                ranking,
+                now,
+            )
+            .unwrap()
+            .expect("a reservable candidate");
+        assert_eq!(
+            candidates[0].profile_id, "opencode",
+            "the incoming burn exceeds the unreserved surplus"
+        );
+        reservation.commit(None);
+        let counters = store.snapshot().paid_spill_counters;
+        assert_eq!(counters.sub_cross_role_reserved, 1);
+        assert_eq!(
+            counters.paid_spill_weekly_unsafe, 0,
+            "the reserve, not the pool's own runway, blocks the draw"
         );
     }
 }
