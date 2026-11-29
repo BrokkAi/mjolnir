@@ -356,15 +356,7 @@ impl KimiWireFollower {
         self.next_line_number = candidate_line_number;
         self.offset = offset;
         self.stamp = Some(updated_stamp);
-        if changes.changed
-            && let Some(turn) = self.tracker.turn.as_ref()
-            && changes
-                .turns
-                .last()
-                .is_none_or(|last| !last.same_turn(turn))
-        {
-            changes.turns.push(turn.clone());
-        }
+        finish_changes(&self.tracker, &mut changes);
         self.turn_changes
             .extend(changes.turns.iter().map(NativeTurn::view));
         for task_id in fresh_terminations {
@@ -381,6 +373,13 @@ impl KimiWireFollower {
     }
 
     /// Discard incremental state and parse the complete stream again.
+    ///
+    /// A complete scan cannot report history: when the stream still contains
+    /// the turn this follower last observed, the scan reports that turn's final
+    /// state and every later boundary, in order, because the relay may already
+    /// attribute the observed turn and must see how it ended.  When continuity
+    /// cannot be proven (the observed turn is gone, or the stream was truncated
+    /// or replaced), the scan only baselines the current turn.
     pub fn rescan(&mut self) -> Result<KimiTaskSnapshot> {
         let bytes = fs::read(&self.wire_path).with_context(|| {
             format!(
@@ -388,43 +387,109 @@ impl KimiWireFollower {
                 self.wire_path.display()
             )
         })?;
+        let previous = self.tracker.turn.clone();
         let mut tracker = TaskTracker::default();
         let mut partial = Vec::new();
         let mut line_count = 0;
+        let mut changes = TurnChanges::default();
         parse_append(
             &mut tracker,
             &mut partial,
             &mut line_count,
             &bytes,
             &self.wire_path,
-            &mut TurnChanges::default(),
+            &mut changes,
             &mut Vec::new(),
         )?;
-        // A turn whose opener was already observed live keeps that provenance.
-        // Everything else a complete scan materializes is history.
-        if let Some(turn) = tracker.turn.as_mut() {
-            turn.baseline = true;
-            if self
-                .tracker
-                .turn
-                .as_ref()
-                .is_some_and(|previous| !previous.baseline && previous.same_turn(turn))
-            {
-                turn.baseline = false;
-            }
-        }
+        finish_changes(&tracker, &mut changes);
         let stamp = file_stamp(&self.wire_path)?;
+        // Truncation or replacement breaks continuity even when an old
+        // identity happens to be present: the stream is a different journal.
+        let continuous = self
+            .stamp
+            .as_ref()
+            .is_none_or(|previous_stamp| !stamp.requires_rescan(previous_stamp, self.offset));
+        let reconciled = if continuous {
+            reconcile_scan_turns(previous.as_ref(), &changes.turns)
+        } else {
+            None
+        };
+        let (retained, emitted) = match reconciled {
+            Some(retained) => {
+                // A turn already reported ended has no new boundary to
+                // publish; only the boundaries after it do.
+                let emitted = if previous.as_ref().is_some_and(|turn| turn.ended)
+                    && retained.first().is_some_and(|turn| turn.ended)
+                {
+                    retained[1..].to_vec()
+                } else {
+                    retained.clone()
+                };
+                if let Some(current) = tracker.turn.as_mut()
+                    && let Some(known) = retained.iter().find(|turn| turn.same_turn(current))
+                {
+                    current.baseline = known.baseline;
+                }
+                (retained, emitted)
+            }
+            None => {
+                // No continuity: everything in this stream is history.
+                if let Some(turn) = tracker.turn.as_mut() {
+                    turn.baseline = true;
+                }
+                let current: Vec<NativeTurn> = tracker.turn.iter().cloned().collect();
+                (current.clone(), current)
+            }
+        };
         self.tracker = tracker;
         self.next_line_number = line_count;
         self.partial = partial;
         self.offset = bytes.len() as u64;
         self.stamp = Some(stamp);
-        if let Some(turn) = self.tracker.turn.as_ref() {
-            self.turn_changes.push(turn.view());
-        }
-        self.last_scan_turns = self.tracker.turn.iter().cloned().collect();
+        self.turn_changes
+            .extend(emitted.iter().map(NativeTurn::view));
+        self.last_scan_turns = retained;
         Ok(self.snapshot())
     }
+}
+
+/// Complete a scan's turn history with the turn that is still current.
+fn finish_changes(tracker: &TaskTracker, changes: &mut TurnChanges) {
+    if changes.changed
+        && let Some(turn) = tracker.turn.as_ref()
+        && changes
+            .turns
+            .last()
+            .is_none_or(|last| !last.same_turn(turn))
+    {
+        changes.turns.push(turn.clone());
+    }
+}
+
+/// Turns a complete scan must report after the turn the follower last
+/// observed, in journal order.
+///
+/// Returns `None` when continuity cannot be proven: the previous turn is absent
+/// from the new stream, so the caller baselines the current turn instead of
+/// replaying history.
+fn reconcile_scan_turns(
+    previous: Option<&NativeTurn>,
+    history: &[NativeTurn],
+) -> Option<Vec<NativeTurn>> {
+    let previous = previous?;
+    let index = history.iter().position(|turn| turn.same_turn(previous))?;
+    let mut turns = history[index..].to_vec();
+    if let Some(first) = turns.first_mut() {
+        // The turn a relay may already attribute keeps the provenance it had
+        // when this follower last observed it.
+        first.baseline = previous.baseline;
+    }
+    // These boundaries happened after the last observation even though this
+    // complete scan is the first thing to materialize them.
+    for turn in turns.iter_mut().skip(1) {
+        turn.baseline = false;
+    }
+    Some(turns)
 }
 
 /// Resolve the final index entry for `session_id`, then validate its native
@@ -1924,6 +1989,108 @@ mod tests {
         let batch = follower.take_turn_batch();
         assert_eq!(batch.len(), 1);
         assert!(batch[0].baseline);
+    }
+
+    /// A complete scan after a transient read failure still proves how the
+    /// turn a relay already attributes ended, and reports every boundary that
+    /// happened while the follower was catching up.
+    #[test]
+    fn rescan_reports_the_observed_failed_turn_and_its_later_boundaries_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        fs::write(&path, "").unwrap();
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":0,"time":1000}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert!(!follower.current_turn().unwrap().baseline);
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        // The follower cannot read incrementally; the journal advances before
+        // a complete scan recovers it.
+        append_records(
+            &path,
+            &[
+                json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}),
+                json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"failed","error":{"message":"quota exhausted"},"time":1002}),
+                json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":1,"time":1003}),
+                json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":1004}),
+            ],
+        );
+        follower.rescan().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 2, "the observed turn and its successor");
+        let failed = &batch[0];
+        assert_eq!(failed.id, Some(KimiNativeTurnId::Number(0)));
+        assert!(failed.ended && failed.failed);
+        assert_eq!(
+            failed.diagnostic.as_ref().unwrap().message,
+            "quota exhausted"
+        );
+        assert!(
+            !failed.baseline,
+            "the relay already observed this turn live"
+        );
+        let successor = &batch[1];
+        assert_eq!(successor.id, Some(KimiNativeTurnId::Number(1)));
+        assert!(successor.ended && !successor.failed);
+        assert!(!successor.baseline, "a later boundary is not history");
+        assert_eq!(follower.current_turn().unwrap(), *successor);
+
+        // The retained scan still serves the observed turn's final usage and
+        // diagnostic after `current_turn` moved on.
+        let known = follower.turn_for(failed).unwrap();
+        assert!(known.ended && known.failed);
+        assert_eq!(
+            known.diagnostic.as_ref().unwrap().message,
+            "quota exhausted"
+        );
+        assert_eq!(follower.turn_usage_for(failed).unwrap().output_tokens, 5);
+
+        // A second scan proves the same final state and replays nothing.
+        follower.rescan().unwrap();
+        assert!(follower.take_turn_batch().is_empty());
+    }
+
+    /// A truncated stream that happens to contain the observed identity is not
+    /// continuity: replaying it could publish a rewritten history, so only the
+    /// current turn is baselined.
+    #[test]
+    fn rescan_with_a_truncated_stream_baselines_instead_of_replaying() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("wire.jsonl");
+        fs::write(&path, "").unwrap();
+        let mut follower = KimiWireFollower::open(&path).unwrap();
+        append_records(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","turnId":0,"time":1000}),
+                json!({"type":"unknown","padding":"x".repeat(256)}),
+            ],
+        );
+        follower.refresh().unwrap();
+        assert!(!follower.current_turn().unwrap().baseline);
+        assert_eq!(follower.take_turn_batch().len(), 1);
+
+        // The same observed identity, but the stream is now shorter than the
+        // offset this follower committed: a rewrite, not an append.
+        append_jsonl(
+            &path,
+            &[
+                json!({"type":"turn.prompt","agentId":"main","turnId":0,"time":1000}),
+                json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":1001}),
+            ],
+        );
+        follower.rescan().unwrap();
+        let batch = follower.take_turn_batch();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, Some(KimiNativeTurnId::Number(0)));
+        assert!(batch[0].ended);
+        assert!(batch[0].baseline, "a truncated stream is history");
     }
 
     #[test]

@@ -5384,6 +5384,38 @@ fn kimi_native_split_origin_after_the_boundary_reopens_the_consumed_turn() {
 }
 
 #[test]
+fn kimi_prompt_native_turn_reports_only_prompt_ownership() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = kimi_native_relay(temp.path());
+    submit_relay(&mut relay, "wake-prompt", prompt("wake"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    relay
+        .kimi_native_turns_changed(&[kimi_prompt_turn(1, 1_000, false)])
+        .unwrap();
+    assert_eq!(
+        relay.kimi_prompt_native_turn().map(|turn| turn.id),
+        Some(Some(crate::acp::KimiNativeTurnId::Number(1)))
+    );
+    // A successor is held, but the prompt still owns its own turn.
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(2, 2_000, false)])
+        .unwrap();
+    assert!(relay.kimi_prompt_native_turn().is_some());
+    finish_prompt(&mut relay, "wake-prompt");
+    assert!(
+        relay.kimi_prompt_native_turn().is_none(),
+        "the boundary consumed the prompt-owned turn"
+    );
+    relay
+        .kimi_native_turns_changed(&[kimi_notification_turn(2, 2_000, true)])
+        .unwrap();
+    assert!(
+        relay.kimi_prompt_native_turn().is_none(),
+        "a harness turn is not prompt-owned"
+    );
+}
+
+#[test]
 fn kimi_native_normal_split_keeps_prompt_ownership() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = kimi_native_relay(temp.path());

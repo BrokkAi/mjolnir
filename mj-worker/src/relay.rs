@@ -2886,6 +2886,18 @@ impl DurableRelay {
         Ok(())
     }
 
+    /// The native turn the active prompt currently owns, if any.
+    ///
+    /// The monitor reads this identity to attribute a prompt's usage and
+    /// failure to the turn the relay actually assigned to the prompt, rather
+    /// than guessing from timestamps when a scan contains a successor.
+    pub(crate) fn kimi_prompt_native_turn(&self) -> Option<crate::acp::KimiNativeTurn> {
+        self.kimi_native_turn
+            .as_ref()
+            .filter(|attribution| attribution.owner == KimiNativeTurnOwner::Prompt)
+            .map(|attribution| attribution.turn.clone())
+    }
+
     /// The prompt boundary consumed its own native turn; a retained feed of the
     /// same identity must not open a harness turn later.
     fn consume_kimi_prompt_turn(&mut self) {

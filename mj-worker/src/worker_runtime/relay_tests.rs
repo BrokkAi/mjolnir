@@ -2114,6 +2114,7 @@ async fn kimi_diagnostic_is_enriched_before_durable_completion() {
     std::fs::write(&wire, "").unwrap();
     let root = temp.path().join("relay");
     let mut durable = DurableRelay::open(&root, SESSION_ID, "1.0.0").unwrap();
+    durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::KimiNative);
     durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
     durable
         .record_observation(RelayObservation::SessionConfigured {
@@ -2135,6 +2136,8 @@ async fn kimi_diagnostic_is_enriched_before_durable_completion() {
         .attach(SESSION_ID.into(), &relay)
         .await
         .unwrap();
+    let monitor = monitor.take().expect("the monitor is attached");
+    let mut monitor = Some(flush_kimi_startup_turns(monitor, &relay).await);
     // Large intervening output exercises the existing bounded native follower.
     let records = [
         serde_json::json!({"type":"turn.started","agentId":"main","turnId":1,"time":started}),
@@ -2198,6 +2201,7 @@ async fn an_empty_kimi_turn_with_a_journalled_login_failure_reports_the_failure(
     std::fs::write(&wire, "").unwrap();
     let root = temp.path().join("relay");
     let mut durable = DurableRelay::open(&root, SESSION_ID, "1.0.0").unwrap();
+    durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::KimiNative);
     durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
     durable
         .record_observation(RelayObservation::SessionConfigured {
@@ -2219,6 +2223,8 @@ async fn an_empty_kimi_turn_with_a_journalled_login_failure_reports_the_failure(
         .attach(SESSION_ID.into(), &relay)
         .await
         .unwrap();
+    let monitor = monitor.take().expect("the monitor is attached");
+    let mut monitor = Some(flush_kimi_startup_turns(monitor, &relay).await);
     // What Kimi Code 2.0.2 journals for the turn, as in the issue.
     let records = [
         serde_json::json!({"type":"agent.turn.started","turnId":3,"queueItemId":"q","time":started,"kind":"event"}),
@@ -2333,6 +2339,7 @@ async fn kimi_turn_usage_is_recorded_from_native_records() {
     std::fs::write(&wire, "").unwrap();
     let root = temp.path().join("relay");
     let mut durable = DurableRelay::open(&root, SESSION_ID, "1.0.0").unwrap();
+    durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::KimiNative);
     durable.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
     durable
         .record_observation(RelayObservation::SessionConfigured {
@@ -2354,6 +2361,8 @@ async fn kimi_turn_usage_is_recorded_from_native_records() {
         .attach(SESSION_ID.into(), &relay)
         .await
         .unwrap();
+    let monitor = monitor.take().expect("the monitor is attached");
+    let mut monitor = Some(flush_kimi_startup_turns(monitor, &relay).await);
     let records = [
         serde_json::json!({"type":"turn.started","agentId":"main","turnId":1,"time":started}),
         serde_json::json!({"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":12504,"output":416,"inputCacheRead":11264,"inputCacheCreation":0},"usageScope":"turn"}),

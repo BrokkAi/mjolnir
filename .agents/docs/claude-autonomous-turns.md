@@ -275,6 +275,10 @@ Running clocks read `43m36s`, not `00:43:36` (`format_clock`).
   follow-up. A wake already submitted before that observation can still
   receive an empty response. A successor that starts after the guard
   expires can also race a wake. The empty-wake fallback covers these cases.
+  One bounded delay remains when a configuration request holds a turn and
+  Kimi supplies its task origin in a later record. The relay can retain
+  the answered task's guard until expiry, delaying parking or a held
+  child's follow-up for up to 60 seconds after the turn finishes.
 - **Codex does not re-invoke itself** when a background process finishes
   (openai/codex#29865), so it needs no harness turn.
 - **A periodic re-evaluation in the recovery coordinator is still missing.** It
