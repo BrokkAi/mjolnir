@@ -21,7 +21,6 @@ following.
 | Feature | What is sent | Where it goes | How to turn it off |
 | --- | --- | --- | --- |
 | Jev classifier (Fastino's GLiDE) | The completed-turn verdict sends recent user/assistant conversation and live activity facts; the handback check sends handback evidence; the AFK repeated-question check sends the current question and previously declined questions; the question locator sends the latest user message and candidate assistant replies. | The hosted proxy `https://mj-jev-proxy.eng-admin-a63.workers.dev`, a Brokk-run proxy that forwards requests to Fastino's GLiDE classifier. | `[jev] enabled = false`, or **Settings → Privacy → Jev (hosted service)**. |
-| GitHub relevance | GitHub item text and bounded session conversation history for every item needing classification. Local scoring can reduce these requests when explicitly enabled with `[github.watch] local_inference = true`. | The same proxy (`/v1/github-item-glide`), which forwards it to GLiDE. | `[github.watch] enabled = false` or `[jev] enabled = false`. |
 | Update check | The installed version's channel is asked for the latest release. No session content is sent. | GitHub Releases, the npm registry, or the Homebrew tap on GitHub. | Set `MJOLNIR_NO_UPDATE_CHECK`. |
 
 One switch stops every Jev request: set `enabled = false` under `[jev]` in
@@ -39,6 +38,23 @@ The proxy source is in `services/jev-proxy/`. It does not write request bodies
 to logs, and it limits requests per client IP address. Mjolnir keeps a local
 copy of each Jev request in `jev-decisions/` under its data directory; see
 [Session lifecycle](/sessions/).
+
+## Optional notifications and voice data
+
+Web Push subscriptions store the browser push endpoint and subscription keys
+locally. The VAPID private key stays in the daemon's local data. When enabled,
+the daemon sends an encrypted push payload through the browser's push service;
+it contains a title, body, and session link for the browser to display. See
+[Notifications](/notifications/).
+
+Voice dictation captures microphone audio on the terminal client with
+`mj-voice-worker`. The client uploads the WAV to the daemon, which sends it
+to Codex transcription using a daemon Codex profile signed in with a ChatGPT
+account. The returned text goes into the prompt. Audio therefore leaves the
+client and daemon for that service; transcription is not a local engine.
+See [Voice dictation](/terminal-surface/#voice-dictation).
+
+[GitHub Watch](/github-watch/) describes GitHub API polling for watched issues and pull requests.
 
 ## Execution policy is selected by the runtime
 
@@ -262,7 +278,7 @@ harness and account, not by Mjolnir.
 Mjolnir stores what agents print as they printed it. Transcripts, checkpoints,
 and worker diagnostics keep any secret that appears in agent output, for
 example after an agent runs `env` or reads a token file, and the dashboard and
-web viewer show it. The evidence sent to the Jev classifier, and its local copy
+Web UI show it. The evidence sent to the Jev classifier, and its local copy
 in `jev-decisions/`, first has every unbroken run of 24 or more letters,
 digits, `-`, `_`, `.`, or `+` replaced. That catches many API keys and tokens
 but not every credential: an AWS secret key containing `/`, or a short access
@@ -271,6 +287,11 @@ hosted classifier; turn Jev off, as described above, to stop sending turn text
 to it.
 
 ## Sessions are not isolated from each other's agents
+
+The `mj-memory` tools `search_history` and `read_session` expose indexed
+session conversations across projects to agents, independently of the
+same-project persistent memory directory. Indexed snapshots can lag. Start a
+session with `mj new --no-project-memory` to omit these tools and memory.
 
 Mjolnir does not keep one session's agent away from another session's data.
 Through Mjolnir's own tools, an agent in any session, including one in a
@@ -296,7 +317,7 @@ would not contain it. Each worker's control socket follows the same rule: any
 process running as the same user on the worker's machine can connect to it and
 use every method it serves. The `/api/v1/settings` routes require a signed web
 viewer cookie. Profiles, targets, and other settings in `config.toml` can be
-changed through the dashboard, web viewer settings, or the file itself.
+changed through the dashboard, Web UI settings, or the file itself.
 
 Sessions in containers and on remote targets are not given the `api-token`
 file, but do not rely on that as a boundary. The `fetch` tool can copy any file
@@ -495,7 +516,7 @@ Attachment storage is not the recovery boundary. Put durable results under the
 session's project workspace or push them to a repository before stopping. See
 [Container targets](/containers/) for runtime-specific behavior.
 
-The web viewer can also attach images to a prompt when the harness advertises
+The Web UI can also attach images to a prompt when the harness advertises
 image support. Unsent images remain only in that browser's memory; stored
 drafts retain text, not images. Once sent, the image is delivered to the
 controller and the selected harness as prompt content. Treat it exactly like
@@ -503,7 +524,7 @@ any other data disclosed to the agent and model provider.
 
 ## Web-viewer authentication and transport
 
-The personal web viewer is enabled by default. `mj daemon status` prints its
+The personal Web UI is enabled by default. `mj daemon status` prints its
 URL and a six-digit login code. The code is exchanged for a signed session
 cookie; protected snapshot, transcript, draft, and action APIs all require a
 valid cookie. Cookies are HTTP-only and same-site, are marked secure under
@@ -547,5 +568,5 @@ detection, Mjolnir exposes the viewer on the tailnet only after it obtains a
 trusted `ts.net` certificate. Explicit non-loopback service requires both a TLS
 certificate and key. Mjolnir refuses a non-loopback plaintext listener.
 
-See [Web viewer](/web-viewer/) for setup and
+See [Web UI](/web-viewer/) for setup and
 [Troubleshooting](/troubleshooting/) for connection and login failures.

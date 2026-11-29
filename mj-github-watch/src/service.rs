@@ -1,29 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
-use mj_core::config::{GithubWatchConfig, JevConfig};
-use mj_core::github_item::{
-    GithubItem, GithubItemEvidence, GithubItemKind, GithubItemVerdict, SessionContext,
-};
+use mj_core::config::GithubWatchConfig;
+use mj_core::github_item::GithubItemKind;
 use mj_core::github_rate_limit::github_rate_limit_retry_at;
-use mj_core::mailbox::{
-    MAILBOX_COMMENT_BODY_LIMIT, MailboxEvent, MailboxEventBody, MailboxPullRequestChange,
-};
+use mj_core::mailbox::{MAILBOX_COMMENT_BODY_LIMIT, MailboxEventBody, MailboxPullRequestChange};
 use mj_core::repository::RepositoryIdentity;
-use mj_core::state::{SessionRecord, State};
+use mj_core::state::{SessionRecord, SessionState, State};
+use mj_core::subagent::SubagentKind;
 use mj_store::database;
+use mj_transcript::github_actions::{GithubActionKind, extract_github_tool_actions};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-const MAX_CLASSIFICATIONS_PER_POLL: usize = 50;
 const ITEMS_PER_PAGE: usize = 100;
 const MERGE_CLOSE_TOLERANCE_MS: i64 = 5_000;
 const REPOSITORY_CONCURRENCY: usize = 4;
@@ -31,20 +26,6 @@ const API_TIMEOUT: Duration = Duration::from_secs(20);
 const CONFIG_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
-/// One item's classifier input before its session history is rendered.
-struct PreparedPair {
-    original: GithubItem,
-    base: GithubItemEvidence,
-    cutoff_ms: i64,
-}
-
-struct ClassificationTarget {
-    id: String,
-    clear_ordinal: u64,
-}
-
-type ClassifyFuture<'a> = Pin<Box<dyn Future<Output = Result<GithubItemVerdict>> + Send + 'a>>;
 
 #[derive(Clone)]
 struct PollControl(Arc<dyn Fn() -> bool + Send + Sync>);
@@ -83,16 +64,6 @@ fn is_github_events_disabled(error: &anyhow::Error) -> bool {
     error.downcast_ref::<GithubEventsDisabled>().is_some()
 }
 
-trait GithubClassifier: Send + Sync {
-    fn classify<'a>(&'a self, evidence: &'a GithubItemEvidence) -> ClassifyFuture<'a>;
-}
-
-impl GithubClassifier for mj_github_relevance::github_relevance::Classifier {
-    fn classify<'a>(&'a self, evidence: &'a GithubItemEvidence) -> ClassifyFuture<'a> {
-        Box::pin(self.classify(evidence))
-    }
-}
-
 /// The daemon capabilities used by the GitHub watch service.
 pub trait GithubWatchHost: Send + Sync + 'static {
     fn github_watch_snapshot(&self) -> GithubWatchSnapshot;
@@ -100,10 +71,10 @@ pub trait GithubWatchHost: Send + Sync + 'static {
     /// Check the live setting so disabling delivery stops an in-flight poll.
     fn github_events_enabled(&self) -> bool;
 
-    fn push_public_notice(&self, text: String);
-
-    fn github_token_for_session(
+    fn github_token_for_repository(
         &self,
+        owner: &str,
+        repo: &str,
         session_id: &str,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
 }
@@ -112,155 +83,447 @@ pub trait GithubWatchHost: Send + Sync + 'static {
 pub struct GithubWatchSnapshot {
     pub enabled: bool,
     pub config: GithubWatchConfig,
-    pub jev: JevConfig,
     pub state: State,
 }
 
 /// Cancellable periodic poller. Poll progress lives only in the database; a
 /// replacement daemon can resume from the same repo cursors and event keys.
 pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Result<()> {
-    let notice_host = Arc::downgrade(&host);
-    let notices = Arc::new(mj_github_relevance::github_relevance::Notices::new(
-        move |text| {
-            if let Some(host) = notice_host.upgrade() {
-                host.push_public_notice(text);
-            }
-        },
-    ));
-    let mut student = None;
-    let result = run_poll_loop(host, stop, &mut student, notices).await;
-    let shutdown = match student {
-        Some(student) => student.shutdown().await,
-        None => Ok(()),
-    };
-    if let Err(error) = &shutdown {
-        tracing::warn!(%error, "GitHub student shutdown failed");
+    loop {
+        let snapshot = host.github_watch_snapshot();
+        let delay = if snapshot.enabled {
+            Duration::from_secs(snapshot.config.interval_seconds).clamp(MIN_INTERVAL, MAX_INTERVAL)
+        } else {
+            CONFIG_RECHECK_INTERVAL
+        };
+        tokio::select! { _ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(delay) => {} }
+        let snapshot = host.github_watch_snapshot();
+        if !snapshot.enabled {
+            continue;
+        }
+        let result = tokio::select! {
+            _ = stop.cancelled() => return Ok(()),
+            result = poll_cycle(host.clone(), snapshot, &stop) => result,
+        };
+        if let Err(error) = result
+            && !is_github_events_disabled(&error)
+        {
+            tracing::warn!(error=%format!("{error:#}"), "GitHub poll failed; retrying");
+        }
     }
-    result.and(shutdown)
 }
 
-async fn run_poll_loop(
+async fn poll_cycle(
     host: Arc<impl GithubWatchHost>,
-    stop: CancellationToken,
-    student: &mut Option<Arc<mj_github_relevance::github_student::Student>>,
-    notices: Arc<mj_github_relevance::github_relevance::Notices>,
+    snapshot: GithubWatchSnapshot,
+    stop: &CancellationToken,
 ) -> Result<()> {
-    loop {
-        let delay = {
-            let snapshot = host.github_watch_snapshot();
-            if snapshot.enabled {
-                Duration::from_secs(snapshot.config.interval_seconds)
-                    .clamp(MIN_INTERVAL, MAX_INTERVAL)
-            } else {
-                CONFIG_RECHECK_INTERVAL
-            }
-        };
-        tokio::select! {
-            _ = stop.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(delay) => {}
+    let GithubWatchSnapshot { config, state, .. } = snapshot;
+    let repos = sessions_by_github_repo(&state);
+    let mut active_workers_by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for actor in state.sessions.values() {
+        if actor.state.has_live_worker()
+            && let Some(owner) = resolve_subscription_owner(&state, &actor.id)
+            && owner.id != actor.id
+        {
+            active_workers_by_owner
+                .entry(owner.id)
+                .or_default()
+                .push(actor.id.clone());
         }
+    }
+    let active_workers_by_owner = Arc::new(active_workers_by_owner);
+    let control_host = host.clone();
+    let control = PollControl::new(move || control_host.github_events_enabled());
+    // Each stage completes before the next so a tool can see the feed acquired above.
+    let results = stream::iter(repos.clone())
+        .map(|((owner, repo), sessions)| {
+            let host = host.clone();
+            let control = control.clone();
+            let config = config.clone();
+            let stop = stop.clone();
+            async move {
+                let result: Result<()> = async {
+                    let token = host
+                        .github_token_for_repository(&owner, &repo, &sessions[0].id)
+                        .await?;
+                    let api = GithubApi::new_with_control(&config.api_base, token, control)?;
+                    let o = owner.clone();
+                    let r = repo.clone();
+                    let cursor = blocking_db(move || database::github_repo_cursor(&o, &r)).await?;
+                    record_repository(&owner, &repo, &cursor, &api, &stop).await?;
+                    if let Err(e) =
+                        reconcile_repository(&owner, &repo, &api, &stop, Utc::now()).await
+                    {
+                        if is_github_events_disabled(&e) {
+                            return Err(e);
+                        }
+                        tracing::warn!(error=%format!("{e:#}"), "GitHub reconciliation failed");
+                    }
+                    Ok(())
+                }
+                .await;
+                ((owner.clone(), repo.clone()), result)
+            }
+        })
+        .buffer_unordered(REPOSITORY_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    for (_repo, result) in results {
+        match result {
+            Ok(()) => {}
+            Err(e) if is_github_events_disabled(&e) => return Err(e),
+            Err(e) => tracing::warn!(error=%format!("{e:#}"), "GitHub feed failed"),
+        }
+    }
+    for actor in state.sessions.values() {
         if stop.is_cancelled() {
             return Ok(());
         }
-        let GithubWatchSnapshot {
-            enabled,
-            config,
-            jev,
-            state,
-        } = host.github_watch_snapshot();
-        if !config.local_inference
-            && let Some(previous) = student.take()
-        {
-            previous.shutdown().await?;
-        }
-        if !enabled {
+        if actor.state == SessionState::DestroyedWithDataLoss {
             continue;
         }
-        if config.local_inference {
-            let local = student.get_or_insert_with(|| {
-                let notices = notices.clone();
-                Arc::new(mj_github_relevance::github_student::Student::new(
-                    mj_core::config::DataLayout::current().root().to_path_buf(),
-                    config.use_gpu,
-                    Arc::new(move |notice| notices.student_notice(notice)),
-                ))
-            });
-            local.set_use_gpu(config.use_gpu);
+        let Some(owner) = resolve_subscription_owner(&state, &actor.id) else {
+            continue;
+        };
+        if let Err(e) = scan_actor(&host, &config, control.clone(), actor, &owner).await {
+            if is_github_events_disabled(&e) {
+                return Err(e);
+            }
+            tracing::warn!(session=%actor.id,error=%format!("{e:#}"),"GitHub tool scan failed");
         }
-        let fastino_key = mj_core::runtime::spawn_blocking(move || jev.resolve_fastino_key())
-            .await
-            .context("resolve Fastino key")?
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "Jev will use the shared proxy key");
-                None
-            });
-        let classifier: Arc<dyn GithubClassifier> =
-            Arc::new(mj_github_relevance::github_relevance::Classifier::new(
-                student.as_ref().map(|student| {
-                    student.clone() as Arc<dyn mj_github_relevance::github_relevance::StudentOwner>
+    }
+    let watched = blocking_db(database::load_github_watched_repositories).await?;
+    let results=stream::iter(watched).map(|(owner,repo)| {
+        let host=host.clone(); let control=control.clone(); let config=config.clone(); let repos=repos.clone(); let stop=stop.clone(); let active_workers_by_owner=active_workers_by_owner.clone();
+        async move {
+            let key=(owner.clone(),repo.clone());
+            let session=if let Some(sessions)=repos.get(&key) { Some(sessions[0].id.clone()) } else {
+                let o=owner.clone(); let r=repo.clone(); blocking_db(move || database::first_github_watch_subscribed_session(&o,&r)).await?
+            };
+            let Some(session)=session else { return Ok(()); };
+            let token=host.github_token_for_repository(&owner, &repo, &session).await?;
+            let api=GithubApi::new_with_control(&config.api_base,token,control)?;
+            if !repos.contains_key(&key) {
+                let o=owner.clone(); let r=repo.clone();
+                for watch in blocking_db(move || database::load_github_watches(&o,&r)).await? {
+                    if let Err(e)=hydrate_item(&api,&owner,&repo,watch.number).await {
+                        if is_github_events_disabled(&e) { return Err(e); }
+                        if !is_gone(&e) { tracing::warn!(error=%format!("{e:#}"), number=watch.number, "GitHub watch refresh failed"); }
+                    }
+                }
+            }
+            poll_repository_timelines(&owner,&repo,&api,&stop,active_workers_by_owner).await
+        }
+    }).buffer_unordered(REPOSITORY_CONCURRENCY).collect::<Vec<Result<()>>>().await;
+    for result in results {
+        if let Err(e) = result {
+            if is_github_events_disabled(&e) {
+                return Err(e);
+            }
+            tracing::warn!(error=%format!("{e:#}"),"GitHub timeline poll failed");
+        }
+    }
+    Ok(())
+}
+
+fn is_orchestrator_subagent(state: &State, id: &str) -> bool {
+    state
+        .subagents
+        .get(id)
+        .is_some_and(|s| s.kind == SubagentKind::Worker && s.orchestrator)
+}
+
+fn resolve_subscription_owner(state: &State, actor: &str) -> Option<SessionRecord> {
+    let mut id = actor;
+    let mut visited = BTreeSet::new();
+    loop {
+        if !visited.insert(id.to_owned()) {
+            return None;
+        }
+        if let Some(sub) = state.subagents.get(id) {
+            if sub.kind != SubagentKind::Worker {
+                return None;
+            }
+            if !sub.orchestrator {
+                id = &sub.parent_session_id;
+                continue;
+            }
+        } else if state.is_subagent_session(id) {
+            return None;
+        }
+        return state
+            .sessions
+            .get(id)
+            .filter(|s| s.state != SessionState::DestroyedWithDataLoss && !s.no_github_events)
+            .cloned();
+    }
+}
+
+fn is_gone(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<GithubHttpStatus>()
+        .is_some_and(|s| matches!(s.status.as_u16(), 404 | 410))
+}
+
+async fn hydrate_item(
+    api: &GithubApi,
+    owner: &str,
+    repo: &str,
+    number: i64,
+) -> Result<database::GithubSeenItem> {
+    let value = api
+        .get_json(&format!("repos/{owner}/{repo}/issues/{number}"), &[])
+        .await?;
+    let item = parse_github_item(&value).context("invalid GitHub item")?;
+    let o = owner.to_owned();
+    let r = repo.to_owned();
+    let copy = item.clone();
+    api.control.check_enabled()?;
+    blocking_db(move || database::upsert_github_seen_item(o, r, copy)).await?;
+    Ok(item)
+}
+
+async fn scan_actor(
+    host: &Arc<impl GithubWatchHost>,
+    config: &GithubWatchConfig,
+    control: PollControl,
+    actor: &SessionRecord,
+    owner: &SessionRecord,
+) -> Result<()> {
+    let id = owner.id.clone();
+    let Some(clear) = blocking_db(move || database::load_session_clear_state(&id)).await? else {
+        return Ok(());
+    };
+    let id = actor.id.clone();
+    let Some(batch) = blocking_db(move || database::load_github_session_tool_batch(&id)).await?
+    else {
+        return Ok(());
+    };
+    let actor_repos = session_github_repositories(actor);
+    let owner_repos = session_github_repositories(owner);
+    let default = if actor_repos.len() == 1 {
+        actor_repos.iter().next()
+    } else if owner_repos.len() == 1 {
+        owner_repos.iter().next()
+    } else {
+        None
+    };
+    let mut apis: HashMap<(String, String), GithubApi> = HashMap::new();
+    let mut deferred: Option<i64> = None;
+    for tool in &batch.tools {
+        if actor.id != owner.id
+            && clear
+                .clear_boundary_ms
+                .is_some_and(|b| tool.created_at_ms < b)
+        {
+            continue;
+        }
+        let extracted = extract_github_tool_actions(
+            &tool.call,
+            &tool.terminal_outputs,
+            default.map(|(o, r)| (o.as_str(), r.as_str())),
+        );
+        for action in extracted.actions {
+            let o = action.owner.clone();
+            let r = action.repo.clone();
+            let n = action.number as i64;
+            let seen = blocking_db(move || database::load_github_seen_item(&o, &r, n)).await?;
+            let item = if let Some(item) = seen {
+                item
+            } else {
+                let key = (action.owner.clone(), action.repo.clone());
+                if !apis.contains_key(&key) {
+                    apis.insert(
+                        key.clone(),
+                        make_repo_api(
+                            host,
+                            config,
+                            control.clone(),
+                            &action.owner,
+                            &action.repo,
+                            owner,
+                        )
+                        .await?,
+                    );
+                }
+                let client = &apis[&key];
+                match hydrate_item(client, &action.owner, &action.repo, n).await {
+                    Ok(item) => item,
+                    Err(e) if is_gone(&e) => {
+                        tracing::warn!(error=%e, owner=%action.owner, repo=%action.repo, number=n, "GitHub item missing or inaccessible; check credential scope");
+                        continue;
+                    }
+                    Err(e) if is_github_events_disabled(&e) => return Err(e),
+                    Err(e) => {
+                        tracing::warn!(error=%format!("{e:#}"),"GitHub item hydration deferred");
+                        deferred =
+                            Some(deferred.map_or(tool.update_ordinal - 1, |d| {
+                                d.min(tool.update_ordinal - 1)
+                            }));
+                        break;
+                    }
+                }
+            };
+            let role = match action.kind {
+                GithubActionKind::Create => database::GithubSubscriptionRole::Creator,
+                GithubActionKind::Comment => database::GithubSubscriptionRole::Participant,
+            };
+            let subscribed_at = if role == database::GithubSubscriptionRole::Creator {
+                item.created_at.clone()
+            } else {
+                DateTime::from_timestamp_millis(
+                    tool.created_at_ms
+                        .min(tool.last_changed_at_ms)
+                        .div_euclid(1000)
+                        * 1000,
+                )
+                .filter(|t| {
+                    timestamp_millis(&item.created_at)
+                        .is_none_or(|created| t.timestamp_millis() >= created)
+                })
+                .map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+                .unwrap_or_else(|| item.created_at.clone())
+            };
+            let reg = registration(
+                &action.owner,
+                &action.repo,
+                owner,
+                clear.clear_ordinal,
+                item,
+                role,
+                subscribed_at,
+                Some(database::GithubSelfAction {
+                    tool_stable_id: tool.stable_id.clone(),
+                    github_event_kind: action.github_event_kind,
+                    github_event_id: action.github_event_id,
+                    started_at_ms: tool.created_at_ms,
+                    completed_at_ms: tool.last_changed_at_ms,
                 }),
-                notices.clone(),
-                fastino_key,
-            ));
-        let sessions_by_repo = sessions_by_github_repo(&state);
-        let watched_repositories =
-            mj_core::runtime::spawn_blocking(database::load_github_watched_repositories)
-                .await
-                .context("load watched GitHub repositories")??;
-        let mut repositories = sessions_by_repo;
-        for key in watched_repositories {
-            repositories.entry(key).or_default();
+            );
+            control.check_enabled()?;
+            blocking_db(move || database::commit_github_watch_registration(reg)).await?;
         }
-        let mut jobs = JoinSet::new();
-        let mut repositories = repositories.into_iter();
-        loop {
-            while jobs.len() < REPOSITORY_CONCURRENCY {
-                let Some(((owner, repo), sessions)) = repositories.next() else {
-                    break;
-                };
-                let config = config.clone();
-                let classifier = classifier.clone();
-                let stop = stop.clone();
-                let host = host.clone();
-                jobs.spawn(async move {
-                    let poll_host = host.clone();
-                    let control = PollControl::new(move || poll_host.github_events_enabled());
-                    let result = poll_repository(
-                        (&owner, &repo),
-                        sessions,
+        for candidate in extracted.opaque_candidates {
+            let o = candidate.owner.clone();
+            let r = candidate.repo.clone();
+            let n = candidate.number as i64;
+            let seen = blocking_db(move || database::load_github_seen_item(&o, &r, n)).await?;
+            let key = (candidate.owner.clone(), candidate.repo.clone());
+            if !apis.contains_key(&key) {
+                apis.insert(
+                    key.clone(),
+                    make_repo_api(
+                        host,
                         config,
-                        classifier,
-                        stop,
-                        control,
-                        host.as_ref(),
+                        control.clone(),
+                        &candidate.owner,
+                        &candidate.repo,
+                        owner,
                     )
-                    .await;
-                    (owner, repo, result)
-                });
+                    .await?,
+                );
             }
-            if jobs.is_empty() {
-                break;
-            }
-            tokio::select! {
-                _ = stop.cancelled() => {
-                    jobs.abort_all();
-                    while let Some(result) = jobs.join_next().await {
-                        if let Err(error) = result && !error.is_cancelled() {
-                            tracing::warn!(%error, "GitHub watch task failed during shutdown");
-                        }
+            let api = &apis[&key];
+            let item = if let Some(item) = seen {
+                item
+            } else {
+                match hydrate_item(api, &candidate.owner, &candidate.repo, n).await {
+                    Ok(item) => item,
+                    Err(e) if is_gone(&e) => {
+                        tracing::debug!(error=%e, "opaque GitHub item missing");
+                        continue;
                     }
-                    return Ok(());
-                }
-                result = jobs.join_next() => {
-                    match result.context("GitHub watch task disappeared")? {
-                        Ok((owner, repo, Ok(()))) => tracing::debug!(%owner, %repo, "GitHub repository poll completed"),
-                        Ok((owner, repo, Err(error))) if is_github_events_disabled(&error) => tracing::debug!(%owner, %repo, "GitHub repository poll stopped because GitHub events were disabled"),
-                        Ok((owner, repo, Err(error))) => tracing::warn!(%owner, %repo, error = %format!("{error:#}"), "GitHub repository poll failed; durable cursors remain available for retry"),
-                        Err(error) => tracing::warn!(%error, "GitHub repository poll task panicked"),
+                    Err(e) if is_github_events_disabled(&e) => return Err(e),
+                    Err(e) => {
+                        tracing::warn!(error=%format!("{e:#}"), "opaque GitHub item hydration deferred");
+                        deferred =
+                            Some(deferred.map_or(tool.update_ordinal - 1, |d| {
+                                d.min(tool.update_ordinal - 1)
+                            }));
+                        continue;
                     }
                 }
+            };
+            if !timestamp_millis(&item.created_at).is_some_and(|t| {
+                t >= tool.created_at_ms.saturating_sub(1000)
+                    && t <= tool.last_changed_at_ms.saturating_add(1000)
+            }) {
+                continue;
             }
+            let login = api.credential_login().await?;
+            if login
+                .as_ref()
+                .is_some_and(|l| !l.eq_ignore_ascii_case(&item.author))
+            {
+                continue;
+            }
+            let o = candidate.owner.clone();
+            let r = candidate.repo.clone();
+            if blocking_db(move || database::has_github_creator_subscription(&o, &r, n)).await? {
+                continue;
+            }
+            let at = item.created_at.clone();
+            let reg = registration(
+                &candidate.owner,
+                &candidate.repo,
+                owner,
+                clear.clear_ordinal,
+                item,
+                database::GithubSubscriptionRole::Creator,
+                at,
+                None,
+            );
+            control.check_enabled()?;
+            blocking_db(move || database::commit_github_watch_registration(reg)).await?;
         }
+    }
+    let final_cursor = deferred.map_or(batch.next_cursor_ordinal, |d| {
+        d.min(batch.next_cursor_ordinal)
+    });
+    let id = actor.id.clone();
+    blocking_db(move || database::advance_github_tool_cursor(id, final_cursor, batch.clear_ordinal))
+        .await
+}
+
+async fn make_repo_api(
+    host: &Arc<impl GithubWatchHost>,
+    config: &GithubWatchConfig,
+    control: PollControl,
+    owner: &str,
+    repo: &str,
+    session: &SessionRecord,
+) -> Result<GithubApi> {
+    let token = host
+        .github_token_for_repository(owner, repo, &session.id)
+        .await?;
+    GithubApi::new_with_control(&config.api_base, token, control)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn registration(
+    owner: &str,
+    repo: &str,
+    session: &SessionRecord,
+    clear_ordinal: u64,
+    item: database::GithubSeenItem,
+    role: database::GithubSubscriptionRole,
+    subscribed_at: String,
+    self_action: Option<database::GithubSelfAction>,
+) -> database::GithubWatchRegistration {
+    database::GithubWatchRegistration {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+        number: item.number,
+        session_id: session.id.clone(),
+        clear_ordinal,
+        role,
+        subscribed_at,
+        kind: item.kind,
+        title: item.title,
+        url: item.url,
+        created_at: item.created_at,
+        self_action,
     }
 }
 
@@ -269,7 +532,8 @@ fn sessions_by_github_repo(state: &State) -> BTreeMap<(String, String), Vec<Sess
     for session in state.sessions.values() {
         // A session started with `--no-github-events` is never a delivery target.
         if !session.state.has_live_worker()
-            || state.is_subagent_session(&session.id)
+            || (state.is_subagent_session(&session.id)
+                && !is_orchestrator_subagent(state, &session.id))
             || session.no_github_events
         {
             continue;
@@ -297,98 +561,6 @@ fn session_github_repositories(session: &SessionRecord) -> BTreeSet<(String, Str
         }
     }
     repositories
-}
-
-async fn poll_repository(
-    (owner, repo): (&str, &str),
-    sessions: Vec<SessionRecord>,
-    config: GithubWatchConfig,
-    classifier: Arc<dyn GithubClassifier>,
-    stop: CancellationToken,
-    control: PollControl,
-    host: &impl GithubWatchHost,
-) -> Result<()> {
-    if stop.is_cancelled() {
-        return Ok(());
-    }
-    control.check_enabled()?;
-    let watches = blocking_db({
-        let owner = owner.to_owned();
-        let repo = repo.to_owned();
-        move || database::load_github_watches(&owner, &repo)
-    })
-    .await?;
-    if sessions.is_empty() && watches.is_empty() {
-        return Ok(());
-    }
-    // Any session the repository's items are polled for can lend its
-    // credential: a live session, a watch's creator, or an interested session
-    // of a watch. Interested sessions that are stopped keep their watches, so
-    // a merge must still be read while no session of the repository is live.
-    let token_session = match sessions
-        .first()
-        .map(|session| session.id.clone())
-        .or_else(|| {
-            watches
-                .iter()
-                .find_map(|watch| watch.creator_session_id.clone())
-        }) {
-        Some(session) => Some(session),
-        None => {
-            blocking_db({
-                let owner = owner.to_owned();
-                let repo = repo.to_owned();
-                move || database::first_github_watch_interested_session(&owner, &repo)
-            })
-            .await?
-        }
-    };
-    let Some(token_session) = token_session else {
-        tracing::debug!(%owner, %repo, "GitHub repository has no session to take a credential from; skipping");
-        return Ok(());
-    };
-    let token = host.github_token_for_session(&token_session).await?;
-    let api = GithubApi::new_with_control(&config.api_base, token, control)?;
-    poll_repository_with_context(owner, repo, sessions, classifier, &api, stop).await
-}
-
-async fn poll_repository_with_context(
-    owner: &str,
-    repo: &str,
-    sessions: Vec<SessionRecord>,
-    classifier: Arc<dyn GithubClassifier>,
-    api: &GithubApi,
-    stop: CancellationToken,
-) -> Result<()> {
-    let cursor = blocking_db({
-        let owner = owner.to_owned();
-        let repo = repo.to_owned();
-        move || database::github_repo_cursor(&owner, &repo)
-    })
-    .await?;
-    record_repository(owner, repo, &cursor, api, &stop).await?;
-    if let Err(error) = reconcile_repository(owner, repo, api, &stop, Utc::now()).await {
-        if is_github_events_disabled(&error) {
-            return Err(error);
-        }
-        tracing::warn!(%owner, %repo, %error, "GitHub reconciliation failed; retrying from checkpoint next hour");
-    }
-    // Classification and timeline work have separate durable progress. Neither
-    // one's failure prevents the other from running.
-    let (classification, timeline) = tokio::join!(
-        classify_recorded_items(
-            owner,
-            repo,
-            &sessions,
-            classifier,
-            &cursor.watch_started_at,
-            api,
-            &stop
-        ),
-        poll_repository_timelines(owner, repo, api, &stop),
-    );
-    classification?;
-    timeline
 }
 
 async fn record_repository(
@@ -540,442 +712,12 @@ async fn acquire_repository(
     Ok(())
 }
 
-async fn classify_recorded_items(
-    owner: &str,
-    repo: &str,
-    sessions: &[SessionRecord],
-    classifier: Arc<dyn GithubClassifier>,
-    watch_started_at: &str,
-    api: &GithubApi,
-    stop: &CancellationToken,
-) -> Result<()> {
-    let items = blocking_db({
-        let owner = owner.to_owned();
-        let repo = repo.to_owned();
-        move || database::load_github_seen_items(&owner, &repo)
-    })
-    .await?;
-    let failures = blocking_db({
-        let owner = owner.to_owned();
-        let repo = repo.to_owned();
-        move || database::load_github_classification_failures(&owner, &repo)
-    })
-    .await?;
-    let now = mj_core::clock::epoch_millis();
-    let mut boundaries = BTreeMap::new();
-    for session in sessions.iter().filter(|session| !session.no_github_events) {
-        let id = session.id.clone();
-        let boundary =
-            blocking_db(move || database::load_github_classification_frontier(&id)).await?;
-        if let Some(boundary) = boundary {
-            boundaries.insert(session.id.clone(), boundary);
-        } else {
-            tracing::debug!(session_id = %session.id, "deferring GitHub classification until the session projection catches up after /clear");
-        }
-    }
-    let mut pending = Vec::new();
-    for item in items {
-        if stop.is_cancelled() {
-            return Ok(());
-        }
-        api.control.check_enabled()?;
-        if !timestamp_precedes(watch_started_at, &item.created_at) {
-            continue;
-        }
-        let classified = blocking_db({
-            let owner = owner.to_owned();
-            let repo = repo.to_owned();
-            let number = item.number;
-            move || database::load_github_item_classified_sessions(&owner, &repo, number)
-        })
-        .await?;
-        for session in sessions {
-            if session.no_github_events
-                || timestamp_precedes(&item.created_at, &session.created_at)
-                || classified.contains(&session.id)
-            {
-                continue;
-            }
-            if !boundaries.contains_key(&session.id) {
-                continue;
-            }
-            let failure = failures.get(&(item.number, session.id.clone()));
-            if failure.is_some_and(|failure| failure.next_attempt_at_ms > now) {
-                continue;
-            }
-            pending.push((
-                item.clone(),
-                session.clone(),
-                failure.map(|failure| failure.last_attempt_at_ms),
-                failure.map_or(0, |failure| failure.attempts),
-            ));
-        }
-    }
-    // Each pair owns its retry state. Never-attempted work precedes retries;
-    // eligible retries run oldest-first and never consume the cap in backoff.
-    pending.sort_by(|a, b| {
-        a.2.cmp(&b.2)
-            .then_with(|| a.0.number.cmp(&b.0.number))
-            .then_with(|| a.1.id.cmp(&b.1.id))
-    });
-    if pending.is_empty() {
-        return Ok(());
-    }
-    pending.truncate(MAX_CLASSIFICATIONS_PER_POLL);
-    let login = api.credential_login().await?;
-    let login = login.as_deref();
-    let concurrency = pending.len();
-    let mut by_session = BTreeMap::<_, Vec<_>>::new();
-    for (index, (item, session, _, attempts)) in pending.into_iter().enumerate() {
-        by_session
-            .entry(session.id.clone())
-            .or_default()
-            .push((index, item, session, attempts));
-    }
-    let mut prepared = Vec::with_capacity(concurrency);
-    for (session_id, pairs) in by_session {
-        if stop.is_cancelled() {
-            return Ok(());
-        }
-        api.control.check_enabled()?;
-        let boundary = boundaries[&session_id];
-        // One pass over the session's stored transcript feeds every item of
-        // the session; no transcript text is held beyond a row at a time.
-        let digest = session_digest_for_evidence(session_id.clone())
-            .await
-            .map_err(|e| format!("{e:#}"));
-        let mut slots = Vec::with_capacity(pairs.len());
-        let mut inputs = Vec::new();
-        for (index, item, session, attempts) in pairs {
-            if stop.is_cancelled() {
-                return Ok(());
-            }
-            let prepared = match &digest {
-                Ok(digest) => {
-                    prepare_session_evidence(
-                        owner,
-                        repo,
-                        &item,
-                        &session,
-                        digest.clone(),
-                        login,
-                        &api.control,
-                    )
-                    .await
-                }
-                Err(error) => Err(anyhow::anyhow!(error.clone())),
-            };
-            let evidence = match prepared {
-                Ok(Some(pair)) => {
-                    inputs.push(pair);
-                    None
-                }
-                Ok(None) => Some(Ok(None)),
-                Err(error) => Some(Err(error)),
-            };
-            slots.push((
-                index,
-                item,
-                ClassificationTarget {
-                    id: session.id,
-                    clear_ordinal: boundary,
-                },
-                attempts,
-                evidence,
-            ));
-        }
-        // Dropping this future must also stop the blocking scan and release its snapshot.
-        let scan_stop = stop.child_token();
-        let _stop_scan_on_drop = scan_stop.clone().drop_guard();
-        let built = build_session_evidence(&session_id, inputs, scan_stop).await;
-        if stop.is_cancelled() {
-            return Ok(());
-        }
-        let mut built = match built {
-            Ok(built) => built.into_iter().map(|e| Ok(Some(e))).collect(),
-            Err(error) => {
-                let message = format!("{error:#}");
-                (0..slots.iter().filter(|slot| slot.4.is_none()).count())
-                    .map(|_| Err(anyhow::anyhow!(message.clone())))
-                    .collect::<Vec<_>>()
-            }
-        }
-        .into_iter();
-        for (index, item, session, attempts, evidence) in slots {
-            let evidence = evidence.unwrap_or_else(|| built.next().expect("one result per input"));
-            prepared.push((index, item, session, attempts, evidence));
-        }
-    }
-    // Grouping must not change the never-attempted / oldest-retry order.
-    prepared.sort_by_key(|pair| pair.0);
-    let results = stream::iter(prepared).map(|(_, item, session, attempts, evidence)| {
-        let classifier = classifier.clone(); let control = api.control.clone();
-        async move {
-            if stop.is_cancelled() { return Ok(()); }
-            let number = item.number; let session_id = session.id.clone(); let clear_ordinal = session.clear_ordinal;
-            match async {
-                let evidence = evidence?;
-                classify_for_session(owner, repo, item, session, evidence, classifier, control).await
-            }.await {
-                Ok(()) => Ok(()),
-                Err(error) if is_github_events_disabled(&error) => Err(error),
-                Err(error) => {
-                    tracing::warn!(%owner, %repo, number, %session_id, attempt=attempts.saturating_add(1), %error, "GitHub classification failed; retrying with backoff");
-                    let owner = owner.to_owned(); let repo = repo.to_owned();
-                    blocking_db(move || database::record_github_classification_failure(owner, repo, number, session_id, clear_ordinal)).await
-                }
-            }
-        }
-    }).buffer_unordered(concurrency).collect::<Vec<Result<()>>>().await;
-    for result in results {
-        result?;
-    }
-    Ok(())
-}
-
-async fn prepare_session_evidence(
-    owner: &str,
-    repo: &str,
-    item: &database::GithubSeenItem,
-    session: &SessionRecord,
-    digest: SessionContext,
-    credential_login: Option<&str>,
-    control: &PollControl,
-) -> Result<Option<PreparedPair>> {
-    let repo_label = format!("{owner}/{repo}");
-    let kind = item_kind_from_watch(&item.kind);
-    // Sessions share one GitHub account, so the author cannot name a session,
-    // but this session did not open an item another account authored.
-    let own_account = credential_login.is_none_or(|login| login.eq_ignore_ascii_case(&item.author));
-    let created = own_account
-        && opened_by_session(&session.id, &item.created_at, item.number as u64, &item.url).await?;
-    let mut evidence = GithubItemEvidence {
-        item: GithubItem {
-            repo: repo_label.clone(),
-            kind,
-            number: item.number as u64,
-            title: item.title.clone(),
-            body: item.body.clone(),
-            author: item.author.clone(),
-            url: item.url.clone(),
-        },
-        session: digest,
-    };
-    // A bare `#N` in the session names the item's repository only when the
-    // session works in no other one.
-    let bare_is_item_repo = session_github_repositories(session).len() == 1;
-    evidence.session = evidence.session.for_item(&evidence.item, bare_is_item_repo);
-    // The creator already knows its item, so it is never told about it and
-    // The classifier is not asked; its stored interest is false.
-    if created {
-        return Ok(None);
-    }
-    control.check_enabled()?;
-    let original = evidence.item.clone();
-    let cutoff_ms =
-        timestamp_millis(&item.created_at).context("invalid GitHub item creation time")?;
-    let base = mj_core::runtime::spawn_blocking(move || {
-        let mut base = serde_json::to_value(evidence.bounded_for_request()?)?;
-        mj_core::redact::redact_json_strings(&mut base);
-        Ok::<GithubItemEvidence, anyhow::Error>(serde_json::from_value(base)?)
-    })
-    .await
-    .context("bound GitHub history evidence")??;
-    Ok(Some(PreparedPair {
-        original,
-        base,
-        cutoff_ms,
-    }))
-}
-
-/// Builds every pair's evidence from one scan of the session's transcript.
-async fn build_session_evidence(
-    session_id: &str,
-    pairs: Vec<PreparedPair>,
-    stop: CancellationToken,
-) -> Result<Vec<GithubItemEvidence>> {
-    if pairs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let session_id = session_id.to_owned();
-    mj_core::runtime::spawn_blocking(move || {
-        // Items without searchable identifiers get empty history without a scan.
-        let mut specs = Vec::new();
-        let mut scanned = Vec::new();
-        for (index, pair) in pairs.iter().enumerate() {
-            anyhow::ensure!(!stop.is_cancelled(), "GitHub history evidence cancelled");
-            if let Some(sink) =
-                mj_transcript::github_history::history_scanner(&pair.original, &pair.base)?
-            {
-                scanned.push(index);
-                specs.push(mj_transcript::github_history::HistoryPairSpec {
-                    cutoff_ms: pair.cutoff_ms,
-                    repo: pair.original.repo.clone(),
-                    number: pair.original.number,
-                    sink,
-                });
-            }
-        }
-        let mut results = if specs.is_empty() {
-            Vec::new()
-        } else {
-            let history = mj_transcript::github_history::SessionHistory::new(&session_id, specs);
-            database::scan_github_history(&session_id, history, &|| stop.is_cancelled())?
-        }
-        .into_iter();
-        let mut scanned = scanned.into_iter().peekable();
-        pairs
-            .iter()
-            .enumerate()
-            .map(|(index, pair)| {
-                anyhow::ensure!(!stop.is_cancelled(), "GitHub history evidence cancelled");
-                let spans = if scanned.next_if_eq(&index).is_some() {
-                    results.next().expect("one result per scanned item").spans
-                } else {
-                    Vec::new()
-                };
-                mj_github_relevance::github_history::build_evidence(&pair.base, spans)
-                    .map(|(evidence, _)| evidence)
-            })
-            .collect()
-    })
-    .await
-    .context("build GitHub history evidence")?
-}
-
-async fn classify_for_session(
-    owner: &str,
-    repo: &str,
-    item: database::GithubSeenItem,
-    session: ClassificationTarget,
-    evidence: Option<GithubItemEvidence>,
-    classifier: Arc<dyn GithubClassifier>,
-    control: PollControl,
-) -> Result<()> {
-    let repo_label = format!("{owner}/{repo}");
-    let kind = item_kind_from_watch(&item.kind);
-    control.check_enabled()?;
-    let created = evidence.is_none();
-    let interested = if let Some(evidence) = evidence {
-        let verdict = classifier.classify(&evidence).await?;
-        control.check_enabled()?;
-        verdict.interested
-    } else {
-        false
-    };
-    let event = if interested {
-        let key = format!(
-            "github:{repo_label}#{}:interest:{}",
-            item.number, session.id
-        );
-        let event = MailboxEvent {
-            key: key.clone(),
-            source: "github".into(),
-            wake: false,
-            created_at_ms: mj_core::clock::epoch_millis().max(0) as u64,
-            body: MailboxEventBody::NewGithubItem {
-                kind,
-                number: item.number as u64,
-                title: item.title.clone(),
-                repo: Some(repo_label.clone()),
-            },
-        };
-        Some((key, serde_json::to_string(&event)?, false))
-    } else {
-        None
-    };
-    let classification = database::GithubItemClassification {
-        owner: owner.to_owned(),
-        repo: repo.to_owned(),
-        number: item.number,
-        session_id: session.id,
-        clear_ordinal: session.clear_ordinal,
-        kind: item.kind,
-        title: item.title,
-        url: item.url,
-        created_at: item.created_at,
-        interested,
-        created,
-    };
-    blocking_db(move || {
-        database::commit_github_item_classification(classification, event).map(|_| ())
-    })
-    .await
-}
-
-async fn opened_by_session(
-    session_id: &str,
-    created_at: &str,
-    number: u64,
-    url: &str,
-) -> Result<bool> {
-    let Some(at_ms) = timestamp_millis(created_at) else {
-        return Ok(false);
-    };
-    let Some(item) = mj_core::github_reference::github_references(url)
-        .into_iter()
-        .next()
-    else {
-        return Ok(false);
-    };
-    let session_id = session_id.to_owned();
-    let output =
-        blocking_db(move || database::load_github_session_creation_output(&session_id, at_ms))
-            .await?;
-    Ok(output.iter().any(|text| {
-        mj_core::github_reference::github_references(text)
-            .iter()
-            .any(|reference| {
-                // A bare `#N` cannot name the repository, and sessions work
-                // in several; creation output (gh, the API, MCP tools)
-                // carries the full URL.
-                reference.number == number
-                    && reference
-                        .owner
-                        .as_ref()
-                        .zip(item.owner.as_ref())
-                        .is_some_and(|(owner, expected)| owner.eq_ignore_ascii_case(expected))
-                    && reference
-                        .repo
-                        .as_ref()
-                        .zip(item.repo.as_ref())
-                        .is_some_and(|(repo, expected)| repo.eq_ignore_ascii_case(expected))
-            })
-    }))
-}
-
-async fn session_digest_for_evidence(session_id: String) -> Result<SessionContext> {
-    mj_core::runtime::spawn_blocking(move || {
-        Ok(database::load_materialized_recent_turns(
-            &session_id,
-            mj_core::github_item::SESSION_TURNS,
-        )?
-        .map(|materialized| mj_transcript::github_item::session_digest(&materialized))
-        .unwrap_or_default())
-    })
-    .await
-    .context("load GitHub session digest")?
-}
-
-#[cfg(test)]
-async fn session_digest(session_id: String) -> Result<SessionContext> {
-    mj_core::runtime::spawn_blocking(move || {
-        const TURNS: usize = mj_core::github_item::SESSION_TURNS;
-        let Some(materialized) = database::load_materialized_recent_turns(&session_id, TURNS)?
-        else {
-            return Ok(SessionContext::default());
-        };
-        Ok(mj_transcript::github_item::session_digest(&materialized))
-    })
-    .await
-    .context("load session turns for GitHub classification")?
-}
-
 async fn poll_repository_timelines(
     owner: &str,
     repo: &str,
     api: &GithubApi,
     stop: &CancellationToken,
+    active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
 ) -> Result<()> {
     let watches = blocking_db({
         let owner = owner.to_owned();
@@ -995,7 +737,7 @@ async fn poll_repository_timelines(
             continue;
         }
         let number = watch.number;
-        if let Err(error) = poll_item_timeline(watch, api).await {
+        if let Err(error) = poll_item_timeline(watch, api, active_workers_by_owner.clone()).await {
             if is_github_events_disabled(&error) {
                 return Err(error);
             }
@@ -1005,7 +747,11 @@ async fn poll_repository_timelines(
     Ok(())
 }
 
-async fn poll_item_timeline(watch: database::GithubItemWatch, api: &GithubApi) -> Result<()> {
+async fn poll_item_timeline(
+    watch: database::GithubItemWatch,
+    api: &GithubApi,
+    active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
+) -> Result<()> {
     let fetched = async {
         let (entries, processed_at) = api
             .array_pages_observed(
@@ -1035,9 +781,7 @@ async fn poll_item_timeline(watch: database::GithubItemWatch, api: &GithubApi) -
         } else {
             None
         };
-        // Only a creator is told about review comments, so a watch kept for
-        // interested sessions does not pay for the read.
-        let comments = if watch.kind == "pull_request" && watch.creator_session_id.is_some() {
+        let comments = if watch.kind == "pull_request" {
             // Use the stored cursor, before either source advances it.
             api.array_pages(
                 &format!(
@@ -1096,9 +840,11 @@ async fn poll_item_timeline(watch: database::GithubItemWatch, api: &GithubApi) -
             },
             mapped.events,
             login,
+            (*active_workers_by_owner).clone(),
         )
     })
     .await
+    .map(|_| ())
 }
 
 struct TimelineMapping {
@@ -1274,6 +1020,7 @@ fn map_timeline(
                         author: author.clone(),
                         body,
                         repo: repo.clone(),
+                        recipient: mj_core::mailbox::LifecycleRecipient::Creator,
                     },
                     Some(author.clone()),
                     false,
@@ -1288,6 +1035,7 @@ fn map_timeline(
                         body,
                         review_state: value["state"].as_str().map(str::to_owned),
                         repo: repo.clone(),
+                        recipient: mj_core::mailbox::LifecycleRecipient::Creator,
                     },
                     Some(author.clone()),
                     false,
@@ -1301,6 +1049,7 @@ fn map_timeline(
                         author: author.clone(),
                         body,
                         repo: repo.clone(),
+                        recipient: mj_core::mailbox::LifecycleRecipient::Creator,
                     },
                     Some(author.clone()),
                     false,
@@ -1345,6 +1094,13 @@ fn map_timeline(
                     watch.owner, watch.repo, watch.number
                 ),
                 timestamp: timestamp.to_owned(),
+                github_event_kind: match event_type {
+                    "commented" => Some(mj_core::github_item::GithubEventKind::Comment),
+                    "reviewed" => Some(mj_core::github_item::GithubEventKind::Review),
+                    "line-commented" => Some(mj_core::github_item::GithubEventKind::ReviewComment),
+                    _ => None,
+                },
+                github_id: Some(id),
                 author: filter_author,
                 body,
                 lifecycle,
@@ -1764,204 +1520,12 @@ mod tests {
     use axum::routing::get;
     use axum::{Json, Router};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    const CHILD: &str = "MJ_GITHUB_WATCH_INTEGRATION_CHILD";
-
+    use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Clone)]
     struct RateLimitServer {
         accepted: Arc<AtomicUsize>,
     }
-
-    #[derive(Clone)]
-    struct LoginRetryServer {
-        requests: Arc<AtomicUsize>,
-    }
-
-    #[derive(Clone)]
-    struct DisablePollServer {
-        enabled: Arc<AtomicBool>,
-        requests: Arc<AtomicUsize>,
-    }
-
-    #[tokio::test]
-    async fn github_login_retries_after_a_transient_failure() {
-        let state = LoginRetryServer {
-            requests: Arc::new(AtomicUsize::new(0)),
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new()
-            .route("/user", get(retrying_user))
-            .with_state(state.clone());
-        let server =
-            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let api = GithubApi::new(&base, Some("watch-login-retry-test-token".into())).unwrap();
-
-        assert_eq!(api.credential_login().await.unwrap(), None);
-        assert_eq!(api.credential_login().await.unwrap(), None);
-        assert_eq!(state.requests.load(Ordering::SeqCst), 1);
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
-        assert_eq!(
-            api.credential_login().await.unwrap().as_deref(),
-            Some("watcher-bot")
-        );
-        assert_eq!(
-            api.credential_login().await.unwrap().as_deref(),
-            Some("watcher-bot")
-        );
-        assert_eq!(state.requests.load(Ordering::SeqCst), 2);
-
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn watcher_stops_classification_and_requests_when_mailboxes_are_disabled() {
-        if !run_isolated_child(
-            "watcher_stops_classification_and_requests_when_mailboxes_are_disabled",
-        ) {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let mut session = database::test_session("disable-poll-session", "project");
-        session.state = mj_core::state::SessionState::Running;
-        database::save_session(&session).unwrap();
-        // The feed returns an item newer than this cursor, so recording it
-        // after the opt-out would move the cursor.
-        let before = database::github_repo_cursor("acme", "repo")
-            .unwrap()
-            .updated_at;
-
-        let state = DisablePollServer {
-            enabled: Arc::new(AtomicBool::new(true)),
-            requests: Arc::new(AtomicUsize::new(0)),
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new()
-            .route("/repos/{owner}/{repo}/issues", get(disable_after_issues))
-            .route("/ping", get(count_ping))
-            .with_state(state.clone());
-        let server =
-            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let calls = Arc::new(AtomicUsize::new(0));
-        let classifier: Arc<dyn GithubClassifier> = Arc::new(FakeClassifier {
-            calls: calls.clone(),
-        });
-        let enabled = state.enabled.clone();
-        let api = GithubApi::new_with_control(
-            &base,
-            Some("watch-disable-poll-test-token".into()),
-            PollControl::new(move || enabled.load(Ordering::SeqCst)),
-        )
-        .unwrap();
-        let error = poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![session],
-            classifier,
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-        assert!(is_github_events_disabled(&error));
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "The classifier is not called after opt-out"
-        );
-        assert_eq!(state.requests.load(Ordering::SeqCst), 1);
-        assert!(is_github_events_disabled(
-            &api.get_json("ping", &[]).await.unwrap_err()
-        ));
-        assert_eq!(
-            state.requests.load(Ordering::SeqCst),
-            1,
-            "no request follows opt-out"
-        );
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        assert_eq!(cursor.updated_at, before);
-
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn github_rate_limit_deadline_is_shared_after_failed_requests() {
-        let state = RateLimitServer {
-            accepted: Arc::new(AtomicUsize::new(0)),
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new()
-            .route("/retry-after", get(rate_limited_retry_after))
-            .route("/reset", get(rate_limited_reset))
-            .route("/ok", get(rate_limit_ok))
-            .with_state(state.clone());
-        let server =
-            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        for (path, token) in [
-            ("retry-after", "watch-rate-retry-after-test-token"),
-            ("reset", "watch-rate-reset-test-token"),
-        ] {
-            let limited_api = GithubApi::new(&base, Some(token.into())).unwrap();
-            assert!(limited_api.get_json(path, &[]).await.is_err());
-            let second_repository_api = GithubApi::new(&base, Some(token.into())).unwrap();
-            let blocked = tokio::time::timeout(
-                Duration::from_millis(150),
-                second_repository_api.get_json("ok", &[]),
-            )
-            .await;
-            assert!(
-                blocked.is_err(),
-                "the credential deadline must block requests"
-            );
-            assert_eq!(state.accepted.load(Ordering::SeqCst), 0);
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                second_repository_api.get_json("ok", &[]),
-            )
-            .await
-            .expect("rate-limit deadline expires")
-            .unwrap();
-            assert_eq!(state.accepted.load(Ordering::SeqCst), 1);
-            state.accepted.store(0, Ordering::SeqCst);
-        }
-
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    #[test]
-    fn github_api_base_allows_plain_http_only_for_loopback_hosts() {
-        assert!(GithubApi::new("http://example.com", Some("secret".into())).is_err());
-        assert!(GithubApi::new("http://127.0.0.1:1234", None).is_ok());
-        assert!(GithubApi::new("http://localhost:1234", None).is_ok());
-        assert!(GithubApi::new("https://api.github.com", None).is_ok());
-    }
-
-    struct FakeClassifier {
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl GithubClassifier for FakeClassifier {
-        fn classify<'a>(&'a self, evidence: &'a GithubItemEvidence) -> ClassifyFuture<'a> {
-            Box::pin(async move {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                assert!(
-                    evidence.session.history.is_some(),
-                    "watcher must prepare shared history evidence"
-                );
-                let title = evidence.item.title.to_ascii_lowercase();
-                Ok(GithubItemVerdict {
-                    interested: title.contains("interesting"),
-                })
-            })
-        }
-    }
+    const CHILD: &str = "MJ_GITHUB_WATCH_INTEGRATION_CHILD";
 
     fn run_isolated_child(test: &str) -> bool {
         if std::env::var_os(CHILD).is_some() {
@@ -1991,6 +1555,7 @@ mod tests {
         gone: BTreeSet<u64>,
         feed_queries: Vec<HashMap<String, String>>,
         timeline_requests: Vec<u64>,
+        item_requests: Vec<u64>,
         observed_at: Option<String>,
         move_after_feed: Option<(usize, usize, String)>,
         timeline_after_read: Option<(u64, Value)>,
@@ -2049,6 +1614,25 @@ mod tests {
             }
         }
         Json(values).into_response()
+    }
+
+    async fn fake_item(
+        State(fake): State<FakeGithub>,
+        Path((_, _, number)): Path<(String, String, u64)>,
+    ) -> Response {
+        let mut data = fake.data.lock().await;
+        data.item_requests.push(number);
+        if data.fail.contains(&number) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        data.items
+            .iter()
+            .find(|item| item["number"].as_u64() == Some(number))
+            .cloned()
+            .map_or_else(
+                || StatusCode::NOT_FOUND.into_response(),
+                |item| Json(item).into_response(),
+            )
     }
 
     async fn fake_timeline(
@@ -2126,309 +1710,12 @@ mod tests {
         Json(comments).into_response()
     }
 
-    /// The store keeps GitHub rows only for a session it holds.
-    fn save_creator_session() {
-        database::save_session(&database::test_session("creator", "project")).unwrap();
-    }
-
-    fn watch_classification(number: i64, created_at: &str) -> database::GithubItemClassification {
-        database::GithubItemClassification {
-            owner: "acme".into(),
-            repo: "repo".into(),
-            number,
-            session_id: "creator".into(),
-            clear_ordinal: 0,
-            kind: "pull_request".into(),
-            title: "synthetic PR".into(),
-            url: "https://github.com/acme/repo/pull/1".into(),
-            created_at: created_at.into(),
-            interested: true,
-            created: true,
-        }
-    }
-
-    // Hard-won: 0477819ab: a regenerated merge body rolled back all repository progress.
-    #[tokio::test]
-    async fn watcher_records_pages_and_retries_items_without_blocking_other_work() {
-        if !run_isolated_child(
-            "watcher_records_pages_and_retries_items_without_blocking_other_work",
-        ) {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        save_creator_session();
-        let initial = database::github_repo_cursor("acme", "repo").unwrap();
-        let parsed = DateTime::parse_from_rfc3339(&initial.watch_started_at).unwrap();
-        let start = DateTime::from_timestamp(parsed.timestamp() + 1, 0).unwrap();
-        let created =
-            (start + chrono::Duration::seconds(2)).to_rfc3339_opts(SecondsFormat::Secs, true);
-        let updated =
-            (start + chrono::Duration::seconds(5)).to_rfc3339_opts(SecondsFormat::Secs, true);
-        let later =
-            (start + chrono::Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
-        let comment_updated =
-            (start + chrono::Duration::seconds(12)).to_rfc3339_opts(SecondsFormat::Secs, true);
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            // A full page and a partial page share the same update timestamp.
-            data.items = (1..=101)
-                .map(|n| {
-                    let mut item =
-                        github_item(n, n, "interesting synthetic item", created.clone(), true);
-                    item["updated_at"] = json!(updated);
-                    item
-                })
-                .collect();
-            data.observed_at = Some(
-                (DateTime::parse_from_rfc3339(&updated).unwrap() + chrono::Duration::seconds(30))
-                    .to_rfc3339(),
-            );
-            data.fail.insert(1);
-            data.gone.insert(3);
-            // GitHub exposes the review but omits its line comments from the timeline.
-            data.review_comments.insert(2, vec![json!({"id":8,"created_at":updated,"updated_at":updated,"user":{"login":"reviewer"},"body":"line comment"})]);
-            data.timelines.insert(2, vec![
-                json!({"event":"merged","id":200,"created_at":updated,"actor":{"login":"merge-bot"}}),
-                json!({"event":"closed","id":201,"created_at":later,"actor":{"login":"merge-bot"}}),
-                json!({"event":"commented","id":10,"created_at":updated,"user":{"login":"watcher-bot"},"body":"original"}),
-                json!({"event":"reviewed","id":9,"submitted_at":updated,"user":{"login":"reviewer"},"state":"approved","body":"review"}),
-            ]);
-        }
-        {
-            let mut data = fake.data.lock().await;
-            let timeline = data.timelines.get_mut(&2).unwrap();
-            let mut first_page = (1000..1100)
-                .map(|id| json!({"event":"labeled","id":id,"created_at":created}))
-                .collect::<Vec<_>>();
-            first_page.append(timeline);
-            *timeline = first_page;
-        }
-        for n in 1..=3 {
-            database::commit_github_item_classification(watch_classification(n, &created), None)
-                .unwrap();
-        }
-        let mut creator = database::test_session("creator", "project");
-        creator.created_at = initial.watch_started_at.clone();
-        database::save_session(&creator).unwrap();
-        database::seed_github_test_turns(
-            "creator",
-            start.timestamp_millis() - 5000,
-            start.timestamp_millis() - 1000,
-            start.timestamp_millis(),
-        )
-        .unwrap();
-        let mut new_session = database::test_session("new-session", "project");
-        new_session.created_at = later.clone();
-        database::save_session(&new_session).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new()
-            .route("/repos/{owner}/{repo}/issues", get(fake_issues))
-            .route(
-                "/repos/{owner}/{repo}/issues/{number}/timeline",
-                get(fake_timeline),
-            )
-            .route(
-                "/repos/{owner}/{repo}/pulls/{number}/comments",
-                get(fake_review_comments),
-            )
-            .route(
-                "/user",
-                get(|| async { Json(json!({"login":"watcher-bot"})) }),
-            )
-            .with_state(fake.clone());
-        let server =
-            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let api = GithubApi::new(&base, Some("synthetic-watcher-items".into())).unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let classifier: Arc<dyn GithubClassifier> = Arc::new(FakeClassifier {
-            calls: calls.clone(),
-        });
-        let stop = CancellationToken::new();
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![new_session.clone()],
-            classifier.clone(),
-            &api,
-            stop.clone(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "session must not classify items older than itself"
-        );
-        assert_eq!(
-            database::load_github_seen_items("acme", "repo")
-                .unwrap()
-                .len(),
-            101
-        );
-        assert_eq!(
-            database::github_repo_cursor("acme", "repo")
-                .unwrap()
-                .updated_at,
-            updated
-        );
-        let watches = database::load_github_watches("acme", "repo").unwrap();
-        assert_eq!(
-            watches[0].processed_at, created,
-            "failed item keeps its progress"
-        );
-        assert_eq!(watches[1].processed_at, updated);
-        assert_eq!(
-            watches[2].recorded_updated_at.as_deref(),
-            Some(updated.as_str()),
-            "gone item retains its recorded update"
-        );
-        assert_eq!(
-            fake.data.lock().await.comment_queries[0],
-            (2, overlap_timestamp(&created)),
-            "review comments use the stored cursor even when the timeline advances it"
-        );
-        let rows = database::pending_mailbox_events(1000).unwrap();
-        assert_eq!(rows.len(), 3);
-        let events = rows
-            .iter()
-            .map(|row| serde_json::from_str::<MailboxEvent>(&row.event_json).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(
-                    event.body,
-                    MailboxEventBody::GithubPullRequestLifecycle { .. }
-                ))
-                .count(),
-            1
-        );
-        let merge = events
-            .iter()
-            .find(|event| event.key.ends_with(":merged:200"))
-            .unwrap();
-        assert!(
-            matches!(&merge.body, MailboxEventBody::GithubPullRequestLifecycle { actor, repo: Some(repo), .. } if actor == "merge-bot" && repo == "acme/repo")
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|event| event.key.ends_with(":comment:10")),
-            "the creator's own comment during its turn is not delivered"
-        );
-        assert!(
-            events
-                .iter()
-                .find(|event| event.key.ends_with(":review-comment:8"))
-                .unwrap()
-                .wake
-        );
-        assert!(
-            events
-                .iter()
-                .find(|event| event.key.ends_with(":review:9"))
-                .unwrap()
-                .wake
-        );
-        {
-            let mut data = fake.data.lock().await;
-            data.fail.clear();
-            data.observed_at = Some(
-                (DateTime::parse_from_rfc3339(&later).unwrap() + chrono::Duration::seconds(30))
-                    .to_rfc3339(),
-            );
-            // The cursor boundary can acquire another item with a lower ID.
-            let mut item = github_item(
-                500,
-                102,
-                "interesting boundary item",
-                created.clone(),
-                false,
-            );
-            item["updated_at"] = json!(updated);
-            data.items.push(item);
-            data.items[1]["updated_at"] = json!(later);
-            data.timelines.get_mut(&2).unwrap()[102]["body"] = json!("edited body");
-            data.review_comments.get_mut(&2).unwrap()[0]["body"] = json!("edited line comment");
-            data.review_comments.get_mut(&2).unwrap()[0]["updated_at"] = json!(comment_updated);
-            data.timelines.get_mut(&2).unwrap()[100]["actor"] = json!({"login":"changed-bot"});
-        }
-        // Explicitly replay the same IDs with changed bodies. The first values win.
-        let mut replay = watches[1].clone();
-        replay.timeline_at = created.clone();
-        replay.timeline_id = 0;
-        replay.review_comments_at = created.clone();
-        replay.review_comments_id = 0;
-        replay.recorded_updated_at = Some(updated.clone());
-        poll_item_timeline(replay, &api).await.unwrap();
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![new_session],
-            classifier.clone(),
-            &api,
-            stop.clone(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            database::load_github_seen_items("acme", "repo")
-                .unwrap()
-                .len(),
-            102
-        );
-        assert_eq!(
-            database::pending_mailbox_events(1000).unwrap(),
-            rows,
-            "repeated keys preserve their original bodies"
-        );
-        assert_eq!(
-            database::load_github_watches("acme", "repo").unwrap()[0].processed_at,
-            later
-        );
-        assert_eq!(
-            database::load_github_watches("acme", "repo").unwrap()[1].review_comments_at,
-            comment_updated,
-            "review comments advance only their own cursor"
-        );
-        assert_eq!(
-            fake.data
-                .lock()
-                .await
-                .comment_queries
-                .iter()
-                .filter(|(number, _)| *number == 2)
-                .count(),
-            3,
-            "the second repository poll fetches the edited line comment again"
-        );
-        // Older sessions process the backlog in bounded batches, independent of feed cursor.
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![creator.clone()],
-            classifier.clone(),
-            &api,
-            stop.clone(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), MAX_CLASSIFICATIONS_PER_POLL);
-        poll_repository_with_context("acme", "repo", vec![creator], classifier, &api, stop)
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 99);
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
     async fn start_fake_github(fake: FakeGithub) -> (GithubApi, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/repos/{owner}/{repo}/issues", get(fake_issues))
+            .route("/repos/{owner}/{repo}/issues/{number}", get(fake_item))
             .route(
                 "/repos/{owner}/{repo}/issues/{number}/timeline",
                 get(fake_timeline),
@@ -2448,13 +1735,6 @@ mod tests {
         (GithubApi::new(&base, Some(base.clone())).unwrap(), server)
     }
 
-    fn fake_classifier() -> Arc<dyn GithubClassifier> {
-        Arc::new(FakeClassifier {
-            calls: Arc::new(AtomicUsize::new(0)),
-        })
-    }
-
-    // Hard-won: review f2c1683: an item moving between offset pages hid its neighbor.
     #[tokio::test]
     async fn watcher_keyset_recording_keeps_items_moving_between_pages() {
         if !run_isolated_child("watcher_keyset_recording_keeps_items_moving_between_pages") {
@@ -2556,7 +1836,7 @@ mod tests {
 
     async fn check_reconciliation_checkpoint_recovery(scenario: ReconciliationRecovery) {
         let _writer = database::install_isolated_test_writer();
-        save_creator_session();
+        database::save_session(&database::test_session("creator", "project")).unwrap();
         let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
         let origin = now - chrono::Duration::hours(4);
         let at = |seconds| {
@@ -2574,9 +1854,20 @@ mod tests {
         database::github_repo_cursor("acme", "repo").unwrap();
         database::seed_github_repo_start("acme", "repo", &at(0)).unwrap();
         let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let mut watch = watch_classification(201, &tied_at);
-        watch.kind = "issue".into();
-        database::commit_github_item_classification(watch, None).unwrap();
+        let item =
+            parse_github_item(&github_item(201, 201, "synthetic", tied_at.clone(), false)).unwrap();
+        let creator = database::test_session("creator", "project");
+        let watch = registration(
+            "acme",
+            "repo",
+            &creator,
+            0,
+            item,
+            database::GithubSubscriptionRole::Creator,
+            tied_at.clone(),
+            None,
+        );
+        database::commit_github_watch_registration(watch).unwrap();
         let fake = FakeGithub::default();
         {
             let mut data = fake.data.lock().await;
@@ -2617,7 +1908,7 @@ mod tests {
         let seen = database::load_github_seen_items("acme", "repo").unwrap();
         assert_eq!(seen.len(), prefix_count + 400);
         assert!(!seen.iter().any(|item| item.number == 201));
-        poll_repository_timelines("acme", "repo", &api, &stop)
+        poll_repository_timelines("acme", "repo", &api, &stop, Arc::new(BTreeMap::new()))
             .await
             .unwrap();
         assert!(fake.data.lock().await.timeline_requests.is_empty());
@@ -2689,12 +1980,12 @@ mod tests {
             &(read_at - chrono::Duration::hours(1)).to_rfc3339(),
             &reconciled.reconciled_through
         ));
-        poll_repository_timelines("acme", "repo", &api, &stop)
+        poll_repository_timelines("acme", "repo", &api, &stop, Arc::new(BTreeMap::new()))
             .await
             .unwrap();
         let events = database::pending_mailbox_events(100).unwrap();
         assert_eq!(events.len(), 1);
-        assert!(events[0].event_key.ends_with("#201:comment:201"));
+        assert!(events[0].event_key.contains("#201:comment:201"));
         if matches!(scenario, ReconciliationRecovery::FailedPass) {
             // A full tied page can commit exactly the upper bound before its
             // remaining offset pages fail. Equality must not abandon that tie.
@@ -2748,1480 +2039,6 @@ mod tests {
         }
     }
 
-    // Hard-won: review f2c1683: a later line-comment read skipped unseen timeline events.
-    #[tokio::test]
-    async fn watcher_source_cursors_do_not_skip_interleaved_timeline_entries() {
-        if !run_isolated_child("watcher_source_cursors_do_not_skip_interleaved_timeline_entries") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        save_creator_session();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let start = DateTime::from_timestamp(
-            DateTime::parse_from_rfc3339(&cursor.updated_at)
-                .unwrap()
-                .timestamp()
-                + 1,
-            0,
-        )
-        .unwrap();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        database::commit_github_item_classification(watch_classification(1, &at(1)), None).unwrap();
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            let mut item = github_item(1, 1, "synthetic", at(1), true);
-            item["updated_at"] = json!(at(10));
-            data.items.push(item);
-            data.observed_at = Some(at(10));
-            data.timeline_after_read = Some((
-                1,
-                json!({"event":"commented","id":800,"created_at":at(20),"user":{"login":"other"},"body":"arrived after timeline read"}),
-            ));
-            data.review_comments.insert(1,vec![json!({"id":900,"created_at":at(30),"updated_at":at(30),"user":{"login":"other"},"body":"later line comment"})]);
-        }
-        let (api, server) = start_fake_github(fake.clone()).await;
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let watch = database::load_github_watches("acme", "repo")
-            .unwrap()
-            .remove(0);
-        assert_eq!(watch.timeline_at, at(1));
-        assert_eq!(watch.review_comments_at, at(30));
-        {
-            let mut data = fake.data.lock().await;
-            data.items[0]["updated_at"] = json!(at(30));
-            data.observed_at = Some(at(70));
-        }
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let rows = database::pending_mailbox_events(100).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(
-            rows.iter()
-                .any(|row| row.event_key.ends_with(":comment:800"))
-        );
-        let watch = database::load_github_watches("acme", "repo")
-            .unwrap()
-            .remove(0);
-        assert_eq!(watch.timeline_at, at(20));
-        assert_eq!(watch.review_comments_at, at(30));
-        assert_eq!(watch.processed_at, at(40));
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    // Hard-won: b4476dc76: lifecycle actors during the creator's turn bypassed the own-activity filter.
-    #[tokio::test]
-    async fn watcher_filters_lifecycle_activity_by_actor_and_creator_turn() {
-        if !run_isolated_child("watcher_filters_lifecycle_activity_by_actor_and_creator_turn") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let start = DateTime::from_timestamp(
-            DateTime::parse_from_rfc3339(&cursor.updated_at)
-                .unwrap()
-                .timestamp()
-                + 1,
-            0,
-        )
-        .unwrap();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        let mut creator = database::test_session("creator", "project");
-        creator.created_at = cursor.watch_started_at.clone();
-        database::save_session(&creator).unwrap();
-        database::seed_github_test_turns(
-            "creator",
-            (start + chrono::Duration::seconds(2)).timestamp_millis(),
-            (start + chrono::Duration::seconds(3)).timestamp_millis(),
-            (start + chrono::Duration::seconds(20)).timestamp_millis(),
-        )
-        .unwrap();
-        // A second session was told about every PR. It was working at 8 to
-        // 12 s, and its own turn ends long before its next one starts.
-        let mut follower = database::test_session("follower", "project");
-        follower.created_at = cursor.watch_started_at.clone();
-        database::save_session(&follower).unwrap();
-        database::seed_github_test_turns(
-            "follower",
-            (start + chrono::Duration::seconds(8)).timestamp_millis(),
-            (start + chrono::Duration::seconds(12)).timestamp_millis(),
-            (start + chrono::Duration::seconds(1000)).timestamp_millis(),
-        )
-        .unwrap();
-
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            data.observed_at = Some(at(50));
-            for number in 21..=26 {
-                database::commit_github_item_classification(
-                    watch_classification(number, &at(1)),
-                    None,
-                )
-                .unwrap();
-                let mut interested = watch_classification(number, &at(1));
-                interested.session_id = "follower".into();
-                interested.created = false;
-                database::commit_github_item_classification(interested, None).unwrap();
-                let mut item =
-                    github_item(number as u64, number as u64, "synthetic PR", at(1), true);
-                item["updated_at"] = json!(at(40));
-                data.items.push(item);
-            }
-            let lifecycle = |event: &str, id: i64, seconds: i64, actor: &str| json!({"event":event,"id":id,"created_at":at(seconds),"actor":{"login":actor}});
-            data.timelines
-                .insert(21, vec![lifecycle("closed", 2101, 25, "watcher-bot")]);
-            data.timelines
-                .insert(22, vec![lifecycle("merged", 2201, 25, "watcher-bot")]);
-            data.timelines
-                .insert(23, vec![lifecycle("reopened", 2301, 25, "watcher-bot")]);
-            data.timelines
-                .insert(24, vec![lifecycle("closed", 2401, 10, "watcher-bot")]);
-            // A comment is for the creator only.
-            data.timelines.insert(
-                25,
-                vec![
-                    lifecycle("closed", 2501, 25, "another-user"),
-                    json!({"event":"commented","id":2502,"created_at":at(26),"user":{"login":"another-user"},"body":"thanks"}),
-                ],
-            );
-            // Some GitHub installations expose a merge only as a close entry.
-            data.timelines
-                .insert(26, vec![lifecycle("closed", 2601, 25, "watcher-bot")]);
-            data.pulls.insert(21, json!({"merged_at": null}));
-            data.pulls.insert(24, json!({"merged_at": null}));
-            data.pulls.insert(25, json!({"merged_at": null}));
-            data.pulls.insert(26, json!({"merged_at": at(25)}));
-        }
-
-        let (api, server) = start_fake_github(fake).await;
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![creator],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let rows = database::pending_mailbox_events(100).unwrap();
-        let rows_for = |session: &str| {
-            let mut rows = rows
-                .iter()
-                .filter(|row| row.target_session_id == session)
-                .map(|row| {
-                    let event: MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
-                    (row.event_key.clone(), event.wake)
-                })
-                .collect::<Vec<_>>();
-            rows.sort();
-            rows
-        };
-        assert!(
-            rows.iter().all(|row| {
-                row.event_json.contains("\"recipient\":\"interested\"")
-                    == (row.target_session_id == "follower")
-            }),
-            "only the interested session's rows carry the recipient"
-        );
-        assert_eq!(
-            rows_for("creator"),
-            vec![
-                ("github:acme/repo#24:closed:2401".to_owned(), true),
-                ("github:acme/repo#25:closed:2501".to_owned(), true),
-                ("github:acme/repo#25:comment:2502".to_owned(), true),
-            ],
-            "same-account actions in the creator turn, including a close mapped as merged, are suppressed; outside-turn and other-account actions are delivered"
-        );
-        // Hard-won: review ce48727a1: an interested session lost its merge notice when another session sharing the GitHub account merged during its turn.
-        assert_eq!(
-            rows_for("follower"),
-            vec![
-                ("github:acme/repo#21:closed:2101:follower".to_owned(), false),
-                ("github:acme/repo#22:merged:2201:follower".to_owned(), false),
-                (
-                    "github:acme/repo#23:reopened:2301:follower".to_owned(),
-                    false
-                ),
-                ("github:acme/repo#24:closed:2401:follower".to_owned(), false),
-                ("github:acme/repo#25:closed:2501:follower".to_owned(), false),
-                ("github:acme/repo#26:merged:2601:follower".to_owned(), false),
-            ],
-            "an interested session gets lifecycle events only, queued, including shared-account activity during its own turn"
-        );
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    // Hard-won: b4bbe4016: Merge Marshall merges left only closed entries, and
-    // agents were told their merged pull requests closed without merging.
-    #[tokio::test]
-    async fn watcher_reports_a_close_at_the_merge_time_as_a_merge() {
-        if !run_isolated_child("watcher_reports_a_close_at_the_merge_time_as_a_merge") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        save_creator_session();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let start = DateTime::from_timestamp(
-            DateTime::parse_from_rfc3339(&cursor.updated_at)
-                .unwrap()
-                .timestamp()
-                + 1,
-            0,
-        )
-        .unwrap();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            for n in [11, 12, 13, 14] {
-                database::commit_github_item_classification(watch_classification(n, &at(1)), None)
-                    .unwrap();
-                let mut item = github_item(n as u64, n as u64, "synthetic", at(1), true);
-                item["updated_at"] = json!(at(30));
-                data.items.push(item);
-            }
-            data.observed_at = Some(at(90));
-            let closed = |id: i64, seconds: i64| json!({"event":"closed","id":id,"created_at":at(seconds),"actor":{"login":"mergemarshall[bot]"},"commit_id":"abc"});
-            // Merged by landing commits: only a closed entry, one second after the merge time.
-            data.timelines.insert(11, vec![closed(300, 6)]);
-            data.pulls.insert(11, json!({"merged_at": at(5)}));
-            // Closed without merging.
-            data.timelines.insert(12, vec![closed(301, 6)]);
-            data.pulls.insert(12, json!({"merged_at": null}));
-            // Closed, reopened, then merged later: the first close stays a close.
-            data.timelines.insert(13, vec![
-                closed(302, 6),
-                json!({"event":"reopened","id":303,"created_at":at(10),"actor":{"login":"author"}}),
-                json!({"event":"merged","id":304,"created_at":at(20),"actor":{"login":"merger"}}),
-                closed(305, 20),
-            ]);
-            data.pulls.insert(13, json!({"merged_at": at(20)}));
-            // A recorded merge followed by its close needs no pull request read.
-            data.timelines.insert(14, vec![
-                json!({"event":"merged","id":306,"created_at":at(7),"actor":{"login":"merger"}}),
-                closed(307, 7),
-            ]);
-            // A merge batch another account opened: no creator, two interested
-            // sessions. It is watched for them, and its review comments, which
-            // only a creator is told about, are not read.
-            for session in ["batch-a", "batch-b"] {
-                database::save_session(&database::test_session(session, "project")).unwrap();
-                let mut classification = watch_classification(15, &at(1));
-                classification.session_id = session.into();
-                classification.created = false;
-                database::commit_github_item_classification(classification, None).unwrap();
-            }
-            let mut item = github_item(15, 15, "Merge batch", at(1), true);
-            item["updated_at"] = json!(at(30));
-            data.items.push(item);
-            data.timelines.insert(15, vec![closed(308, 6)]);
-            data.pulls.insert(15, json!({"merged_at": at(5)}));
-        }
-        let (api, server) = start_fake_github(fake.clone()).await;
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let rows = database::pending_mailbox_events(100).unwrap();
-        let mut changes = rows
-            .iter()
-            .filter(|row| row.target_session_id == "creator")
-            .map(|row| {
-                let event: MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
-                let MailboxEventBody::GithubPullRequestLifecycle { change, actor, .. } = event.body
-                else {
-                    panic!("unexpected event {}", row.event_key);
-                };
-                (row.event_key.clone(), change, actor)
-            })
-            .collect::<Vec<_>>();
-        changes.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            changes,
-            vec![
-                (
-                    "github:acme/repo#11:merged:300".to_owned(),
-                    MailboxPullRequestChange::Merged,
-                    "mergemarshall[bot]".to_owned(),
-                ),
-                (
-                    "github:acme/repo#12:closed:301".to_owned(),
-                    MailboxPullRequestChange::ClosedWithoutMerging,
-                    "mergemarshall[bot]".to_owned(),
-                ),
-                (
-                    "github:acme/repo#13:closed:302".to_owned(),
-                    MailboxPullRequestChange::ClosedWithoutMerging,
-                    "mergemarshall[bot]".to_owned(),
-                ),
-                (
-                    "github:acme/repo#13:merged:304".to_owned(),
-                    MailboxPullRequestChange::Merged,
-                    "merger".to_owned(),
-                ),
-                (
-                    "github:acme/repo#13:reopened:303".to_owned(),
-                    MailboxPullRequestChange::Reopened,
-                    "author".to_owned(),
-                ),
-                (
-                    "github:acme/repo#14:merged:306".to_owned(),
-                    MailboxPullRequestChange::Merged,
-                    "merger".to_owned(),
-                ),
-            ]
-        );
-        let mut read = fake.data.lock().await.pull_requests.clone();
-        read.sort_unstable();
-        assert_eq!(read, vec![11, 12, 13, 15]);
-        assert!(
-            fake.data
-                .lock()
-                .await
-                .comment_queries
-                .iter()
-                .all(|(number, _)| *number != 15),
-            "a watch with no creator reads no review comments"
-        );
-        let mut batch = rows
-            .iter()
-            .filter(|row| row.target_session_id != "creator")
-            .map(|row| {
-                let event: MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
-                let MailboxEventBody::GithubPullRequestLifecycle { change, .. } = event.body else {
-                    panic!("unexpected event {}", row.event_key);
-                };
-                (
-                    row.target_session_id.clone(),
-                    row.event_key.clone(),
-                    change,
-                    event.wake,
-                )
-            })
-            .collect::<Vec<_>>();
-        batch.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            batch,
-            vec![
-                (
-                    "batch-a".to_owned(),
-                    "github:acme/repo#15:merged:308:batch-a".to_owned(),
-                    MailboxPullRequestChange::Merged,
-                    false
-                ),
-                (
-                    "batch-b".to_owned(),
-                    "github:acme/repo#15:merged:308:batch-b".to_owned(),
-                    MailboxPullRequestChange::Merged,
-                    false
-                ),
-            ]
-        );
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    /// The poll's commit and a classification commit run in either order, or
-    /// the classification lands between the poll's fetch and its commit. In
-    /// every order the interested session gets exactly one row, and replaying
-    /// either commit adds none.
-    #[tokio::test]
-    async fn an_interested_session_is_told_of_a_merge_in_any_commit_order() {
-        if !run_isolated_child("an_interested_session_is_told_of_a_merge_in_any_commit_order") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let start = Utc::now();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        for id in ["creator", "creator2", "gone", "late", "between", "own"] {
-            let mut session = database::test_session(id, "project");
-            session.created_at = at(0);
-            database::save_session(&session).unwrap();
-        }
-        // The "own" session was working when the merge happened, using the
-        // shared account.
-        database::seed_github_test_turns(
-            "own",
-            (start + chrono::Duration::seconds(8)).timestamp_millis(),
-            (start + chrono::Duration::seconds(12)).timestamp_millis(),
-            (start + chrono::Duration::seconds(1000)).timestamp_millis(),
-        )
-        .unwrap();
-        let interested = |number, session: &str| {
-            let mut classification = watch_classification(number, &at(1));
-            classification.session_id = session.into();
-            classification.created = false;
-            classification
-        };
-        let merged = |number: i64, id: i64| database::MappedGithubEvent {
-            key: format!("github:acme/repo#{number}:merged:{id}"),
-            body: MailboxEventBody::GithubPullRequestLifecycle {
-                change: MailboxPullRequestChange::Merged,
-                number: number as u64,
-                title: "synthetic PR".into(),
-                actor: "watcher-bot".into(),
-                recipient: mj_core::mailbox::LifecycleRecipient::Creator,
-                repo: Some("acme/repo".into()),
-            },
-            author: Some("watcher-bot".into()),
-            timestamp: at(10),
-            lifecycle: true,
-        };
-        let progress = || database::GithubItemProgress {
-            timeline_at: at(10),
-            timeline_id: 1,
-            review_comments_at: at(1),
-            review_comments_id: 0,
-            processed_at: at(20),
-        };
-        for number in [41, 42, 43] {
-            database::commit_github_item_classification(watch_classification(number, &at(1)), None)
-                .unwrap();
-        }
-        let load = |number: i64| {
-            database::load_github_watches("acme", "repo")
-                .unwrap()
-                .into_iter()
-                .find(|watch| watch.number == number)
-                .unwrap()
-        };
-        let keys_for = |session: &str| {
-            let mut keys = database::pending_mailbox_events(100)
-                .unwrap()
-                .into_iter()
-                .filter(|row| row.target_session_id == session)
-                .map(|row| row.event_key)
-                .collect::<Vec<_>>();
-            keys.sort();
-            keys
-        };
-
-        // The poll commits the merge first; a session is classified afterwards.
-        database::commit_github_timeline(
-            load(41),
-            progress(),
-            vec![merged(41, 4101)],
-            Some("watcher-bot".into()),
-        )
-        .unwrap();
-        database::commit_github_item_classification(
-            interested(41, "late"),
-            Some((
-                "github:acme/repo#41:interest:late".into(),
-                serde_json::to_string(&MailboxEvent {
-                    key: "github:acme/repo#41:interest:late".into(),
-                    source: "github".into(),
-                    wake: false,
-                    created_at_ms: 1,
-                    body: MailboxEventBody::PlainText { text: "new".into() },
-                })
-                .unwrap(),
-                false,
-            )),
-        )
-        .unwrap();
-        // It hears of the PR before it hears the PR merged.
-        let delivery_order = database::pending_mailbox_events(100)
-            .unwrap()
-            .into_iter()
-            .filter(|row| row.target_session_id == "late")
-            .map(|row| row.event_key)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            delivery_order,
-            vec![
-                "github:acme/repo#41:interest:late",
-                "github:acme/repo#41:merged:4101:late"
-            ]
-        );
-        // The classification lands between the poll's fetch and its commit,
-        // which is built from the snapshot taken before it.
-        let snapshot = load(42);
-        database::commit_github_item_classification(interested(42, "between"), None).unwrap();
-        database::commit_github_timeline(
-            snapshot,
-            progress(),
-            vec![merged(42, 4201)],
-            Some("watcher-bot".into()),
-        )
-        .unwrap();
-        // A session working in the shared account when the PR merged is still
-        // told when it is classified later: an overlapping turn does not show
-        // that it made the merge.
-        database::commit_github_timeline(
-            load(43),
-            progress(),
-            vec![merged(43, 4301)],
-            Some("watcher-bot".into()),
-        )
-        .unwrap();
-        // Hard-won: review ce48727a1: a late-classified session mid-turn in the shared account lost the recorded merge.
-        database::commit_github_item_classification(interested(43, "own"), None).unwrap();
-
-        // A watch kept for interested sessions gains its creator while a poll,
-        // which did not read review comments for it, is in flight: that poll
-        // must not record progress past the comments the creator is owed.
-        database::commit_github_item_classification(interested(44, "late"), None).unwrap();
-        let snapshot = load(44);
-        assert_eq!(snapshot.creator_session_id, None);
-        database::commit_github_item_classification(watch_classification(44, &at(1)), None)
-            .unwrap();
-        database::commit_github_timeline(snapshot, progress(), vec![], None).unwrap();
-        let attached = load(44);
-        assert_eq!(attached.creator_session_id.as_deref(), Some("creator"));
-        assert_eq!(attached.processed_at, at(1), "the poll is redone");
-
-        // The creator attaches after a poll already committed progress read
-        // without it: the creator is owed everything since the item's creation.
-        database::commit_github_item_classification(interested(45, "late"), None).unwrap();
-        database::commit_github_timeline(load(45), progress(), vec![], None).unwrap();
-        assert_eq!(load(45).processed_at, at(20));
-        database::commit_github_item_classification(watch_classification(45, &at(1)), None)
-            .unwrap();
-        let rewound = load(45);
-        assert_eq!(rewound.creator_session_id.as_deref(), Some("creator"));
-        assert_eq!(
-            (
-                rewound.timeline_at.as_str(),
-                rewound.timeline_id,
-                rewound.review_comments_at.as_str(),
-                rewound.processed_at.as_str()
-            ),
-            (at(1).as_str(), 0, at(1).as_str(), at(1).as_str())
-        );
-
-        // The creator changes while a poll is in flight. One destroyed and
-        // replaced by another: the new creator is owed a full read.
-        let mut first = watch_classification(46, &at(1));
-        first.session_id = "gone".into();
-        database::commit_github_item_classification(first, None).unwrap();
-        database::commit_github_item_classification(interested(46, "late"), None).unwrap();
-        let snapshot = load(46);
-        database::delete_session("gone").unwrap();
-        let mut replacement = watch_classification(46, &at(1));
-        replacement.session_id = "creator2".into();
-        database::commit_github_item_classification(replacement, None).unwrap();
-        database::commit_github_timeline(snapshot, progress(), vec![], None).unwrap();
-        assert_eq!(load(46).creator_session_id.as_deref(), Some("creator2"));
-        assert_eq!(
-            load(46).processed_at,
-            at(1),
-            "the replacement is owed a full read"
-        );
-        // A creator attached after a poll's progress was recorded and was then
-        // destroyed: the watch has no creator again, but its cursors were
-        // rewound, and a poll built before the rewind must not undo that.
-        database::commit_github_item_classification(interested(47, "late"), None).unwrap();
-        database::commit_github_timeline(load(47), progress(), vec![], None).unwrap();
-        let snapshot = load(47);
-        assert_eq!(snapshot.processed_at, at(20));
-        let mut attached = watch_classification(47, &at(1));
-        attached.session_id = "creator2".into();
-        database::commit_github_item_classification(attached, None).unwrap();
-        database::delete_session("creator2").unwrap();
-        assert_eq!(load(47).creator_session_id, None);
-        database::commit_github_timeline(snapshot, progress(), vec![], None).unwrap();
-        assert_eq!(load(47).processed_at, at(1), "the rewind stands");
-
-        // Replays change nothing.
-        for number in [41, 42, 43] {
-            database::commit_github_timeline(
-                load(number),
-                progress(),
-                vec![merged(number, number * 100 + 1)],
-                Some("watcher-bot".into()),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            keys_for("late"),
-            vec![
-                "github:acme/repo#41:interest:late",
-                "github:acme/repo#41:merged:4101:late"
-            ]
-        );
-        assert_eq!(
-            keys_for("between"),
-            vec!["github:acme/repo#42:merged:4201:between"]
-        );
-        assert_eq!(keys_for("own"), vec!["github:acme/repo#43:merged:4301:own"]);
-        assert_eq!(
-            keys_for("creator"),
-            vec![
-                "github:acme/repo#41:merged:4101",
-                "github:acme/repo#42:merged:4201",
-                "github:acme/repo#43:merged:4301",
-            ],
-            "the creator gets each merge exactly once"
-        );
-        for row in database::pending_mailbox_events(100)
-            .unwrap()
-            .into_iter()
-            .filter(|row| !row.event_key.contains(":interest:"))
-        {
-            let event: MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
-            let interested = row.target_session_id != "creator";
-            assert_eq!(event.wake, !interested, "{}", row.event_key);
-            assert_eq!(
-                row.event_json.contains("\"recipient\":\"interested\""),
-                interested,
-                "{}",
-                row.event_key
-            );
-        }
-    }
-
-    // Hard-won: review f2c1683: equality at the processed second suppressed later activity.
-    #[tokio::test]
-    async fn watcher_rechecks_same_second_updates_then_converges() {
-        if !run_isolated_child("watcher_rechecks_same_second_updates_then_converges") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        save_creator_session();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let start = DateTime::from_timestamp(
-            DateTime::parse_from_rfc3339(&cursor.updated_at)
-                .unwrap()
-                .timestamp()
-                + 1,
-            0,
-        )
-        .unwrap();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        let mut classification = watch_classification(1, &at(1));
-        classification.kind = "issue".into();
-        database::commit_github_item_classification(classification, None).unwrap();
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            let mut item = github_item(1, 1, "synthetic", at(1), false);
-            item["updated_at"] = json!(at(10));
-            data.items.push(item);
-            data.observed_at = Some(at(10));
-            data.timelines.insert(1,vec![json!({"event":"commented","id":1,"created_at":at(10),"user":{"login":"other"},"body":"first"})]);
-        }
-        let (api, server) = start_fake_github(fake.clone()).await;
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            database::load_github_watches("acme", "repo").unwrap()[0].processed_at,
-            at(-20)
-        );
-        {
-            let mut data = fake.data.lock().await;
-            data.timelines.get_mut(&1).unwrap().push(json!({"event":"commented","id":2,"created_at":at(10),"user":{"login":"other"},"body":"same-second update"}));
-            data.observed_at = Some(at(41));
-        }
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(database::pending_mailbox_events(100).unwrap().len(), 2);
-        assert_eq!(
-            fake.data.lock().await.timeline_requests.len(),
-            2,
-            "one extra read catches the update and the later Date ends replay"
-        );
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    // Hard-won: review f2c1683: Date after the snapshot hid an update between them.
-    #[tokio::test]
-    async fn watcher_processed_margin_recovers_updates_between_snapshot_and_date() {
-        if !run_isolated_child(
-            "watcher_processed_margin_recovers_updates_between_snapshot_and_date",
-        ) {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        save_creator_session();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let start = DateTime::from_timestamp(
-            DateTime::parse_from_rfc3339(&cursor.updated_at)
-                .unwrap()
-                .timestamp()
-                + 1,
-            0,
-        )
-        .unwrap();
-        let at = |seconds| {
-            (start + chrono::Duration::seconds(seconds)).to_rfc3339_opts(SecondsFormat::Secs, true)
-        };
-        let mut watch = watch_classification(1, &at(1));
-        watch.kind = "issue".into();
-        database::commit_github_item_classification(watch, None).unwrap();
-        let fake = FakeGithub::default();
-        {
-            let mut data = fake.data.lock().await;
-            let mut item = github_item(1, 1, "synthetic", at(1), false);
-            item["updated_at"] = json!(at(10));
-            data.items.push(item);
-            data.observed_at = Some(at(12));
-            data.timeline_after_read = Some((
-                1,
-                json!({"event":"commented","id":11,"created_at":at(11),"user":{"login":"other"},"body":"between snapshot and Date"}),
-            ));
-        }
-        let (api, server) = start_fake_github(fake.clone()).await;
-        let stop = CancellationToken::new();
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            stop.clone(),
-        )
-        .await
-        .unwrap();
-        assert!(database::pending_mailbox_events(100).unwrap().is_empty());
-        assert_eq!(
-            database::load_github_watches("acme", "repo").unwrap()[0].processed_at,
-            at(-18)
-        );
-        {
-            let mut data = fake.data.lock().await;
-            data.items[0]["updated_at"] = json!(at(11));
-            data.observed_at = Some(at(42));
-        }
-        poll_repository_with_context(
-            "acme",
-            "repo",
-            vec![],
-            fake_classifier(),
-            &api,
-            stop.clone(),
-        )
-        .await
-        .unwrap();
-        poll_repository_with_context("acme", "repo", vec![], fake_classifier(), &api, stop)
-            .await
-            .unwrap();
-        let events = database::pending_mailbox_events(100).unwrap();
-        assert_eq!(events.len(), 1);
-        assert!(events[0].event_key.ends_with(":comment:11"));
-        assert_eq!(fake.data.lock().await.timeline_requests.len(), 2);
-        assert_eq!(
-            database::load_github_watches("acme", "repo").unwrap()[0].processed_at,
-            at(12)
-        );
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn classification_builds_history_evidence_for_every_session() {
-        if !run_isolated_child("classification_builds_history_evidence_for_every_session") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let created = (DateTime::parse_from_rfc3339(&cursor.watch_started_at).unwrap()
-            + chrono::Duration::seconds(1))
-        .to_rfc3339();
-        let items = (1..=2)
-            .map(|n| {
-                parse_github_item(&github_item(n, n, "synthetic", created.clone(), false)).unwrap()
-            })
-            .collect();
-        database::record_github_page(
-            "acme".into(),
-            "repo".into(),
-            items,
-            database::GithubFeedProgress::Main(created),
-        )
-        .unwrap();
-        let sessions = ["first", "second"]
-            .into_iter()
-            .map(|id| {
-                let mut session = database::test_session(id, "project");
-                session.created_at = cursor.watch_started_at.clone();
-                database::save_session(&session).unwrap();
-                session
-            })
-            .collect::<Vec<_>>();
-        let api = GithubApi::new("http://127.0.0.1:1", Some("snapshot-lifetime".into())).unwrap();
-        classify_recorded_items(
-            "acme",
-            "repo",
-            &sessions,
-            fake_classifier(),
-            &cursor.watch_started_at,
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            database::load_github_classification_failures("acme", "repo")
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    struct ClearingClassifier {
-        clear_next: AtomicBool,
-        calls: AtomicUsize,
-    }
-
-    impl GithubClassifier for ClearingClassifier {
-        fn classify<'a>(&'a self, evidence: &'a GithubItemEvidence) -> ClassifyFuture<'a> {
-            Box::pin(async move {
-                self.calls.fetch_add(1, Ordering::SeqCst);
-                let interested = evidence.session.conversation.contains("OLD INTEREST")
-                    || (evidence.session.conversation.contains("NEW INTEREST")
-                        && evidence.item.title.contains("new"));
-                if evidence.session.conversation.contains("NEW INTEREST") {
-                    assert!(
-                        !serde_json::to_string(&evidence.session.history)?.contains("OLD INTEREST")
-                    );
-                }
-                if self.clear_next.swap(false, Ordering::SeqCst) {
-                    blocking_db(|| {
-                        use mj_core::relay::{
-                            RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation,
-                        };
-                        let current = database::load_materialized_session("cleared")?.unwrap();
-                        let mut event = RelayEvent {
-                            format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
-                            ordinal: current.applied_event_ordinal + 1,
-                            previous_digest: current.applied_event_digest.clone(),
-                            digest: String::new(),
-                            recorded_at_ms: mj_core::clock::epoch_millis(),
-                            command_id: Some("clear".into()),
-                            observation: RelayObservation::CommandCompleted {
-                                command_id: "clear".into(),
-                                command: Some(RelayCommandKind::ClearContext),
-                                barrier_command_id: None,
-                                outcome: RelayCommandOutcome::ContextCleared {
-                                    native_session_id: "fresh".into(),
-                                    memory: None,
-                                },
-                            },
-                        };
-                        event.digest = mj_core::relay::relay_event_digest(&event)?;
-                        let mutation =
-                            mj_transcript::projection::project_relay_event(&current, &event)?
-                                .mutation;
-                        database::apply_projection_page("cleared", move |page| {
-                            page.apply(
-                                event.ordinal,
-                                &event.previous_digest,
-                                &event.digest,
-                                &mutation,
-                            )
-                        })?;
-                        Ok(())
-                    })
-                    .await?;
-                    bail!("old classifier failed after clear");
-                }
-                Ok(GithubItemVerdict { interested })
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn clear_fences_classification_and_skips_old_pending_items_without_starving_new_ones() {
-        if !run_isolated_child(
-            "clear_fences_classification_and_skips_old_pending_items_without_starving_new_ones",
-        ) {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let now = Utc::now();
-        let at = |seconds| (now + chrono::Duration::seconds(seconds)).to_rfc3339();
-        let mut session = database::test_session("cleared", "project");
-        session.created_at = at(-120);
-        database::save_session(&session).unwrap();
-        let set_interest = |id: &str, text: &str, position| {
-            let mut materialized = database::load_materialized_session(id).unwrap().unwrap();
-            materialized.applied_event_ordinal = position;
-            materialized.applied_event_digest = format!("{position:064x}");
-            materialized
-                .transcript
-                .push(Arc::new(mj_core::state::TranscriptItem {
-                    stable_id: format!("user:interest-{position}"),
-                    position,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: now.timestamp_millis(),
-                    last_changed_at_ms: now.timestamp_millis(),
-                    body: mj_core::state::TranscriptBody::User {
-                        content: vec![serde_json::json!({"type":"text","text":text})],
-                    },
-                }));
-            database::save_materialized_session(&materialized).unwrap();
-        };
-        set_interest("cleared", "OLD INTEREST", 1);
-        let record_items =
-            |numbers: std::ops::RangeInclusive<u64>, created: String, title: &str| {
-                database::record_github_page(
-                    "acme".into(),
-                    "repo".into(),
-                    numbers
-                        .map(|number| {
-                            parse_github_item(&github_item(
-                                number,
-                                number,
-                                title,
-                                created.clone(),
-                                true,
-                            ))
-                            .unwrap()
-                        })
-                        .collect(),
-                    database::GithubFeedProgress::Main(created),
-                )
-                .unwrap();
-            };
-        record_items(1..=2, at(60), "old item");
-        database::record_github_classification_failure(
-            "acme".into(),
-            "repo".into(),
-            2,
-            "cleared".into(),
-            0,
-        )
-        .unwrap();
-        database::seed_github_retry_due("acme", "repo", 2, "cleared").unwrap();
-        let classifier = Arc::new(ClearingClassifier {
-            clear_next: AtomicBool::new(true),
-            calls: AtomicUsize::new(0),
-        });
-        let api = GithubApi::new("http://127.0.0.1:1", None).unwrap();
-        classify_recorded_items(
-            "acme",
-            "repo",
-            std::slice::from_ref(&session),
-            classifier.clone(),
-            &at(-120),
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(classifier.calls.load(Ordering::SeqCst), 2);
-        assert!(
-            database::load_github_watches("acme", "repo")
-                .unwrap()
-                .is_empty()
-        );
-        assert!(database::pending_mailbox_events(100).unwrap().is_empty());
-        assert!(
-            database::load_github_classification_failures("acme", "repo")
-                .unwrap()
-                .is_empty()
-        );
-
-        // Generation fencing also rejects an old verdict for an item whose
-        // timestamp is later than the clear (clock skew cannot bypass it).
-        let mut stale = watch_classification(100, &at(60));
-        stale.session_id = "cleared".into();
-        assert!(!database::commit_github_item_classification(stale, None).unwrap());
-
-        // Later classifications use the new conversation's interests.
-        set_interest("cleared", "NEW INTEREST", 3);
-        let fresh = 4;
-        let cleared = database::load_materialized_session("cleared")
-            .unwrap()
-            .unwrap();
-        let clear_at_ms = cleared
-            .transcript
-            .iter()
-            .find(|item| {
-                item.stable_id
-                    .starts_with(mj_core::archive::CONTEXT_BOUNDARY_PREFIX)
-            })
-            .unwrap()
-            .created_at_ms;
-        let clear_second = DateTime::from_timestamp_millis(clear_at_ms)
-            .unwrap()
-            .to_rfc3339_opts(SecondsFormat::Secs, true);
-        // A PR opened after the clear can carry the same whole-second timestamp.
-        record_items(fresh..=fresh, clear_second.clone(), "new item");
-        // First-seen items remain eligible when GitHub's clock is behind too.
-        record_items(fresh + 1..=fresh + 1, at(-60), "new item");
-        classify_recorded_items(
-            "acme",
-            "repo",
-            std::slice::from_ref(&session),
-            classifier.clone(),
-            &at(-120),
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let calls_before_rebuild = classifier.calls.load(Ordering::SeqCst);
-        let watches = database::load_github_watches("acme", "repo").unwrap();
-        assert_eq!(
-            watches.iter().map(|watch| watch.number).collect::<Vec<_>>(),
-            [fresh as i64, fresh as i64 + 1]
-        );
-        let mail = database::pending_mailbox_events(100).unwrap();
-        assert_eq!(mail.len(), 2);
-        assert!(
-            mail.iter()
-                .any(|entry| entry.event_key.contains(&format!("#{fresh}:interest:")))
-        );
-
-        // Rebuilding one session must not prevent another from receiving mail.
-        database::save_materialized_session(&mj_core::state::MaterializedSession::empty("cleared"))
-            .unwrap();
-        let mut healthy = database::test_session("healthy", "project");
-        healthy.created_at = at(90);
-        database::save_session(&healthy).unwrap();
-        set_interest("healthy", "NEW INTEREST", 1);
-        record_items(fresh + 2..=fresh + 2, at(120), "new item");
-        classify_recorded_items(
-            "acme",
-            "repo",
-            &[session, healthy],
-            classifier.clone(),
-            &at(-120),
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            classifier.calls.load(Ordering::SeqCst),
-            calls_before_rebuild + 1
-        );
-        assert!(
-            database::pending_mailbox_events(100)
-                .unwrap()
-                .iter()
-                .any(|entry| entry.target_session_id == "healthy")
-        );
-    }
-
-    // Hard-won: review 7fb8c222b: queued creator watches bypassed the enablement recheck.
-    #[tokio::test]
-    async fn prepared_creator_watch_rechecks_enablement_before_commit() {
-        if !run_isolated_child("prepared_creator_watch_rechecks_enablement_before_commit") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let session = database::test_session("creator", "project");
-        database::save_session(&session).unwrap();
-        let item = parse_github_item(&github_item(
-            1,
-            1,
-            "created item",
-            "2026-11-18T00:00:00Z".into(),
-            true,
-        ))
-        .unwrap();
-        let error = classify_for_session(
-            "acme",
-            "repo",
-            item,
-            ClassificationTarget {
-                id: session.id,
-                clear_ordinal: 0,
-            },
-            None,
-            fake_classifier(),
-            PollControl::new(|| false),
-        )
-        .await
-        .unwrap_err();
-        assert!(is_github_events_disabled(&error));
-        assert!(
-            database::load_github_watches("acme", "repo")
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    struct FailingSessionClassifier(Arc<AtomicBool>);
-    impl GithubClassifier for FailingSessionClassifier {
-        fn classify<'a>(&'a self, evidence: &'a GithubItemEvidence) -> ClassifyFuture<'a> {
-            Box::pin(async move {
-                if evidence.session.conversation.contains("FAIL_PAIR")
-                    && self.0.load(Ordering::SeqCst)
-                {
-                    bail!("permanent session classifier failure");
-                }
-                Ok(GithubItemVerdict { interested: false })
-            })
-        }
-    }
-
-    // Hard-won: review f2c1683: repeated failures consumed every poll before item 51.
-    #[tokio::test]
-    async fn watcher_classification_backoff_does_not_starve_healthy_sessions() {
-        if !run_isolated_child("watcher_classification_backoff_does_not_starve_healthy_sessions") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let created = (DateTime::parse_from_rfc3339(&cursor.watch_started_at).unwrap()
-            + chrono::Duration::seconds(1))
-        .to_rfc3339();
-        let items = (1..=51)
-            .map(|n| {
-                parse_github_item(&github_item(n, n, "synthetic", created.clone(), false)).unwrap()
-            })
-            .collect();
-        database::record_github_page(
-            "acme".into(),
-            "repo".into(),
-            items,
-            database::GithubFeedProgress::Main(created),
-        )
-        .unwrap();
-        let mut sessions = Vec::new();
-        for id in ["bad", "healthy"] {
-            let mut session = database::test_session(id, "project");
-            session.created_at = cursor.watch_started_at.clone();
-            database::save_session(&session).unwrap();
-            sessions.push(session);
-        }
-        use mj_core::state::{
-            MaterializedExecutionState, MaterializedSession, TranscriptBody, TranscriptItem,
-        };
-        let materialized = MaterializedSession {
-            session_id: "bad".into(),
-            applied_event_ordinal: 1,
-            applied_event_digest: "1".repeat(64),
-            last_activity_at_ms: Some(1),
-            execution: MaterializedExecutionState::Idle,
-            session_title: None,
-            configuration: Default::default(),
-            transcript: vec![Arc::new(TranscriptItem {
-                stable_id: "user:1".into(),
-                position: 1,
-                latest_content_event_ordinal: None,
-                created_at_ms: 1,
-                last_changed_at_ms: 1,
-                body: TranscriptBody::User {
-                    content: vec![json!({"type":"text","text":"FAIL_PAIR"})],
-                },
-            })],
-            queued_prompts: vec![],
-            pending_elicitations: vec![],
-            active_turn: None,
-            last_turn_outcome: None,
-        };
-        database::save_materialized_session(&materialized).unwrap();
-        assert!(
-            session_digest("bad".into())
-                .await
-                .unwrap()
-                .conversation
-                .contains("FAIL_PAIR")
-        );
-        let failing = Arc::new(AtomicBool::new(true));
-        let classifier: Arc<dyn GithubClassifier> =
-            Arc::new(FailingSessionClassifier(failing.clone()));
-        let api =
-            GithubApi::new("http://127.0.0.1:1", Some("classification-backoff".into())).unwrap();
-        for _ in 0..3 {
-            classify_recorded_items(
-                "acme",
-                "repo",
-                &sessions,
-                classifier.clone(),
-                &cursor.watch_started_at,
-                &api,
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        }
-        assert!(
-            database::load_github_item_classified_sessions("acme", "repo", 51)
-                .unwrap()
-                .contains("healthy")
-        );
-        let failures = database::load_github_classification_failures("acme", "repo").unwrap();
-        assert_eq!(failures.len(), 51);
-        let failure = &failures[&(1, "bad".into())];
-        assert_eq!(failure.attempts, 1);
-        assert_eq!(
-            failure.next_attempt_at_ms - failure.last_attempt_at_ms,
-            60_000
-        );
-        // Retry durable failures beyond the one-hour cap; they never give up.
-        for attempt in 2..=8 {
-            database::seed_github_retry_due("acme", "repo", 1, "bad").unwrap();
-            classify_recorded_items(
-                "acme",
-                "repo",
-                &sessions,
-                classifier.clone(),
-                &cursor.watch_started_at,
-                &api,
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-            let failures = database::load_github_classification_failures("acme", "repo").unwrap();
-            let failure = &failures[&(1, "bad".into())];
-            assert_eq!(failure.attempts, attempt);
-            assert!(failure.next_attempt_at_ms - failure.last_attempt_at_ms <= 3_600_000);
-        }
-        failing.store(false, Ordering::SeqCst);
-        database::seed_github_retry_due("acme", "repo", 1, "bad").unwrap();
-        classify_recorded_items(
-            "acme",
-            "repo",
-            &sessions,
-            classifier,
-            &cursor.watch_started_at,
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            !database::load_github_classification_failures("acme", "repo")
-                .unwrap()
-                .contains_key(&(1, "bad".into()))
-        );
-        assert!(
-            database::load_github_item_classified_sessions("acme", "repo", 1)
-                .unwrap()
-                .contains("bad")
-        );
-    }
-
-    // Hard-won: d3fd6f01e: Jev denied items a session's own `gh pr create` opened and claimed bot batches.
-    #[tokio::test]
-    async fn classification_uses_opening_tool_calls_and_the_credential_author() {
-        if !run_isolated_child("classification_uses_opening_tool_calls_and_the_credential_author") {
-            return;
-        }
-        let _writer = database::install_isolated_test_writer();
-        let cursor = database::github_repo_cursor("acme", "repo").unwrap();
-        let created = DateTime::parse_from_rfc3339(&cursor.watch_started_at).unwrap()
-            + chrono::Duration::seconds(1);
-        let created_ms = created.timestamp_millis();
-        let created = created.to_rfc3339();
-        let mut opened = github_item(1, 1, "interesting synthetic change", created.clone(), true);
-        opened["user"]["login"] = json!("Watcher-Bot");
-        let mut batch = github_item(2, 2, "interesting created batch", created.clone(), true);
-        batch["user"]["login"] = json!("merge-bot[bot]");
-        database::record_github_page(
-            "acme".into(),
-            "repo".into(),
-            vec![
-                parse_github_item(&opened).unwrap(),
-                parse_github_item(&batch).unwrap(),
-            ],
-            database::GithubFeedProgress::Main(created),
-        )
-        .unwrap();
-        let mut sessions = Vec::new();
-        for id in ["opener", "other"] {
-            let mut session = database::test_session(id, "project");
-            session.created_at = cursor.watch_started_at.clone();
-            database::save_session(&session).unwrap();
-            sessions.push(session);
-        }
-        use mj_core::state::{
-            MaterializedExecutionState, MaterializedSession, TranscriptBody, TranscriptItem,
-        };
-        database::save_materialized_session(&MaterializedSession {
-            session_id: "opener".into(),
-            applied_event_ordinal: 1,
-            applied_event_digest: "1".repeat(64),
-            last_activity_at_ms: Some(1),
-            execution: MaterializedExecutionState::Idle,
-            session_title: None,
-            configuration: Default::default(),
-            transcript: vec![Arc::new(TranscriptItem {
-                stable_id: "tool:1".into(),
-                position: 1,
-                latest_content_event_ordinal: None,
-                created_at_ms: created_ms - 3000,
-                last_changed_at_ms: created_ms + 2000,
-                body: TranscriptBody::Tool {
-                    call: (json!({
-                        "toolCallId": "call-1",
-                        "title": "Open the pull request",
-                        "kind": "execute",
-                        "status": "completed",
-                        "rawInput": {"command": "python open_item.py"}
-                    }))
-                    .into(),
-                    terminal_outputs: vec![mj_core::transcript::TerminalOutputRecord {
-                        terminal_id: "call-1".into(),
-                        output: "https://github.com/acme/repo/pull/1\n".into(),
-                        truncated: false,
-                        exit_code: Some(0),
-                        signal: None,
-                    }],
-                    terminal_refs: vec![],
-                    presentation: None,
-                },
-            })],
-            queued_prompts: vec![],
-            pending_elicitations: vec![],
-            active_turn: None,
-            last_turn_outcome: None,
-        })
-        .unwrap();
-        let (api, server) = start_fake_github(FakeGithub::default()).await;
-        classify_recorded_items(
-            "acme",
-            "repo",
-            &sessions,
-            fake_classifier(),
-            &cursor.watch_started_at,
-            &api,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        let watches = database::load_github_watches("acme", "repo").unwrap();
-        assert_eq!(
-            watches
-                .iter()
-                .map(|watch| (watch.number, watch.creator_session_id.as_deref()))
-                .collect::<Vec<_>>(),
-            vec![(1, Some("opener")), (2, None)],
-            "the opening call claims item 1; another account's batch is watched for its interested sessions, with no creator"
-        );
-        let mut interest = database::pending_mailbox_events(1000)
-            .unwrap()
-            .into_iter()
-            .map(|row| row.event_key)
-            .collect::<Vec<_>>();
-        interest.sort();
-        assert_eq!(
-            interest,
-            vec![
-                "github:acme/repo#1:interest:other",
-                "github:acme/repo#2:interest:opener",
-                "github:acme/repo#2:interest:other",
-            ]
-        );
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    }
-
-    /// Run with MJ_GITHUB_DRY_RUN pointing to a private JSON file containing
-    /// {since, items:[{item:<issues entry>, timeline:[<timeline entries>]}]}.
-    /// This entry point never opens a store or sends a request.
-    #[test]
-    #[ignore = "requires private read-only GitHub capture"]
-    fn github_timeline_read_only_dry_run() {
-        let path = std::env::var_os("MJ_GITHUB_DRY_RUN").expect("MJ_GITHUB_DRY_RUN");
-        let capture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let mut counts = BTreeMap::<String, usize>::new();
-        let mut examples = Vec::new();
-        for captured in capture["items"].as_array().unwrap() {
-            let item = parse_github_item(&captured["item"]).unwrap();
-            let watch = database::GithubItemWatch {
-                owner: "brokkai".into(),
-                repo: "bifrost-dev".into(),
-                number: item.number,
-                creator_session_id: Some("dry-run".into()),
-                kind: item.kind,
-                title: item.title,
-                url: item.url,
-                created_at: item.created_at,
-                timeline_at: capture["since"].as_str().unwrap().into(),
-                timeline_id: 0,
-                review_comments_at: capture["since"].as_str().unwrap().into(),
-                review_comments_id: 0,
-                processed_at: String::new(),
-                recorded_updated_at: Some(item.updated_at),
-                lifecycle: None,
-            };
-            let comments = captured["review_comments"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let mapped = map_item_activity(
-                &watch,
-                captured["timeline"].as_array().unwrap(),
-                &comments,
-                captured["pull"]["merged_at"].as_str(),
-            )
-            .unwrap();
-            for event in mapped.events {
-                let body = serde_json::to_value(&event.body).unwrap();
-                let kind = body["type"].as_str().unwrap().to_owned();
-                *counts.entry(kind.clone()).or_default() += 1;
-                if examples.len() < 12 {
-                    // No titles, comment text, review text, or user logins leave this test.
-                    examples.push(json!({"key":event.key,"type":kind,"at":event.timestamp}));
-                }
-            }
-        }
-        println!(
-            "DRY_RUN {}",
-            json!({"items":capture["items"].as_array().unwrap().len(),"since":capture["since"],"counts":counts,"examples":examples})
-        );
-    }
-
     fn github_item(
         id: u64,
         number: u64,
@@ -4247,30 +2064,1201 @@ mod tests {
         item
     }
 
-    async fn retrying_user(State(state): State<LoginRetryServer>) -> Response {
-        if state.requests.fetch_add(1, Ordering::SeqCst) == 0 {
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        } else {
-            Json(json!({"login": "watcher-bot"})).into_response()
+    struct TestHost;
+    impl GithubWatchHost for TestHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            GithubWatchSnapshot {
+                enabled: true,
+                config: GithubWatchConfig::default(),
+                state: mj_core::state::State::default(),
+            }
+        }
+        fn github_events_enabled(&self) -> bool {
+            true
+        }
+        async fn github_token_for_repository(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
         }
     }
 
-    async fn disable_after_issues(State(state): State<DisablePollServer>) -> Json<Vec<Value>> {
-        state.requests.fetch_add(1, Ordering::SeqCst);
-        let item = github_item(
-            2,
-            2,
-            "interesting issue after opt-out",
-            (Utc::now() + chrono::Duration::seconds(30)).to_rfc3339(),
-            false,
-        );
-        state.enabled.store(false, Ordering::SeqCst);
-        Json(vec![item])
+    #[derive(Default)]
+    struct ScopedHost(std::sync::Mutex<Vec<(String, String)>>);
+    impl GithubWatchHost for ScopedHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            TestHost.github_watch_snapshot()
+        }
+        fn github_events_enabled(&self) -> bool {
+            true
+        }
+        async fn github_token_for_repository(
+            &self,
+            owner: &str,
+            repo: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            self.0.lock().unwrap().push((owner.into(), repo.into()));
+            Ok(Some(
+                if (owner, repo) == ("acme", "backend") {
+                    "test-token"
+                } else {
+                    "wrong-token"
+                }
+                .into(),
+            ))
+        }
     }
 
-    async fn count_ping(State(state): State<DisablePollServer>) -> Json<Value> {
-        state.requests.fetch_add(1, Ordering::SeqCst);
-        Json(json!({"ok": true}))
+    fn save_tool(session_id: &str, command: &str, output: &str, status: &str) {
+        save_tool_at(session_id, command, output, status, 1_767_225_601_000);
+    }
+
+    fn save_tool_at(
+        session_id: &str,
+        command: &str,
+        output: &str,
+        status: &str,
+        completed_at: i64,
+    ) {
+        use mj_core::state::{
+            MaterializedExecutionState, MaterializedSession, TranscriptBody, TranscriptItem,
+        };
+        let tool = TranscriptItem {
+            stable_id: "tool:1".into(), position: 1, latest_content_event_ordinal: None,
+            created_at_ms: 1_767_225_600_000, last_changed_at_ms: completed_at,
+            body: TranscriptBody::Tool {
+                call: json!({"toolCallId":"call-1", "title":"Run command", "kind":"execute", "status":status, "rawInput":{"command":command}}).into(),
+                terminal_outputs: vec![mj_core::transcript::TerminalOutputRecord { terminal_id: "call-1".into(), output: output.into(), truncated: false, exit_code: Some(0), signal: None }],
+                terminal_refs: vec![], presentation: None,
+            },
+        };
+        database::save_materialized_session(&MaterializedSession {
+            session_id: session_id.into(),
+            applied_event_ordinal: 1,
+            applied_event_digest: "1".repeat(64),
+            last_activity_at_ms: Some(tool.last_changed_at_ms),
+            execution: MaterializedExecutionState::Idle,
+            session_title: None,
+            configuration: Default::default(),
+            transcript: vec![Arc::new(tool)],
+            queued_prompts: vec![],
+            pending_elicitations: vec![],
+            active_turn: None,
+            last_turn_outcome: None,
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_actions_register_owner_on_existing_and_created_items() {
+        if !run_isolated_child("worker_actions_register_owner_on_existing_and_created_items") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("owner", "project");
+        database::save_session(&owner).unwrap();
+        let host = Arc::new(TestHost);
+        for (actor_id, command, number, role, has_output) in [
+            (
+                "worker-pr-create",
+                "gh pr create -R acme/repo",
+                10,
+                database::GithubSubscriptionRole::Creator,
+                true,
+            ),
+            (
+                "worker-issue-comment",
+                "gh issue comment 11 -R acme/repo --body hello",
+                11,
+                database::GithubSubscriptionRole::Participant,
+                true,
+            ),
+            (
+                "worker-issue-create",
+                "gh issue create -R acme/repo",
+                12,
+                database::GithubSubscriptionRole::Creator,
+                true,
+            ),
+            (
+                "worker-api-create",
+                "gh api repos/acme/repo/issues -f title=hello",
+                13,
+                database::GithubSubscriptionRole::Creator,
+                true,
+            ),
+            (
+                "worker-review",
+                "gh pr review 14 -R acme/repo --approve",
+                14,
+                database::GithubSubscriptionRole::Participant,
+                false,
+            ),
+            (
+                "worker-api-comment",
+                "gh api repos/acme/repo/issues/15/comments -f body=hello",
+                15,
+                database::GithubSubscriptionRole::Participant,
+                false,
+            ),
+            (
+                "worker-pr-comment",
+                "gh pr comment 16 -R acme/repo --body hello",
+                16,
+                database::GithubSubscriptionRole::Participant,
+                false,
+            ),
+        ] {
+            let actor = database::test_session(actor_id, "project");
+            database::save_session(&actor).unwrap();
+            let pull_request = command.starts_with("gh pr ");
+            let path = if pull_request { "pull" } else { "issues" };
+            let url = format!("https://github.com/acme/repo/{path}/{number}");
+            save_tool(
+                actor_id,
+                command,
+                if has_output { &url } else { "" },
+                "completed",
+            );
+            let item = parse_github_item(&github_item(
+                number,
+                number,
+                "item",
+                "2025-12-01T00:00:00Z".into(),
+                pull_request,
+            ))
+            .unwrap();
+            database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
+            scan_actor(
+                &host,
+                &GithubWatchConfig::default(),
+                PollControl::always_enabled(),
+                &actor,
+                &owner,
+            )
+            .await
+            .unwrap();
+            let subscribers =
+                database::load_github_watch_subscriptions("acme", "repo", number as i64).unwrap();
+            assert_eq!(subscribers.len(), 1);
+            assert_eq!(subscribers[0].session_id, "owner");
+            assert_eq!(subscribers[0].role, role);
+        }
+    }
+
+    #[tokio::test]
+    async fn opaque_script_output_registers_matching_feed_creation() {
+        if !run_isolated_child("opaque_script_output_registers_matching_feed_creation") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("opaque-create", "project");
+        database::save_session(&session).unwrap();
+        save_tool(
+            &session.id,
+            "python open.py",
+            "https://github.com/acme/repo/issues/20",
+            "completed",
+        );
+        let mut item = parse_github_item(&github_item(
+            20,
+            20,
+            "item",
+            "2026-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        item.author = "watcher-bot".into();
+        let fake = FakeGithub::default();
+        let mut response = github_item(20, 20, "item", "2026-01-01T00:00:00Z".into(), false);
+        response["user"]["login"] = json!(item.author);
+        fake.data.lock().await.items.push(response);
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        scan_actor(
+            &Arc::new(TestHost),
+            &config,
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        let subscriptions = database::load_github_watch_subscriptions("acme", "repo", 20).unwrap();
+        assert_eq!(subscriptions.len(), 1);
+        assert_eq!(
+            subscriptions[0].role,
+            database::GithubSubscriptionRole::Creator
+        );
+        assert_eq!(fake.data.lock().await.item_requests, vec![20]);
+        let bogus = database::test_session("opaque-bogus", "project");
+        database::save_session(&bogus).unwrap();
+        save_tool(
+            &bogus.id,
+            "python open.py",
+            "https://github.com/acme/repo/issues/999",
+            "completed",
+        );
+        scan_actor(
+            &Arc::new(TestHost),
+            &config,
+            PollControl::always_enabled(),
+            &bogus,
+            &bogus,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_session_tool_batch(&bogus.id)
+                .unwrap()
+                .is_none()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unsettled_tool_is_retried_after_it_settles() {
+        if !run_isolated_child("unsettled_tool_is_retried_after_it_settles") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("settling", "project");
+        database::save_session(&session).unwrap();
+        let item = parse_github_item(&github_item(
+            10,
+            10,
+            "item",
+            "2025-12-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
+        let command = "gh pr create -R acme/repo";
+        let url = "https://github.com/acme/repo/pull/10";
+        let host = Arc::new(TestHost);
+        save_tool(&session.id, command, url, "in_progress");
+        scan_actor(
+            &host,
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 10)
+                .unwrap()
+                .is_empty()
+        );
+        save_tool(&session.id, command, url, "completed");
+        scan_actor(
+            &host,
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            database::load_github_watch_subscriptions("acme", "repo", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    // Hard-won: a worker's unsettled tool can post before its owner is notified.
+    #[tokio::test]
+    async fn unsettled_worker_defers_only_possible_echo_until_next_poll() {
+        if !run_isolated_child("unsettled_worker_defers_only_possible_echo_until_next_poll") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("owner", "project");
+        let mut worker = database::test_session("worker", "project");
+        worker.state = SessionState::Running;
+        database::save_session(&owner).unwrap();
+        database::save_session(&worker).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "item",
+            "2025-12-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:03Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &owner,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        let command = "gh pr comment 10 -R acme/repo --body hello";
+        save_tool(&worker.id, command, "", "in_progress");
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            data.timelines.insert(10, vec![
+                json!({"event":"commented", "id":555, "created_at":"2026-01-01T00:00:02Z", "user":{"login":"watcher-bot"}, "body":"own"}),
+                json!({"event":"commented", "id":556, "created_at":"2026-01-01T00:00:03Z", "user":{"login":"alice"}, "body":"reply"}),
+            ]);
+        }
+        let (api, server) = start_fake_github(fake).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(owner.id.clone(), owner.clone());
+        state.sessions.insert(worker.id.clone(), worker.clone());
+        state.subagents.insert(
+            worker.id.clone(),
+            serde_json::from_value(json!({
+                "kind":"worker", "child_session_id":worker.id, "parent_session_id":owner.id,
+                "task_name":"task", "profile_id":"profile", "working_directory":"/tmp",
+                "request_key":"worker", "created_at":"2026-01-01T00:00:00Z", "supervisor":false
+            }))
+            .unwrap(),
+        );
+        let snapshot = GithubWatchSnapshot {
+            enabled: true,
+            config,
+            state,
+        };
+        let before = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        poll_cycle(
+            Arc::new(TestHost),
+            GithubWatchSnapshot {
+                enabled: true,
+                config: snapshot.config.clone(),
+                state: snapshot.state.clone(),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].event_key.contains("comment:556"));
+        let after = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        assert_eq!(after.timeline_at, before.timeline_at);
+        assert_eq!(after.processed_at, before.processed_at);
+        save_tool_at(
+            &worker.id,
+            command,
+            "https://github.com/acme/repo/pull/10#issuecomment-555",
+            "completed",
+            1_767_225_604_000,
+        );
+        poll_cycle(Arc::new(TestHost), snapshot, &CancellationToken::new())
+            .await
+            .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].event_key.contains("comment:556"));
+        let after = database::load_github_watches("acme", "repo")
+            .unwrap()
+            .remove(0);
+        assert_ne!(after.timeline_at, before.timeline_at);
+        server.abort();
+    }
+
+    fn with_project_repo(session: &mut SessionRecord, owner: &str, repo: &str) {
+        use mj_core::config::ProjectBundle;
+        use mj_core::repository::ProjectBundleSnapshot;
+        session.project = Some(Arc::new(ProjectBundleSnapshot {
+            bundle: ProjectBundle {
+                primary_repo: "primary".into(),
+                repositories: vec![mj_core::config::ProjectRepository {
+                    id: "primary".into(),
+                    github: Some(format!("{owner}/{repo}")),
+                    destination: "primary".into(),
+                    ..Default::default()
+                }],
+            },
+            identities: BTreeMap::from([(
+                "primary".into(),
+                RepositoryIdentity::Github(owner.into(), repo.into()),
+            )]),
+            network_sources: BTreeMap::new(),
+            plain_directories: BTreeSet::new(),
+        }));
+    }
+
+    #[tokio::test]
+    async fn cross_repo_comment_hydrates_only_the_item_and_delivers_replies() {
+        if !run_isolated_child("cross_repo_comment_hydrates_only_the_item_and_delivers_replies") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let mut session = database::test_session("cross-repo", "project");
+        with_project_repo(&mut session, "acme", "frontend");
+        database::save_session(&session).unwrap();
+        save_tool(
+            &session.id,
+            "gh issue comment 77 -R acme/backend --body hello",
+            "",
+            "completed",
+        );
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            let mut item = github_item(77, 77, "old issue", "2025-01-01T00:00:00Z".into(), false);
+            item["updated_at"] = json!("2026-01-02T00:00:00Z");
+            data.items.push(item);
+            data.timelines.insert(77, vec![json!({"event":"commented", "id":88, "created_at":"2026-01-02T00:00:00Z", "user":{"login":"other"}, "body":"reply"})]);
+        }
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..GithubWatchConfig::default()
+        };
+        let host = Arc::new(ScopedHost::default());
+        scan_actor(
+            &host,
+            &config,
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(session.id.clone(), session);
+        poll_cycle(
+            host.clone(),
+            GithubWatchSnapshot {
+                enabled: true,
+                config,
+                state,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let data = fake.data.lock().await;
+        assert_eq!(data.item_requests, vec![77, 77]);
+        assert!(data.feed_queries.is_empty());
+        assert_eq!(data.timeline_requests, vec![77]);
+        drop(data);
+        assert_eq!(database::pending_mailbox_events(100).unwrap().len(), 1);
+        let calls = host.0.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .filter(|(o, r)| o == "acme" && r == "backend")
+                .count()
+                >= 2
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn subscriber_receives_other_owners_exact_action_during_own_turn() {
+        if !run_isolated_child("subscriber_receives_other_owners_exact_action_during_own_turn") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let a = database::test_session("creator-a", "project");
+        let b = database::test_session("participant-b", "project");
+        let worker = database::test_session("worker-a", "project");
+        for session in [&a, &b, &worker] {
+            database::save_session(session).unwrap();
+        }
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "item",
+            "2025-12-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:02Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &a,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        let host = Arc::new(TestHost);
+        save_tool(
+            &b.id,
+            "gh pr comment 10 -R acme/repo --body hello",
+            "https://github.com/acme/repo/pull/10#issuecomment-300",
+            "completed",
+        );
+        scan_actor(
+            &host,
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &b,
+            &b,
+        )
+        .await
+        .unwrap();
+        save_tool(
+            &worker.id,
+            "gh pr comment 10 -R acme/repo --body hello",
+            "https://github.com/acme/repo/pull/10#issuecomment-301",
+            "completed",
+        );
+        scan_actor(
+            &host,
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &worker,
+            &a,
+        )
+        .await
+        .unwrap();
+        database::seed_github_test_turns(&b.id, 1, 2, 1_767_225_600_000).unwrap();
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            data.timelines.insert(10, vec![
+                json!({"event":"commented", "id":100, "created_at":"2025-12-31T23:59:59Z", "user":{"login":"other"}, "body":"history"}),
+                json!({"event":"commented", "id":301, "created_at":"2026-01-01T00:00:01Z", "user":{"login":"watcher-bot"}, "body":"a's comment"})
+            ]);
+        }
+        let (api, server) = start_fake_github(fake.clone()).await;
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.target_session_id == a.id && r.event_key.contains("comment:301"))
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.target_session_id == b.id && r.event_key.contains("comment:100"))
+        );
+        let row = rows
+            .iter()
+            .find(|r| r.target_session_id == b.id && r.event_key.contains("comment:301"))
+            .unwrap();
+        let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
+        assert!(event.wake);
+        assert!(matches!(
+            event.body,
+            MailboxEventBody::GithubComment {
+                recipient: mj_core::mailbox::LifecycleRecipient::Interested,
+                ..
+            }
+        ));
+        assert_eq!(fake.data.lock().await.comment_queries.len(), 1);
+        server.abort();
+    }
+
+    // Hard-won: review round 1: replies and same-ID reviews must survive a long comment tool.
+    #[tokio::test]
+    async fn long_comment_keeps_reply_and_same_id_review() {
+        if !run_isolated_child("long_comment_keeps_reply_and_same_id_review") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("long-comment", "project");
+        database::save_session(&session).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "PR",
+            "2025-01-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:10Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
+        save_tool_at(
+            &session.id,
+            "gh pr comment 10 -R acme/repo --body hello",
+            "https://github.com/acme/repo/pull/10#issuecomment-42",
+            "completed",
+            1_767_225_630_000,
+        );
+        scan_actor(
+            &Arc::new(TestHost),
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        let fake = FakeGithub::default();
+        fake.data.lock().await.timelines.insert(10, vec![
+            json!({"event":"commented", "id":42, "created_at":"2026-01-01T00:00:01Z", "user":{"login":"watcher-bot"}, "body":"own"}),
+            json!({"event":"commented", "id":43, "created_at":"2026-01-01T00:00:10Z", "user":{"login":"other"}, "body":"reply"}),
+            json!({"event":"reviewed", "id":42, "submitted_at":"2026-01-01T00:00:10Z", "user":{"login":"watcher-bot"}, "body":"review", "state":"APPROVED"}),
+        ]);
+        let (api, server) = start_fake_github(fake).await;
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        assert!(!rows.iter().any(|r| r.event_key.contains("comment:42")));
+        assert!(rows.iter().any(|r| r.event_key.contains("comment:43")));
+        assert!(rows.iter().any(|r| r.event_key.contains("review:42")));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn clear_fences_inflight_registration_and_old_worker_action() {
+        use mj_core::state::{TranscriptBody, TranscriptItem};
+        use mj_core::storage::{MaterializedSessionMutation, TranscriptMutation};
+        if !run_isolated_child("clear_fences_inflight_registration_and_old_worker_action") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("cleared-owner", "project");
+        let worker = database::test_session("old-worker", "project");
+        database::save_session(&owner).unwrap();
+        database::save_session(&worker).unwrap();
+        save_tool_at(
+            &worker.id,
+            "gh issue comment 10 -R acme/repo --body old",
+            "https://github.com/acme/repo/issues/10#issuecomment-1",
+            "completed",
+            1_767_225_630_000,
+        );
+        let item = parse_github_item(&github_item(
+            10,
+            10,
+            "item",
+            "2025-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        let stale = registration(
+            "acme",
+            "repo",
+            &owner,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        );
+        let clear = MaterializedSessionMutation {
+            clear_mailbox: true,
+            transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
+                stable_id: format!("{}clear", mj_core::archive::CONTEXT_BOUNDARY_PREFIX),
+                position: 1,
+                latest_content_event_ordinal: None,
+                created_at_ms: 1_767_225_602_000,
+                last_changed_at_ms: 1_767_225_602_000,
+                body: TranscriptBody::System {
+                    text: "clear".into(),
+                },
+            })],
+            ..Default::default()
+        };
+        database::apply_projection_event(&owner.id, 1, "", &"1".repeat(64), &clear).unwrap();
+        assert!(!database::commit_github_watch_registration(stale).unwrap());
+        scan_actor(
+            &Arc::new(TestHost),
+            &GithubWatchConfig::default(),
+            PollControl::always_enabled(),
+            &worker,
+            &owner,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_hydration_failure_keeps_tool_cursor_for_retry() {
+        if !run_isolated_child("transient_hydration_failure_keeps_tool_cursor_for_retry") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("hydrate-retry", "project");
+        database::save_session(&session).unwrap();
+        save_tool(
+            &session.id,
+            "gh issue comment 77 -R acme/repo --body hi",
+            "",
+            "completed",
+        );
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            data.fail.insert(77);
+            data.items.push(github_item(
+                77,
+                77,
+                "old",
+                "2025-01-01T00:00:00Z".into(),
+                false,
+            ));
+        }
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        let host = Arc::new(TestHost);
+        scan_actor(
+            &host,
+            &config,
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_session_tool_batch(&session.id)
+                .unwrap()
+                .is_some()
+        );
+        fake.data.lock().await.fail.remove(&77);
+        scan_actor(
+            &host,
+            &config,
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            database::load_github_watch_subscriptions("acme", "repo", 77)
+                .unwrap()
+                .len(),
+            1
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_item_does_not_wedge_scan_and_gone_timeline_does_not_fail() {
+        if !run_isolated_child("missing_item_does_not_wedge_scan_and_gone_timeline_does_not_fail") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("gone-item", "project");
+        database::save_session(&session).unwrap();
+        save_tool(
+            &session.id,
+            "gh issue comment 77 -R acme/repo --body hi",
+            "",
+            "completed",
+        );
+        let fake = FakeGithub::default();
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        scan_actor(
+            &Arc::new(TestHost),
+            &config,
+            PollControl::always_enabled(),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert!(
+            database::load_github_session_tool_batch(&session.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 77)
+                .unwrap()
+                .is_empty()
+        );
+        let mut item = parse_github_item(&github_item(
+            78,
+            78,
+            "gone",
+            "2026-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-02T00:00:00Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &session,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        fake.data.lock().await.gone.insert(78);
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        assert!(database::pending_mailbox_events(100).unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn disabled_poll_does_not_commit_scanned_tool() {
+        if !run_isolated_child("disabled_poll_does_not_commit_scanned_tool") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let session = database::test_session("disabled", "project");
+        database::save_session(&session).unwrap();
+        save_tool(
+            &session.id,
+            "gh issue comment 10 -R acme/repo --body hi",
+            "",
+            "completed",
+        );
+        let item = parse_github_item(&github_item(
+            10,
+            10,
+            "issue",
+            "2025-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item).unwrap();
+        let error = scan_actor(
+            &Arc::new(TestHost),
+            &GithubWatchConfig::default(),
+            PollControl::new(|| false),
+            &session,
+            &session,
+        )
+        .await
+        .unwrap_err();
+        assert!(is_github_events_disabled(&error));
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            database::load_github_session_tool_batch(&session.id)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Hard-won: b4476dc76: same-account actions during a session turn were echoed to the actor.
+    #[tokio::test]
+    async fn own_activity_without_exact_action_uses_turn_window() {
+        if !run_isolated_child("own_activity_without_exact_action_uses_turn_window") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("turn-owner", "project");
+        database::save_session(&owner).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "issue",
+            "2025-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:02Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &owner,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        database::seed_github_test_turns(&owner.id, 1, 2, 1_767_225_600_000).unwrap();
+        let fake = FakeGithub::default();
+        fake.data.lock().await.timelines.insert(10,vec![json!({"event":"commented","id":301,"created_at":"2026-01-01T00:00:01Z","user":{"login":"watcher-bot"},"body":"own"})]);
+        let (api, server) = start_fake_github(fake).await;
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        assert!(database::pending_mailbox_events(100).unwrap().is_empty());
+        server.abort();
+    }
+
+    // Hard-won: 5f5e74082: a merged pull request could appear only as a close in its timeline.
+    #[tokio::test]
+    async fn close_at_merge_time_is_reported_as_merge() {
+        if !run_isolated_child("close_at_merge_time_is_reported_as_merge") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let owner = database::test_session("merge-owner", "project");
+        database::save_session(&owner).unwrap();
+        let mut item = parse_github_item(&github_item(
+            10,
+            10,
+            "pull",
+            "2026-01-01T00:00:00Z".into(),
+            true,
+        ))
+        .unwrap();
+        item.updated_at = "2026-01-01T00:00:10Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "repo",
+            &owner,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        let fake = FakeGithub::default();
+        {
+            let mut data = fake.data.lock().await;
+            data.timelines.insert(10,vec![json!({"event":"closed","id":31,"created_at":"2026-01-01T00:00:05Z","actor":{"login":"merger"}})]);
+            data.pulls
+                .insert(10, json!({"merged_at":"2026-01-01T00:00:05Z"}));
+        }
+        let (api, server) = start_fake_github(fake.clone()).await;
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        let rows = database::pending_mailbox_events(100).unwrap();
+        let event: mj_core::mailbox::MailboxEvent =
+            serde_json::from_str(&rows[0].event_json).unwrap();
+        assert!(matches!(
+            event.body,
+            MailboxEventBody::GithubPullRequestLifecycle {
+                change: MailboxPullRequestChange::Merged,
+                ..
+            }
+        ));
+        assert_eq!(fake.data.lock().await.pull_requests, vec![10]);
+        server.abort();
+    }
+
+    // Hard-won: review f2c1683: later review-comment reads must not advance the timeline cursor.
+    #[test]
+    fn timeline_sources_keep_independent_cursors_and_event_ids() {
+        let at = "2026-01-01T00:00:00Z";
+        let watch = database::GithubItemWatch {
+            owner: "acme".into(),
+            repo: "repo".into(),
+            number: 10,
+            kind: "pull_request".into(),
+            title: "title".into(),
+            url: "url".into(),
+            created_at: at.into(),
+            timeline_at: at.into(),
+            timeline_id: 0,
+            review_comments_at: at.into(),
+            review_comments_id: 0,
+            processed_at: at.into(),
+            recorded_updated_at: None,
+        };
+        let events = [
+            json!({"event":"commented", "id":7, "created_at":"2026-01-01T00:00:01Z", "user":{"login":"a"}, "body":"hello"}),
+        ];
+        let comments = [
+            json!({"id":9, "created_at":"2026-01-01T00:00:02Z", "updated_at":"2026-01-01T00:00:02Z", "user":{"login":"b"}, "body":"review"}),
+        ];
+        let mapped = map_item_activity(&watch, &events, &comments, None).unwrap();
+        assert_eq!(mapped.cursor_id, 7);
+        assert_eq!(mapped.review_comments_id, 9);
+        assert_eq!(
+            mapped
+                .events
+                .iter()
+                .map(|e| e.github_id)
+                .collect::<Vec<_>>(),
+            vec![Some(7), Some(9)]
+        );
+    }
+
+    #[test]
+    fn ownership_follows_worker_ancestry_and_rejects_cycles_and_reviewers() {
+        use mj_core::subagent::SubagentMetadata;
+        fn child(id: &str, parent: &str, kind: &str, orchestrator: bool) -> SubagentMetadata {
+            serde_json::from_value(json!({
+                "kind": kind, "child_session_id": id, "parent_session_id": parent,
+                "task_name": "task", "profile_id": "profile", "working_directory": "/tmp",
+                "request_key": id, "created_at": "2026-01-01T00:00:00Z", "supervisor": orchestrator
+            }))
+            .unwrap()
+        }
+        let mut state = mj_core::state::State::default();
+        for id in ["root", "orchestrator", "worker", "reviewer", "oracle"] {
+            state
+                .sessions
+                .insert(id.into(), database::test_session(id, "project"));
+        }
+        state.subagents.insert(
+            "orchestrator".into(),
+            child("orchestrator", "root", "worker", true),
+        );
+        state.subagents.insert(
+            "worker".into(),
+            child("worker", "orchestrator", "worker", false),
+        );
+        state.subagents.insert(
+            "reviewer".into(),
+            child("reviewer", "root", "reviewer", false),
+        );
+        assert_eq!(
+            resolve_subscription_owner(&state, "worker").unwrap().id,
+            "orchestrator"
+        );
+        state
+            .subagents
+            .insert("oracle".into(), child("oracle", "root", "oracle", false));
+        assert_eq!(
+            resolve_subscription_owner(&state, "root").unwrap().id,
+            "root"
+        );
+        assert_eq!(
+            resolve_subscription_owner(&state, "orchestrator")
+                .unwrap()
+                .id,
+            "orchestrator"
+        );
+        assert!(resolve_subscription_owner(&state, "reviewer").is_none());
+        assert!(resolve_subscription_owner(&state, "oracle").is_none());
+        state.subagents.get_mut("worker").unwrap().parent_session_id = "root".into();
+        assert_eq!(
+            resolve_subscription_owner(&state, "worker").unwrap().id,
+            "root"
+        );
+        state.subagents.get_mut("worker").unwrap().parent_session_id = "orchestrator".into();
+        state
+            .sessions
+            .get_mut("orchestrator")
+            .unwrap()
+            .no_github_events = true;
+        assert!(resolve_subscription_owner(&state, "worker").is_none());
+        state.subagents.get_mut("worker").unwrap().parent_session_id = "worker".into();
+        assert!(resolve_subscription_owner(&state, "worker").is_none());
+    }
+
+    #[tokio::test]
+    async fn github_rate_limit_deadline_is_shared_after_failed_requests() {
+        let state = RateLimitServer {
+            accepted: Arc::new(AtomicUsize::new(0)),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/retry-after", get(rate_limited_retry_after))
+            .route("/reset", get(rate_limited_reset))
+            .route("/ok", get(rate_limit_ok))
+            .with_state(state.clone());
+        let server =
+            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (path, token) in [
+            ("retry-after", "watch-rate-retry-after-test-token"),
+            ("reset", "watch-rate-reset-test-token"),
+        ] {
+            let limited_api = GithubApi::new(&base, Some(token.into())).unwrap();
+            assert!(limited_api.get_json(path, &[]).await.is_err());
+            let second_repository_api = GithubApi::new(&base, Some(token.into())).unwrap();
+            let blocked = tokio::time::timeout(
+                Duration::from_millis(150),
+                second_repository_api.get_json("ok", &[]),
+            )
+            .await;
+            assert!(
+                blocked.is_err(),
+                "the credential deadline must block requests"
+            );
+            assert_eq!(state.accepted.load(Ordering::SeqCst), 0);
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                second_repository_api.get_json("ok", &[]),
+            )
+            .await
+            .expect("rate-limit deadline expires")
+            .unwrap();
+            assert_eq!(state.accepted.load(Ordering::SeqCst), 1);
+            state.accepted.store(0, Ordering::SeqCst);
+        }
+
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn github_api_base_allows_plain_http_only_for_loopback_hosts() {
+        assert!(GithubApi::new("http://example.com", Some("secret".into())).is_err());
+        assert!(GithubApi::new("http://127.0.0.1:1234", None).is_ok());
+        assert!(GithubApi::new("http://localhost:1234", None).is_ok());
+        assert!(GithubApi::new("https://api.github.com", None).is_ok());
     }
 
     async fn rate_limited_retry_after() -> Response {

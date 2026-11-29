@@ -1527,8 +1527,6 @@ fn github_app_configuration_is_optional_and_round_trips() {
     configured.github.watch.interval_seconds = 30;
     configured.github.watch.api_base = "http://127.0.0.1:9411".into();
     configured.github.watch.enabled = false;
-    configured.github.watch.local_inference = true;
-    configured.github.watch.use_gpu = false;
     assert!(!configured.github_events_enabled());
     configured.save_to(&path).unwrap();
     let body = fs::read_to_string(&path).unwrap();
@@ -1549,7 +1547,18 @@ fn github_app_configuration_is_optional_and_round_trips() {
 
     let mut jev_off = Config::default();
     jev_off.jev.enabled = false;
-    assert!(!jev_off.github_events_enabled());
+    assert!(jev_off.github_events_enabled());
+
+    fs::write(
+        &path,
+        "version = 1\n[github.watch]\nlocal_inference = true\nuse_gpu = false\n",
+    )
+    .unwrap();
+    let legacy = Config::load_from(&path).unwrap();
+    legacy.save_to(&path).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("local_inference"));
+    assert!(!saved.contains("use_gpu"));
 
     for (legacy, current, expected) in [
         (Some(false), None, false),

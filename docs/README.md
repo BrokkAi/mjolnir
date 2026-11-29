@@ -36,6 +36,24 @@ Review the resulting dashboard, new-session wizard, and command-palette images,
 then run the site checks above. The generator is an ignored test so ordinary
 test runs never rewrite documentation assets.
 
+## Web UI screenshots
+
+The Web UI screenshots show the real compiled `web/` app with synthetic
+fixture data. After installing `web/` dependencies with `npm ci`, regenerate
+them from the `docs/` directory:
+
+```sh
+node scripts/capture-web-mobile.mjs
+node scripts/capture-web-usage.mjs
+```
+
+Both scripts build into a temporary directory, serve it with Vite preview,
+and use cached Playwright and Chromium. They do not start a daemon or change
+the application build output. Set `PLAYWRIGHT_MODULE` if Playwright is not
+available in the local or npx cache; its matching Chromium browser must already
+be installed. Review `src/assets/screenshots/web-mobile-*.png` and
+`src/assets/screenshots/web-usage-dashboard.png` before publishing the docs.
+
 ## Keeping documentation aligned
 
 Update the relevant guide and reference together when behavior changes:

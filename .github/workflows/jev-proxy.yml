@@ -5,12 +5,10 @@ on:
     branches: [master, 'ci/**']
     paths:
       - 'services/jev-proxy/**'
-      - 'mj-core/src/github_item/questions.json'
       - '.github/workflows/jev-proxy.yml'
   pull_request:
     paths:
       - 'services/jev-proxy/**'
-      - 'mj-core/src/github_item/questions.json'
       - '.github/workflows/jev-proxy.yml'
 
 permissions:

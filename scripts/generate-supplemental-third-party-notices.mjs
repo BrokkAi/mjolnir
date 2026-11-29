@@ -305,11 +305,11 @@ async function main() {
       "69.9.3",
       "oniguruma/COPYING",
       "Oniguruma tokenizer regular-expression engine",
-      "statically linked into the GitHub relevance tokenizer",
+      "statically linked into the Guardian tokenizer",
     ),
     {
       component: "Downloaded ONNX inference runtime",
-      source: "mj-github-relevance/src/github_student/runtime.json (official ONNX Runtime GitHub and Microsoft NuGet artifacts)",
+      source: "mj-github-relevance/src/onnx_runtime/runtime.json (official ONNX Runtime GitHub and Microsoft NuGet artifacts)",
       scope: "downloaded, verified and atomically cached at first preparation; not bundled in release archives",
       text: [
         "ONNX Runtime 1.23.0 is MIT licensed. Its LICENSE and ThirdPartyNotices.txt accompany the verified native library in the Mjolnir data-directory cache.",

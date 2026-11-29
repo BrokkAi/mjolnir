@@ -12,7 +12,6 @@ impl GithubWatchHost for RuntimeState {
         GithubWatchSnapshot {
             enabled: projection.config.github_events_enabled(),
             config: projection.config.github.watch,
-            jev: projection.config.jev,
             state: projection.state,
         }
     }
@@ -21,16 +20,17 @@ impl GithubWatchHost for RuntimeState {
         self.with_config(Config::github_events_enabled)
     }
 
-    fn push_public_notice(&self, text: String) {
-        self.push_public_notice("", text);
-    }
-
-    async fn github_token_for_session(&self, session_id: &str) -> Result<Option<String>> {
+    async fn github_token_for_repository(
+        &self,
+        owner: &str,
+        repo: &str,
+        session_id: &str,
+    ) -> Result<Option<String>> {
         let controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
             .context("load controller for GitHub watch credentials")??;
         controller
-            .github_token_for_session(session_id)
+            .github_token_for_repository(owner, repo, session_id)
             .await
             .context("resolve GitHub watch credential")
     }
@@ -130,6 +130,9 @@ fn parse_api_listen_address(
 }
 
 pub async fn run_daemon_process() -> Result<()> {
+    if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
+        tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
+    }
     // Checked before the store is locked so a bad value fails fast and leaves
     // no daemon state behind.
     let owner_pid = owner_pid_to_watch()?;

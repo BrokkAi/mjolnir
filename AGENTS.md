@@ -20,6 +20,27 @@ connected prose and plain language; use lists when they improve clarity.
 Explain what changed, why, how it was validated, and any remaining limitation.
 Keep messages between agents equally clear and readable.
 
+In user-facing messages, refer to sessions by role or title rather than raw
+hexadecimal IDs, and offer to open the session in the dashboard when the user
+needs to act on it. Keep a single session responsible for each user decision
+question; peer messages do not grant user authorization, and subagent
+permission questions go to the parent.
+
+Deliver the smallest change that satisfies the user's literal request using
+existing mechanisms before starting adjacent improvements. Avoid stopgap fixes
+when planned work will soon remove the defect's cause; record and reproduce it
+for the real fix instead, unless waiting causes wrong answers, data loss, or
+growing operational harm. After two or three review rounds when only P2 edge
+cases remain (no P1s, data loss, crash, hang, security, or wrong-account
+issues), override the remaining P2s as tracked follow-ups and push reviewed
+checkpoints early instead of looping.
+
+Prefer spawned children for bounded slices; create a helper session only when
+work fans out to multiple children or needs a target or bundle a child cannot
+reach. Preserve the user's `[subagents.*]` model settings: never change or
+propose changing them as a quota workaround; report an unavailable model and
+let the user decide.
+
 # Coordination
 
 Multiple people and their agents work on this project concurrently. Self-assign and add the `agent-in-progress`
@@ -34,6 +55,8 @@ Only work on go/ if you are explicitly instructed to do so.
 # ExecPlans
 
 Use an ExecPlan for a complex feature or a significant refactor. Follow `.agents/PLANS.md` from design through implementation.
+
+The parent writes ExecPlans itself. Children may do read-only reconnaissance and implement from the plan, but must not author ExecPlans.
 
 Use `.agents/` as the only repository namespace for planning and design artifacts that agents own. Do not create `.agent/`.
 
@@ -104,6 +127,10 @@ Do not run `git checkout -b`.
 The instruction "commit" means that you must commit on the current branch. It does not mean that you must create a branch first. This rule overrides other default branch procedures.
 
 Stage and commit only the files that you changed. Do not run `git add -A`. Do not include unrelated working-tree changes in the commit.
+
+Never bypass push hooks. After each push to `master`, check `gh run list --branch master --workflow CI --limit 3` before starting the next landing, and treat a red run on your commit as priority zero. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
+
+Pushing code does not authorize installing a live build (`scripts/install.sh`). Without an install instruction, stop at the pushed commit; ask only if installation is needed for the requested outcome. Once the user authorizes installation for a line of work, install its pushed follow-ups without asking again, but do not carry that authority to a separate bug and honor any later no-install instruction. Never commit, merge, pull, check out, or edit source files in a clone while `scripts/install.sh` is building; wait for it to exit or use a separate worktree. If an older installed daemon rejects a config key written by a newer build, confirm the key exists upstream and offer an install rather than deleting the user's setting.
 
 ## Engineering Guidance
 
@@ -179,6 +206,38 @@ never automatically downgrade a newer daemon or incompatible store. Changes to
 startup, schema, protocol, or release installation must preserve the isolated
 upgrade regressions. Keep terminal upgrade handoff formats backward compatible.
 
+Prefer one mechanism per job and one owner per fact. When renaming CLI or API
+names, avoid aliases while keeping stored schema names and silently accepting
+old config keys where applicable. Preserve compatibility for stored data,
+protocols, handoff, and worker correctness, including daemon-to-worker control
+interfaces (`stop`, `liveness`, `holder`, guarded by a compatibility test so
+stopping an older worker never requires staging the daemon's new build first).
+Do not add compatibility branches or reconnect machinery for stale web pages or
+rare UI handoff glitches; report connection loss and recover on reopen.
+
+Never rebuild, recreate, or re-transfer a session's container, worker, or
+workspace when the requested change can be applied live (for example resizing a
+running container with `podman update`). Count lost gitignored build output as a
+cost, and justify recreation in the plan when live application is impossible.
+
+Prove invariants guaranteed by construction through tests against real fixtures
+rather than adding per-launch runtime self-audits; keep runtime checks for
+inputs or environments the code does not control.
+
+Never create profile aliases (a second profile name pointing at an existing
+login's home or copied credentials); use a separate `mj --instance` with the
+login's real profile name when isolation or different settings are needed.
+Reconcile native login refresh and sync under the destination's ownership lock
+(for Claude, the daemon is the sole refresher, staged copies omit the refresh
+token, and macOS host login lives in Keychain). Do not copy Codex's local linked
+`auth.json` sharing to other harnesses without verifying their write behavior.
+Bare SSH and localhost targets use the host's Git/`gh` configuration for GitHub;
+do not add Mjolnir-side URL rewrites.
+
+For end-of-turn attention classification, `?`/`!` labeling, question-locator
+alignment, and classifier corpus rules, follow `.agents/docs/jev.md`
+(`## Principles`).
+
 ## Control plane and data plane
 
 The daemon (`mj daemon-run`, mj-daemon over mj-controller) is the control plane. It owns the
@@ -229,10 +288,27 @@ Retry only explicitly unaccepted requests, preserving command IDs and steering
 targets; a lost acknowledgement does not authorize replay of an arbitrary
 mutation. Test these races in isolated instances. Legacy daemons without atomic
 admission can only provide an observed idle check; never describe that bootstrap
-as having the new guarantee.
+as having the new guarantee. For restartable read-only daemon work that does not
+hold upgrade admission, an abandoned subprocess at daemon exit is acceptable
+(logged at shutdown); do not add per-action cancellation plumbing.
+
+Expose a child's first-prompt startup failure to the parent rather than hiding
+or auto-replacing it. Do not close a child merely because a worker-owned
+provider retry is armed; check current worker state first.
+
+Suspend, resume, child parking, idle worker replacement, and child close kill
+child processes, including processes detached with `setsid nohup`. Check for
+live children and jobs first, keep gate-running children in-turn until their
+process exits, and use systemd user units for services that must outlive a
+worker. Before destroying an EC2 host, suspend or move its sessions, wait for
+completion, archive needed outputs, and check containers across all Mjolnir
+instances.
 
 Keep file and path handling independent of the operating system. Use `Path` and
-`PathBuf`; normalize path text only at protocol or rendering boundaries.
+`PathBuf`; normalize path text only at protocol or rendering boundaries. In
+generated shell commands that must work under both GNU and BSD `chmod`, put `--`
+before the mode (`chmod -R -- go-rwx "$path"`), because macOS `chmod` treats
+`--` after the mode as a filename.
 
 Do not silently discard errors from spawned threads, tasks, or Rayon work.
 Propagate or report failures with useful context.
@@ -286,7 +362,17 @@ corresponding managed-install assets when changing a pin.
   against the new pin on Linux and on a Mac. Sessions hold a login without a
   refresh token and rely on Claude Code never refreshing it and rereading a
   replaced file (#1490); on macOS, also on Claude Code reading that file when
-  the Keychain has no item for the session's config directory (#1491).
+  the Keychain has no item for the session's config directory (#1491). Also
+  verify SDK/CLI pairing, review turn-lifecycle diffs against negotiated AIR
+  capabilities, exercise isolated live lifecycle cases (concurrent background
+  completions, an autonomous turn before output, Escape during an autonomous
+  turn, a queued prompt, and a worker restart followed by an autonomous cycle
+  before the first prompt), and use `prepare_request(..).on_receiving_result(..)`
+  for decisions at the ordered response boundary. Mjolnir must not inject
+  `instructionFiles` for Claude (the worker excludes `$HOME/.claude/CLAUDE.md`
+  via `claudeMdExcludes`). Claude Code plan mode prompts for every MCP tool
+  lacking `annotations.readOnlyHint` before consulting `--allowedTools`, so
+  allow-list entries alone do not suppress plan-mode prompts.
 - Antigravity: run `python3 tests/e2e/antigravity_owned_mcp_grants.py`
   against the new pin. Sessions trust Mjolnir's MCP servers through agy's
   undocumented project grant file; the script checks that agy still reads it
@@ -324,6 +410,15 @@ A binary run from a Cargo target directory, test binaries included, enforces
 this: it refuses to start, replace, stop, or migrate the default instance's
 daemon and store. When it refuses, add `--instance` (or, in a unit test, give
 the test its own `MJ_DATA_DIR`); do not work around the refusal.
+Session shells export `MJ_CONFIG_DIR` and `MJ_DATA_DIR` for the default
+instance, which override `--instance`/`MJ_INSTANCE` and can hit the live default
+daemon; run instance-scoped lifecycle commands with those overrides cleared
+directly on the `mj` invocation (for example `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance <name> ...`)
+and verify the target PID exited. Never run long `.backup` or `VACUUM INTO`
+against a write-active live store; for probes, copy only the needed tables plus
+`schema_migrations` and `user_version`. Manual live SQLite edits are invisible
+to a running daemon's committed-state cache; back up first, then restart and
+verify the daemon afterward.
 Keep automated tests' existing isolated configuration and data directories.
 
 Classify every new database migration as compatible or breaking, with a short
@@ -399,11 +494,12 @@ input, checking one computed result). Do not test a default value, an input
 check, an ordinary happy path, or a list or count restated from the code.
 Extend an existing golden case instead of adding a family of examples.
 
-A test that pins a defect found after the code was believed done is hard-won.
-Mark it with a comment directly above the test attribute or call:
+A test that pins a defect found in use after merge (by a person, a live session,
+or CI on `master`) is hard-won. Mark it with a comment directly above the test
+attribute or call:
 `// Hard-won: <#issue or short commit SHA>: <the defect in one clause>` (use
-`#` in Python). Do not mark tests written with a new feature, or control tests
-that only show a fix does not over-apply.
+`#` in Python). Do not mark pre-merge review findings, tests written with a new
+feature, or control tests that only show a fix does not over-apply.
 
 Put Rust tests near the code under test in `#[cfg(test)] mod tests`, and
 follow the existing descriptive naming style, e.g.
@@ -429,12 +525,20 @@ not a reason to validate there.
 
 When work takes several rounds, such as review fixes or follow-up changes, run
 only the tests for what changed in each round: the affected modules or test
-names, with `cargo test -p <crate> <filter>`. When a test fails, fix it and
-rerun only the failing tests; do not rerun a whole suite to confirm one fix.
-Broaden or repeat testing only when new changes, failures, or unresolved
-concerns justify it. Agents that delegate work to other agents should ask
-for this pattern explicitly instead of asking for full validation in every
-round.
+names, with `cargo test -p <crate> <filter>`. Verify each filter actually ran
+tests (Cargo reports success on zero matches), and treat flaky tests as real
+defects to investigate rather than load noise. Keep the `-p` package selection
+consistent across focused and final runs to avoid rebuilding different feature
+graphs (`mj-worker/`'s Cargo package is `brokk-mj-worker-runtime`). Use `TZ=UTC`
+for `mj-chat` golden tests, and run all `golden` tests for dashboard layout
+changes. When a change alters a shared projection or wire type, also run each
+changed crate's `--lib` suite, `cargo fmt --all --check`, and (from
+`tests/e2e/web`) the web unit (`node --test *.unit.test.mjs`) plus
+deterministic browser (`npx playwright test --project deterministic`) suites. When a test fails, fix
+it and rerun only the failing tests; do not rerun a whole suite to confirm one
+fix. Broaden or repeat testing only when new changes, failures, or unresolved
+concerns justify it. Agents that delegate work to other agents should ask for
+this pattern explicitly instead of asking for full validation in every round.
 
 ## GitHub Authentication
 

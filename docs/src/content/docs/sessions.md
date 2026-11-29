@@ -34,6 +34,8 @@ unread, `-` idle, `.` unknown, `?` unreachable, `x` failed, `^` starting, `~`
 resuming, `<>` moving, `#` checkpointing, `v` suspending, `=` suspended, and `X`
 destroying.
 
+For notification controls and delivery, see [Notifications](/notifications/).
+
 ## Needs attention
 
 A session needs attention when it is waiting for you rather than working. There are four reasons, from most to least urgent:
@@ -56,7 +58,7 @@ A stopped session whose failure needs you stays in Sessions until you resume it,
 Press **Create**, `n`, `N`, or `prefix+c` anywhere in the terminal
 dashboard. The full wizard resolves four things:
 
-1. A [profile](/profiles/) selects Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, or DSH and the credentials to use.
+1. A [profile](/profiles/) selects Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, or Antigravity and the credentials to use.
 2. A [target](/targets/) selects the local, container, SSH, or EC2 environment.
 3. A project source supplies the working directory: a [bundle](/workspaces-bundles/) for a managed target, or an existing directory for a bare target. A local bare directory need not be a Git checkout; an SSH bare directory does.
 4. A final launch review, with optional attached directories and per-session container sizing where the target supports them.
@@ -91,7 +93,7 @@ The prompt surface also understands:
   turn queues with the other work.
 - `/model` and `/effort` to change the harness settings. A change submitted during a turn queues with the other work.
 - `/fast`, `/plan`, and `/implement` when the active harness exposes the corresponding mode.
-- `/review` for an push review of committed work; see [Code review](/turn-review/).
+- `/review` for a push review of committed work; see [Code review](/turn-review/).
 - Agent-advertised slash commands, which appear in completion beside Mjolnir's local commands.
 
 Press `Esc` to cancel the active agent turn or shell command. This does not stop the worker, delete queued prompts, or detach the client. A prompt still waiting to join the running turn stays queued and runs next, so `Esc` is also how you stop waiting for a long tool call. Use `prefix+shift+c` only for a lifecycle operation such as launch, resume, or stop.
@@ -111,6 +113,25 @@ When Jev is confident that a running turn is waiting for you, the session is mar
 Jev also helps decide when a session is quiet, meaning its worker can be replaced by an upgrade, checkpointed, or moved without losing anything. A turn, a tool call, a queued message, or an active goal always keeps a session busy. When the only thing left is a background command, such as an idle watcher or a server left up for later, a confident "nobody needs this" lets the session count as quiet and the process stops with the worker. Without a confident answer, any leftover background work keeps the session busy. Your own shells are never judged this way.
 
 Each Jev request is also recorded in `jev-decisions/` under the daemon data directory and each worker root (four rotating 8 MiB files per owner) so you can see what was sent and what Mjolnir did with the answer. These files contain conversation text, and old entries expire through rotation. When Jev identifies a running turn as waiting for input, the transcript shows: **Classifier: The agent appears to be waiting for you. The harness may still be running.** When it ends a stale turn, the notice says the agent appeared to be wrapping up and that the harness may still be running.
+
+## How Mjolnir sub-agents work
+
+With Mjolnir delegation enabled, a parent uses `mj-agents` `spawn_worker` to
+start a child. When both task types are configured, `straightforward` is for
+bounded work with a clear path and `subtle` for work needing more judgment;
+with only Straightforward configured the tool has no task-type argument.
+`spawn_worker` returns a child ID and `report_dir`; `list_agents` shows status,
+including startup failures. A child ends its assignment with a handback report;
+longer evidence belongs in its report directory. Use `fetch` to list or copy
+files and directories from a child's target, and `close` when the child is no
+longer needed.
+
+`send_message` can deliver to a busy recipient at the next tool boundary on
+supported harnesses; otherwise it queues a turn. It wakes idle recipients and
+restarts parked children. Codex using the DeepSeek API receives messages after
+the current turn. Claude Code, Codex, DSH, OpenCode, and Antigravity support
+Mjolnir delegation tools; the available tools depend on the session's role and
+configuration. See [Profiles](/profiles/) for setup.
 
 ## Session actions
 
@@ -715,6 +736,8 @@ Only older current-v1 workers without ownership markers need `--profile` and `--
 After a Mjolnir upgrade, live workers are replaced at their next quiet point, when no prompt, shell command, or queued work is active. A continuously busy session keeps its original worker until it becomes quiet or is suspended.
 
 Continue with [durability and recovery](/durability/) for the archive guarantees, or [troubleshooting](/troubleshooting/) when a launch, checkpoint, or resume fails.
+
+See [Usage and quota](/usage-and-quota/) for dashboard and scheduling details.
 
 ## Quota recovery
 

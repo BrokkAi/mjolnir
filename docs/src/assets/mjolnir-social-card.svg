@@ -51,11 +51,14 @@
       <tspan x="2" y="300">• Claude Code</tspan>
       <tspan x="2" y="326">• Kimi Code</tspan>
       <tspan x="2" y="352">• Grok Build</tspan>
-      <tspan x="2" y="378">• Muse Code</tspan>
+      <tspan x="210" y="274">• Muse Code</tspan>
+      <tspan x="210" y="300">• OpenCode</tspan>
+      <tspan x="210" y="326">• DSH</tspan>
+      <tspan x="210" y="352">• Antigravity</tspan>
     </text>
   </g>
 
-  <text x="1142" y="74" text-anchor="end" fill="#8f839b" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="2.2">NATIVE RUST  ·  DURABLE SESSIONS  ·  FIVE HARNESSES</text>
+  <text x="1142" y="74" text-anchor="end" fill="#8f839b" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700" letter-spacing="2.2">NATIVE RUST  ·  DURABLE SESSIONS  ·  EIGHT HARNESSES</text>
 
   <g>
     <ellipse cx="925" cy="330" rx="280" ry="270" fill="url(#hammerGlow)"/>

@@ -913,20 +913,14 @@ dependencies = [
  "axum",
  "brokk-mj-core",
  "brokk-mj-targets",
- "brokk-mj-transcript",
- "chrono",
  "flate2",
  "futures",
- "half",
- "indexmap 2.14.0",
  "libloading 0.9.0",
  "ort",
  "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "sysinfo",
  "tar",
  "tempfile",
  "tokenizers",
@@ -943,7 +937,6 @@ dependencies = [
  "anyhow",
  "axum",
  "brokk-mj-core",
- "brokk-mj-github-relevance",
  "brokk-mj-store",
  "brokk-mj-targets",
  "brokk-mj-transcript",
@@ -1112,7 +1105,6 @@ dependencies = [
  "brokk-mj-checkpoint",
  "brokk-mj-client",
  "brokk-mj-core",
- "brokk-mj-github-relevance",
  "brokk-mj-harness-install",
  "brokk-mj-import",
  "brokk-mj-profile-catalog",
@@ -1296,12 +1288,10 @@ name = "brokk-mj-transcript"
 version = "2.78.0"
 dependencies = [
  "agent-client-protocol",
- "aho-corasick",
  "anyhow",
  "brokk-mj-core",
  "chrono",
  "indexmap 2.14.0",
- "libm",
  "regex",
  "serde",
  "serde_json",
@@ -3643,12 +3633,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "libmimalloc-sys"
 version = "0.1.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4431,7 +4415,6 @@ version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
 dependencies = [
- "half",
  "libloading 0.9.0",
  "ndarray",
  "ort-sys",

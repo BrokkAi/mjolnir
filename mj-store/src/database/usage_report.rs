@@ -455,6 +455,7 @@ mod tests {
         let connection = open(&path)?;
         // Reconstruct the previous revision, with a turn written before the index.
         super::super::legacy_schema::ensure_session_container_override_columns(&connection)?;
+        super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
         connection.execute_batch(
             "DROP INDEX session_turn_usage_completed_time;
@@ -558,6 +559,7 @@ mod tests {
             save_session_to(&path, &super::super::tests::session(id, "project"))?;
         }
         let connection = open(&path)?;
+        super::super::schema::restore_github_v166_schema(&connection);
         super::super::schema::restore_pre153_transcript_layout(&connection);
         connection.execute_batch(
             "DROP TRIGGER subagent_accounting_kind_insert;

@@ -30,7 +30,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
         "github" if path.len() == 1 => json!({"watch":{}}),
         "github" if key == "watch" => {
             let watch = mj_core::config::GithubWatchConfig::default();
-            json!({"enabled":watch.enabled,"use_gpu":watch.use_gpu,"interval_seconds":watch.interval_seconds,"api_base":watch.api_base})
+            json!({"enabled":watch.enabled,"interval_seconds":watch.interval_seconds,"api_base":watch.api_base})
         }
         "jev" if path.len() == 1 => json!({"enabled":true,"fastino_key":null}),
         "quota" => json!({}),
@@ -300,7 +300,6 @@ pub fn label(key: &str) -> String {
         "phone" => "Web Access",
         "review" => "Code Review",
         "watch" => "Watcher",
-        "use_gpu" => "Use GPU for GitHub relevance",
         "jev" => "Jev (hosted service)",
         "fastino_key" => "Fastino key",
         "quota" => "Quota checks",
@@ -387,7 +386,6 @@ pub fn field_label(path: &[String]) -> String {
     {
         ["github"] => "GitHub events".to_owned(),
         ["guardian", "use_gpu"] => "Use GPU for local classifier".to_owned(),
-        ["github", "watch", "use_gpu"] => "Use GPU for GitHub relevance".to_owned(),
         ["machines", _, "build_cache", "scheduler", "cpus"] => {
             "Concurrent compile permits".to_owned()
         }
@@ -581,10 +579,6 @@ pub fn section_summary(
         "github" => {
             if section["watch"]["enabled"] == Value::Bool(false) {
                 "Off".to_owned()
-            } else if !jev_enabled(draft) {
-                // `Config::github_events_enabled`: GitHub items are
-                // classified by Jev, so the GitHub watcher is off.
-                "Off · Jev is off (Privacy)".to_owned()
             } else {
                 "On · GitHub activity".to_owned()
             }
@@ -874,14 +868,8 @@ pub fn choices(path: &[String], draft: &Value) -> Vec<Value> {
     values.iter().map(|v| Value::String((*v).into())).collect()
 }
 
-/// Whether the draft leaves the hosted Jev service on.
-fn jev_enabled(draft: &Value) -> bool {
-    draft["jev"]["enabled"] != Value::Bool(false)
-}
-
 /// The description drawn above the page `path`: its [`help`], except where
-/// another setting in the draft changes what the page does. The GitHub
-/// watcher cannot run while Jev is off, whatever its own box says.
+/// another setting in the draft changes what the page does.
 pub fn page_help(path: &[String], draft: &Value) -> &'static str {
     page_specific_help(path, draft).unwrap_or_else(|| help(path))
 }
@@ -897,15 +885,6 @@ pub fn page_specific_help(path: &[String], draft: &Value) -> Option<&'static str
                     .any(|task| draft["_subagent_options"][task].is_null())) =>
         {
             "Discovering available subagent models. Unset models remain None until you choose one."
-        }
-        [section] | [section, _]
-            if section == "github"
-                && path
-                    .last()
-                    .is_some_and(|key| key == "github" || key == "watch")
-                && !jev_enabled(draft) =>
-        {
-            "Off because Jev is off: the GitHub watcher needs Jev to classify activity. Mailbox delivery and child reports remain available."
         }
         _ => return specific_help(path),
     })
@@ -951,11 +930,6 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
                 "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.",
             );
         }
-        ["github", "watch", "use_gpu"] => {
-            return Some(
-                "Automatically use a GPU only when it runs faster than the CPU. Turn off for CPU-only GitHub relevance scoring. Device failures select CPU and report a notice.",
-            );
-        }
         ["guardian"] => {
             return Some(
                 "Review permission requests using the local classifier and utility/ACP review path.",
@@ -978,7 +952,7 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         }
         ["github"] | ["github", "watch"] => {
             return Some(
-                "Receive GitHub activity selected by Jev. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
+                "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.",
             );
         }
         ["machines", _, "build_cache", "scheduler"] => {

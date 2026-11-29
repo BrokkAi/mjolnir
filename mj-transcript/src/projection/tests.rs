@@ -571,6 +571,7 @@ fn golden_mailbox_delivery_transcript() {
         false,
         100,
         MailboxEventBody::GithubComment {
+            recipient: Default::default(),
             item_kind: GithubItemKind::PullRequest,
             number: 12,
             title: "Mailbox delivery".into(),
@@ -655,6 +656,7 @@ fn golden_mailbox_delivery_transcript() {
             true,
             502,
             MailboxEventBody::GithubComment {
+            recipient: Default::default(),
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -681,6 +683,7 @@ fn golden_mailbox_delivery_transcript() {
             true,
             503,
             MailboxEventBody::GithubReview {
+            recipient: Default::default(),
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -696,6 +699,7 @@ fn golden_mailbox_delivery_transcript() {
             true,
             504,
             MailboxEventBody::GithubReviewComment {
+            recipient: Default::default(),
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -904,6 +908,7 @@ fn golden_mailbox_delivery_transcript() {
             false,
             712,
             MailboxEventBody::GithubReviewComment {
+                recipient: Default::default(),
                 item_kind: GithubItemKind::PullRequest,
                 number: 4623,
                 title: "Model Rust built-in macro values for CQ07".into(),
@@ -1011,6 +1016,7 @@ fn mailbox_deliveries_reference_their_external_events_row() {
         wake: true,
         created_at_ms: 1,
         body: MailboxEventBody::GithubReview {
+            recipient: Default::default(),
             item_kind: GithubItemKind::PullRequest,
             number: 7,
             title: "Delivery rows".into(),

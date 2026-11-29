@@ -433,9 +433,6 @@ impl DataLayout {
     pub fn snapshot_cache_dir(&self) -> PathBuf {
         self.entry(SNAPSHOT_CACHE)
     }
-    pub fn github_student_dir(&self) -> PathBuf {
-        self.entry(GITHUB_STUDENT)
-    }
     pub fn github_student_native_dir(&self) -> PathBuf {
         self.entry(GITHUB_STUDENT_NATIVE)
     }

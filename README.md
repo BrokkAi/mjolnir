@@ -3,7 +3,7 @@
 **Run many coding agents at once, and keep them working when you walk away.**
 
 Mjolnir (`mj`) is a terminal dashboard and background service for Claude Code,
-Codex, Kimi Code, Grok Build, Muse Code, OpenCode, and DSH. Each session runs
+Codex, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity. Each session runs
 on your laptop, in a container, on any machine you can SSH to, or on EC2, and
 keeps going after you close the terminal. You can move a session to another
 account, another agent, or another machine without starting over.
@@ -63,7 +63,7 @@ without you.
 - **Multi-repository projects** that start, move, and restore together.
 - **Scriptable.** Drive sessions with `mj new`, `mj prompt`, `mj wait`, an HTTP
   API, or `mj acp` for editors.
-- **Terminal and web.** A full terminal dashboard, plus a web viewer you can
+- **Terminal and Web UI.** A full terminal dashboard, plus a Web UI you can
   open from your phone over Tailscale.
 
 ## Install
@@ -81,8 +81,8 @@ npm install -g @brokkai/mjolnir
 ```
 
 Linux releases need glibc 2.28 or newer on x86-64 or ARM64. See the
-[installation guide](https://mjolnir.brokk.ai/install/) for Cargo, source
-builds, and desktop dependencies.
+[installation guide](https://mjolnir.brokk.ai/install/) for Cargo and source
+builds.
 
 ## Quick start
 
@@ -117,8 +117,12 @@ session end to end.
   [durability](https://mjolnir.brokk.ai/durability/): adoption, move, resume,
   checkpoints, and recovery.
 - [Terminal](https://mjolnir.brokk.ai/terminal-surface/) and
-  [web and desktop](https://mjolnir.brokk.ai/web-viewer/): controls and remote
+  [Web UI](https://mjolnir.brokk.ai/web-viewer/): controls and remote
   access.
+- [Notifications](https://mjolnir.brokk.ai/notifications/),
+  [Usage and quota](https://mjolnir.brokk.ai/usage-and-quota/),
+  [GitHub Watch](https://mjolnir.brokk.ai/github-watch/), and
+  [Mjolnir vs T3 Code](https://mjolnir.brokk.ai/vs-t3code/).
 - [Code review](https://mjolnir.brokk.ai/turn-review/),
   [configuration](https://mjolnir.brokk.ai/configuration/),
   [CLI reference](https://mjolnir.brokk.ai/cli-reference/), and

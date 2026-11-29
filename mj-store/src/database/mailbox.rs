@@ -56,7 +56,7 @@ pub(super) fn clear_mailbox_with(
         params![session_id, ordinal],
     )?;
     if changed > 0 {
-        github_watch::clear_github_subscriptions_with(connection, session_id)?;
+        github_watch::clear_github_subscriptions_with(connection, session_id, ordinal)?;
         connection.execute(
             "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
              WHERE target_session_id=?1 AND accepted_at IS NULL",
@@ -695,10 +695,7 @@ mod tests {
         })
     }
 
-    // Hard-won: 2b74434f9: queued daemon events survived /clear and historical resets could discard newer mail.
-    /// A session's mailbox and GitHub rows go in the transaction that removes
-    /// the session, whether it is deleted or destroyed, and a late write for a
-    /// session that is gone stores nothing. No sweep is left to race writers.
+    // Hard-won: session cleanup: deleted and destroyed sessions must not retain subscriptions.
     #[test]
     fn rows_of_a_gone_session_cannot_outlive_it() {
         let root = tempfile::tempdir().unwrap();
@@ -707,169 +704,37 @@ mod tests {
             save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
         }
         let connection = open(&path).unwrap();
-        let rows = |session: &str| -> i64 {
-            connection
-                .query_row(
-                    "SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id = ?1)
-                          + (SELECT count(*) FROM github_watch_items WHERE creator_session_id = ?1)
-                          + (SELECT count(*) FROM github_watch_classifications WHERE session_id = ?1)",
-                    [session],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
         for (number, session) in ["deleted", "destroyed", "kept"].into_iter().enumerate() {
             enqueue(&connection, session, &format!("message-{session}"));
+            connection.execute("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',?1,'issue','t','u','c')", [number as i64]).unwrap();
             connection
                 .execute(
-                    "INSERT INTO github_watch_items(owner, repo, number, creator_session_id, kind,
-                         title, url, created_at, timeline_at, timeline_id, review_comments_at,
-                         review_comments_id, processed_at)
-                     VALUES ('acme', 'repo', ?1, ?2, 'issue', 't', 'u', 'c', 'c', 0, 'c', 0, 'c')",
+                    "INSERT INTO github_watch_subscriptions VALUES ('a','b',?1,?2,'creator','c')",
                     params![number as i64, session],
                 )
                 .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO github_watch_classifications(owner, repo, number, session_id,
-                         kind, title, url, created_at, interested, created)
-                     VALUES ('acme', 'repo', ?1, ?2, 'issue', 't', 'u', 'c', 1, 1)",
-                    params![number as i64, session],
-                )
-                .unwrap();
-            assert_eq!(rows(session), 3, "{session}");
         }
-
         connection
-            .execute("DELETE FROM sessions WHERE session_id = 'deleted'", [])
+            .execute("DELETE FROM sessions WHERE session_id='deleted'", [])
             .unwrap();
         connection
             .execute(
-                "UPDATE sessions SET state = 'destroyed-with-data-loss' WHERE session_id = 'destroyed'",
+                "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id='destroyed'",
                 [],
             )
             .unwrap();
-        assert_eq!(rows("deleted"), 0);
-        assert_eq!(rows("destroyed"), 0);
-        assert_eq!(rows("kept"), 3);
-
-        let event = mj_core::mailbox::MailboxEvent {
-            key: "late".into(),
-            source: "test".into(),
-            wake: false,
-            created_at_ms: 1,
-            body: mj_core::mailbox::MailboxEventBody::PlainText {
-                text: "late".into(),
-            },
-        };
         for gone in ["deleted", "destroyed", "never-existed"] {
-            let inserted = enqueue_mailbox_event_with(
-                &connection,
-                "late",
-                gone,
-                &serde_json::to_string(&event).unwrap(),
-                false,
-                false,
-            )
-            .unwrap();
-            assert_eq!(inserted, Enqueued::TargetGone, "{gone}");
-            assert_eq!(rows(gone), 0, "{gone}");
+            let count:i64=connection.query_row("SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1)+(SELECT count(*) FROM github_watch_subscriptions WHERE session_id=?1)",[gone],|r|r.get(0)).unwrap();
+            assert_eq!(count, 0);
+            assert_eq!(connection.execute("INSERT INTO github_watch_subscriptions VALUES ('a','b',5,?1,'participant','c')",[gone]).unwrap(),0);
         }
-    }
-
-    /// Revision 130: a watch outlives its creator while a live session is
-    /// interested in the item, and goes with its last follower.
-    #[test]
-    fn a_watch_outlives_its_creator_while_a_live_session_is_interested() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("mj.sqlite3");
-        for id in ["creator", "creator-alone", "follower", "second", "idle"] {
-            save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
-        }
-        let connection = open(&path).unwrap();
-        let watch = |number: i64, creator: Option<&str>| {
-            connection
-                .execute(
-                    "INSERT INTO github_watch_items(owner, repo, number, creator_session_id, kind,
-                         title, url, created_at, timeline_at, timeline_id, review_comments_at,
-                         review_comments_id, processed_at)
-                     VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', 'c', 0, 'c', 0, 'c')",
-                    params![number, creator],
-                )
-                .unwrap();
-        };
-        let classify = |number: i64, session: &str, created: bool| {
-            connection
-                .execute(
-                    "INSERT INTO github_watch_classifications(owner, repo, number, session_id,
-                         kind, title, url, created_at, interested, created)
-                     VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', 1, ?3)",
-                    params![number, session, created],
-                )
-                .unwrap();
-        };
-        let creator_of = |number: i64| -> Option<Option<String>> {
-            connection
-                .query_row(
-                    "SELECT creator_session_id FROM github_watch_items WHERE number = ?1",
-                    [number],
-                    |row| row.get(0),
-                )
-                .optional()
-                .unwrap()
-        };
-        // 1: a creator and a follower. 2: a creator and nobody else.
-        // 3: no creator, two followers. 4: no creator, one follower.
-        watch(1, Some("creator"));
-        classify(1, "creator", true);
-        classify(1, "follower", false);
-        watch(2, Some("creator-alone"));
-        classify(2, "creator-alone", true);
-        watch(3, None);
-        classify(3, "follower", false);
-        classify(3, "second", false);
-        watch(4, None);
-        classify(4, "second", false);
-
-        // Deleted: the follower keeps watch 1; watch 2 has no one left.
-        connection
-            .execute("DELETE FROM sessions WHERE session_id = 'creator'", [])
-            .unwrap();
-        assert_eq!(creator_of(1), Some(None));
-        connection
-            .execute(
-                "UPDATE sessions SET state = 'destroyed-with-data-loss' WHERE session_id = 'creator-alone'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(creator_of(2), None);
-
-        // Destroyed: a creator-less watch stays while one follower is left and
-        // goes with the last one.
-        connection
-            .execute(
-                "UPDATE sessions SET state = 'destroyed-with-data-loss' WHERE session_id = 'second'",
-                [],
-            )
-            .unwrap();
         assert_eq!(
-            creator_of(3),
-            Some(None),
-            "the other follower is still live"
+            connection
+                .query_row("SELECT count(*) FROM github_watch_items", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
         );
-        assert_eq!(creator_of(4), None, "its only follower is gone");
-        connection
-            .execute("DELETE FROM sessions WHERE session_id = 'follower'", [])
-            .unwrap();
-        assert_eq!(creator_of(1), None);
-        assert_eq!(creator_of(3), None);
-
-        // A watch with no creator can still be inserted; one for a creator
-        // that is gone cannot.
-        watch(5, None);
-        watch(6, Some("creator"));
-        assert_eq!(creator_of(5), Some(None));
-        assert_eq!(creator_of(6), None);
     }
 
     #[test]
@@ -879,116 +744,50 @@ mod tests {
         for id in ["cleared", "other"] {
             save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
         }
-        let connection = open(&path).unwrap();
-        // Creator alone, shared creator, shared follower, last follower,
-        // and a follower of another session's item.
-        for (number, creator) in [
-            (1, Some("cleared")),
-            (2, Some("cleared")),
-            (3, None),
-            (4, None),
-            (5, Some("other")),
-        ] {
-            connection
-                .execute(
-                    "INSERT INTO github_watch_items(owner, repo, number, creator_session_id, kind,
-                         title, url, created_at, timeline_at, review_comments_at, processed_at)
-                     VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', 'c', 'c', 'c')",
-                    params![number, creator],
-                )
-                .unwrap();
-            for session in ["cleared", "other"] {
-                if session == "other" && matches!(number, 1 | 4) {
-                    continue;
-                }
-                connection
-                    .execute(
-                        "INSERT INTO github_watch_classifications(owner, repo, number, session_id,
-                             kind, title, url, created_at, interested, created)
-                         VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', ?3, ?4)",
-                        params![
-                            number,
-                            session,
-                            creator != Some(session),
-                            creator == Some(session)
-                        ],
-                    )
-                    .unwrap();
-            }
-        }
-        let subscriptions = || -> Vec<(i64, String)> {
-            connection
-                .prepare(
-                    "SELECT number, session_id FROM github_watch_classifications
-                     WHERE interested=1 OR created=1 ORDER BY number, session_id",
-                )
-                .unwrap()
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
-        let watches = || -> Vec<(i64, Option<String>)> {
-            connection
-                .prepare(
-                    "SELECT number, creator_session_id FROM github_watch_items ORDER BY number",
-                )
-                .unwrap()
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
-        let before = (subscriptions(), watches());
+        let c = open(&path).unwrap();
+        c.execute_batch("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',1,'issue','t','u','c'),('a','b',2,'issue','t','u','c'); INSERT INTO github_watch_subscriptions VALUES ('a','b',1,'cleared','creator','c'),('a','b',2,'cleared','participant','c'),('a','b',2,'other','creator','c');").unwrap();
         assert!(complete_clear(&path, true).is_err());
-        assert_eq!((subscriptions(), watches()), before);
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM github_watch_subscriptions", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
         complete_clear(&path, false).unwrap();
         assert_eq!(
-            subscriptions(),
-            vec![
-                (2, "other".into()),
-                (3, "other".into()),
-                (5, "other".into())
-            ]
-        );
-        assert_eq!(
-            watches(),
-            vec![(2, None), (3, None), (5, Some("other".into()))]
-        );
-        // Retained receipts keep the next poll from classifying these items again.
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT count(*) FROM github_watch_classifications WHERE session_id='cleared'",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
+            c.query_row("SELECT count(*) FROM github_watch_items", [], |r| r
+                .get::<_, i64>(0))
                 .unwrap(),
-            5
+            1
         );
-        connection
-            .execute(
-                "UPDATE github_watch_classifications SET interested=1
-                 WHERE session_id='cleared' AND number=5",
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM github_watch_subscriptions WHERE session_id='cleared'",
                 [],
+                |r| r.get::<_, i64>(0)
             )
-            .unwrap();
-        let newer = subscriptions();
+            .unwrap(),
+            0
+        );
+        c.execute(
+            "INSERT INTO github_watch_subscriptions VALUES ('a','b',2,'cleared','participant','c')",
+            [],
+        )
+        .unwrap();
         save_materialized_session_to(&path, &MaterializedSession::empty("cleared")).unwrap();
         complete_clear(&path, false).unwrap();
         assert_eq!(
-            subscriptions(),
-            newer,
-            "replay must preserve newer interest"
-        );
-        complete_clear(&path, false).unwrap();
-        assert!(
-            !subscriptions()
-                .iter()
-                .any(|(_, session)| session == "cleared")
+            c.query_row(
+                "SELECT count(*) FROM github_watch_subscriptions WHERE session_id='cleared'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
         );
     }
 
+    // Hard-won: 2b74434f9: queued daemon events survived /clear and historical resets could discard newer mail.
     #[test]
     fn clear_mailbox_commits_with_projection_and_replay_preserves_newer_events() {
         let root = tempfile::tempdir().unwrap();

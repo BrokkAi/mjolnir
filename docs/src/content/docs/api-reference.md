@@ -95,6 +95,8 @@ Messages are written for you, the owner of the daemon, and they name real
 profiles, targets, and git errors. Treat them as diagnostics, not as strings to
 match on.
 
+Web UI Settings routes require an authenticated viewer session cookie; the agent bearer token does not grant Settings access. Terminal and dashboard routes are private internal client surfaces. Some bearer-router draft and receipt routes additionally require terminal authentication, as noted below.
+
 ## Routes
 
 ### Get a GitHub App installation token
@@ -528,8 +530,7 @@ either. The choice is stored with the session and kept on resume and Move.
 
 `no_github_events` (boolean, default `false`) prevents the GitHub watcher from
 registering the session as a delivery target. Sub-agents inherit the flag. This
-is the flag's only effect. Global `[github.watch] enabled` and `[jev] enabled` settings control GitHub
-event production.
+is the flag's only effect. Global `[github.watch] enabled` controls GitHub event production independently of `[jev]`.
 
 On a container target, the session gets the same CPU and memory limit that
 the viewer's create form selects: the size last chosen for that host, else
@@ -881,9 +882,7 @@ silently switches to destruction.
 
 Destroy permanently removes the environment, recovery archive, and session
 record, including sub-agents, after indexing their conversations in SessionWiki.
-The optional `{"delete_branch": true}` body applies
-only to older linked-worktree sessions and deletes their managed source branch.
-New managed clones have no source branch to delete. Once destruction completes,
+Once destruction completes,
 `GET /sessions/{id}` returns `404`. The indexed conversation remains available
 through the wiki routes and `mj sessions --session <id>`; restoring it starts
 a new session from conversation context, not from the deleted recovery archive.
@@ -1108,7 +1107,7 @@ viewer does not act on these requests.
 | `mj fetch --session <id> --path <path> [--ls]` | `GET /sessions/{id}/files?path=[&list=true]` |
 | `mj suspend --session <id>` | `POST /sessions/{id}/suspend` |
 | `mj resume --session <id>` | `POST /sessions/{id}/resume` |
-| `mj destroy --session <id> [--delete-branch]` | `POST /sessions/{id}/destroy` |
+| `mj destroy --session <id>` | `POST /sessions/{id}/destroy` |
 | `mj interrupt-turn --session <id>` | `POST /sessions/{id}/interrupt-turn` |
 | `mj review start --session <id>` | `POST /sessions/{id}/review` |
 | `mj review status --session <id>` | `GET /sessions/{id}/review` |
@@ -1513,3 +1512,42 @@ replacement begins. Existing lifecycle status reports progress and cancellation.
 `POST /api/v1/sessions/{id}/restart` performs a normal agent restart inside the
 existing container, preserving its filesystem. Container replacement requires the
 separate upgrade operation and its acknowledgment.
+
+
+## Additional agent and client routes
+
+All paths below are relative to `/api/v1`. These routes accept the API authentication described above, except `/prove`, which is unauthenticated. An authenticated viewer cookie is also accepted by the bearer router.
+
+| Method and path | Request and response |
+| --- | --- |
+| `GET /usage/report` | Optional `profile`, `hour_start_ms`, comma-separated `hour_starts_ms`, and `include_suspended` query parameters; returns the session usage report. `hour_starts_ms` overrides `hour_start_ms`. See [usage and quota](/usage-and-quota/). |
+| `GET /sessions/{id}/usage/tree` | Returns the session's usage tree, or 404 when no accounting identity exists. |
+| `GET /sessions/{id}/notices` | Returns an array of retained runtime notices, including cleanup notices after destruction. |
+| `POST /sessions/{id}/events` | JSON `{"key":"producer-key","text":"event text","wake":false}` queues a durable event; returns 202 with `key` and `inserted`. The key makes retries idempotent. See [GitHub watch](/github-watch/). |
+| `GET /sessions/{id}/subagents` | Returns `{"subagents":[...]}`, excluding reviewers. |
+| `POST /sessions/{id}/turn-control` | Submit a supported worker-published relay control command as JSON; unsupported commands return 400. |
+| `GET /sessions/{id}/suspend-preflight` | Optional boolean queries `dry_run`, `without_checkpoint`, `history_only`; returns suspend preflight and blockers. |
+| `POST /sessions/{id}/suspend-resolve-blockers` | Resolves eligible blockers and returns the resolution report. |
+| `GET /sessions/{id}/working-context` | Returns the session's working context. |
+| `GET /sessions/{id}/git-status` | Returns the session's Git status. |
+| `DELETE /sessions/{id}/container-upgrade` | Cancels an in-progress container upgrade. |
+| `POST /checkpoints/purge-untracked` | JSON selects exactly one of `session_id` or `all`; `dry_run` previews. Returns the purge report. |
+| `PATCH /workspaces/{id}` | JSON `{"name":"new name"}` renames the workspace; returns 204. |
+| `POST /workspaces/{id}/touch` | Marks the workspace recently used; returns 204. |
+| `POST /workspaces/{id}/close` | Suspends member sessions and closes the workspace, returning 204 once closure finishes (or an error if member suspension fails). |
+| `DELETE /workspaces/{id}/close` | Cancels an in-flight close; returns 204. |
+| `GET /workspaces/drafts` | Terminal authentication required. Returns workspace draft groups. |
+| `POST /workspaces/{id}/drafts/discard` | Terminal authentication required. JSON `{"draft_id":null}` discards all detached drafts for the workspace; supply an ID for one. Returns `{"count":N}`. |
+| `GET /drafts/{id}` | Terminal authentication required. Returns `session_id`, `text`, and nullable `revision`. |
+| `PUT /sessions/{id}/terminal-draft` | Terminal authentication required. JSON fields `client_id`, `owner_pid`, `revision`, and `draft`; returns 204. |
+| `POST /sessions/{id}/read-receipt` | Terminal authentication required. JSON fields `client_id`, `workspace_id`, and `through`; returns `{"ordinal":N}`. See [notifications](/notifications/). |
+| `GET /profiles/login-errors` | Returns profile login errors. |
+| `GET /profiles/{id}/subagent-options` | Optional `model` query; returns sub-agent model and effort options for a profile. |
+| `GET /wiki/search` | Optional `q` and `limit`; returns a SessionWiki search page. |
+| `POST /wiki/sync` | Requests index synchronization and returns sync status. |
+| `GET /wiki/sync/watch` | Required `epoch` and `after` query parameters; waits for and returns sync status. |
+| `GET /wiki/sessions/{id}` | Returns indexed session information, or 404. |
+| `GET /wiki/sessions/{id}/brief` | Optional `max_chars`; returns `{"markdown":"..."}`. |
+| `GET /wiki/sessions/{id}/hits` | Required `q`; optional `context_messages` and `per_message_chars`; returns matching transcript passages. |
+| `POST /wiki/sessions/{id}/restore` | JSON requires `profile_id` and `target_id`; optional `workspace_id`, `project_directory`, `model`, `effort`, `additional_mounts`, `resource_allocation`, and `include_registration`. Returns `session_id` and, when requested, `registered`. `additional_mounts`, `resource_allocation`, and `include_registration` require direct loopback authentication. |
+| `GET /prove?nonce=...` | Unauthenticated identity proof: returns `{"mac":"..."}` computed with the loopback token. Invalid or missing nonce returns 400; an empty loopback token returns 404. |

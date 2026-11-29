@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
-description = "On-device classifier that decides which GitHub events matter to a Mjolnir session"
+description = "Local Wolf Defender Jev Guardian classifier and ONNX Runtime preparation"
 repository = "https://github.com/BrokkAi/mjolnir"
 publish = true
 
@@ -18,21 +18,15 @@ workspace = true
 
 [dependencies]
 mj-core.workspace = true
-mj-transcript.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
 flate2.workspace = true
 futures = "0.3"
-half = "2"
-indexmap = "2"
 libloading = "0.9"
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23", "directml", "coreml", "cuda", "half"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23", "directml", "coreml", "cuda"] }
 reqwest.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-sysinfo.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
