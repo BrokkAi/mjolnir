@@ -4373,6 +4373,129 @@ async fn send_message_to_parked_child_unparks_once_and_legacy_request_uses_the_s
     remote.shutdown.shutdown().await.unwrap();
 }
 
+/// A locally accelerated `send_message` has already reached the child's
+/// relay before the daemon catches up. The daemon's own handler must reuse the
+/// same durable outbox route, report it accepted, and expose it to
+/// `list_agents` without inserting a second delivery.
+#[tokio::test]
+async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicating_it() {
+    if !isolated_parked_test(
+        "send_message_catch_up_accepts_an_accelerated_delivery_without_duplicating_it",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let request_id = "accelerated-catch-up";
+    let event_key = mj_core::mailbox::parent_message_event_key(request_id);
+    let command_id = mj_core::mailbox::mailbox_command_id(&event_key);
+    let event = mj_core::mailbox::MailboxEvent {
+        key: event_key.clone(),
+        source: "parent".into(),
+        wake: true,
+        created_at_ms: 7,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "keep going".into(),
+        },
+    };
+    // The child's relay already accepted this exact command, as the local
+    // accelerator's `SubmitPeerMailbox` would have.
+    mj_controller::database::enqueue_mailbox_event(
+        &event_key,
+        "child-1",
+        &serde_json::to_string(&event).unwrap(),
+        true,
+        true,
+    )
+    .unwrap();
+    mj_controller::database::mark_mailbox_event_accepted(&event_key, &command_id, 17).unwrap();
+
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (delivery_backend, _) = parking_backend(exports.clone(), &[], Arc::new(|| {}));
+    let request = mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: request_id.into(),
+        created_at_ms: 7,
+        action: mj_core::subagent::SubagentToolAction::SendMessage {
+            child_session_id: "child-1".into(),
+            message: "keep going".into(),
+        },
+    };
+    let answer = delivery_backend
+        .execute_subagent_tool("parent-1".into(), request)
+        .await;
+    assert!(!answer.is_error, "{}", answer.message);
+    let result: serde_json::Value = serde_json::from_str(&answer.message).unwrap();
+    assert_eq!(result["status"], "accepted", "{result}");
+    assert_eq!(result["via"], "mailbox", "{result}");
+    assert_eq!(result["event_key"], event_key, "{result}");
+    assert_eq!(result["child_session_id"], "child-1", "{result}");
+    assert!(
+        result.get("turn_id").is_none(),
+        "a mailbox delivery is not a turn: {result}"
+    );
+    assert!(
+        mj_controller::database::pending_mailbox_events(10)
+            .unwrap()
+            .is_empty(),
+        "the catch-up must not insert a second outbox row"
+    );
+    let messages = mj_controller::database::subagent_mailbox_messages("parent-1").unwrap();
+    assert_eq!(messages.len(), 1, "one durable delivery for the one send");
+    assert!(messages[0].accepted);
+    assert_eq!(
+        messages[0].accepted_command_id.as_deref(),
+        Some(command_id.as_str())
+    );
+
+    // `list_agents` projects the same outbox row for the parent.
+    let (submitted, _) = mpsc::unbounded_channel();
+    let mut parent_view = ready_view("model");
+    parent_view
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .materialized
+        .session_id = "parent-1".into();
+    let parent = FakeSession {
+        session_id: "parent-1".into(),
+        accepted_ordinal: 1,
+        submitted,
+        view: Some(parent_view),
+    };
+    let list_backend = Arc::new(ApiBackend::new(
+        SessionControl::new(FakeControl(parent)),
+        running_states(),
+        exports,
+    ));
+    let listing = list_backend
+        .execute_subagent_tool(
+            "parent-1".into(),
+            mj_core::subagent::SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "list-after-accelerated-send".into(),
+                created_at_ms: mj_core::clock::epoch_millis(),
+                action: mj_core::subagent::SubagentToolAction::ListAgents,
+            },
+        )
+        .await;
+    assert!(!listing.is_error, "{}", listing.message);
+    let listing: serde_json::Value = serde_json::from_str(&listing.message).unwrap();
+    let child = listing["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["child_session_id"] == "child-1")
+        .expect("the child is listed");
+    let deliveries = child["message_deliveries"].as_array().unwrap();
+    assert_eq!(deliveries.len(), 1, "{listing}");
+    assert_eq!(deliveries[0]["event_key"], event_key, "{listing}");
+    assert_eq!(
+        deliveries[0]["accepted_ordinal"], 17,
+        "the projected delivery carries the target's acceptance: {listing}"
+    );
+}
+
 #[tokio::test]
 async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender() {
     if !isolated_parked_test(

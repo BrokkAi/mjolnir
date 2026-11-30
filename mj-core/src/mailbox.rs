@@ -1056,6 +1056,18 @@ pub fn session_message_event_key(request_id: &str) -> String {
     format!("session-message-{request_id}")
 }
 
+/// What a sender should tell the model about a mailbox delivery that may wait
+/// for the recipient's turn boundary. One definition, shared by the daemon's
+/// message result and a colocated worker's local accelerator reply.
+pub fn mailbox_delivery_note(delivery: Option<MailboxDeliveryMode>) -> Option<String> {
+    match delivery {
+        Some(MailboxDeliveryMode::TurnBoundary) => Some(
+            "If the recipient is working, delivery is deferred until its current turn ends.".into(),
+        ),
+        Some(MailboxDeliveryMode::ToolBoundary) | None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

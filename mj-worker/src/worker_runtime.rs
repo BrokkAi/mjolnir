@@ -425,6 +425,8 @@ pub(crate) mod guardian_endpoint;
 #[cfg(unix)]
 mod history;
 #[cfg(unix)]
+pub(crate) mod peer_client;
+#[cfg(unix)]
 pub(crate) mod review_capture;
 #[cfg(unix)]
 pub(crate) mod subagents;

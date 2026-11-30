@@ -911,12 +911,7 @@ fn parent_message_uses_mailbox(route: mj_client::session::ParentMessageRoute) ->
 pub(super) fn mailbox_delivery_note(
     delivery: Option<&mj_core::mailbox::MailboxDeliveryMode>,
 ) -> Option<String> {
-    match delivery {
-        Some(mj_core::mailbox::MailboxDeliveryMode::TurnBoundary) => Some(
-            "If the recipient is working, delivery is deferred until its current turn ends.".into(),
-        ),
-        Some(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary) | None => None,
-    }
+    mj_core::mailbox::mailbox_delivery_note(delivery.copied())
 }
 
 /// Resolve any message recipient, including managed children. Supplying an
