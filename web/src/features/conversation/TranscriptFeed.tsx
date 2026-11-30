@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDown, Clock, LoaderCircle } from 'lucide-react';
+import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { HistoryEntry } from '../../api/types';
 import {
@@ -61,8 +61,8 @@ interface HistoryRowProps {
 }
 
 function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
-  const assistant =
-    item.role === 'Agent' || item.role === 'agent' || item.role === 'Message' || item.role === 'message';
+  const assistant = item.role === 'Agent' || item.role === 'agent';
+  const message = item.role === 'Message' || item.role === 'message';
   const clock = formatClock(item.recorded_at_ms);
   const [detailOpen, setDetailOpen] = useState(false);
   // History entries carry no update sequence; their detail does not change.
@@ -70,8 +70,35 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
     sessionId,
     item.stable_id,
     '',
-    detailOpen && Boolean(item.tool_detail_trimmed),
+    !message && detailOpen && Boolean(item.tool_detail_trimmed),
   );
+  if (message) {
+    return (
+      <article className="overflow-hidden rounded-lg border border-line/60 bg-surface/60 [overflow-anchor:none]" data-testid="message-receipt">
+        <button
+          type="button"
+          aria-expanded={detailOpen}
+          onClick={() => {
+            if (!detailOpen) onBeforeExpand();
+            setDetailOpen(!detailOpen);
+          }}
+          className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-fg"
+        >
+          <span aria-hidden className="shrink-0 text-accent">←</span>
+          <span className={`min-w-0 flex-1 font-medium text-fg ${detailOpen ? 'whitespace-normal break-words' : 'truncate'}`}>
+            {historyRoleLabel(item)}
+          </span>
+          {clock && <time className="shrink-0 tabular-nums">{clock}</time>}
+          <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${detailOpen ? 'rotate-180' : ''}`} />
+        </button>
+        {detailOpen && (
+          <div className="border-t border-line/60 px-3 py-2 [overflow-anchor:none]">
+            <MarkdownContent text={item.text} compact />
+          </div>
+        )}
+      </article>
+    );
+  }
   return (
     <article className="rounded-lg border border-line/60 bg-surface/50 px-3 py-2">
       <header className="mb-1 flex items-center gap-2 text-[10.5px] text-muted">

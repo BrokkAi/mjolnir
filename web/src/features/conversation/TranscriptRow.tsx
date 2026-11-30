@@ -149,6 +149,41 @@ function AssistantRow({
   );
 }
 
+function MessageRow({ entry, onBeforeExpand, rowRef }: {
+  entry: BrowserTranscriptEntry;
+  onBeforeExpand: () => void;
+  rowRef?: Ref<HTMLDivElement>;
+}) {
+  const [open, setOpen] = useState(false);
+  const text = entryText(entry);
+  return (
+    <article ref={rowRef} className="overflow-hidden rounded-lg border border-line/60 bg-surface/60 [overflow-anchor:none]" data-testid="message-receipt">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) onBeforeExpand();
+          setOpen(!open);
+        }}
+        className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-fg"
+      >
+        <span aria-hidden className="shrink-0 text-accent">{entry.glyph || '←'}</span>
+        <span className={`min-w-0 flex-1 font-medium text-fg ${open ? 'whitespace-normal break-words' : 'truncate'}`}>
+          {roleLabel(entry)}
+        </span>
+        <Clock ms={entry.recorded_at_ms} />
+        <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="border-t border-line/60 px-3 py-2 [overflow-anchor:none]">
+          {text && <MarkdownContent text={text} compact />}
+          <Disclosures disclosures={entry.disclosures ?? []} onBeforeExpand={onBeforeExpand} />
+        </div>
+      )}
+    </article>
+  );
+}
+
 function UserRow({ entry, rowRef }: { entry: BrowserTranscriptEntry; rowRef?: Ref<HTMLDivElement> }) {
   return (
     <div ref={rowRef} className="flex justify-end py-1">
@@ -203,7 +238,52 @@ function ThinkingRow({
   );
 }
 
-function SystemRow({ entry, rowRef }: { entry: BrowserTranscriptEntry; rowRef?: Ref<HTMLDivElement> }) {
+function SystemDisclosure({ disclosure, recordedAtMs, onBeforeExpand }: {
+  disclosure: TranscriptDisclosure;
+  recordedAtMs: number | null;
+  onBeforeExpand: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="overflow-hidden rounded-lg border border-line/60 bg-surface/60 [overflow-anchor:none]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) onBeforeExpand();
+          setOpen(!open);
+        }}
+        className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-fg"
+      >
+        <span className={`min-w-0 flex-1 font-medium text-fg ${open ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>
+          {open ? disclosure.summary.join('\n') : (disclosure.summary[0] ?? 'Details')}
+        </span>
+        <Clock ms={recordedAtMs} />
+        <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && disclosure.body.length > 0 && (
+        <pre className="overflow-x-auto whitespace-pre border-t border-line/60 px-3 py-2 font-mono text-[12px] text-fg [overflow-anchor:none]">
+          {disclosure.body.join('\n')}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function SystemRow({ entry, onBeforeExpand, rowRef }: {
+  entry: BrowserTranscriptEntry;
+  onBeforeExpand: () => void;
+  rowRef?: Ref<HTMLDivElement>;
+}) {
+  if (entry.disclosures && entry.disclosures.length > 0) {
+    return (
+      <article ref={rowRef} className="space-y-1">
+        {entry.disclosures.map((disclosure, index) => (
+          <SystemDisclosure key={index} disclosure={disclosure} recordedAtMs={entry.recorded_at_ms} onBeforeExpand={onBeforeExpand} />
+        ))}
+      </article>
+    );
+  }
   return (
     <article ref={rowRef} className="px-1 py-0.5 text-center text-[12px] text-muted">
       <span aria-hidden className="mr-1">
@@ -272,16 +352,19 @@ function TranscriptRowImpl({
   if (entry.role === 'user') {
     return <UserRow entry={entry} rowRef={isStreaming ? streamingRef : undefined} />;
   }
+  if (entry.role === 'message') {
+    return <MessageRow entry={entry} onBeforeExpand={onBeforeExpand} rowRef={isStreaming ? streamingRef : undefined} />;
+  }
   if (entry.role === 'thought') {
     return (
       <ThinkingRow entry={entry} onBeforeExpand={onBeforeExpand} rowRef={isStreaming ? streamingRef : undefined} />
     );
   }
   if (entry.role === 'system') {
-    return isErrorTone(entry.tone) ? (
+    return isErrorTone(entry.tone) && !entry.disclosures?.length ? (
       <ErrorRow entry={entry} onBeforeExpand={onBeforeExpand} rowRef={isStreaming ? streamingRef : undefined} />
     ) : (
-      <SystemRow entry={entry} rowRef={isStreaming ? streamingRef : undefined} />
+      <SystemRow entry={entry} onBeforeExpand={onBeforeExpand} rowRef={isStreaming ? streamingRef : undefined} />
     );
   }
   if (entry.role === 'plan' || entry.role === 'plan-proposal') {

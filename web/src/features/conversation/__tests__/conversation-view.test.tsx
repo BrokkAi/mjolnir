@@ -159,6 +159,25 @@ describe('ConversationView', () => {
     expect(screen.queryByText('full history output')).not.toBeInTheDocument();
   });
 
+  it('opens an earlier message receipt to reveal its Markdown body', () => {
+    useTranscriptStore.setState(state => ({
+      entries: { ...state.entries, s1: {
+        ...state.entries.s1,
+        olderItems: [{ stable_id: 'message:1', position: 0, role: 'Message', label: 'From child', text: '**history body**', recorded_at_ms: 1700000000000 }],
+      } },
+    }));
+    mockFetch({ '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }) });
+    render(<ConversationView sessionId="s1" />);
+    const button = screen.getByRole('button', { name: /From child/ });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('history body')).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('history body').tagName).toBe('STRONG');
+    fireEvent.click(button);
+    expect(screen.queryByText('history body')).not.toBeInTheDocument();
+  });
+
   it('keeps the cached rows visible and shows an error banner with Retry when a later fetch failed', () => {
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
