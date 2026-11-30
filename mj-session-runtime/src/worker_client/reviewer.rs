@@ -205,6 +205,23 @@ impl RelayClient {
         }
     }
 
+    /// Durably claim queued sub-agent requests before executing them.
+    ///
+    /// A claim the worker no longer holds means the request was withdrawn
+    /// between the queue page and this call; the caller must not execute it.
+    pub async fn claim_subagent_requests(
+        &mut self,
+        request_ids: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let payload = self
+            .call(RelayRequest::ClaimSubagentRequests { request_ids })
+            .await?;
+        let RelayResponsePayload::SubagentRequestsClaimed { claimed } = payload else {
+            bail!("relay returned an unexpected sub-agent claim response");
+        };
+        Ok(claimed)
+    }
+
     pub async fn subagent_requests(&mut self) -> Result<SubagentQueueSnapshot> {
         if self.protocol_version >= mj_core::relay::RELAY_SUBAGENT_FEED_PROTOCOL {
             use mj_core::subagent::SubagentQueueChange;

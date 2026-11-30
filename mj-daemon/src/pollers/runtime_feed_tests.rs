@@ -72,6 +72,9 @@ fn session_record(id: &str) -> SessionRecord {
 
 fn operational(session_id: &str) -> RelayOperationalState {
     RelayOperationalState {
+        review_open: false,
+        recorded_handbacks: vec![],
+        locally_reported_finishes: vec![],
         in_place_move_hold: None,
         assessment: None,
         open_request: None,

@@ -68,68 +68,19 @@ impl DaemonContact {
     fn from_reply(reply: &Value) -> Option<Self> {
         serde_json::from_value(reply.get("daemon")?.clone()).ok()
     }
-
-    /// One sentence naming a daemon that has not picked the request up.
-    fn not_picked_up(self) -> Option<String> {
-        if self.picked_up {
-            return None;
-        }
-        let last = match self.last_collected_seconds_ago {
-            Some(seconds) => format!(
-                "Its daemon last collected this session's requests {seconds} seconds ago"
-            ),
-            None => {
-                "Its daemon has not collected this session's requests since this session's worker started".to_owned()
-            }
-        };
-        Some(format!(
-            "Mjolnir has not picked up this request. {last}, so the daemon is probably restarting, stalled, or unreachable."
-        ))
-    }
-}
-
-/// What to do about a request the daemon has not picked up. It stays saved
-/// and runs once a daemon reads the queue, which can be long after this call.
-fn not_picked_up_advice(action: &SubagentToolAction) -> std::borrow::Cow<'static, str> {
-    if is_spawn(action) {
-        return format!(
-            "The request is saved and may still run, so do not repeat it. {SPAWN_LOOKUP_ADVICE}"
-        )
-        .into();
-    }
-    match action {
-        SubagentToolAction::Handback { .. } => HANDBACK_UNANSWERED_ADVICE,
-        SubagentToolAction::Fetch { .. } => "The fetch is safe to repeat; call fetch again later.",
-        SubagentToolAction::ListAgents
-        | SubagentToolAction::ListTargets
-        | SubagentToolAction::ListProfiles => "It changes nothing, so call it again later.",
-        _ => {
-            "The request is saved and runs when the daemon picks it up, which can be much later, so do not repeat it. Call list_agents later to see whether it ran."
-        }
-    }.into()
 }
 
 /// The degraded answer when the worker has taken the request but the daemon
 /// has not completed it in time. The request stays queued; the model must
 /// check on it itself, because nothing is ever pushed into its conversation.
-/// When the worker says the daemon has not even picked the request up, the
-/// answer says so and is an error: nothing is working on it.
+///
+/// A daemon that has not collected the queue for the whole presence grace no
+/// longer reaches this path: the worker answers `daemon_unavailable` itself.
 fn pending_reply(
     request_id: &str,
     action: &SubagentToolAction,
     daemon: Option<DaemonContact>,
 ) -> (Value, bool) {
-    if let Some(reason) = daemon.and_then(DaemonContact::not_picked_up) {
-        return (
-            json!({
-                "request_id": request_id,
-                "accepted": true,
-                "status": "not_picked_up",
-                "error": format!("{reason} {}", not_picked_up_advice(action)),
-            }),
-            true,
-        );
-    }
     let status = if daemon.is_some() {
         "Mjolnir picked up this request but has not finished it."
     } else {
@@ -745,14 +696,12 @@ fn execute(
     }
     let daemon = DaemonContact::from_reply(&reply);
     if let SubagentToolAction::CloseAgent { child_session_id } = &request.action {
-        let reason = match daemon.and_then(DaemonContact::not_picked_up) {
-            Some(reason) => format!(
-                "{reason} The close is saved and runs when the daemon picks it up, so this child is not known to be gone."
-            ),
-            None => "Mjolnir took this close but has not confirmed it, so this child is not known to be gone.".to_owned(),
-        };
         return Ok((
-            still_closing_reply(&request_id, child_session_id, &reason),
+            still_closing_reply(
+                &request_id,
+                child_session_id,
+                "Mjolnir took this close but has not confirmed it, so this child is not known to be gone.",
+            ),
             false,
         ));
     }
@@ -2362,35 +2311,104 @@ mod tests {
         answer
     }
 
-    /// #1197: a parent's spawn and list_agents went unanswered while the
-    /// daemon was stalled, and the model read only "did not answer". When the
-    /// worker reports that the daemon never picked the request up, the model
-    /// is told that, that the spawn is saved and may still start, and not to
-    /// repeat it.
+    /// Answer one spawn with an arbitrary worker reply, shaped like the
+    /// worker's `SocketReply`.
     #[cfg(unix)]
-    // Hard-won: #1197: a queued spawn ran after the parent had given up.
-    #[test]
-    fn a_spawn_the_daemon_never_picked_up_names_the_daemon_and_forbids_a_repeat() {
-        let (value, is_error) = spawn_answered_by_worker(
-            json!({"picked_up": false, "last_collected_seconds_ago": 140}),
-        );
-        assert!(is_error, "{value}");
-        assert_eq!(value["status"], "not_picked_up", "{value}");
-        let error = value["error"].as_str().expect("error text");
-        assert!(
-            error.contains("has not picked up this request")
-                && error.contains("140 seconds ago")
-                && error.contains("restarting, stalled, or unreachable")
-                && error.contains("do not repeat it")
-                && error.contains("list_agents"),
-            "{error}"
-        );
+    fn answered_by_worker(reply: Value) -> (Value, bool) {
+        use std::io::{BufReader, Write};
+        use std::os::unix::net::UnixListener;
 
-        let (value, _) = spawn_answered_by_worker(json!({"picked_up": false}));
-        let error = value["error"].as_str().expect("error text");
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("subagents.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut stream = reader.into_inner();
+            let mut body = serde_json::to_vec(&reply).unwrap();
+            body.push(b'\n');
+            stream.write_all(&body).unwrap();
+        });
+        let answer = call_with_budget(
+            &socket,
+            None,
+            SubagentMcpRole::Parent,
+            Some(&json!({"name": "spawn_worker", "arguments": {"task_name": "t", "instructions": "i", "task_type":"straightforward"}})),
+            &crate::mcp_stdio::Progress::silent(Duration::from_millis(50)),
+            |_| Duration::from_secs(30),
+        )
+        .unwrap();
+        worker.join().unwrap();
+        answer
+    }
+
+    /// The worker answers a refused daemon-only call with the structured
+    /// `daemon_unavailable` payload in place of a result; the model must read
+    /// it as a tool error, not as a queued request.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_unavailable_refusal_reaches_the_model_as_a_tool_error() {
+        let payload = json!({
+            "status": "daemon_unavailable",
+            "accepted": false,
+            "tool": "spawn_worker",
+            "daemon_disconnected_seconds": 45,
+            "will_notify_on_return": true,
+            "error": "Mjolnir is not collecting this session's requests (for 45s), so spawn_worker was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry."
+        });
+        let (value, is_error) = answered_by_worker(json!({
+            "accepted": false,
+            "acknowledgment_required": false,
+            "result": {"is_error": true, "message": payload.to_string()},
+        }));
+        assert!(is_error, "{value}");
+        assert_eq!(value["status"], "daemon_unavailable");
+        assert_eq!(value["accepted"], false);
+        assert_eq!(value["tool"], "spawn_worker");
+        assert_eq!(value["daemon_disconnected_seconds"], 45);
+        assert_eq!(value["will_notify_on_return"], true);
         assert!(
-            error.contains("since this session's worker started"),
-            "{error}"
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains("was not queued or executed"),
+            "{value}"
+        );
+    }
+
+    /// A request the daemon claimed before it stopped has an unknown outcome.
+    /// The model must see that it was accepted and must not blindly retry it.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_unavailable_outcome_unknown_reaches_the_model_as_a_tool_error() {
+        let payload = json!({
+            "status": "daemon_unavailable_outcome_unknown",
+            "accepted": true,
+            "claimed": true,
+            "request_id": "claimed-request",
+            "tool": "spawn_worker",
+            "daemon_disconnected_seconds": 45,
+            "will_notify_on_return": true,
+            "error": "The Mjolnir daemon claimed this spawn_worker request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents."
+        });
+        let (value, is_error) = answered_by_worker(json!({
+            "accepted": true,
+            "acknowledgment_required": false,
+            "result": {"is_error": true, "message": payload.to_string()},
+        }));
+        assert!(is_error, "{value}");
+        assert_eq!(value["status"], "daemon_unavailable_outcome_unknown");
+        assert_eq!(value["accepted"], true);
+        assert_eq!(value["claimed"], true);
+        assert_eq!(value["will_notify_on_return"], true);
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains("Do not retry a mutating call"),
+            "{value}"
         );
     }
 

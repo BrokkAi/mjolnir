@@ -14116,3 +14116,313 @@ fn antigravity_hook_steering_and_conversation_id_filtering() {
         } if t.contains("post-clear mailbox note")
     ));
 }
+
+#[test]
+fn submit_peer_mailbox_admission_ordering_and_deduplication() {
+    use mj_core::mailbox::{MailboxDeliveryMode, mailbox_command_id};
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    relay.set_mailbox_delivery_mode(MailboxDeliveryMode::TurnBoundary);
+    let first = mailbox_fixture_event("peer-first", false);
+    let first_id = mailbox_command_id(&first.key);
+    let missing = relay
+        .submit_peer_mailbox(&first_id, first.clone(), &["earlier".into()])
+        .unwrap()
+        .unwrap_err();
+    assert!(missing.retryable);
+    submit_relay(
+        &mut relay,
+        "predecessor",
+        RelayCommand::DeliverMailboxEvent {
+            event: mailbox_fixture_event("earlier", false),
+        },
+    );
+    let accepted = relay
+        .submit_peer_mailbox(&first_id, first.clone(), &["earlier".into()])
+        .unwrap()
+        .unwrap();
+    let RelayResponsePayload::PeerMailboxAccepted {
+        ordinal,
+        mailbox_delivery,
+        ..
+    } = accepted
+    else {
+        panic!("peer response")
+    };
+    assert_eq!(mailbox_delivery, Some(MailboxDeliveryMode::TurnBoundary));
+    assert!(
+        matches!(relay.submit_peer_mailbox(&first_id, first, &[]).unwrap().unwrap(), RelayResponsePayload::PeerMailboxAccepted { ordinal: retry, .. } if retry == ordinal)
+    );
+    assert_eq!(drain_mailbox_for_test(&mut relay, "drain-predecessor").1, 2);
+    assert!(
+        relay
+            .submit_peer_mailbox(
+                &mailbox_command_id("peer-next"),
+                mailbox_fixture_event("peer-next", false),
+                &["earlier".into()]
+            )
+            .unwrap()
+            .is_ok()
+    );
+    for execution in [RelayExecutionState::Closing, RelayExecutionState::Closed] {
+        relay.snapshot.execution = execution;
+        assert!(
+            !relay
+                .submit_peer_mailbox("peer-closed", mailbox_fixture_event("closed", false), &[])
+                .unwrap()
+                .unwrap_err()
+                .retryable
+        );
+    }
+    relay.snapshot.execution = RelayExecutionState::Idle;
+    relay.checkpoint_only = true;
+    assert!(
+        !relay
+            .submit_peer_mailbox(
+                "peer-checkpoint-only",
+                mailbox_fixture_event("checkpoint-only", false),
+                &[]
+            )
+            .unwrap()
+            .unwrap_err()
+            .retryable
+    );
+    relay.checkpoint_only = false;
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert!(
+        relay
+            .submit_peer_mailbox("peer-held", mailbox_fixture_event("held", false), &[])
+            .unwrap()
+            .unwrap_err()
+            .retryable
+    );
+    relay.snapshot.checkpoint_barrier = None;
+    relay.snapshot.in_place_move_hold = Some(InPlaceMoveHold {
+        operation_id: "move".into(),
+        captured_pending_command_ids: vec![],
+        reload_phase: None,
+        harness_restarted: false,
+    });
+    assert!(
+        relay
+            .submit_peer_mailbox("peer-moving", mailbox_fixture_event("moving", false), &[])
+            .unwrap()
+            .unwrap_err()
+            .retryable
+    );
+    relay.snapshot.in_place_move_hold = None;
+    relay.snapshot.execution = RelayExecutionState::Running;
+    assert!(
+        relay
+            .submit_peer_mailbox("peer-running", mailbox_fixture_event("running", false), &[])
+            .unwrap()
+            .is_ok()
+    );
+}
+
+#[test]
+fn submit_peer_mailbox_snapshot_migration_and_local_records_replay() {
+    use mj_core::subagent::{LocalFinishReceipt, SubagentFinishIdentity, SubagentHandback};
+    let root = tempfile::tempdir().unwrap();
+    let relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    let mut old = relay.snapshot.clone();
+    old.format_version = mj_core::relay::RELAY_STATE_VERSION - 1;
+    drop(relay);
+    super::journal::persist_relay_snapshot(root.path(), &old).unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "new").unwrap();
+    assert!(
+        !relay.snapshot.review_open
+            && relay.snapshot.recorded_handbacks.is_empty()
+            && relay.snapshot.locally_reported_finishes.is_empty()
+    );
+    submit_relay(
+        &mut relay,
+        "review-open",
+        RelayCommand::SetReviewOpen { open: true },
+    );
+    for n in 0..33 {
+        submit_relay(
+            &mut relay,
+            &format!("handback-{n}"),
+            RelayCommand::RecordLocalHandback {
+                handback: SubagentHandback {
+                    command_id: format!("turn-{n}"),
+                    message: format!("report-{n}"),
+                    recorded_at_ms: n,
+                },
+            },
+        );
+        submit_relay(
+            &mut relay,
+            &format!("finish-{n}"),
+            RelayCommand::RecordLocalFinish {
+                receipt: LocalFinishReceipt {
+                    completed_ordinal: n as u64,
+                    command_id: format!("turn-{n}"),
+                    event_key: format!("key-{n}"),
+                    identity: SubagentFinishIdentity::Turn {
+                        start_position: n as u64,
+                        completed_ordinal: n as u64,
+                        state: "completed".into(),
+                    },
+                },
+            },
+        );
+    }
+    let mut last = relay.snapshot.recorded_handbacks.last().unwrap().clone();
+    last.command_id = mj_core::continuation::restart_continuation_id(&last.command_id);
+    submit_relay(
+        &mut relay,
+        "duplicate-handback",
+        RelayCommand::RecordLocalHandback { handback: last },
+    );
+    let last = relay
+        .snapshot
+        .locally_reported_finishes
+        .last()
+        .unwrap()
+        .clone();
+    submit_relay(
+        &mut relay,
+        "duplicate-finish",
+        RelayCommand::RecordLocalFinish { receipt: last },
+    );
+    assert_eq!(relay.snapshot.recorded_handbacks.len(), 32);
+    assert_eq!(relay.snapshot.recorded_handbacks[0].command_id, "turn-1");
+    assert_eq!(relay.snapshot.locally_reported_finishes.len(), 32);
+    assert_eq!(
+        relay.snapshot.locally_reported_finishes[0].completed_ordinal,
+        1
+    );
+    let expected = relay.snapshot.operational_state();
+    drop(relay);
+    let reloaded = DurableRelay::open(root.path(), SESSION, "reload").unwrap();
+    assert_eq!(reloaded.snapshot.operational_state(), expected);
+    drop(reloaded);
+    std::fs::remove_file(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
+    let replayed = DurableRelay::open(root.path(), SESSION, "replay").unwrap();
+    let actual = replayed.snapshot.operational_state();
+    assert_eq!(actual.review_open, expected.review_open);
+    assert_eq!(actual.recorded_handbacks, expected.recorded_handbacks);
+    assert_eq!(
+        actual.locally_reported_finishes,
+        expected.locally_reported_finishes
+    );
+    let mut future = replayed.snapshot.clone();
+    future.format_version = RELAY_STATE_VERSION + 1;
+    drop(replayed);
+    super::journal::persist_relay_snapshot(root.path(), &future).unwrap();
+    let error = DurableRelay::open(root.path(), SESSION, "older")
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("newer than supported"));
+}
+
+/// A sender that lost the target's acknowledgement resubmits the same
+/// command ID. The retry must be accepted even after the target entered a
+/// checkpoint barrier, an in-place-move hold, or closing: an earlier accepted
+/// delivery is already durable, and refusing it would let the sender withdraw
+/// and double-deliver on the next daemon pass.
+#[test]
+fn submit_peer_mailbox_lost_ack_retry_is_accepted_across_barriers() {
+    use mj_core::mailbox::mailbox_command_id;
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    let event = mailbox_fixture_event("lost-ack", true);
+    let command_id = mailbox_command_id(&event.key);
+    let RelayResponsePayload::PeerMailboxAccepted { ordinal, .. } = relay
+        .submit_peer_mailbox(&command_id, event.clone(), &[])
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("first submission must be accepted")
+    };
+    let retry = |relay: &mut DurableRelay| match relay
+        .submit_peer_mailbox(&command_id, event.clone(), &[])
+        .unwrap()
+        .unwrap()
+    {
+        RelayResponsePayload::PeerMailboxAccepted {
+            ordinal: retried, ..
+        } => assert_eq!(retried, ordinal),
+        response => panic!("a lost-ACK retry must be accepted, got {response:?}"),
+    };
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    retry(&mut relay);
+    relay.snapshot.checkpoint_barrier = None;
+    relay.snapshot.in_place_move_hold = Some(InPlaceMoveHold {
+        operation_id: "move".into(),
+        captured_pending_command_ids: vec![],
+        reload_phase: None,
+        harness_restarted: false,
+    });
+    retry(&mut relay);
+    relay.snapshot.in_place_move_hold = None;
+    relay.snapshot.execution = RelayExecutionState::Closing;
+    relay.checkpoint_only = true;
+    retry(&mut relay);
+}
+
+#[test]
+fn submit_peer_mailbox_concurrent_retries_wake_idle_worker_once() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    let relay = Arc::new(Mutex::new(relay));
+    let event = mailbox_fixture_event("concurrent-peer", true);
+    let id = mj_core::mailbox::mailbox_command_id(&event.key);
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let relay = relay.clone();
+            let event = event.clone();
+            let id = id.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                relay
+                    .lock()
+                    .unwrap()
+                    .submit_peer_mailbox(&id, event, &[])
+                    .unwrap()
+                    .unwrap()
+            })
+        })
+        .collect();
+    barrier.wait();
+    let ordinals: Vec<_> = threads
+        .into_iter()
+        .map(|thread| match thread.join().unwrap() {
+            RelayResponsePayload::PeerMailboxAccepted { ordinal, .. } => ordinal,
+            response => panic!("unexpected response {response:?}"),
+        })
+        .collect();
+    assert_eq!(ordinals[0], ordinals[1]);
+    let mut relay = relay.lock().unwrap();
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(
+        matches!(&claimed[0].command, RelayCommand::MailboxWake { events } if events == &[event])
+    );
+}
+
+#[test]
+fn submit_peer_mailbox_rejects_pending_context_clear() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = clearable_relay(root.path());
+    submit_relay(&mut relay, "clear-peer-test", RelayCommand::ClearContext);
+    let error = relay
+        .submit_peer_mailbox(
+            "after-clear",
+            mailbox_fixture_event("after-clear", false),
+            &[],
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, RelayErrorCode::InvalidState);
+    assert!(!error.retryable);
+}

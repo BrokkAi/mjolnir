@@ -131,6 +131,18 @@ pub fn merged_search_history_session_ids(
 }
 
 impl HistoryQuery {
+    /// The MCP tool name that produced this query. Refusals name it so the
+    /// model can connect the answer to its call.
+    pub const fn tool_name(&self) -> &'static str {
+        match self {
+            Self::SearchHistory { .. } => "search_history",
+            Self::SearchSessions { .. } => "search_sessions",
+            Self::GetSessionBrief { .. } => "get_session_brief",
+            Self::SearchSession { .. } => "search_session",
+            Self::ReadSession { .. } => "read_session",
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::SearchHistory {
@@ -260,6 +272,65 @@ impl HistoryResult {
         }
     }
 }
+
+/// The structured status of a history query the daemon is not collecting.
+pub const DAEMON_UNAVAILABLE_STATUS: &str = "daemon_unavailable";
+
+/// Why a history query could not reach a daemon that is collecting requests.
+///
+/// `mj-memory` is served by the worker, so it can answer this before the
+/// daemon returns instead of waiting out the whole query timeout. The worker
+/// records a durable return notice, and the model is told it will be woken
+/// once the daemon collects requests again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryDaemonUnavailable {
+    pub tool: String,
+    pub daemon_disconnected_seconds: u64,
+}
+
+impl HistoryDaemonUnavailable {
+    pub fn new(tool: impl Into<String>, daemon_disconnected_seconds: u64) -> Self {
+        Self {
+            tool: tool.into(),
+            daemon_disconnected_seconds,
+        }
+    }
+
+    /// The JSON the model reads, matching the `mj-agents` refusal shape.
+    pub fn value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "status": DAEMON_UNAVAILABLE_STATUS,
+            "accepted": false,
+            "tool": self.tool,
+            "daemon_disconnected_seconds": self.daemon_disconnected_seconds,
+            "will_notify_on_return": true,
+            "error": format!(
+                "Mjolnir is not collecting this session's requests (for {}s), so {} was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.",
+                self.daemon_disconnected_seconds, self.tool
+            ),
+        })
+    }
+
+    pub fn result(&self, request_id: String) -> HistoryResult {
+        HistoryResult {
+            request_id,
+            value: self.value(),
+            is_error: true,
+        }
+    }
+}
+
+impl std::fmt::Display for HistoryDaemonUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            self.value()["error"]
+                .as_str()
+                .expect("daemon-unavailable history value has an error string"),
+        )
+    }
+}
+
+impl std::error::Error for HistoryDaemonUnavailable {}
 
 #[cfg(test)]
 mod tests {

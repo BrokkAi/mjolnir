@@ -278,6 +278,27 @@ pub fn stage_worker_files_for(
         instance_id: Some(crate::database::ownership_identity()?.as_str().to_owned()),
     }
     .write(&ownership_path)?;
+    let relation = state.subagents.get(session_id);
+    let peer = mj_core::worker_launch::WorkerPeerInfo {
+        session_id: session_id.to_owned(),
+        parent_session_id: relation.map(|r| r.parent_session_id.clone()),
+        subagent_kind: launch.subagent_kind,
+        orchestrator: launch.orchestrator,
+        oracle: relation.is_some_and(|child| child.kind == mj_core::subagent::SubagentKind::Oracle),
+        task_name: relation.map(|r| r.task_name.clone()),
+        report_dir: if relation.is_some() {
+            crate::database::load_subagent_report(session_id)?.report_dir
+        } else {
+            None
+        },
+    };
+    mj_core::config::atomic_write(
+        &staging
+            .path()
+            .join(mj_core::worker_launch::WORKER_PEER_FILE),
+        &serde_json::to_vec(&peer)?,
+    )?;
+
     // Every session runs from a staged copy of its profile, on every target,
     // so `target_profile_home` is always a home the session owns and the
     // stage is always installed there.
@@ -1554,10 +1575,28 @@ mod tests {
         for name in [
             "launch.json",
             "ownership.json",
+            "peer.json",
             "manifest.json",
             "profile/config.toml",
         ] {
             assert!(candidate.join(name).exists(), "{name}");
+        }
+        let peer: mj_core::worker_launch::WorkerPeerInfo =
+            serde_json::from_slice(&std::fs::read(candidate.join("peer.json")).unwrap()).unwrap();
+        assert_eq!(peer.session_id, id);
+        assert_eq!(peer.parent_session_id, None);
+        assert!(!peer.oracle);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(candidate.join("peer.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
         }
         for name in ["launch.json", "ownership.json"] {
             assert_eq!(std::fs::read(root.join(name)).unwrap(), b"live");

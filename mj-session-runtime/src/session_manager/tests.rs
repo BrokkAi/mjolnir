@@ -1443,6 +1443,9 @@ fn view_at_ordinal(ordinal: u64) -> ManagedSessionView {
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,
             operational: RelayOperationalState {
+                review_open: false,
+                recorded_handbacks: vec![],
+                locally_reported_finishes: vec![],
                 in_place_move_hold: None,
                 assessment: None,
                 open_request: None,

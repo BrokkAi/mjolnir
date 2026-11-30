@@ -131,6 +131,7 @@ fn concurrent_sessions_share_one_verified_upload_and_swaps_leave_other_links_unc
     std::fs::create_dir(&profile).unwrap();
     let config = temp.path().join("config");
     std::fs::write(&config, b"{}").unwrap();
+    std::fs::write(temp.path().join("peer.json"), b"{}").unwrap();
     install_worker_files(
         &executor,
         &a,
@@ -946,6 +947,7 @@ fn cached_installs_collect_and_link_on_full_targets_but_uploads_and_fallback_cop
     std::fs::create_dir(&profile).unwrap();
     let config = temp.path().join("config");
     std::fs::write(&config, b"{}").unwrap();
+    std::fs::write(temp.path().join("peer.json"), b"{}").unwrap();
     install_worker_files(
         &executor,
         &locator,

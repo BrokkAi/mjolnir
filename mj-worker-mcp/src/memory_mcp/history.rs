@@ -54,7 +54,14 @@ impl Client {
         )?;
         query.validate()?;
         match self.send(query) {
-            Ok(result) => Ok((result.value, result.is_error)),
+            Ok(result) => {
+                // The worker answers a daemon-outage refusal with the
+                // structured payload in a successful history result. It is
+                // still a tool error, and every caller must see it as one.
+                let daemon_unavailable = result.value.get("status").and_then(Value::as_str)
+                    == Some(mj_core::history::DAEMON_UNAVAILABLE_STATUS);
+                Ok((result.value, result.is_error || daemon_unavailable))
+            }
             Err(error) => Ok((json!({"error":format!("{error:#}")}), true)),
         }
     }
@@ -238,4 +245,61 @@ Indexed snapshots can lag live sessions and may omit timestamps or older tool ou
             vec!["session_id"],
         ),
     ]
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// A worker that has been silent past the daemon-presence grace answers a
+    /// history query with a structured refusal. `mj-memory` must render that
+    /// as the same `daemon_unavailable` shape and as a tool error.
+    #[test]
+    fn a_daemon_unavailable_history_result_renders_as_a_tool_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let unavailable = mj_core::history::HistoryDaemonUnavailable::new("search_history", 45);
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: mj_core::relay::RelayRequestEnvelope =
+                serde_json::from_str(&line).unwrap();
+            let response = mj_core::relay::RelayResponseEnvelope {
+                request_id: request.request_id.clone(),
+                protocol_version: request.protocol_version,
+                body: mj_core::relay::RelayResponseBody::Ok {
+                    payload: mj_core::relay::RelayResponsePayload::HistoryResult {
+                        result: unavailable.result(request.request_id),
+                    },
+                },
+            };
+            let mut stream = reader.into_inner();
+            let mut body = serde_json::to_vec(&response).unwrap();
+            body.push(b'\n');
+            stream.write_all(&body).unwrap();
+        });
+        let client = Client::new(Some(socket));
+        let (value, is_error) = client
+            .call(&json!({"name": "search_history", "arguments": {"query": "needle"}}))
+            .unwrap();
+        worker.join().unwrap();
+        assert!(is_error, "{value}");
+        assert_eq!(value["status"], "daemon_unavailable");
+        assert_eq!(value["accepted"], false);
+        assert_eq!(value["tool"], "search_history");
+        assert_eq!(value["daemon_disconnected_seconds"], 45);
+        assert_eq!(value["will_notify_on_return"], true);
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains("not collecting this session's requests"),
+            "{value}"
+        );
+    }
 }

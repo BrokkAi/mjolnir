@@ -1028,6 +1028,9 @@ fn ready_view(model: &str) -> ManagedSessionView {
         }))
         .expect("the fixture describes a select the schema accepts");
     let operational = mj_core::relay::RelayOperationalState {
+        review_open: false,
+        recorded_handbacks: vec![],
+        locally_reported_finishes: vec![],
         in_place_move_hold: None,
         assessment: None,
         open_request: None,

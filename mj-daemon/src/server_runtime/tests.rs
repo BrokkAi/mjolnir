@@ -810,6 +810,9 @@ fn phone_snapshot_projects_capability_gated_and_agent_commands_with_provenance()
     record.state = SessionState::Running;
     insert_session_fixture(&mut controller, record, None);
     let operational = RelayOperationalState {
+        review_open: false,
+        recorded_handbacks: vec![],
+        locally_reported_finishes: vec![],
         in_place_move_hold: None,
         assessment: None,
         open_request: None,

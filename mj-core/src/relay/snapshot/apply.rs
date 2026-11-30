@@ -600,6 +600,29 @@ pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Re
                 snapshot.latest_prompt_accepted_ordinal = Some(event.ordinal);
             }
             match command {
+                RelayCommand::SetReviewOpen { open } => snapshot.review_open = *open,
+                RelayCommand::RecordLocalHandback { handback } => {
+                    if !snapshot.recorded_handbacks.iter().any(|old| {
+                        crate::subagent::report_answers(&old.command_id, &handback.command_id)
+                    }) {
+                        snapshot.recorded_handbacks.push(handback.clone());
+                        if snapshot.recorded_handbacks.len() > 32 {
+                            snapshot.recorded_handbacks.remove(0);
+                        }
+                    }
+                }
+                RelayCommand::RecordLocalFinish { receipt } => {
+                    if !snapshot
+                        .locally_reported_finishes
+                        .iter()
+                        .any(|old| old.completed_ordinal == receipt.completed_ordinal)
+                    {
+                        snapshot.locally_reported_finishes.push(receipt.clone());
+                        if snapshot.locally_reported_finishes.len() > 32 {
+                            snapshot.locally_reported_finishes.remove(0);
+                        }
+                    }
+                }
                 RelayCommand::DeliverMailboxEvent { event } => {
                     if event.key.trim().is_empty()
                         || event.source.trim().is_empty()
@@ -1566,7 +1589,10 @@ pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Re
                     snapshot.execution = RelayExecutionState::Idle;
                 }
                 (
-                    RelayCommand::RecordNotice { .. }
+                    RelayCommand::SetReviewOpen { .. }
+                    | RelayCommand::RecordLocalHandback { .. }
+                    | RelayCommand::RecordLocalFinish { .. }
+                    | RelayCommand::RecordNotice { .. }
                     | RelayCommand::SetQuotaRecovery { .. }
                     | RelayCommand::SetSubagentWait { .. },
                     RelayCommandOutcome::NoticeRecorded,

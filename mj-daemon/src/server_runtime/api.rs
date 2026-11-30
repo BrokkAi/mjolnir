@@ -1313,6 +1313,25 @@ impl ApiBackend {
         &self.profile_catalog
     }
 
+    /// Durably claim a dispatched sub-agent request before any side effect.
+    ///
+    /// Claiming at the dispatcher's single pending-to-executing transition
+    /// covers non-durable tools such as `list_agents` too. A worker that has
+    /// already withdrawn the request is reported as not claimed, and the
+    /// caller retires it without executing anything.
+    pub(crate) async fn claim_subagent_requests(
+        &self,
+        parent: &str,
+        request_ids: Vec<String>,
+    ) -> Result<mj_client::session::SubagentRequestClaim> {
+        let handle = self
+            .sessions
+            .session(parent.to_owned())
+            .await
+            .with_context(|| format!("session {parent} is not running"))?;
+        handle.claim_subagent_requests(request_ids).await
+    }
+
     /// Recover the immutable effect selection before doing any external work.
     pub(crate) async fn execute_subagent_tool_durable(
         self: &Arc<Self>,
@@ -2114,10 +2133,6 @@ impl ApiBackend {
             // this action.
             SubagentToolAction::Handback { message } => {
                 let child_id = parent_session_id.to_owned();
-                ensure!(
-                    !message.trim().is_empty(),
-                    "a report cannot be empty; call handback with your full report"
-                );
                 let record = blocking("load sub-agent record", {
                     let child_id = child_id.clone();
                     move || mj_controller::database::load_subagent(&child_id)
@@ -2153,16 +2168,7 @@ impl ApiBackend {
                         }
                     }
                 }
-                let maximum = record.kind.max_handback_chars();
-                let characters = message.chars().count();
-                ensure!(
-                    characters <= maximum,
-                    "a report can be at most {} characters and this one has {}. Write the details \
-                     to files in the report directory named in your first prompt, then call \
-                     handback again with a short report that lists their paths",
-                    maximum,
-                    characters
-                );
+                mj_core::subagent::validate_handback_message(record.kind, message)?;
                 let command_id = if let Some(prepared) = prepared {
                     prepared
                         .turn_target
@@ -2966,14 +2972,33 @@ impl ApiBackend {
                 child.output
             };
             let oracle = child.relation.kind == mj_core::subagent::SubagentKind::Oracle;
-            let mut entry = wait_agent_entry(
-                id,
-                &child.state,
-                output,
-                child.finished,
-                &child.progress,
-                oracle,
-            );
+            let mut entry = if !oracle
+                && child.finished
+                && child.state == "completed"
+                && child.progress.unanswered_messages.is_none()
+            {
+                let report = mj_core::subagent::build_completed_worker_report(
+                    mj_core::subagent::CompletedWorkerReportInput {
+                        child_session_id: id,
+                        task_name: &child.relation.task_name,
+                        report_dir: child.progress.report_dir.as_deref(),
+                        output: output.as_deref(),
+                        report_source: report_source(&child.state, &child.progress.report)
+                            .expect("completed report has a source"),
+                        facts: finish_facts(&child.progress),
+                    },
+                );
+                serde_json::to_value(report)?
+            } else {
+                wait_agent_entry(
+                    id,
+                    &child.state,
+                    output,
+                    child.finished,
+                    &child.progress,
+                    oracle,
+                )
+            };
             entry["child_name"] =
                 live_child_name(child.record.as_ref(), &child.relation.task_name).into();
             entry["task_name"] = child.relation.task_name.into();

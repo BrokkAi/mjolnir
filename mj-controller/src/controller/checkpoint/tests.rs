@@ -244,6 +244,9 @@ fn checkpoint_barrier_snapshot(cursor: &RelayCursor) -> ManagedSessionSnapshot {
         latest_credential_sync_signal: None,
         worker_build: None,
         operational: mj_core::relay::RelayOperationalState {
+            review_open: false,
+            recorded_handbacks: vec![],
+            locally_reported_finishes: vec![],
             in_place_move_hold: None,
             assessment: None,
             open_request: None,

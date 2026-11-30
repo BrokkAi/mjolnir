@@ -686,6 +686,30 @@ enum SubagentToolActionWire {
 }
 
 impl SubagentToolAction {
+    /// The MCP tool name a model called to produce this action. Refusals name
+    /// it so the model can connect the answer to its call.
+    pub const fn tool_name(&self) -> &'static str {
+        match self {
+            Self::Fetch { .. } => "fetch",
+            Self::ListProfiles => "list_profiles",
+            Self::RequestReview { .. } => "request_review",
+            Self::AskOracle { .. } => "ask_oracle",
+            Self::OverrideReview { .. } => "override_review",
+            Self::SetReviewBaseline { .. } => "set_baseline",
+            Self::Spawn { .. } => "spawn_worker",
+            Self::SpawnOrchestrator { .. } => "spawn_orchestrator",
+            Self::ListAgents => "list_agents",
+            Self::ListTargets => "list_targets",
+            Self::SendInput { .. } => "send_input",
+            Self::SendMessage { .. } => "send_message",
+            Self::LegacyWaitAgents => "wait",
+            Self::LegacyAwaitChildren => "await_children",
+            Self::LegacyInterruptAgent { .. } => "interrupt_agent",
+            Self::CloseAgent { .. } => "close",
+            Self::Handback { .. } => "handback",
+        }
+    }
+
     /// Whether accepting this action may change a child session's lifecycle or
     /// queued work. In-place Move drains these actions before stopping the
     /// parent worker; observations can be interrupted with the old harness.
@@ -2220,6 +2244,75 @@ pub fn has_handed_back(
                 if crate::state::classify_prompt_completion(stop_reason)
                     == crate::state::PromptCompletion::Finished
         ),
+    }
+}
+
+/// Stable outbox identity for a child's finished turn.
+pub fn subagent_report_key(parent: &str, child: &str, identity: &SubagentFinishIdentity) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(parent, child, identity)).expect("finish identity serializes");
+    format!(
+        "subagent-finished-{}",
+        crate::hex::lower_hex(Sha256::digest(bytes))
+    )
+}
+
+pub fn validate_handback_message(kind: SubagentKind, message: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !message.trim().is_empty(),
+        "a report cannot be empty; call handback with your full report"
+    );
+    let maximum = kind.max_handback_chars();
+    let characters = message.chars().count();
+    anyhow::ensure!(
+        characters <= maximum,
+        "a report can be at most {} characters and this one has {}. Write the details \
+                     to files in the report directory named in your first prompt, then call \
+                     handback again with a short report that lists their paths",
+        maximum,
+        characters
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalFinishReceipt {
+    pub completed_ordinal: u64,
+    pub command_id: String,
+    pub event_key: String,
+    pub identity: SubagentFinishIdentity,
+}
+
+pub struct CompletedWorkerReportInput<'a> {
+    pub child_session_id: &'a str,
+    pub task_name: &'a str,
+    pub report_dir: Option<&'a str>,
+    pub output: Option<&'a str>,
+    pub report_source: &'a str,
+    pub facts: crate::work_facts::WorkFacts,
+}
+
+pub fn build_completed_worker_report(
+    input: CompletedWorkerReportInput<'_>,
+) -> crate::mailbox::SubagentFinishedReport {
+    let output = input.output.map(bounded_report);
+    crate::mailbox::SubagentFinishedReport {
+        oracle: false,
+        child_session_id: input.child_session_id.into(),
+        task_name: input.task_name.into(),
+        child_name: None,
+        state: "completed".into(),
+        finished: true,
+        parked: None,
+        promptable: None,
+        failure: None,
+        pending_messages: vec![],
+        message_deliveries: vec![],
+        output: output.as_ref().map(|(text, _)| text.clone()),
+        report_dir: input.report_dir.map(str::to_owned),
+        report_source: Some(input.report_source.into()),
+        truncated: output.is_some_and(|(_, truncated)| truncated),
+        facts: Some(input.facts),
     }
 }
 

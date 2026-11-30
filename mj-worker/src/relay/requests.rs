@@ -162,6 +162,24 @@ impl DurableRelay {
                 Ok(payload) => payload,
                 Err(error) => return Ok(RelayResponseBody::Error { error }),
             },
+            RelayRequest::SubmitPeerMailbox {
+                command_id,
+                event,
+                after_event_keys,
+            } => match self.submit_peer_mailbox(command_id, event.clone(), after_event_keys)? {
+                Ok(payload) => payload,
+                Err(error) => return Ok(RelayResponseBody::Error { error }),
+            },
+            // Claims are durable queue state, not relay state; the worker
+            // socket dispatcher serves them through `SubagentEndpoint`.
+            RelayRequest::ClaimSubagentRequests { .. } => {
+                return Ok(relay_error(
+                    RelayErrorCode::InvalidState,
+                    "sub-agent request claims are served by the sub-agent endpoint",
+                    false,
+                    None,
+                ));
+            }
             RelayRequest::Submit {
                 command_id,
                 command,

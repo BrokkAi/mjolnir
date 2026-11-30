@@ -13940,3 +13940,54 @@ async fn deliver_decodes_uploaded_tree_before_busy_check() {
     drop(lines);
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let relay = Arc::new(RelayCell::new(
+        DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap(),
+    ));
+    let (wake_tx, mut wake_rx) = mpsc::channel(1);
+    let (server, client) = tokio::net::UnixStream::pair().unwrap();
+    let server_task = mj_core::runtime::spawn(unix::serve_client(
+        server,
+        relay,
+        wake_tx,
+        test_credentials(),
+        None,
+        fatal_reports().0,
+    ));
+    let (reader, mut writer) = client.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "socket-peer".into(),
+        source: "parent".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "hello".into(),
+        },
+    };
+    let payload = delegation_exchange(
+        &mut lines,
+        &mut writer,
+        RelayRequest::SubmitPeerMailbox {
+            command_id: mj_core::mailbox::mailbox_command_id(&event.key),
+            event,
+            after_event_keys: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(
+        payload,
+        RelayResponsePayload::PeerMailboxAccepted { .. }
+    ));
+    assert!(
+        tokio::time::timeout(crate::test_support::IO_TIMEOUT, wake_rx.recv())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(writer);
+    server_task.await.unwrap().unwrap();
+}

@@ -154,6 +154,13 @@ impl mj_client::session::SessionHandleBackend for ClientSessionHandle {
         Box::pin(self.0.install_github_token(token))
     }
 
+    fn claim_subagent_requests(
+        &self,
+        request_ids: Vec<String>,
+    ) -> mj_client::session::BoxFuture<'_, Result<mj_client::session::SubagentRequestClaim>> {
+        Box::pin(self.0.claim_subagent_requests(request_ids))
+    }
+
     fn reviewer(
         &self,
         _role: Option<String>,

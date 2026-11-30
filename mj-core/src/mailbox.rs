@@ -1022,6 +1022,26 @@ impl MailboxDeliveryMode {
     }
 }
 
+pub fn mailbox_command_id(event_key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(event_key.as_bytes());
+    let mut command_id = String::with_capacity("mailbox-".len() + digest.len() * 2);
+    command_id.push_str("mailbox-");
+    for byte in digest {
+        use std::fmt::Write as _;
+        write!(command_id, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    command_id
+}
+
+pub fn parent_message_event_key(request_id: &str) -> String {
+    format!("subagent-message-{request_id}")
+}
+
+pub fn session_message_event_key(request_id: &str) -> String {
+    format!("session-message-{request_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

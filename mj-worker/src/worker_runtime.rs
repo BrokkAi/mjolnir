@@ -419,6 +419,8 @@ pub async fn discover_profile_config(
     anyhow::bail!("profile discovery requires a Unix worker host")
 }
 
+#[cfg(unix)]
+pub(crate) mod daemon_presence;
 pub(crate) mod guardian_endpoint;
 #[cfg(unix)]
 mod history;

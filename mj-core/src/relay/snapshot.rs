@@ -51,6 +51,15 @@ pub use turn_control::*;
     deny_unknown_fields
 )]
 pub enum RelayCommand {
+    SetReviewOpen {
+        open: bool,
+    },
+    RecordLocalHandback {
+        handback: crate::subagent::SubagentHandback,
+    },
+    RecordLocalFinish {
+        receipt: crate::subagent::LocalFinishReceipt,
+    },
     /// Durable installation of hidden context before the first prompt.
     InstallPromptContext {
         text: String,
@@ -300,6 +309,9 @@ impl RelayCommand {
 
     pub fn minimum_protocol(&self) -> u32 {
         match self {
+            Self::SetReviewOpen { .. }
+            | Self::RecordLocalHandback { .. }
+            | Self::RecordLocalFinish { .. } => super::RELAY_COLOCATED_P2P_PROTOCOL,
             Self::DismissQuestion { .. } => super::RELAY_DISMISS_QUESTION_PROTOCOL,
             Self::ClearNotifications { .. } | Self::NotificationsRead { .. } => {
                 super::RELAY_NOTIFICATION_STACK_PROTOCOL
@@ -360,7 +372,10 @@ impl RelayCommand {
     pub fn is_relay_local(&self) -> bool {
         matches!(
             self,
-            Self::ResolveSteering { .. }
+            Self::SetReviewOpen { .. }
+                | Self::RecordLocalHandback { .. }
+                | Self::RecordLocalFinish { .. }
+                | Self::ResolveSteering { .. }
                 | Self::SetSubagentWait { .. }
                 | Self::RemoveQueuedPrompt { .. }
                 | Self::ClearQueuedPrompts
@@ -439,7 +454,10 @@ impl RelayCommand {
             Self::CompleteCheckpoint { .. } => RelayCommandKind::CompleteCheckpoint,
             Self::ReleaseCheckpoint { .. } => RelayCommandKind::ReleaseCheckpoint,
             Self::AdvanceRecoveryFloor { .. } => RelayCommandKind::AdvanceRecoveryFloor,
-            Self::RecordNotice { .. }
+            Self::SetReviewOpen { .. }
+            | Self::RecordLocalHandback { .. }
+            | Self::RecordLocalFinish { .. }
+            | Self::RecordNotice { .. }
             | Self::SetSubagentWait { .. }
             | Self::SetQuotaRecovery { .. }
             | Self::SeedAssessmentContext { .. }
@@ -761,6 +779,13 @@ pub struct InPlaceMoveHold {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayOperationalState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_open: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recorded_handbacks: Vec<crate::subagent::SubagentHandback>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locally_reported_finishes: Vec<crate::subagent::LocalFinishReceipt>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_place_move_hold: Option<InPlaceMoveHold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1865,6 +1890,13 @@ pub struct AcceptedLaunch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaySnapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_open: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recorded_handbacks: Vec<crate::subagent::SubagentHandback>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locally_reported_finishes: Vec<crate::subagent::LocalFinishReceipt>,
+
     /// Final reply of the latest completed turn, retained for its late assessment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_reply_message: Option<String>,
@@ -2133,6 +2165,9 @@ impl RelaySnapshot {
     }
     pub fn new(session_id: String) -> Self {
         Self {
+            review_open: false,
+            recorded_handbacks: Vec::new(),
+            locally_reported_finishes: Vec::new(),
             in_place_move_hold: None,
             handback_checks: Default::default(),
             assessment_questions: Default::default(),
@@ -2286,6 +2321,9 @@ impl RelaySnapshot {
 
     pub fn operational_state(&self) -> RelayOperationalState {
         RelayOperationalState {
+            review_open: self.review_open,
+            recorded_handbacks: self.recorded_handbacks.clone(),
+            locally_reported_finishes: self.locally_reported_finishes.clone(),
             in_place_move_hold: self.in_place_move_hold.clone(),
             assessment: self.assessment.clone(),
             open_request: self.open_request().cloned(),

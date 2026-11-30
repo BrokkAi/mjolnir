@@ -319,7 +319,7 @@ fn told_by_folded_marker(
     let Some(stored) = connection
         .query_row(
             "SELECT event_json FROM mailbox_outbox WHERE event_key=?1",
-            [subagent_report_key(parent, child, reported)?],
+            [subagent_report_key(parent, child, reported)],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -397,7 +397,7 @@ pub fn enqueue_subagent_reports(
             {
                 continue;
             }
-            let key = subagent_report_key(&parent, child_id, &identity)?;
+            let key = subagent_report_key(&parent, child_id, &identity);
             // A stale reconciliation may arrive after a newer finish. Its
             // event is already durable; neither replace its data nor move the
             // latest marker back to that older finish.
@@ -455,7 +455,7 @@ pub fn load_report_mail(parent: &str, child: &str) -> Result<Option<ReportMail>>
     let Some(identity) = load_subagent(child)?.and_then(|relation| relation.reported_finish) else {
         return Ok(None);
     };
-    let key = subagent_report_key(parent, child, &identity)?;
+    let key = subagent_report_key(parent, child, &identity);
     let connection = open_reader(&database_path())?;
     let row = connection
         .query_row(
@@ -484,19 +484,7 @@ pub fn child_has_undelivered_mail(child: &str) -> Result<bool> {
     )?)
 }
 
-fn subagent_report_key(
-    parent: &str,
-    child: &str,
-    identity: &mj_core::subagent::SubagentFinishIdentity,
-) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!(
-        "subagent-finished-{}",
-        mj_core::hex::lower_hex(Sha256::digest(serde_json::to_vec(&(
-            parent, child, identity
-        ))?))
-    ))
-}
+pub use mj_core::subagent::subagent_report_key;
 
 /// One key per failed request. It must not start with `subagent-message-`,
 /// which names a parent's message to its child.
@@ -588,7 +576,7 @@ pub fn retire_legacy_wait(
                 }
                 entry["task_name"] = relation.task_name.into();
                 let report = serde_json::from_value(entry)?;
-                let key = subagent_report_key(&parent, &child, &identity)?;
+                let key = subagent_report_key(&parent, &child, &identity);
                 let exists: bool = transaction.query_row(
                     "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)",
                     [&key],
@@ -922,10 +910,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let event: mj_core::mailbox::MailboxEvent =
             serde_json::from_str(&rows[0].event_json).unwrap();
-        assert_eq!(
-            event.key,
-            subagent_report_key("parent", "child", &identity).unwrap()
-        );
+        assert_eq!(event.key, subagent_report_key("parent", "child", &identity));
         let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
             panic!("expected child report");
         };

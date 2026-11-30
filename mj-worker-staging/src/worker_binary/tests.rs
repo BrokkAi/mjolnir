@@ -2527,7 +2527,7 @@ fn ssh_bare_installs_upload_the_worker_once_per_host_and_link_it_per_session() {
             .iter()
             .any(|line| line.contains("ln --") && line.contains("mv -f --"))
     );
-    for name in ["launch.json", "ownership.json"] {
+    for name in ["launch.json", "ownership.json", "peer.json"] {
         let destination = format!("{}/{name}", session_worker_root(second));
         assert!(lines.iter().any(|line| line.starts_with("ssh ")
             && line.contains("mj-upload")
@@ -2611,6 +2611,11 @@ fn ssh_container_install_carries_worker_files_on_the_install_script_stdin() {
                 0o600,
                 std::fs::read(&fixture.ownership).unwrap()
             ),
+            (
+                "peer.json".to_owned(),
+                0o600,
+                std::fs::read(fixture.ownership.with_file_name("peer.json")).unwrap()
+            ),
         ]
     );
 
@@ -2621,7 +2626,7 @@ fn ssh_container_install_carries_worker_files_on_the_install_script_stdin() {
     std::fs::create_dir(&shim).unwrap();
     std::fs::write(
         shim.join("podman"),
-        "#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json)\n\
+        "#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json|*/peer.json)\n\
          cp -- \"$2\" \"$HOME/seen-${2##*/}\"; ls -l \"$2\" | cut -c1-10 > \"$HOME/mode-${2##*/}\";; esac; fi\n",
     )
     .unwrap();
@@ -2645,6 +2650,7 @@ fn ssh_container_install_carries_worker_files_on_the_install_script_stdin() {
     for (name, original) in [
         ("launch.json", &fixture.launch_config),
         ("ownership.json", &fixture.ownership),
+        ("peer.json", &fixture.ownership.with_file_name("peer.json")),
     ] {
         assert_eq!(
             std::fs::read(home.path().join(format!("seen-{name}"))).unwrap(),
@@ -7412,6 +7418,7 @@ fn check_local_reload_candidate_files() {
     let launch = dir.path().join("launch.json");
     let manifest = dir.path().join("manifest.json");
     std::fs::write(&launch, "candidate").unwrap();
+    std::fs::write(dir.path().join("peer.json"), "peer").unwrap();
     std::fs::write(&manifest, "manifest").unwrap();
     let root_text = root.to_str().unwrap();
     let locator = targets::TargetLocator::LocalBare {
@@ -7437,6 +7444,7 @@ fn check_local_reload_candidate_files() {
     for name in [
         "launch.json",
         "ownership.json",
+        "peer.json",
         "manifest.json",
         "profile/config.toml",
     ] {

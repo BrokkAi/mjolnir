@@ -222,11 +222,29 @@ pub trait SessionHandleBackend: Send + Sync {
     fn install_github_token(&self, _token: String) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { anyhow::bail!("GitHub token refresh is unavailable") })
     }
+    /// Claim queued sub-agent requests before executing them. The default
+    /// treats the worker as too old to claim, which executes as before.
+    fn claim_subagent_requests(
+        &self,
+        _request_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<SubagentRequestClaim>> {
+        Box::pin(async { Ok(SubagentRequestClaim::Unsupported) })
+    }
     fn reviewer(
         &self,
         role: Option<String>,
         action: ReviewerAction,
     ) -> BoxFuture<'_, Result<ReviewerOutcome>>;
+}
+
+/// What a worker answered when the daemon claimed queued sub-agent requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentRequestClaim {
+    /// The worker's protocol predates claims; execute as before.
+    Unsupported,
+    /// IDs the worker durably recorded as claimed. Any request the daemon
+    /// dispatched but is not listed was withdrawn and must not be executed.
+    Claimed(Vec<String>),
 }
 
 pub struct SessionHandle {
@@ -421,6 +439,13 @@ impl SessionHandle {
 
     pub async fn install_github_token(&self, token: String) -> Result<()> {
         self.backend.install_github_token(token).await
+    }
+
+    pub async fn claim_subagent_requests(
+        &self,
+        request_ids: Vec<String>,
+    ) -> Result<SubagentRequestClaim> {
+        self.backend.claim_subagent_requests(request_ids).await
     }
 
     pub async fn reviewer(&self, action: ReviewerAction) -> Result<ReviewerOutcome> {

@@ -860,6 +860,19 @@ fn subagent_connection_response(
                 results: results(),
             }
         }
+        mj_core::relay::RelayRequest::ClaimSubagentRequests { request_ids } => {
+            let held = requests()
+                .into_iter()
+                .map(|request| request.request_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            mj_core::relay::RelayResponsePayload::SubagentRequestsClaimed {
+                claimed: request_ids
+                    .iter()
+                    .filter(|id| held.contains(*id))
+                    .cloned()
+                    .collect(),
+            }
+        }
         mj_core::relay::RelayRequest::CompleteSubagentRequest { result } => {
             let path = queue_path.as_ref().expect("fixture queue root");
             queue["requests"]
@@ -1160,6 +1173,25 @@ pub fn serve_leased_relay() {
                     } else {
                         Some(RelayResponsePayload::SubagentRequests { requests, results })
                     }
+                }
+                RelayRequest::ClaimSubagentRequests { request_ids } => {
+                    // This fake holds at most the one request in
+                    // `subagent-request.json`, like a worker that claims a
+                    // request before executing it.
+                    let held = std::fs::read(PathBuf::from(&root).join("subagent-request.json"))
+                        .ok()
+                        .map(|bytes| {
+                            serde_json::from_slice::<mj_core::subagent::SubagentToolRequest>(&bytes)
+                                .unwrap()
+                                .request_id
+                        });
+                    Some(RelayResponsePayload::SubagentRequestsClaimed {
+                        claimed: request_ids
+                            .iter()
+                            .filter(|id| held.as_deref() == Some(id.as_str()))
+                            .cloned()
+                            .collect(),
+                    })
                 }
                 RelayRequest::CompleteSubagentRequest { result } => {
                     if PathBuf::from(&root)

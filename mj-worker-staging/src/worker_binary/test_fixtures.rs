@@ -27,6 +27,7 @@ pub fn podman_install_fixture() -> PodmanInstallFixture {
     std::fs::write(&launch_config, b"{}").unwrap();
     let ownership = root.path().join("ownership.json");
     std::fs::write(&ownership, b"{}").unwrap();
+    std::fs::write(root.path().join("peer.json"), b"{}").unwrap();
     let profile_stage = root.path().join("profile");
     std::fs::create_dir_all(&profile_stage).unwrap();
     PodmanInstallFixture {

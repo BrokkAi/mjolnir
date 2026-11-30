@@ -291,6 +291,15 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     deny_unknown_fields
 )]
 pub enum RelayRequest {
+    SubmitPeerMailbox {
+        command_id: String,
+        event: crate::mailbox::MailboxEvent,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after_event_keys: Vec<String>,
+    },
+    ClaimSubagentRequests {
+        request_ids: Vec<String>,
+    },
     Hello {
         controller_version: String,
         supported: RelayVersionRange,
@@ -732,6 +741,8 @@ impl ReviewerRequest {
 impl RelayRequest {
     pub const fn method_name(&self) -> &'static str {
         match self {
+            Self::SubmitPeerMailbox { .. } => "submit_peer_mailbox",
+            Self::ClaimSubagentRequests { .. } => "claim_subagent_requests",
             Self::Hello { .. } => "hello",
             Self::AntigravityStop { .. } => "antigravity_stop",
             Self::Attach { .. } => "attach",
@@ -839,6 +850,9 @@ impl RelayRequest {
             | Self::ReadFileAttachment { .. } => super::RELAY_FILE_ATTACHMENT_PROTOCOL,
             Self::StopBackgroundTask { .. } => 9,
             Self::SubagentRequests | Self::CompleteSubagentRequest { .. } => 12,
+            Self::SubmitPeerMailbox { .. } | Self::ClaimSubagentRequests { .. } => {
+                super::RELAY_COLOCATED_P2P_PROTOCOL
+            }
             Self::PollSubagentQueue { .. } => super::RELAY_SUBAGENT_FEED_PROTOCOL,
             Self::WaitForChange { .. } => super::RELAY_CHANGE_WAIT_PROTOCOL,
             Self::SetSubagentAdmission { .. } => 32,
@@ -1127,6 +1141,15 @@ pub struct CheckpointMailboxRead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RelayResponsePayload {
+    PeerMailboxAccepted {
+        command_id: String,
+        ordinal: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mailbox_delivery: Option<crate::mailbox::MailboxDeliveryMode>,
+    },
+    SubagentRequestsClaimed {
+        claimed: Vec<String>,
+    },
     AntigravityStopObserved,
     CommandRetentionUpdated,
     CommandRetentionState {

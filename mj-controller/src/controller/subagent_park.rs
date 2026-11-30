@@ -91,6 +91,43 @@ pub(super) fn explain_process_exhaustion(
     anyhow::anyhow!(targets::process_exhaustion_message(usage.as_ref(), &error))
 }
 
+/// Delete a stopped worker's daemon-return notice, ignoring a missing file.
+///
+/// The caller must have confirmed the worker exited first. The notice names a
+/// wake that a parked child must not receive later, and a live worker still
+/// owns writes under its root, so this runs only after
+/// `stop_worker_after_target_recovery` returned.
+fn remove_daemon_return_notice(
+    executor: &(impl CommandExecutor + Sync),
+    backend: &targets::TargetLocator,
+    worker_root: &str,
+) {
+    let path = format!(
+        "{}/{}",
+        worker_root.trim_end_matches('/'),
+        mj_core::worker_launch::DAEMON_RETURN_NOTICE_FILE
+    );
+    let script = format!("rm -f -- {}", mj_core::targets::posix_quote(&path));
+    let command = targets::locator_command(
+        targets::SshTrafficClass::Control,
+        backend,
+        vec!["sh".into(), "-c".into(), script],
+    )
+    .purpose("remove a parked sub-agent's daemon-return notice");
+    match executor.execute_cleanup(&command) {
+        Ok(output) if output.status == 0 => {}
+        Ok(output) => tracing::debug!(
+            status = output.status,
+            stderr = %String::from_utf8_lossy(&output.stderr),
+            "could not remove the parked sub-agent's daemon-return notice"
+        ),
+        Err(error) => tracing::debug!(
+            %error,
+            "could not remove the parked sub-agent's daemon-return notice"
+        ),
+    }
+}
+
 impl Controller {
     /// Stop a running sub-agent's worker while it is idle, and record it as
     /// parked.
@@ -184,6 +221,7 @@ impl Controller {
                         )
                         .context("stop the failed sub-agent's worker")?;
                     }
+                    remove_daemon_return_notice(executor, &backend, &worker_root);
                 }
                 return Ok(ParkOutcome::Parked);
             }
@@ -219,6 +257,9 @@ impl Controller {
             }
             stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                 .context("stop the sub-agent's worker")?;
+            // Only after the worker exited: a live worker owns this file, and
+            // an unparked child must not wake with a stale incident.
+            remove_daemon_return_notice(executor, &backend, &worker_root);
             self.harvest_parked_login(session_id, session, &backend, executor)
                 .await;
             let mut record = session.clone();
@@ -2369,7 +2410,8 @@ pub(in crate::controller) mod tests {
             *target.purposes.lock().unwrap(),
             [
                 "probe Mjolnir worker daemon liveness",
-                "stop Mjolnir worker daemon"
+                "stop Mjolnir worker daemon",
+                "remove a parked sub-agent's daemon-return notice"
             ]
         );
         let persisted = crate::database::read_durable_session_record(id)

@@ -73,7 +73,10 @@ struct PreparedConnectionServices {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct SharedSubagents(Arc<Mutex<SharedSubagentsState>>);
+pub(super) struct SharedSubagents {
+    state: Arc<Mutex<SharedSubagentsState>>,
+    presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
+}
 
 #[derive(Default)]
 struct SharedSubagentsState {
@@ -83,8 +86,15 @@ struct SharedSubagentsState {
 }
 
 impl SharedSubagents {
+    fn new(presence: Option<Arc<super::daemon_presence::DaemonPresence>>) -> Self {
+        Self {
+            state: Default::default(),
+            presence,
+        }
+    }
+
     fn endpoint(&self) -> Option<super::subagents::SubagentEndpoint> {
-        self.0
+        self.state
             .lock()
             .expect("sub-agent owner lock poisoned")
             .endpoint
@@ -101,15 +111,21 @@ impl SharedSubagents {
         preparation: Option<&watch::Sender<PreparationSnapshot>>,
     ) -> Result<super::subagents::SubagentEndpoint> {
         let endpoint = {
-            let mut state = self.0.lock().expect("sub-agent owner lock poisoned");
+            let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
             if let Some(endpoint) = &state.endpoint {
                 return Ok(endpoint.clone());
             }
             if state.closed {
                 bail!("worker is closing; cannot start sub-agent socket");
             }
-            let (endpoint, guard) =
-                super::subagents::serve(runtime, root, relay, harness, subagent_kind)?;
+            let (endpoint, guard) = super::subagents::serve(
+                runtime,
+                root,
+                relay,
+                harness,
+                subagent_kind,
+                self.presence.clone(),
+            )?;
             state.endpoint = Some(endpoint.clone());
             state.guard = Some(guard);
             endpoint
@@ -128,7 +144,7 @@ impl SharedSubagents {
 
     fn stop(&self) {
         let guard = {
-            let mut state = self.0.lock().expect("sub-agent owner lock poisoned");
+            let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
             state.closed = true;
             state.guard.take()
         };
@@ -1677,6 +1693,222 @@ mod history_tests {
             state.latest_ordinal
         );
     }
+
+    async fn send_split(connection: &mut tokio::net::unix::OwnedWriteHalf, request: RelayRequest) {
+        let mut bytes = serde_json::to_vec(&RelayRequestEnvelope {
+            request_id: "request".into(),
+            protocol_version: RELAY_PROTOCOL_VERSION,
+            request,
+        })
+        .unwrap();
+        bytes.push(b'\n');
+        tokio::io::AsyncWriteExt::write_all(connection, &bytes)
+            .await
+            .unwrap();
+    }
+
+    async fn receive_split(
+        connection: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    ) -> RelayResponsePayload {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::io::AsyncBufReadExt::read_line(connection, &mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let response: RelayResponseEnvelope = serde_json::from_str(&line).unwrap();
+        match response.body {
+            RelayResponseBody::Ok { payload } => payload,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// One drained queue at a time: the wake is taken only when every queue
+    /// the armed incident depends on is collecting again, and the file is
+    /// removed only after the wake is journaled.
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_return_wake_is_journaled_once_when_both_queues_resume() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+        use super::super::subagents::SubagentEndpoint;
+
+        let temp = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "return-wake", "1.0.0").unwrap(),
+        ));
+        relay
+            .lock()
+            .unwrap()
+            .record_observation(RelayObservation::SessionConfigured {
+                config_options: Vec::new(),
+            })
+            .unwrap();
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            temp.path(),
+            std::time::Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(temp.path()).unwrap();
+        endpoint.attach_presence(presence.clone());
+        tokio::time::advance(std::time::Duration::from_secs(45)).await;
+        assert_eq!(
+            presence.check_or_arm_queue_unavailable("spawn_worker"),
+            Some(45)
+        );
+        presence.arm_blocked_tool("search_history", false, true);
+        let notice_file = temp.path().join(DAEMON_RETURN_NOTICE_FILE);
+        assert!(notice_file.exists());
+
+        let (server, client) = UnixStream::pair().unwrap();
+        let (wake, mut wake_events) = mpsc::channel(1);
+        let (fatal, _errors) = mpsc::channel(1);
+        let task = mj_core::runtime::spawn(serve_client_with_memory(
+            server,
+            Arc::clone(&relay),
+            wake,
+            Err("no credentials".into()),
+            ConnectionRuntime {
+                subagents: Some(endpoint),
+                presence: Some(presence),
+                ..Default::default()
+            },
+            fatal,
+        ));
+        let (read, mut write) = client.into_split();
+        let mut connection = BufReader::new(read);
+
+        send_split(
+            &mut write,
+            RelayRequest::PollSubagentQueue { acknowledged: None },
+        )
+        .await;
+        assert!(matches!(
+            receive_split(&mut connection).await,
+            RelayResponsePayload::SubagentQueue { .. }
+        ));
+        assert!(
+            notice_file.exists(),
+            "history is still owed a drain before the wake"
+        );
+        assert!(wake_events.try_recv().is_err());
+
+        send_split(&mut write, RelayRequest::HistoryRequests).await;
+        assert!(matches!(
+            receive_split(&mut connection).await,
+            RelayResponsePayload::HistoryRequests { .. }
+        ));
+        assert!(!notice_file.exists(), "the flushed incident is removed");
+        assert!(wake_events.try_recv().is_ok(), "the dispatcher was poked");
+        // `notice_flushed` runs only after `deliver_agent_wake` succeeds, so
+        // the removed file also proves the wake was journaled.
+        drop(write);
+        drop(connection);
+        task.abort();
+        let _ = task.await;
+    }
+
+    async fn wait_for_change_connection(
+        name: &str,
+    ) -> (
+        Arc<RelayCell>,
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+        RelayRequestEnvelope,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        // The directory must outlive the relay; leak it for the test process.
+        let root = Box::leak(Box::new(temp));
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(root.path(), name, "1.0.0").unwrap(),
+        ));
+        let (server, client) = UnixStream::pair().unwrap();
+        let (wake, _received) = mpsc::channel(1);
+        let (fatal, _errors) = mpsc::channel(1);
+        let task = mj_core::runtime::spawn(serve_client_with_memory(
+            server,
+            Arc::clone(&relay),
+            wake,
+            Err("no credentials".into()),
+            ConnectionRuntime::default(),
+            fatal,
+        ));
+        let state = relay.observe().unwrap().operational_state();
+        let envelope = RelayRequestEnvelope {
+            request_id: "wait".into(),
+            protocol_version: RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::WaitForChange {
+                after_ordinal: state.latest_ordinal,
+                state_digest: Some(mj_core::relay::relay_state_digest(&state).unwrap()),
+            },
+        };
+        let (read, write) = client.into_split();
+        (relay, task, read, write, envelope)
+    }
+
+    /// A controller that closes while its change wait is held must end the
+    /// wait immediately, and the worker must not try to answer the closed
+    /// connection. Before the EOF select, a wait held the socket for its whole
+    /// ten-second bound after the peer was gone.
+    #[tokio::test]
+    async fn wait_for_change_ends_cleanly_when_the_controller_closes() {
+        use tokio::io::AsyncWriteExt;
+
+        let (_relay, task, read, mut write, envelope) =
+            wait_for_change_connection("wait-eof").await;
+        let mut body = serde_json::to_vec(&envelope).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        write.flush().await.unwrap();
+        // Let the worker consume the frame and reach the wait before the peer
+        // disappears.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(write);
+        let mut reader = BufReader::new(read);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            line.is_empty(),
+            "a clean close must not write the wait response: {line}"
+        );
+        task.await.unwrap().unwrap();
+    }
+
+    /// A peer that pipelines another request while a wait is held is a
+    /// protocol error, not a second request to serve out of order.
+    #[tokio::test]
+    async fn wait_for_change_rejects_a_pipelined_request() {
+        use tokio::io::AsyncWriteExt;
+
+        let (_relay, task, _read, mut write, envelope) =
+            wait_for_change_connection("wait-pipelined").await;
+        let mut body = serde_json::to_vec(&envelope).unwrap();
+        body.push(b'\n');
+        let next = RelayRequestEnvelope {
+            request_id: "next".into(),
+            protocol_version: RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::Status,
+        };
+        body.extend(serde_json::to_vec(&next).unwrap());
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        write.flush().await.unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let error = result.expect_err("a pipelined request is a protocol error");
+        assert!(
+            format!("{error:#}").contains("received a request before the wait_for_change response"),
+            "{error:#}"
+        );
+    }
 }
 
 impl ProjectMemoryEndpoint {
@@ -2004,6 +2236,10 @@ pub async fn run_daemon_owned(
         }
     });
     let relay = Arc::new(RelayCell::new(durable_relay));
+    // One presence state machine owns every connection's view of the daemon,
+    // and loads a notice left by a worker this one replaced mid-outage.
+    let presence = Arc::new(super::daemon_presence::DaemonPresence::open(&root));
+    project_memory.history.set_presence(presence.clone());
     if let Ok(endpoint) = &credentials
         && endpoint.harness != HarnessKind::Claude
     {
@@ -2095,6 +2331,7 @@ pub async fn run_daemon_owned(
             ConnectionRuntime {
                 project_memory,
                 cpu: Some(cpu_rx),
+                presence: Some(presence.clone()),
                 ..Default::default()
             },
             fatal_tx,
@@ -2124,7 +2361,7 @@ pub async fn run_daemon_owned(
         unreachable!("unsupported suspend signal is always pending")
     }
 
-    let shared_subagents = SharedSubagents::default();
+    let shared_subagents = SharedSubagents::new(Some(presence.clone()));
     let initial_step = "login-resolve";
     let (preparation_tx, preparation_rx) = watch::channel(PreparationSnapshot {
         state: Some(mj_core::relay::HarnessPreparation::Preparing {
@@ -2167,6 +2404,7 @@ pub async fn run_daemon_owned(
             preparation: Some(preparation_rx),
             preparation_cancel: Some(preparation_cancel.clone()),
             has_subagent_tools,
+            presence: Some(presence.clone()),
             ..Default::default()
         },
         fatal_tx.clone(),
@@ -3857,6 +4095,9 @@ pub(super) struct ConnectionRuntime {
     pub(super) preparation: Option<watch::Receiver<PreparationSnapshot>>,
     pub(super) preparation_cancel: Option<CancellationToken>,
     pub(super) has_subagent_tools: bool,
+    /// Shared daemon-queue presence. Connections register here so refusals,
+    /// withdrawals, and the return wake read one state machine.
+    pub(super) presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
 }
 
 #[cfg(test)]
@@ -3901,6 +4142,69 @@ pub(super) async fn serve_client_with_memory(
     .await
 }
 
+/// Deliver the one coalesced wake owed to a session whose requests were
+/// refused while the daemon was away, once every queue it depends on resumed.
+///
+/// The incident was taken under the presence lock before this call, so exactly
+/// one connection journals this wake even when two resume at once.
+fn deliver_daemon_return_notice(
+    presence: &super::daemon_presence::DaemonPresence,
+    notice: Option<super::daemon_presence::DaemonReturnNotice>,
+    relay: &Arc<RelayCell>,
+    dispatch_wake: &mpsc::Sender<()>,
+) {
+    let Some(notice) = notice else {
+        return;
+    };
+    let tools = notice
+        .blocked_tools
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!(
+        "Mjolnir is collecting this session's requests again, so these deferred tools can be used now: {tools}. Retry any call that was deferred while the daemon was unavailable."
+    );
+    let delivered = relay
+        .lock()
+        .expect("relay state lock poisoned")
+        .deliver_agent_wake(
+            "mjolnir",
+            &format!("daemon-returned-{}", notice.incident_id),
+            text,
+        );
+    match delivered {
+        Ok(()) => {
+            // The wake is journaled; removal is safe only if no newer
+            // incident was armed while it wrote.
+            let _ = dispatch_wake.try_send(());
+            presence.notice_flushed();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not journal the daemon-return wake");
+            presence.restore_notice(notice);
+        }
+    }
+}
+
+fn daemon_queue_resumed(
+    presence: &Option<Arc<super::daemon_presence::DaemonPresence>>,
+    connection_id: Option<u64>,
+    queue: bool,
+    relay: &Arc<RelayCell>,
+    dispatch_wake: &mpsc::Sender<()>,
+) {
+    let (Some(presence), Some(connection_id)) = (presence, connection_id) else {
+        return;
+    };
+    let notice = if queue {
+        presence.queue_drained(connection_id)
+    } else {
+        presence.history_drained(connection_id)
+    };
+    deliver_daemon_return_notice(presence, notice, relay, dispatch_wake);
+}
+
 pub(super) async fn serve_client_with_shared_credentials(
     stream: UnixStream,
     relay: Arc<RelayCell>,
@@ -3921,6 +4225,7 @@ pub(super) async fn serve_client_with_shared_credentials(
         preparation,
         preparation_cancel,
         has_subagent_tools,
+        presence,
     } = runtime;
     let relay_root = relay
         .lock()
@@ -3932,6 +4237,11 @@ pub(super) async fn serve_client_with_shared_credentials(
         .expect("relay state lock poisoned")
         .operational_state()
         .session_id;
+    // Dropping this guard is the one place a link becomes disconnected.
+    let presence_connection = presence.as_ref().map(|presence| presence.connect());
+    let connection_id = presence_connection
+        .as_ref()
+        .map(super::daemon_presence::ConnectionPresence::connection_id);
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut checkpoint_barriers = BTreeSet::new();
@@ -3943,6 +4253,11 @@ pub(super) async fn serve_client_with_shared_credentials(
         while let Some(line) =
             read_bounded_line(&mut reader, mj_core::relay::MAX_FRAME_BYTES).await?
         {
+            // Any request on the connection that established history presence
+            // refreshes it, including the Attach pages of a long replay.
+            if let (Some(presence), Some(connection_id)) = (&presence, connection_id) {
+                presence.request_seen(connection_id);
+            }
             // One decoder owns this boundary: an unknown method is a
             // protocol error the controller can act on, and an unreadable
             // frame is answered rather than dropping the connection.
@@ -4001,17 +4316,36 @@ pub(super) async fn serve_client_with_shared_credentials(
                 state_digest,
             } = &envelope.request
             {
-                let body = match wait_for_change(
-                    &relay,
-                    preparation.as_ref(),
-                    request_subagents.as_ref(),
-                    &subagent_feed,
-                    &mut guardian_generation,
-                    *after_ordinal,
-                    state_digest.as_deref(),
-                )
-                .await
-                {
+                if let (Some(presence), Some(connection_id)) = (&presence, connection_id) {
+                    presence.queue_wait_seen(connection_id);
+                }
+                // A wait holds the connection, so a clean peer close must end
+                // it at once instead of leaving the worker serving a dead
+                // socket until the wait's own bound expires.
+                let changed = tokio::select! {
+                    changed = wait_for_change(
+                        &relay,
+                        preparation.as_ref(),
+                        request_subagents.as_ref(),
+                        &subagent_feed,
+                        &mut guardian_generation,
+                        *after_ordinal,
+                        state_digest.as_deref(),
+                    ) => changed,
+                    disconnected = reader.fill_buf() => {
+                        return match disconnected {
+                            Ok([]) => Ok(()),
+                            Ok(_) => bail!(
+                                "protocol error: received a request before the wait_for_change response"
+                            ),
+                            Err(error) => Err(error.into()),
+                        };
+                    }
+                };
+                if let (Some(presence), Some(connection_id)) = (&presence, connection_id) {
+                    presence.queue_wait_seen(connection_id);
+                }
+                let body = match changed {
                     Ok(body) => body,
                     Err(error) => compaction_error(
                         RelayErrorCode::Internal,
@@ -4376,7 +4710,11 @@ pub(super) async fn serve_client_with_shared_credentials(
             if matches!(&envelope.request, RelayRequest::HistoryQuery { .. } | RelayRequest::HistoryRequests | RelayRequest::CompleteHistoryRequest { .. }) {
                 let operation = envelope.request.method_name();
                 let result: Result<RelayResponsePayload> = match envelope.request {
-                    RelayRequest::HistoryRequests => Ok(RelayResponsePayload::HistoryRequests { requests: project_memory.history.requests_for_protocol(envelope.protocol_version) }),
+                    RelayRequest::HistoryRequests => {
+                        let requests = project_memory.history.requests_for_protocol(envelope.protocol_version);
+                        daemon_queue_resumed(&presence, connection_id, false, &relay, &dispatch_wake);
+                        Ok(RelayResponsePayload::HistoryRequests { requests })
+                    }
                     RelayRequest::CompleteHistoryRequest { result } => {
                         project_memory.history.complete(result);
                         Ok(RelayResponsePayload::HistoryRequestCompleted)
@@ -4402,7 +4740,17 @@ pub(super) async fn serve_client_with_shared_credentials(
                 };
                 let body = match result {
                     Ok(payload) => RelayResponseBody::Ok { payload },
-                    Err(error) => compaction_error(RelayErrorCode::Internal, &format!("{error:#}")),
+                    // A history refusal is a structured result the model can
+                    // act on, not a controller failure; keep it out of the
+                    // relay error channel so `mj-memory` renders it as-is.
+                    Err(error) => match error.downcast_ref::<mj_core::history::HistoryDaemonUnavailable>() {
+                        Some(unavailable) => RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::HistoryResult {
+                                result: unavailable.result(envelope.request_id.clone()),
+                            },
+                        },
+                        None => compaction_error(RelayErrorCode::Internal, &format!("{error:#}")),
+                    },
                 };
                 write_logged_response(&mut writer, &RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body }, &session_id, operation).await?;
                 continue;
@@ -4437,6 +4785,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     | RelayRequest::PollSubagentQueue { .. }
                     | RelayRequest::CompleteSubagentRequest { .. }
                     | RelayRequest::SetSubagentAdmission { .. }
+                    | RelayRequest::ClaimSubagentRequests { .. }
             ) {
                 let operation = envelope.request.method_name();
                 let request_id = envelope.request_id.clone();
@@ -4449,7 +4798,10 @@ pub(super) async fn serve_client_with_shared_credentials(
                     match (&request_subagents, envelope.request) {
                     (endpoint, RelayRequest::PollSubagentQueue { acknowledged }) => {
                         match subagent_feed.poll(endpoint.as_ref(), acknowledged) {
-                            Ok(page) => RelayResponseBody::Ok { payload: RelayResponsePayload::SubagentQueue { page } },
+                            Ok(page) => {
+                                daemon_queue_resumed(&presence, connection_id, true, &relay, &dispatch_wake);
+                                RelayResponseBody::Ok { payload: RelayResponsePayload::SubagentQueue { page } }
+                            }
                             Err(error) => compaction_error(RelayErrorCode::Internal, &format!("poll sub-agent queue: {error:#}")),
                         }
                     }
@@ -4476,6 +4828,20 @@ pub(super) async fn serve_client_with_shared_credentials(
                             ),
                         }
                     }
+                    (Some(endpoint), RelayRequest::ClaimSubagentRequests { request_ids }) => {
+                        match endpoint.claim_requests(&request_ids) {
+                            Ok(claimed) => RelayResponseBody::Ok {
+                                payload: RelayResponsePayload::SubagentRequestsClaimed { claimed },
+                            },
+                            Err(error) => compaction_error(
+                                RelayErrorCode::Internal,
+                                &format!("persist sub-agent claims: {error:#}"),
+                            ),
+                        }
+                    }
+                    (None, RelayRequest::ClaimSubagentRequests { .. }) => RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::SubagentRequestsClaimed { claimed: Vec::new() },
+                    },
                     (Some(endpoint), RelayRequest::SetSubagentAdmission { open }) => {
                         match endpoint.set_mutating_admission(open) {
                             Ok(()) => RelayResponseBody::Ok {
@@ -4566,6 +4932,7 @@ pub(super) async fn serve_client_with_shared_credentials(
             let wakes_dispatch = matches!(
                 &envelope.request,
                 RelayRequest::Submit { .. }
+                    | RelayRequest::SubmitPeerMailbox { .. }
                     | RelayRequest::ReserveIdle { .. }
                     | RelayRequest::ReleaseInPlaceMoveDispatch { .. }
             );
@@ -4670,6 +5037,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                 &response.body,
                 RelayResponseBody::Ok {
                     payload: RelayResponsePayload::Accepted { .. }
+                        | RelayResponsePayload::PeerMailboxAccepted { .. }
                         | RelayResponsePayload::IdleReservation { ordinal: Some(_) }
                         | RelayResponsePayload::InPlaceMoveDispatchReleased
                 }

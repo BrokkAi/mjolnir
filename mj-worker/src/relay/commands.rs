@@ -1122,6 +1122,101 @@ impl DurableRelay {
         self.persist_snapshot()
     }
 
+    pub fn submit_peer_mailbox(
+        &mut self,
+        command_id: &str,
+        event: mj_core::mailbox::MailboxEvent,
+        after_event_keys: &[String],
+    ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
+        // An idempotent retry (for example after a lost ACK) of an already
+        // accepted command or mailbox key must return Accepted even if the
+        // target subsequently entered a barrier, hold, or closing state.
+        let already_accepted = self.snapshot.handled_commands.contains_key(command_id)
+            || self
+                .snapshot
+                .pending_mailbox_events
+                .iter()
+                .any(|existing| existing.key == event.key)
+            || self
+                .snapshot
+                .delivered_mailbox_event_keys
+                .contains_key(&event.key)
+            || self
+                .snapshot
+                .mailbox_hook_lease
+                .iter()
+                .flat_map(|lease| &lease.events)
+                .any(|existing| existing.key == event.key);
+        if !already_accepted {
+            if self.checkpoint_only
+                || !matches!(
+                    self.snapshot.execution,
+                    RelayExecutionState::Idle | RelayExecutionState::Running
+                )
+                || self.pending_close_barrier_id().is_some()
+                || self.snapshot.clear_context_in_progress()
+            {
+                return Ok(Err(relay_protocol_error(
+                    RelayErrorCode::InvalidState,
+                    "worker cannot receive peer mailbox events",
+                    false,
+                    None,
+                )));
+            }
+            if self.snapshot.checkpoint_barrier.is_some()
+                || self.snapshot.in_place_move_hold.is_some()
+                || after_event_keys.iter().any(|key| {
+                    !self
+                        .snapshot
+                        .pending_mailbox_events
+                        .iter()
+                        .any(|event| &event.key == key)
+                        && !self.snapshot.delivered_mailbox_event_keys.contains_key(key)
+                        && !self
+                            .snapshot
+                            .mailbox_hook_lease
+                            .iter()
+                            .flat_map(|lease| &lease.events)
+                            .any(|event| &event.key == key)
+                        && !self
+                            .snapshot
+                            .handled_commands
+                            .contains_key(&mj_core::mailbox::mailbox_command_id(key))
+                })
+            {
+                return Ok(Err(relay_protocol_error(
+                    RelayErrorCode::InvalidState,
+                    "worker is held or an earlier mailbox event has not arrived",
+                    true,
+                    None,
+                )));
+            }
+            if event.body.minimum_relay_protocol() > RELAY_PROTOCOL_VERSION {
+                return Ok(Err(relay_protocol_error(
+                    RelayErrorCode::InvalidRequest,
+                    "mailbox event requires a newer relay protocol",
+                    false,
+                    None,
+                )));
+            }
+        }
+        match self.submit_command_inner(
+            command_id,
+            RelayCommand::DeliverMailboxEvent { event },
+            false,
+        )? {
+            Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {
+                Ok(Ok(RelayResponsePayload::PeerMailboxAccepted {
+                    command_id: command_id.to_owned(),
+                    ordinal,
+                    mailbox_delivery: self.operational_state().mailbox_delivery,
+                }))
+            }
+            Ok(other) => anyhow::bail!("unexpected mailbox submit response: {other:?}"),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
     fn submit_command_inner(
         &mut self,
         command_id: &str,
@@ -2012,7 +2107,10 @@ impl DurableRelay {
             RelayCommand::CompleteCheckpoint { .. } => RelayCommandOutcome::CheckpointCompleted,
             RelayCommand::ReleaseCheckpoint { .. } => RelayCommandOutcome::CheckpointReleased,
             RelayCommand::AdvanceRecoveryFloor { .. } => RelayCommandOutcome::RecoveryFloorAdvanced,
-            RelayCommand::RecordNotice { .. }
+            RelayCommand::SetReviewOpen { .. }
+            | RelayCommand::RecordLocalHandback { .. }
+            | RelayCommand::RecordLocalFinish { .. }
+            | RelayCommand::RecordNotice { .. }
             | RelayCommand::SetSubagentWait { .. }
             | RelayCommand::SetQuotaRecovery { .. }
             | RelayCommand::SeedAssessmentContext { .. }

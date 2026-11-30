@@ -2175,7 +2175,10 @@ pub(crate) fn acp_command(claimed: &ClaimedRelayCommand) -> Option<CommandReques
         | RelayCommand::NotificationsRead { .. }
         | RelayCommand::SetQuotaRecovery { .. }
         | RelayCommand::ResolveSteering { .. }
-        | RelayCommand::DeliverMailboxEvent { .. } => None,
+        | RelayCommand::DeliverMailboxEvent { .. }
+        | RelayCommand::SetReviewOpen { .. }
+        | RelayCommand::RecordLocalHandback { .. }
+        | RelayCommand::RecordLocalFinish { .. } => None,
     }
 }
 

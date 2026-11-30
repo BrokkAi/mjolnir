@@ -167,6 +167,9 @@ enum Completed {
     /// that is exiting.
     Stopped,
     Unaccepted,
+    /// The worker no longer holds the request (it was withdrawn before the
+    /// claim arrived), so nothing was executed and nothing is owed.
+    Withdrawn,
     QuotaSources(Vec<mj_controller::quota::QuotaRefreshRequest>),
 }
 
@@ -505,6 +508,40 @@ async fn run(
                 let task = jobs.spawn(async move {
                     match job {
                         Job::Execute(request) => {
+                            // Claim at the single pending-to-executing
+                            // transition, before any side effect (including a
+                            // non-durable ListAgents). A withdrawn request is
+                            // retired without executing; a claim that failed
+                            // in transport stays retryable.
+                            match backend
+                                .claim_subagent_requests(
+                                    &parent,
+                                    vec![request.request_id.clone()],
+                                )
+                                .await
+                            {
+                                Ok(mj_client::session::SubagentRequestClaim::Unsupported) => {}
+                                Ok(mj_client::session::SubagentRequestClaim::Claimed(claimed))
+                                    if !claimed.iter().any(|id| id == &request.request_id) =>
+                                {
+                                    tracing::debug!(
+                                        parent_session_id = %parent,
+                                        request_id = %request.request_id,
+                                        "delegation request was withdrawn before its claim; retiring"
+                                    );
+                                    return Ok(Completed::Withdrawn);
+                                }
+                                Ok(mj_client::session::SubagentRequestClaim::Claimed(_)) => {}
+                                Err(error) => {
+                                    tracing::warn!(
+                                        parent_session_id = %parent,
+                                        request_id = %request.request_id,
+                                        %error,
+                                        "could not claim a delegation request; retrying"
+                                    );
+                                    return Ok(Completed::Unaccepted);
+                                }
+                            }
                             let _admission = if matches!(
                                 request.action,
                                 SubagentToolAction::SendInput { .. }
@@ -677,6 +714,7 @@ async fn run(
                             tracing::debug!(parent_session_id = %id.0, request_id = %id.1, "delegation delivery stopped by shutdown");
                         }
                         Ok(Completed::Unaccepted) => dispatch.unaccepted(&id),
+                        Ok(Completed::Withdrawn) => dispatch.withdrawn(&id),
                         Ok(Completed::QuotaSources(_)) => {
                             tracing::error!("untracked quota source scan completion");
                         }

@@ -164,6 +164,30 @@ pub enum WorkerRunMode {
     CheckpointOnly,
 }
 
+pub const WORKER_PEER_FILE: &str = "peer.json";
+
+/// A coalesced record of tool calls refused while the daemon was not collecting
+/// this session's requests. It survives a worker restart during an outage and is
+/// removed once the daemon-return wake is delivered, or when the worker is parked.
+pub const DAEMON_RETURN_NOTICE_FILE: &str = "daemon-return-notice.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerPeerInfo {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_kind: Option<crate::subagent::SubagentKind>,
+    #[serde(default)]
+    pub orchestrator: bool,
+    #[serde(default)]
+    pub oracle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_dir: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerLaunchConfig {

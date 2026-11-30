@@ -4526,6 +4526,41 @@ for line in sys.stdin:
     }
 }
 
+/// Claims travel as one request and report exactly the IDs the worker still
+/// holds. A request withdrawn between the queue page and the claim is absent,
+/// which tells the dispatcher to retire it without executing anything.
+#[cfg(unix)]
+#[tokio::test]
+async fn claim_subagent_requests_reports_the_workers_durable_claim() {
+    let script = r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": 101, "relay_version": "claim-fixture", "session_id": "claim-session"}}
+    elif method == "claim_subagent_requests":
+        ids = req["request"]["params"]["request_ids"]
+        assert ids == ["claimed", "withdrawn"], ids
+        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"]}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
+"#;
+    let spec = CommandSpec::new("python3", ["-c", script]).purpose("claim fixture");
+    let mut client =
+        RelayClient::connect_with_timeout(&spec, "claim-session", Duration::from_secs(5))
+            .await
+            .unwrap();
+    assert_eq!(
+        client
+            .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
+            .await
+            .unwrap(),
+        ["claimed"]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn project_memory_wire_format_tracks_worker_protocol_and_decodes_both_forms() {

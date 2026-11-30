@@ -1217,6 +1217,7 @@ pub fn install_worker_profile_files(
         shared_login,
         shared_paths,
     } = staged;
+    let peer = ownership.with_file_name(mj_core::worker_launch::WORKER_PEER_FILE);
     match locator {
         targets::TargetLocator::LocalBare { .. } => {
             if profile_stage.is_dir() {
@@ -1253,6 +1254,14 @@ pub fn install_worker_profile_files(
                     ],
                 )
                 .purpose("install local worker ownership marker"),
+                CommandSpec::new(
+                    "cp",
+                    [
+                        peer.to_string_lossy().into_owned(),
+                        format!("{worker_root}/peer.json"),
+                    ],
+                )
+                .purpose("install local worker peer metadata"),
             ] {
                 execute_checked(executor, command)?;
             }
@@ -1313,6 +1322,7 @@ pub fn install_worker_profile_files(
 
     let launch_installed = format!("{worker_root}/launch.json");
     let ownership_installed = format!("{worker_root}/ownership.json");
+    let peer_installed = format!("{worker_root}/peer.json");
     let copy = |source: String, destination: &str| {
         CommandSpec::new(
             engine,
@@ -1362,6 +1372,8 @@ pub fn install_worker_profile_files(
             &ownership_installed,
         )
         .purpose("upload worker ownership marker"),
+        copy(staged_file(&peer, "peer.json"), &peer_installed)
+            .purpose("upload worker peer metadata"),
         profile_copy.purpose("upload harness profile allowlist"),
         CommandSpec::new(
             engine,
@@ -1369,7 +1381,12 @@ pub fn install_worker_profile_files(
                 engine,
                 container_id,
                 worker_root,
-                &[&launch_installed, &ownership_installed, profile_home],
+                &[
+                    &launch_installed,
+                    &ownership_installed,
+                    &peer_installed,
+                    profile_home,
+                ],
             ),
         )
         .purpose("match uploaded files to the worker directory owner"),
@@ -1388,6 +1405,7 @@ pub fn install_worker_profile_files(
         let worker_files = worker_files_archive(&[
             ("launch.json", launch_config),
             ("ownership.json", ownership),
+            ("peer.json", &peer),
         ])?;
         let stage_files = CommandSpec::new(
             "sh",
@@ -1577,6 +1595,10 @@ pub fn install_worker_over_ssh(
     for (source, remote) in [
         (launch_config, format!("{worker_root}/launch.json")),
         (ownership, format!("{worker_root}/ownership.json")),
+        (
+            &ownership.with_file_name(mj_core::worker_launch::WORKER_PEER_FILE),
+            format!("{worker_root}/peer.json"),
+        ),
     ] {
         upload_worker_file(executor, ssh, source, &remote, "upload SSH worker file")?;
     }

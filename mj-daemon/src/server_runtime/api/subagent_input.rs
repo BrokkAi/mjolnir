@@ -185,7 +185,7 @@ impl ApiBackend {
         };
         // The request id is the durable mailbox idempotency key; the row's
         // target is the resolved full session ID.
-        let event_key = format!("session-message-{request_id}");
+        let event_key = mj_core::mailbox::session_message_event_key(&request_id);
         let mailbox_route_exists = {
             let event_key = event_key.clone();
             blocking("check existing session-message route", move || {
@@ -594,7 +594,7 @@ impl ApiBackend {
         }
         ensure_subagent_child_can_receive_work(&record, "message")?;
 
-        let event_key = format!("subagent-message-{}", request.request_id);
+        let event_key = mj_core::mailbox::parent_message_event_key(&request.request_id);
         // Retries keep the first durable route even after config or worker changes.
         let mailbox_route_exists = {
             let event_key = event_key.clone();

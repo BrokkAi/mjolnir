@@ -350,6 +350,22 @@ impl ManagedSessionHandle {
         }
     }
 
+    /// Durably claim queued sub-agent requests on this session's own relay
+    /// connection before any of them is executed.
+    ///
+    /// A worker older than the claim protocol answers `Unsupported`, and the
+    /// caller executes as before. A transport failure is an error: the caller
+    /// must keep the request retryable rather than treat it as withdrawn.
+    pub async fn claim_subagent_requests(
+        &self,
+        request_ids: Vec<String>,
+    ) -> Result<mj_client::session::SubagentRequestClaim> {
+        let (reply, response) = oneshot::channel();
+        self.run_on_connection(Box::new(ClaimSubagentRequestsJob { request_ids, reply }))
+            .await;
+        response.await.context("session manager stopped")?
+    }
+
     /// Replace the worker's token on its actor-owned relay connection. This
     /// keeps export from opening a second connection while a turn is active.
     pub async fn install_github_token(&self, token: String) -> Result<()> {
@@ -405,6 +421,36 @@ impl ManagedSessionHandle {
             .await
             .context("session manager stopped")?;
         response.await.context("session manager stopped")?
+    }
+}
+
+struct ClaimSubagentRequestsJob {
+    request_ids: Vec<String>,
+    reply: oneshot::Sender<Result<mj_client::session::SubagentRequestClaim>>,
+}
+
+impl RelayConnectionJob for ClaimSubagentRequestsJob {
+    fn run<'a>(self: Box<Self>, client: &'a mut RelayClient) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            use mj_client::session::SubagentRequestClaim;
+            let result = if client.protocol_version() < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+            {
+                Ok(SubagentRequestClaim::Unsupported)
+            } else {
+                client
+                    .claim_subagent_requests(self.request_ids)
+                    .await
+                    .map(SubagentRequestClaim::Claimed)
+                    .map_err(|error| anyhow::Error::msg(format!("{error:#}")))
+            };
+            let _ = self.reply.send(result);
+        })
+    }
+
+    fn refuse(self: Box<Self>, error: anyhow::Error) {
+        let _ = self
+            .reply
+            .send(Err(anyhow::Error::msg(format!("{error:#}"))));
     }
 }
 

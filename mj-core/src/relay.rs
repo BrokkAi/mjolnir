@@ -241,7 +241,8 @@ pub const RELAY_PROJECT_MEMORY_SEED_PROTOCOL: u32 = 98;
 pub const RELAY_PROJECT_MEMORY_TURN_SYNC_PROTOCOL: u32 = 99;
 /// Structured comment/review/review-comment notices for non-creator watched items.
 pub const RELAY_PARTICIPANT_COMMENT_PROTOCOL: u32 = 100;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_PARTICIPANT_COMMENT_PROTOCOL;
+pub const RELAY_COLOCATED_P2P_PROTOCOL: u32 = 101;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_COLOCATED_P2P_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 
@@ -291,7 +292,8 @@ pub const RELAY_EVENT_DIGEST_DOMAIN_V2: &[u8] = b"hel-relay-event-v2\0";
 // Revision 33 is breaking: older readers reject `accepted_launch`, and older
 // writers would drop it, so a later start could restore another harness's model.
 // Revision 34 is breaking: older workers cannot preserve quota-interrupted or injected steer input.
-pub const RELAY_STATE_VERSION: u32 = 34;
+// Revision 35 is breaking: older workers discard local peer reporting state.
+pub const RELAY_STATE_VERSION: u32 = 35;
 /// The relay snapshot inside a worker root. Teardown and restore name it from
 /// here rather than repeating the literal.
 pub const RELAY_STATE_FILE: &str = "relay-state.json";

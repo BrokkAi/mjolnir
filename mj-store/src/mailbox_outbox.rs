@@ -3,7 +3,6 @@
 
 use std::sync::OnceLock;
 
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 const TRUSTED_PARENT_MESSAGE_PROTOCOL_ERROR: &str = "This queued parent message reached an older mj worker that cannot receive structured mailbox events; it was not delivered.";
@@ -51,13 +50,4 @@ pub fn session_message_protocol_error(protocol: Option<u32>) -> Option<&'static 
         .map(|_| SESSION_MESSAGE_PROTOCOL_ERROR)
 }
 
-pub fn mailbox_command_id(event_key: &str) -> String {
-    let digest = Sha256::digest(event_key.as_bytes());
-    let mut command_id = String::with_capacity("mailbox-".len() + digest.len() * 2);
-    command_id.push_str("mailbox-");
-    for byte in digest {
-        use std::fmt::Write as _;
-        write!(command_id, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    command_id
-}
+pub use mj_core::mailbox::mailbox_command_id;

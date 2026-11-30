@@ -905,6 +905,12 @@ impl DurableRelay {
             if snapshot.format_version < 32 {
                 mj_core::relay::seed_legacy_delegated_parent_instructions(&mut snapshot);
             }
+            if snapshot.format_version < 35 {
+                // These fields were not written before revision 35.
+                snapshot.review_open = false;
+                snapshot.recorded_handbacks.clear();
+                snapshot.locally_reported_finishes.clear();
+            }
             seed_missing_notification_time(&mut snapshot);
             upgraded_state = snapshot.format_version < RELAY_STATE_VERSION;
             snapshot.format_version = RELAY_STATE_VERSION;

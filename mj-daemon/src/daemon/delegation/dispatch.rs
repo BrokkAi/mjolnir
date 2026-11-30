@@ -166,6 +166,13 @@ impl SubagentDispatch {
             entry.phase = Phase::Pending(Instant::now() + Duration::from_secs(1));
         }
     }
+    /// Retire a request the worker no longer holds. It must never execute,
+    /// and its dispatch slot is released at once.
+    pub fn withdrawn(&mut self, id: &Identity) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.phase = Phase::Finished;
+        }
+    }
     pub fn delivered(&mut self, id: &Identity, success: bool, cause: Option<String>) -> bool {
         if let Some(entry) = self.entries.get_mut(id) {
             if success {
@@ -435,6 +442,37 @@ mod tests {
         assert!(
             matches!(queue.ready(Instant::now()).as_slice(), [(id, Job::Deliver(_))] if id.1 == "list")
         );
+    }
+
+    #[test]
+    fn a_withdrawn_request_is_retired_without_executing() {
+        // Both a durable tool and ListAgents pass through the same single
+        // pending-to-executing transition, so the daemon claims both there.
+        for mut request in [input("withdrawn", "child", 1), input("listing", "", 1)] {
+            request.request_id = if request.request_id == "listing" {
+                "listing".into()
+            } else {
+                request.request_id
+            };
+            if request.request_id == "listing" {
+                request.action = SubagentToolAction::ListAgents;
+            }
+            let mut queue = SubagentDispatch::default();
+            queue.observe("parent", std::slice::from_ref(&request));
+            let id = queue.ready(Instant::now()).pop().unwrap().0;
+            queue.withdrawn(&id);
+            assert!(
+                queue.ready(Instant::now()).is_empty(),
+                "a withdrawn request never executes: {:?}",
+                request.action
+            );
+            // A stale queue page that still lists it must not resurrect it.
+            queue.observe("parent", std::slice::from_ref(&request));
+            assert!(queue.ready(Instant::now()).is_empty());
+            // Once the worker retires it from its page, the entry is gone.
+            queue.observe("parent", &[]);
+            assert!(queue.entries.is_empty());
+        }
     }
 
     #[test]

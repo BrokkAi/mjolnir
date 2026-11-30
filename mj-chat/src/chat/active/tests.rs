@@ -331,6 +331,9 @@ fn managed_view(session: MaterializedSession) -> ManagedSessionView {
             subagent_completions: Default::default(),
             subagent_queue_error: None,
             operational: mj_core::relay::RelayOperationalState {
+                review_open: false,
+                recorded_handbacks: vec![],
+                locally_reported_finishes: vec![],
                 in_place_move_hold: None,
                 assessment: None,
                 open_request: None,

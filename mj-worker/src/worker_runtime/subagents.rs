@@ -1098,6 +1098,21 @@ struct QueueState {
     /// completion share the queue lock to decide the fallback race once.
     #[serde(skip)]
     live_waiters: BTreeMap<String, usize>,
+    /// Requests the daemon claimed before executing them. A claimed request is
+    /// never withdrawn: its outcome may already have happened.
+    #[serde(default)]
+    claimed_requests: BTreeSet<String>,
+    /// Requests already answered to the MCP caller without an acknowledgement
+    /// being required. Completion transfers them to `caller_acknowledged`.
+    #[serde(default)]
+    answered_without_ack: BTreeSet<String>,
+    /// Unconfirmed `(request_id, event_key)` sends per target session, in
+    /// submission order.
+    #[serde(default)]
+    unconfirmed_send_order: BTreeMap<String, Vec<(String, String)>>,
+    /// Active `RequestReview` request IDs.
+    #[serde(default)]
+    pending_local_review_requests: BTreeSet<String>,
 }
 
 impl Default for QueueState {
@@ -1113,12 +1128,85 @@ impl Default for QueueState {
             collections: Collections::default(),
             generation: 0,
             live_waiters: BTreeMap::new(),
+            claimed_requests: BTreeSet::new(),
+            answered_without_ack: BTreeSet::new(),
+            unconfirmed_send_order: BTreeMap::new(),
+            pending_local_review_requests: BTreeSet::new(),
         }
     }
 }
 
 fn default_mutating_admission() -> bool {
     true
+}
+
+/// What one serialized decision under the queue lock does with a request whose
+/// daemon stopped collecting requests.
+enum UnavailableReply {
+    /// The daemon completed the request before the link was declared lost.
+    Completed(SubagentToolResult),
+    /// No daemon could have executed the request; it was removed from the queue.
+    Withdrawn,
+    /// The daemon claimed the request before it stopped; keep it queued.
+    OutcomeUnknown,
+}
+
+/// Drop a withdrawn or failed request from its target's unconfirmed send order.
+fn remove_unconfirmed_send(state: &mut QueueState, request_id: &str) {
+    for order in state.unconfirmed_send_order.values_mut() {
+        order.retain(|(id, _)| id != request_id);
+    }
+    state
+        .unconfirmed_send_order
+        .retain(|_, order| !order.is_empty());
+}
+
+/// The refusal a caller reads when the daemon is not collecting requests and
+/// the request was never claimed, so no side effect can have happened.
+fn daemon_unavailable_result(request_id: &str, tool: &str, seconds: u64) -> SubagentToolResult {
+    SubagentToolResult {
+        request_id: request_id.to_owned(),
+        completed_at_ms: mj_core::clock::epoch_millis(),
+        is_error: true,
+        message: serde_json::json!({
+            "status": "daemon_unavailable",
+            "accepted": false,
+            "tool": tool,
+            "daemon_disconnected_seconds": seconds,
+            "will_notify_on_return": true,
+            "error": format!(
+                "Mjolnir is not collecting this session's requests (for {seconds}s), so {tool} was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry."
+            ),
+        })
+        .to_string(),
+    }
+}
+
+/// The answer for a request the daemon claimed before it vanished. Its side
+/// effect may already have happened, so it must not be retried blindly.
+fn daemon_unavailable_outcome_unknown_result(
+    request_id: &str,
+    tool: &str,
+    seconds: u64,
+) -> SubagentToolResult {
+    SubagentToolResult {
+        request_id: request_id.to_owned(),
+        completed_at_ms: mj_core::clock::epoch_millis(),
+        is_error: true,
+        message: serde_json::json!({
+            "status": "daemon_unavailable_outcome_unknown",
+            "accepted": true,
+            "claimed": true,
+            "request_id": request_id,
+            "tool": tool,
+            "daemon_disconnected_seconds": seconds,
+            "will_notify_on_return": true,
+            "error": format!(
+                "The Mjolnir daemon claimed this {tool} request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents."
+            ),
+        })
+        .to_string(),
+    }
 }
 
 /// How often and how recently the daemon has read the queue.
@@ -1142,9 +1230,22 @@ pub struct SubagentEndpoint {
     /// The queue's generation, published by every write so a connection
     /// waiting for a change (`WaitForChange`) wakes.
     generations: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Set by the worker startup once daemon connections are tracked. Tests
+    /// that drive the queue directly leave it absent.
+    presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
 }
 
 impl SubagentEndpoint {
+    /// Attach the shared daemon-presence state in a test that drives the
+    /// socket directly. Production passes it through [`serve`].
+    #[cfg(test)]
+    pub(super) fn attach_presence(
+        &mut self,
+        presence: Arc<super::daemon_presence::DaemonPresence>,
+    ) {
+        self.presence = Some(presence);
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(SUBAGENT_QUEUE);
         let state: QueueState = match std::fs::read(&path) {
@@ -1165,6 +1266,7 @@ impl SubagentEndpoint {
             state: Arc::new(Mutex::new(state)),
             completed: Arc::new(Notify::new()),
             generations: Arc::new(tokio::sync::watch::Sender::new(0)),
+            presence: None,
         };
         endpoint.import_legacy_results()?;
         Ok(endpoint)
@@ -1416,6 +1518,79 @@ impl SubagentEndpoint {
         Ok((true, None, mark))
     }
 
+    /// Durably record that the daemon claimed `request_ids` before executing
+    /// them, and answer which ones are still in this worker's queue.
+    ///
+    /// The claim is persisted before the reply, so a worker restart cannot
+    /// turn a claimed request into an unclaimed one that is later withdrawn.
+    pub fn claim_requests(&self, request_ids: &[String]) -> Result<Vec<String>> {
+        let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        let mut next = state.clone();
+        let mut claimed = Vec::new();
+        for id in request_ids {
+            if next.requests.contains_key(id) || next.claimed_requests.contains(id) {
+                next.claimed_requests.insert(id.clone());
+                claimed.push(id.clone());
+            }
+        }
+        if next.claimed_requests != state.claimed_requests {
+            self.persist(&mut next)?;
+            *state = next;
+        }
+        Ok(claimed)
+    }
+
+    /// Whether this worker already holds the request (queued or completed).
+    fn request_known(&self, request_id: &str) -> Result<bool> {
+        let state = self.state.lock().expect("sub-agent queue lock poisoned");
+        Ok(state.requests.contains_key(request_id) || state.completions.contains_key(request_id))
+    }
+
+    /// Decide once, under the queue lock, who answers a caller whose daemon
+    /// stopped collecting requests.
+    ///
+    /// A completed request is returned as a normal result. An unclaimed
+    /// request is withdrawn atomically, because no side effect can have run.
+    /// A claimed request is answered as outcome-unknown and kept: the daemon
+    /// may still execute it, so its later completion must be able to retire
+    /// the caller's receipt without another acknowledgement.
+    fn answer_unavailable(
+        &self,
+        request_id: &str,
+        tool: &str,
+        presence: &super::daemon_presence::DaemonPresence,
+    ) -> Result<UnavailableReply> {
+        let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        if state.completions.contains_key(request_id) {
+            let result = self
+                .read_result(&state, request_id)?
+                .context("a completed request has a durable reply")?;
+            return Ok(UnavailableReply::Completed(result));
+        }
+        let claimed = state.claimed_requests.contains(request_id);
+        let answered = state.answered_without_ack.contains(request_id);
+        if claimed || answered {
+            if !answered {
+                let mut next = state.clone();
+                next.answered_without_ack.insert(request_id.to_owned());
+                self.persist(&mut next)?;
+                *state = next;
+            }
+            drop(state);
+            presence.arm_blocked_tool(tool, true, false);
+            return Ok(UnavailableReply::OutcomeUnknown);
+        }
+        let mut next = state.clone();
+        next.requests.remove(request_id);
+        remove_unconfirmed_send(&mut next, request_id);
+        next.pending_local_review_requests.remove(request_id);
+        self.persist(&mut next)?;
+        *state = next;
+        drop(state);
+        presence.arm_blocked_tool(tool, true, false);
+        Ok(UnavailableReply::Withdrawn)
+    }
+
     pub fn complete(&self, result: SubagentToolResult) -> Result<bool> {
         let request_id = result.request_id.clone();
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
@@ -1433,6 +1608,19 @@ impl SubagentEndpoint {
         let request_id = result.request_id.clone();
         let mut next = state.clone();
         next.requests.remove(&request_id);
+        next.claimed_requests.remove(&request_id);
+        next.pending_local_review_requests.remove(&request_id);
+        // A caller answered without an acknowledgement (an accelerated send or
+        // an outcome-unknown refusal) never returns to acknowledge the reply.
+        // Transfer that receipt now so the reply retires normally once the
+        // daemon acknowledges its page, instead of leaking into the 512-slot
+        // admission bound.
+        if next.answered_without_ack.remove(&request_id) {
+            next.caller_acknowledged.insert(request_id.clone());
+        }
+        if result.is_error {
+            remove_unconfirmed_send(&mut next, &request_id);
+        }
         self.write_result(&result)?;
         next.completions
             .insert(request_id.clone(), SubagentCompletion::from(&result));
@@ -3381,6 +3569,267 @@ enabled = false
             assert!(contact.last_collected_seconds_ago.is_some(), "{reply}");
         }
     }
+
+    async fn start_call(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> (
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        (served, read, write)
+    }
+
+    async fn read_reply(read: tokio::net::unix::OwnedReadHalf) -> serde_json::Value {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    async fn wait_queued(endpoint: &SubagentEndpoint, request_id: &str) {
+        while !endpoint
+            .snapshot()
+            .0
+            .iter()
+            .any(|request| request.request_id == request_id)
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn refusal_payload(reply: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(
+            reply["result"]["message"]
+                .as_str()
+                .expect("a refusal carries the structured payload"),
+        )
+        .unwrap()
+    }
+
+    /// The daemon has been silent for the whole grace, so a daemon-only call
+    /// is refused in 0 ms without joining `requests`, and one durable incident
+    /// records what was deferred.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_refuses_an_unavailable_queue_before_enqueue() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.presence = Some(presence);
+        tokio::time::advance(Duration::from_secs(45)).await;
+
+        let (served, read, _write) = start_call(&endpoint, request("refused")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], false, "{reply}");
+        assert_eq!(reply["acknowledgment_required"], false, "{reply}");
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert_eq!(payload["tool"], "list_agents", "{payload}");
+        assert_eq!(payload["accepted"], false, "{payload}");
+        assert!(
+            payload["daemon_disconnected_seconds"].as_u64().unwrap() >= 45,
+            "{payload}"
+        );
+        assert_eq!(payload["will_notify_on_return"], true, "{payload}");
+        assert!(
+            payload["error"]
+                .as_str()
+                .unwrap()
+                .contains("was not queued or executed"),
+            "{payload}"
+        );
+        assert!(endpoint.snapshot().0.is_empty(), "nothing was queued");
+        assert!(directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
+    }
+
+    /// A 30-second daemon restart stays transparent; a request is withdrawn
+    /// only after the whole 45-second grace, and its send/review bookkeeping
+    /// leaves with it.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_withdraws_an_unclaimed_request_only_after_the_grace() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.presence = Some(presence);
+        let (served, read, _write) = start_call(&endpoint, request("withdraw-me")).await;
+        wait_queued(&endpoint, "withdraw-me").await;
+        {
+            let mut state = endpoint.state.lock().unwrap();
+            state
+                .unconfirmed_send_order
+                .entry("child".into())
+                .or_default()
+                .push(("withdraw-me".into(), "event".into()));
+            state
+                .pending_local_review_requests
+                .insert("withdraw-me".into());
+        }
+
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(
+            !served.is_finished(),
+            "a routine 30 s restart must not withdraw a request"
+        );
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], false, "{reply}");
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert!(
+            payload["daemon_disconnected_seconds"].as_u64().unwrap() >= 45,
+            "{payload}"
+        );
+        assert!(
+            endpoint.snapshot().0.is_empty(),
+            "the request was withdrawn"
+        );
+        let state = endpoint.state.lock().unwrap();
+        assert!(state.unconfirmed_send_order.is_empty());
+        assert!(state.pending_local_review_requests.is_empty());
+        assert!(state.answered_without_ack.is_empty());
+        assert!(directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
+    }
+
+    /// A request behind a healthy connected daemon's busy lane is never
+    /// withdrawn: the ordinary 110-second worker wait still applies.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_keeps_waiting_behind_a_connected_busy_lane() {
+        use super::super::daemon_presence::DaemonPresence;
+
+        let directory = tempfile::tempdir().unwrap();
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let queue = presence.connect();
+        presence.queue_drained(queue.connection_id());
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.presence = Some(presence);
+        let (served, read, _write) = start_call(&endpoint, request("busy-lane")).await;
+        wait_queued(&endpoint, "busy-lane").await;
+
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(
+            !served.is_finished(),
+            "a fresh connected link must keep today's wait for lane queueing"
+        );
+        assert!(
+            endpoint
+                .snapshot()
+                .0
+                .iter()
+                .any(|request| request.request_id == "busy-lane")
+        );
+        endpoint.complete(done("busy-lane")).unwrap();
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["request_id"], "busy-lane", "{reply}");
+        assert_eq!(reply["acknowledgment_required"], true, "{reply}");
+    }
+
+    /// A claimed request survives a worker restart, is never withdrawn, and
+    /// its outcome-unknown answer transfers the caller receipt so the reply
+    /// retires once the daemon acknowledges it.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_never_withdraws_a_claimed_request_and_retires_its_receipt() {
+        use super::super::daemon_presence::DaemonPresence;
+
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.enqueue(request("claimed")).unwrap();
+        assert_eq!(
+            endpoint.claim_requests(&["claimed".into()]).unwrap(),
+            ["claimed"]
+        );
+        drop(endpoint);
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        assert!(
+            endpoint
+                .state
+                .lock()
+                .unwrap()
+                .claimed_requests
+                .contains("claimed"),
+            "a claim is durable across a worker restart"
+        );
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        endpoint.presence = Some(presence);
+        tokio::time::advance(Duration::from_secs(45)).await;
+
+        let (served, read, _write) = start_call(&endpoint, request("claimed")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        assert_eq!(reply["acknowledgment_required"], false, "{reply}");
+        let payload = refusal_payload(&reply);
+        assert_eq!(
+            payload["status"], "daemon_unavailable_outcome_unknown",
+            "{payload}"
+        );
+        assert_eq!(payload["accepted"], true, "{payload}");
+        assert_eq!(payload["claimed"], true, "{payload}");
+        assert_eq!(payload["request_id"], "claimed", "{payload}");
+        assert!(
+            endpoint
+                .snapshot()
+                .0
+                .iter()
+                .any(|request| request.request_id == "claimed"),
+            "a claimed request stays queued for the returning daemon"
+        );
+        assert!(
+            endpoint
+                .state
+                .lock()
+                .unwrap()
+                .answered_without_ack
+                .contains("claimed")
+        );
+
+        endpoint.complete(done("claimed")).unwrap();
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(state.caller_acknowledged.contains("claimed"));
+            assert!(!state.answered_without_ack.contains("claimed"));
+            assert!(state.claimed_requests.is_empty());
+        }
+        endpoint
+            .acknowledge_replies(&["claimed".into()], false)
+            .unwrap();
+        assert!(
+            !endpoint.result_path("claimed").exists(),
+            "the receipt retires once both acknowledgements are present"
+        );
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -3402,8 +3851,10 @@ pub(super) fn serve(
     relay: Arc<crate::relay::RelayCell>,
     _harness: mj_core::config::HarnessKind,
     subagent_kind: Option<mj_core::subagent::SubagentKind>,
+    presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
 ) -> Result<(SubagentEndpoint, SubagentSocketGuard)> {
     let mut endpoint = SubagentEndpoint::open(root)?;
+    endpoint.presence = presence;
     // Preserve a closed gate if this worker restarts during Move recovery. A
     // replacement worker explicitly reopens admission after it reconnects.
     endpoint.relay = Some(relay);
@@ -3560,6 +4011,24 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
     if let Some(result) = endpoint.check_handback(&mut request).await? {
         endpoint.complete(result)?;
     }
+    // Only a request this worker has not already seen can be refused before
+    // admission: a retry of an accepted request must still reach its queue.
+    let tool_name = request.action.tool_name();
+    if !endpoint.request_known(&request_id)?
+        && let Some(presence) = &endpoint.presence
+        && let Some(seconds) = presence.check_or_arm_queue_unavailable(tool_name)
+    {
+        return write_reply(
+            &mut write,
+            SocketReply {
+                accepted: false,
+                acknowledgment_required: false,
+                result: Some(daemon_unavailable_result(&request_id, tool_name, seconds)),
+                daemon: None,
+            },
+        )
+        .await;
+    }
     let captured_origin = request.originating_command_id.take();
     let (accepted, queued, mark) = endpoint.enqueue_marked_at_origin(request, captured_origin)?;
     drop(handback_guard);
@@ -3575,20 +4044,65 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
         )
         .await;
     }
-    let (result, acknowledgment_required) = match queued {
-        Some(cached) => (Some(cached), true),
-        None if queued_input.is_some() => (queued_input, false),
-        None => {
-            let result = endpoint
-                .await_result_registered(
-                    &request_id,
-                    started + deadline_budget,
-                    waiter.as_mut().expect("a waiting request has a waiter"),
-                )
-                .await?;
-            let acknowledgment_required = result.is_some();
-            (result, acknowledgment_required)
-        }
+    let (accepted, result, acknowledgment_required) = match queued {
+        Some(cached) => (true, Some(cached), true),
+        None if queued_input.is_some() => (true, queued_input, false),
+        None => match &endpoint.presence {
+            // An unclaimed request is withdrawn only when the presence state
+            // machine says the daemon stopped collecting. A connected daemon
+            // with a busy lane keeps today's 110-second wait.
+            Some(presence) => loop {
+                tokio::select! {
+                    biased;
+                    result = endpoint.await_result_registered(
+                        &request_id,
+                        started + deadline_budget,
+                        waiter.as_mut().expect("a waiting request has a waiter"),
+                    ) => {
+                        let result = result?;
+                        let acknowledgment_required = result.is_some();
+                        break (true, result, acknowledgment_required);
+                    }
+                    _ = presence.wait_until_queue_unavailable() => {
+                        // A reconnect that landed between the deadline and
+                        // this check keeps the ordinary wait; only a link
+                        // still unavailable may withdraw or answer unknown.
+                        if !presence.is_queue_unavailable_now() {
+                            continue;
+                        }
+                        let seconds = presence.queue_unavailable_seconds();
+                        break match endpoint.answer_unavailable(&request_id, tool_name, presence)? {
+                            UnavailableReply::Completed(result) => (true, Some(result), true),
+                            UnavailableReply::Withdrawn => (
+                                false,
+                                Some(daemon_unavailable_result(&request_id, tool_name, seconds)),
+                                false,
+                            ),
+                            UnavailableReply::OutcomeUnknown => (
+                                true,
+                                Some(daemon_unavailable_outcome_unknown_result(
+                                    &request_id,
+                                    tool_name,
+                                    seconds,
+                                )),
+                                false,
+                            ),
+                        };
+                    }
+                }
+            },
+            None => {
+                let result = endpoint
+                    .await_result_registered(
+                        &request_id,
+                        started + deadline_budget,
+                        waiter.as_mut().expect("a waiting request has a waiter"),
+                    )
+                    .await?;
+                let acknowledgment_required = result.is_some();
+                (true, result, acknowledgment_required)
+            }
+        },
     };
     // Without a result, say whether the daemon has picked the request up: a
     // daemon that is restarting or stalled otherwise looks the same as a slow
@@ -3597,7 +4111,7 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
     write_reply(
         &mut write,
         SocketReply {
-            accepted: true,
+            accepted,
             acknowledgment_required,
             result,
             daemon,

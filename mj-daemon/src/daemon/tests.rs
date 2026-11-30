@@ -4814,6 +4814,9 @@ async fn a_primary_or_worker_create_can_run_a_stage_past_the_stall_bound() {
 pub(super) fn ready_startup_view() -> ManagedSessionView {
     let materialized = mj_core::state::MaterializedSession::empty("session-1");
     let operational = mj_core::relay::RelayOperationalState {
+        review_open: false,
+        recorded_handbacks: vec![],
+        locally_reported_finishes: vec![],
         in_place_move_hold: None,
         assessment: None,
         open_request: None,
