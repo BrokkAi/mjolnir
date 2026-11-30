@@ -69,14 +69,20 @@ impl SubagentFeed {
             state.collections.count += 1;
             state.collections.last = Some(Instant::now());
             self.pending_generation = Some(state.generation);
-            // A peer-accepted request keeps its mailbox route until the daemon
+            // A peer-routed request keeps its mailbox route until the daemon
             // completes it, so publish it with every page, including an
             // unchanged one: generation bumped when it was accepted, and the
             // daemon may reconnect only after that page was acknowledged.
+            // A brand-new in-flight peer send is hidden until its guard
+            // settles, so the daemon cannot claim it with a stale route.
             peer_accepted_request_ids = state
                 .peer_accepted_requests
-                .iter()
-                .filter(|id| state.requests.contains_key(*id))
+                .union(&state.peer_mailbox_routed_requests)
+                .filter(|id| {
+                    state.requests.contains_key(*id)
+                        && (!state.peer_send_in_flight.contains(*id)
+                            || self.known.contains_key(*id))
+                })
                 .cloned()
                 .collect();
             if self.known_generation == Some(state.generation) {
@@ -91,6 +97,14 @@ impl SubagentFeed {
                 return Ok(page);
             }
             for request in state.requests.values() {
+                if state.peer_send_in_flight.contains(&request.request_id)
+                    && !self.known.contains_key(&request.request_id)
+                {
+                    // Hide a brand-new peer submission until its durable route
+                    // commitment settles; the guard's generation bump
+                    // republishes it.
+                    continue;
+                }
                 current.insert(
                     request.request_id.clone(),
                     SubagentQueueChange::Request(request.clone()),
@@ -200,6 +214,63 @@ mod tests {
         assert_eq!(seen.len(), 12);
         assert!(matches!(seen[&first_id], SubagentQueueChange::Completed(_)));
         assert!(page.changes.is_empty());
+    }
+
+    /// A brand-new in-flight peer send is hidden from the daemon until its
+    /// guard settles; the guard's generation bump republishes it together with
+    /// the committed mailbox route.
+    #[tokio::test]
+    async fn an_in_flight_peer_send_is_hidden_then_published_on_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint
+            .enqueue(SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "peer-send".into(),
+                created_at_ms: 1,
+                action: SubagentToolAction::SendMessage {
+                    child_session_id: "child".into(),
+                    message: "keep going".into(),
+                },
+            })
+            .unwrap();
+        let mut generations = endpoint.generations();
+        {
+            let mut state = endpoint.state.lock().unwrap();
+            state.peer_send_in_flight.insert("peer-send".into());
+            state
+                .peer_mailbox_routed_requests
+                .insert("peer-send".into());
+        }
+        let guard = endpoint.peer_send_guard("peer-send");
+        let mut feed = SubagentFeed::default();
+        let hidden = feed.poll(Some(&endpoint), None).unwrap();
+        assert!(
+            hidden
+                .changes
+                .iter()
+                .all(|change| change.request_id() != "peer-send"),
+            "an unsettled peer submission must stay invisible"
+        );
+        assert!(hidden.peer_accepted_request_ids.is_empty());
+
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), generations.changed())
+            .await
+            .expect("the guard drop wakes the generation watch")
+            .expect("the generation watch stays open");
+        let published = feed.poll(Some(&endpoint), Some(hidden.sequence)).unwrap();
+        assert!(
+            published
+                .changes
+                .iter()
+                .any(|change| change.request_id() == "peer-send")
+        );
+        assert_eq!(
+            published.peer_accepted_request_ids,
+            vec!["peer-send".to_owned()],
+            "the durable mailbox route is published with the request"
+        );
     }
 
     /// Every page, including an unchanged one, carries the peer-accepted

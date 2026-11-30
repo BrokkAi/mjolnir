@@ -1149,6 +1149,11 @@ pub enum RelayResponsePayload {
     },
     SubagentRequestsClaimed {
         claimed: Vec<String>,
+        /// Claimed IDs already committed to the peer mailbox route, returned
+        /// atomically with the claim so the daemon never needs a stale queue
+        /// snapshot to choose the route.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        peer_accepted_request_ids: Vec<String>,
     },
     AntigravityStopObserved,
     CommandRetentionUpdated,

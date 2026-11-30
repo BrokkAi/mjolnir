@@ -546,6 +546,37 @@ mod tests {
         assert_eq!(queue.entries[&id].failures, 0);
     }
 
+    /// The claim reply's peer-accepted IDs travel with the execution job, so
+    /// execution keeps the mailbox route even if the queue page was stale.
+    #[test]
+    fn a_claimed_peer_route_marks_the_execution_job() {
+        let mut queue = SubagentDispatch::default();
+        let request = input("first", "a", 1);
+        queue.observe_with_peer(
+            "p",
+            std::slice::from_ref(&request),
+            &BTreeSet::from(["first".to_owned()]),
+        );
+        let ready = queue.ready(Instant::now());
+        let [(_, Job::Execute(_, peer_accepted))] = ready.as_slice() else {
+            panic!("the request should execute once")
+        };
+        assert!(*peer_accepted);
+
+        // A still-pending request follows the newest observation.
+        let (_, entry) = queue
+            .entries
+            .iter_mut()
+            .find(|((_, id), _)| id == "first")
+            .unwrap();
+        entry.phase = Phase::Pending(Instant::now() + Duration::from_secs(30));
+        queue.observe("p", std::slice::from_ref(&request));
+        let Phase::Pending(_) = queue.entries[&("p".into(), "first".into())].phase else {
+            panic!("the delayed entry stays pending")
+        };
+        assert!(!queue.entries[&("p".into(), "first".into())].peer_accepted);
+    }
+
     // Hard-won: #1574: attempts waiting on a held session kept dispatch slots from other sessions.
     #[test]
     fn a_deferred_attempt_does_not_occupy_a_dispatch_slot() {

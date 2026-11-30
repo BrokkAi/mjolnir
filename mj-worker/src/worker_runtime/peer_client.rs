@@ -222,12 +222,20 @@ pub(crate) fn load_local_peer(root: &Path) -> Option<LocalPeer> {
     })
 }
 
-/// Submit `event` to `target` over its `control.sock`.
-pub(crate) async fn submit_peer_mailbox(
+/// Submit `event` to `target`, committing its durable route first.
+///
+/// `before_submit` runs only after the target proved a compatible protocol
+/// and before the first byte of the `SubmitPeerMailbox` frame is written. A
+/// caller persists the mailbox-route commitment and delivery uncertainty
+/// there, so a sender crash after the write cannot make the daemon choose a
+/// legacy prompt route for the same request. A failure in the callback means
+/// nothing was written and the caller must fall back.
+pub(crate) async fn submit_peer_mailbox_with_commit(
     target: &PeerTarget,
     event: &MailboxEvent,
     after_event_keys: &[String],
-) -> PeerSubmitOutcome {
+    before_submit: impl FnOnce() -> Result<()>,
+) -> Result<PeerSubmitOutcome> {
     let socket = target.root.join(CONTROL_SOCKET);
     let stream = match tokio::time::timeout(
         SOCKET_IO_DEADLINE,
@@ -238,15 +246,15 @@ pub(crate) async fn submit_peer_mailbox(
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
             tracing::debug!(%error, socket = %socket.display(), "colocated peer is not reachable");
-            return PeerSubmitOutcome::ExplicitFallback {
+            return Ok(PeerSubmitOutcome::ExplicitFallback {
                 target_refused: false,
-            };
+            });
         }
         Err(_) => {
             tracing::debug!(socket = %socket.display(), "colocated peer connect timed out");
-            return PeerSubmitOutcome::ExplicitFallback {
+            return Ok(PeerSubmitOutcome::ExplicitFallback {
                 target_refused: false,
-            };
+            });
         }
     };
     let command_id = mailbox::mailbox_command_id(&event.key);
@@ -270,9 +278,9 @@ pub(crate) async fn submit_peer_mailbox(
         tokio::time::timeout(SOCKET_IO_DEADLINE, write_frame(&mut write, &hello)).await,
         Ok(Ok(()))
     ) {
-        return PeerSubmitOutcome::ExplicitFallback {
+        return Ok(PeerSubmitOutcome::ExplicitFallback {
             target_refused: false,
-        };
+        });
     }
     // A hello is a cheap in-memory answer, so the ordinary frame deadline
     // covers it. Anything slower is treated as unreachable and safely falls
@@ -285,9 +293,9 @@ pub(crate) async fn submit_peer_mailbox(
     {
         Ok(Ok(reply)) => reply,
         _ => {
-            return PeerSubmitOutcome::ExplicitFallback {
+            return Ok(PeerSubmitOutcome::ExplicitFallback {
                 target_refused: false,
-            };
+            });
         }
     };
     let negotiated = match hello_reply.body {
@@ -297,17 +305,20 @@ pub(crate) async fn submit_peer_mailbox(
         // An incompatible or failed hello happened before the submit frame:
         // nothing was accepted, so the daemon route is safe.
         _ => {
-            return PeerSubmitOutcome::ExplicitFallback {
+            return Ok(PeerSubmitOutcome::ExplicitFallback {
                 target_refused: false,
-            };
+            });
         }
     };
     if negotiated < RELAY_COLOCATED_P2P_PROTOCOL || event.body.minimum_relay_protocol() > negotiated
     {
-        return PeerSubmitOutcome::ExplicitFallback {
+        return Ok(PeerSubmitOutcome::ExplicitFallback {
             target_refused: false,
-        };
+        });
     }
+    // The target proved the compatible protocol. Persist the mailbox route
+    // and its delivery uncertainty before the frame can reach it.
+    before_submit()?;
     let submit = RelayRequestEnvelope {
         request_id: format!("{command_id}-submit"),
         protocol_version: negotiated,
@@ -325,7 +336,7 @@ pub(crate) async fn submit_peer_mailbox(
         tokio::time::timeout(SOCKET_IO_DEADLINE, write_frame(&mut write, &submit)).await,
         Ok(Ok(()))
     ) {
-        return PeerSubmitOutcome::LostAck;
+        return Ok(PeerSubmitOutcome::LostAck);
     }
     let reply = match tokio::time::timeout(
         PEER_SUBMIT_READ_TIMEOUT,
@@ -334,9 +345,9 @@ pub(crate) async fn submit_peer_mailbox(
     .await
     {
         Ok(Ok(reply)) => reply,
-        _ => return PeerSubmitOutcome::LostAck,
+        _ => return Ok(PeerSubmitOutcome::LostAck),
     };
-    match reply.body {
+    Ok(match reply.body {
         RelayResponseBody::Ok {
             payload:
                 RelayResponsePayload::PeerMailboxAccepted {
@@ -350,7 +361,18 @@ pub(crate) async fn submit_peer_mailbox(
         // the target's decision is unknown, so it must be resubmitted rather
         // than assumed refused.
         RelayResponseBody::Ok { .. } => PeerSubmitOutcome::LostAck,
-    }
+    })
+}
+
+/// Submit `event` without an extra durable commitment step.
+pub(crate) async fn submit_peer_mailbox(
+    target: &PeerTarget,
+    event: &MailboxEvent,
+    after_event_keys: &[String],
+) -> PeerSubmitOutcome {
+    submit_peer_mailbox_with_commit(target, event, after_event_keys, || Ok(()))
+        .await
+        .expect("a peer submit without a commit step cannot fail")
 }
 
 /// Submit an already-built event to this worker's parent, when that parent is

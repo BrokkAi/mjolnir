@@ -4196,6 +4196,50 @@ pub(super) async fn serve_client_with_memory(
 /// claimed has an unknown outcome and must be inspected first. Keeping the two
 /// lists in separate sentences is what stops an agent from blindly repeating a
 /// claimed `spawn_worker` or `send_message`.
+/// Answer `ClaimSubagentRequests` from the same serialized queue decision the
+/// socket handler uses. Kept separate so tests exercise the exact mapping.
+pub(crate) fn claim_subagent_requests_body(
+    endpoint: Option<&super::subagents::SubagentEndpoint>,
+    request_ids: &[String],
+) -> RelayResponseBody {
+    let Some(endpoint) = endpoint else {
+        return RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SubagentRequestsClaimed {
+                claimed: Vec::new(),
+                peer_accepted_request_ids: Vec::new(),
+            },
+        };
+    };
+    match endpoint.claim_requests(request_ids) {
+        Ok(claimed) => RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SubagentRequestsClaimed {
+                claimed: claimed.claimed,
+                peer_accepted_request_ids: claimed.peer_accepted_request_ids,
+            },
+        },
+        // A peer submission owns these IDs. Refusing as a retryable protocol
+        // error makes the dispatcher retry instead of retiring them as
+        // withdrawn.
+        Err(super::subagents::ClaimRequestsError::PeerSendInFlight(ids)) => {
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    message: format!(
+                        "sub-agent requests are being submitted to a colocated peer; retry the claim: {}",
+                        ids.join(", ")
+                    ),
+                    retryable: true,
+                    detail: None,
+                },
+            }
+        }
+        Err(super::subagents::ClaimRequestsError::Persist(error)) => compaction_error(
+            RelayErrorCode::Internal,
+            &format!("persist sub-agent claims: {error:#}"),
+        ),
+    }
+}
+
 fn daemon_return_notice_text(notice: &super::daemon_presence::DaemonReturnNotice) -> String {
     let mut text = "Mjolnir is collecting this session's requests again.".to_owned();
     if !notice.blocked_tools.is_empty() {
@@ -4904,19 +4948,11 @@ pub(super) async fn serve_client_with_shared_credentials(
                         }
                     }
                     (Some(endpoint), RelayRequest::ClaimSubagentRequests { request_ids }) => {
-                        match endpoint.claim_requests(&request_ids) {
-                            Ok(claimed) => RelayResponseBody::Ok {
-                                payload: RelayResponsePayload::SubagentRequestsClaimed { claimed },
-                            },
-                            Err(error) => compaction_error(
-                                RelayErrorCode::Internal,
-                                &format!("persist sub-agent claims: {error:#}"),
-                            ),
-                        }
+                        claim_subagent_requests_body(Some(endpoint), &request_ids)
                     }
-                    (None, RelayRequest::ClaimSubagentRequests { .. }) => RelayResponseBody::Ok {
-                        payload: RelayResponsePayload::SubagentRequestsClaimed { claimed: Vec::new() },
-                    },
+                    (None, RelayRequest::ClaimSubagentRequests { .. }) => {
+                        claim_subagent_requests_body(None, &[])
+                    }
                     (Some(endpoint), RelayRequest::SetSubagentAdmission { open }) => {
                         match endpoint.set_mutating_admission(open) {
                             Ok(()) => RelayResponseBody::Ok {

@@ -872,6 +872,7 @@ fn subagent_connection_response(
                     .filter(|id| held.contains(*id))
                     .cloned()
                     .collect(),
+                peer_accepted_request_ids: Vec::new(),
             }
         }
         mj_core::relay::RelayRequest::CompleteSubagentRequest { result } => {
@@ -1193,6 +1194,7 @@ pub fn serve_leased_relay() {
                             .filter(|id| held.as_deref() == Some(id.as_str()))
                             .cloned()
                             .collect(),
+                        peer_accepted_request_ids: Vec::new(),
                     })
                 }
                 RelayRequest::CompleteSubagentRequest { result } => {

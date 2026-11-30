@@ -4543,7 +4543,7 @@ for line in sys.stdin:
     elif method == "claim_subagent_requests":
         ids = req["request"]["params"]["request_ids"]
         assert ids == ["claimed", "withdrawn"], ids
-        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"]}}
+        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"], "peer_accepted_request_ids": ["claimed"]}}
     else:
         raise AssertionError(method)
     print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
@@ -4558,7 +4558,7 @@ for line in sys.stdin:
             .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
             .await
             .unwrap(),
-        ["claimed"]
+        (vec!["claimed".to_owned()], vec!["claimed".to_owned()])
     );
 }
 
