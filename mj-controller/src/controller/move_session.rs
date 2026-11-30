@@ -1270,15 +1270,14 @@ impl Controller {
         }
         let Some(source) = operation.recovery_session.clone() else {
             if operation.in_place {
-                return match self
-                    .reconcile_cancelled_in_place_move(
-                        session_admission,
-                        &mut operation,
-                        executor,
-                        manager,
-                        true,
-                    )
-                    .await?
+                return match Box::pin(self.reconcile_cancelled_in_place_move(
+                    session_admission,
+                    &mut operation,
+                    executor,
+                    manager,
+                    true,
+                ))
+                .await?
                 {
                     InPlaceMoveReconciliation::Resolved { .. } => Ok(false),
                     InPlaceMoveReconciliation::NeedsRepair(reason) => Err(reason.into()),
@@ -2896,7 +2895,8 @@ impl Controller {
                     .context("reconnect plan is empty")?;
                 owner
                     .scope(async {
-                        let mut conn = StandaloneSession::connect_command(&reconnect, id).await?;
+                        let mut conn =
+                            Box::pin(StandaloneSession::connect_command(&reconnect, id)).await?;
                         let status = conn.client.status().await?;
                         if !status.checkpoint_only
                             && (mj_core::relay::RelayRequest::SetSubagentAdmission { open: true })
@@ -2963,15 +2963,14 @@ impl Controller {
             if self.source_has_request_queue(&id)
                 && let Some(session) = self.state.sessions.get(&id)
                 && session.target.is_some()
-                && let Err(error) = self
-                    .reopen_unfenced_move_admission(
-                        admission,
-                        &id,
-                        session.state,
-                        executor,
-                        manager,
-                    )
-                    .await
+                && let Err(error) = Box::pin(self.reopen_unfenced_move_admission(
+                    admission,
+                    &id,
+                    session.state,
+                    executor,
+                    manager,
+                ))
+                .await
             {
                 tracing::warn!(session_id = %id, %error, "cannot reopen admission for cancelled unfenced Move");
                 return Ok(repair());
@@ -3024,8 +3023,8 @@ impl Controller {
                     bail!("cannot reopen dead Move worker in checkpoint-only mode: launch.json belongs to Move operation {other}");
                 }
                 let owner = relay.owner().context("missing worker ownership")?;
-                let connection = owner.scope(self.restart_worker_for_checkpoint_only_with_launch(&id, executor, &backend, &worker_root, &reconnect, installed)).await?;
-                relay.0 = Some(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection).await?);
+                let connection = owner.scope(Box::pin(self.restart_worker_for_checkpoint_only_with_launch(&id, executor, &backend, &worker_root, &reconnect, installed))).await?;
+                relay.0 = Some(Box::pin(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection)).await?);
             }
             let conn = relay.0.as_mut().context("missing relay")?.connection_mut();
             let status = conn.client.status().await?;
@@ -3169,7 +3168,7 @@ impl Controller {
                 }
                 if operation.cancellation_requested || operation.phase == MovePhase::Cancelled {
                     operation.cancellation_requested = true;
-                    match self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false).await? {
+                    match Box::pin(self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false)).await? {
                         InPlaceMoveReconciliation::Resolved { message } => bail!("{message}"),
                         InPlaceMoveReconciliation::NeedsRepair(reason) => return Err(reason.into()),
                     }

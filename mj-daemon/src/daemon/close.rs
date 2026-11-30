@@ -497,10 +497,10 @@ impl RuntimeState {
                             if operation.as_ref().is_some_and(mj_controller::controller::move_session::is_unsealed_cancelled_move) {
                                 let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
                                 executor.begin_resumable_work()?;
-                                let preflight = controller.settle_superseded_move_for_close(
+                                let preflight = Box::pin(controller.settle_superseded_move_for_close(
                                     &session_admission, &session_id, &executor, &state.session_manager,
                                     None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
-                                ).await;
+                                )).await;
                                 executor.end_resumable_work("preflight cancelled Move before close")?;
                                 preflight?;
                             }
@@ -661,15 +661,14 @@ impl RuntimeState {
                                 );
                             }
                         }
-                        let outcome = state
-                            .suspend_admitted(
-                                &session_admission,
-                                session_id.clone(),
-                                control,
-                                consent,
-                                Some(accepted_record),
-                            )
-                            .await;
+                        let outcome = Box::pin(state.suspend_admitted(
+                            &session_admission,
+                            session_id.clone(),
+                            control,
+                            consent,
+                            Some(accepted_record),
+                        ))
+                        .await;
                         if invocation == SuspendInvocation::Parent {
                             let id = session_id.clone();
                             let stopped = blocking(move || {
@@ -1221,16 +1220,15 @@ impl RuntimeState {
         } else {
             SuspendSettlement::TemporaryStop
         };
-        if controller
-            .settle_superseded_move_for_close(
-                session_admission,
-                session_id,
-                executor,
-                &self.session_manager,
-                Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                settlement,
-            )
-            .await?
+        if Box::pin(controller.settle_superseded_move_for_close(
+            session_admission,
+            session_id,
+            executor,
+            &self.session_manager,
+            Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+            settlement,
+        ))
+        .await?
         {
             return Ok(DaemonLifecycleResult::Done);
         }
@@ -1261,30 +1259,28 @@ impl RuntimeState {
         }
         let deferred = match route {
             CloseRoute::Borrower => {
-                controller
-                    .suspend_subagent_controlled(
-                        session_admission,
-                        session_id,
-                        executor,
-                        Some(&self.session_manager),
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                    )
-                    .await?
+                Box::pin(controller.suspend_subagent_controlled(
+                    session_admission,
+                    session_id,
+                    executor,
+                    Some(&self.session_manager),
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                ))
+                .await?
             }
             // `prepare_suspension` marks a live session `Closing`,
             // so this is also the route of every live workspace-owning suspend.
             CloseRoute::RecoverInterrupted => {
-                controller
-                    .recover_interrupted_close_managed(
-                        session_admission,
-                        session_id,
-                        executor,
-                        &self.session_manager,
-                        consent,
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                        settlement,
-                    )
-                    .await?
+                Box::pin(controller.recover_interrupted_close_managed(
+                    session_admission,
+                    session_id,
+                    executor,
+                    &self.session_manager,
+                    consent,
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    settlement,
+                ))
+                .await?
             }
             // Nothing to archive and no relay to latch, so this
             // close only tears down and settles. The route was
@@ -1306,17 +1302,16 @@ impl RuntimeState {
                 outcome.deferred
             }
             _ => {
-                controller
-                    .suspend_session_managed_controlled(
-                        session_admission,
-                        session_id,
-                        executor,
-                        &self.session_manager,
-                        consent,
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                        settlement,
-                    )
-                    .await?
+                Box::pin(controller.suspend_session_managed_controlled(
+                    session_admission,
+                    session_id,
+                    executor,
+                    &self.session_manager,
+                    consent,
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    settlement,
+                ))
+                .await?
             }
         };
         Ok(if deferred {
