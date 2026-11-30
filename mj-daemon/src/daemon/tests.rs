@@ -9110,14 +9110,17 @@ esac
                 destination.target.as_deref()
             );
             let mut controller = Controller::load().unwrap();
+            let admission = mj_controller::controller::test_support::session_admission(id);
             let mut committed = saved_move.clone();
             committed.phase = mj_core::state::MovePhase::DestinationOwns;
             mj_controller::database::save_move_operation(&committed).unwrap();
             assert!(
                 !controller
                     .settle_superseded_move_for_close(
+                        &admission,
                         id,
                         &RefusingExecutor("a committed destination must never be rolled back"),
+                        &ready.session_manager,
                         None,
                         mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
                     )
@@ -9128,8 +9131,10 @@ esac
             assert!(
                 !controller
                     .settle_superseded_move_for_close(
+                        &admission,
                         id,
                         &RefusingExecutor("a ready destination must never be rolled back"),
+                        &ready.session_manager,
                         None,
                         mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
                     )
@@ -10067,6 +10072,7 @@ fn in_isolated_live_parent_test(name: &str) -> bool {
             | "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running"
             | "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified"
             | "accepted_suspend_failure_is_published_without_an_observer"
+            | "repeated_error_close_preserves_error_and_resume_repairs"
     ) {
         child = child.env(
             mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_MAX_PROTOCOL,
@@ -10586,6 +10592,131 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
         channels,
         state,
     }
+}
+
+// Hard-won: #1709: repeated close of an Error session cycled through Closing.
+#[cfg(unix)]
+#[tokio::test]
+async fn repeated_error_close_preserves_error_and_resume_repairs() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    if !in_isolated_live_parent_test("repeated_error_close_preserves_error_and_resume_repairs") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let clone = quiesced_clone_with_an_unpushed_commit().await;
+    Config::update(|config| {
+        config.targets.insert(
+            "removed-local".into(),
+            mj_core::config::TargetTemplate::LocalBare,
+        );
+        config.bundles.insert(
+            "remote-project-abcdef".into(),
+            mj_controller::controller::test_support::local_bundle(&clone.checkout),
+        );
+        Ok(())
+    })
+    .unwrap();
+    clone.channels.shutdown.shutdown().await.unwrap();
+    let (channels, state) = serve_live_session(&clone.relay_root, false).await;
+    let mut session = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    session.state = SessionState::Error;
+    // The stand-in can checkpoint an attached checkout.
+    session.managed_worktree = None;
+    session.checkout = None;
+    session.project_directory = Some(clone.checkout.clone());
+    mj_controller::database::save_session(&session).unwrap();
+    let mut operation = retained_startup_test_move(&session);
+    operation.phase = mj_core::state::MovePhase::Cancelled;
+    operation.cancellation_requested = true;
+    operation.queue_admission_started = false;
+    operation.recovery_session = None;
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    let parent_id = "17090000000000000000000000000001";
+    let parent = runtime_test_session(parent_id, &session.workspace_id, SessionState::Running);
+    mj_controller::database::save_session(&parent).unwrap();
+    mj_controller::database::save_subagent_session(
+        &session,
+        &runtime_test_subagent(LATCH_RELAY_SESSION, parent_id),
+    )
+    .unwrap();
+    let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    raw.execute(
+        "UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1",
+        [LATCH_RELAY_SESSION],
+    )
+    .unwrap();
+    raw.execute_batch("CREATE TRIGGER forbid_error_to_closing BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='closing' BEGIN SELECT RAISE(ABORT, 'error state changed to closing'); END;").unwrap();
+    for in_place in [false, true] {
+        operation.in_place = in_place;
+        operation.in_place_harness_restarted = in_place;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        for _ in 0..2 {
+            let error = state
+                .suspend_session(LATCH_RELAY_SESSION.into())
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("sealed Move checkpoint"),
+                "{error:#}"
+            );
+            assert_eq!(
+                mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
+                Some(SessionState::Error)
+            );
+            assert!(
+                crate::server_runtime::api::orchestrator_active_children_sync(parent_id)
+                    .unwrap()
+                    .is_empty()
+            );
+            let marker: Option<String> = raw
+                .query_row(
+                    "SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1",
+                    [LATCH_RELAY_SESSION],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(marker.as_deref(), Some(operation.operation_id.as_str()));
+        }
+    }
+    operation.in_place = false;
+    operation.in_place_harness_restarted = false;
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    raw.execute_batch("DROP TRIGGER forbid_error_to_closing")
+        .unwrap();
+    let request = ResumeSessionRequest {
+        session_id: LATCH_RELAY_SESSION.into(),
+        workspace_id: session.workspace_id.clone(),
+        profile_id: session.last_profile.clone(),
+        target_template_id: session.target_template_id.clone(),
+        additional_mounts: None,
+        resource_allocation: None,
+        discard_queue: false,
+        repository_preflight: None,
+    };
+    tokio::time::timeout(Duration::from_secs(20), state.resume_session(request))
+        .await
+        .expect("Resume timed out")
+        .unwrap();
+    assert!(
+        mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap()
+            .is_resolved()
+    );
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        state.suspend_session(LATCH_RELAY_SESSION.into()),
+    )
+    .await
+    .expect("close after Resume timed out")
+    .unwrap();
+    assert_eq!(
+        mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
+        Some(SessionState::Stopped)
+    );
+    channels.shutdown.shutdown().await.unwrap();
 }
 
 /// Suspend must preserve commits available only in the session clone.
@@ -12593,6 +12724,447 @@ async fn dead_child_close_recovers_journal_without_recreating_its_cwd() {
         SessionState::Stopped
     );
     assert!(stored.sessions[LATCH_RELAY_SESSION].target.is_none());
+    assert!(
+        !child_root.exists(),
+        "private root removed only after final sync"
+    );
+    assert!(!missing_cwd.exists(), "child cwd was not recreated");
+    assert_eq!(stored.sessions[parent_id], parent);
+    assert_eq!(
+        std::fs::read_to_string(parent_root.join("private")).unwrap(),
+        "parent worker"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent_dir.join("parent-work")).unwrap(),
+        "keep"
+    );
+    let history = mj_controller::database::load_materialized_session(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        history.execution,
+        mj_core::state::MaterializedExecutionState::Closed
+    );
+    assert!(
+        serde_json::to_string(&history)
+            .unwrap()
+            .contains(&final_event)
+    );
+    channels.shutdown.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+struct CancelledMoveWorkerCleanup {
+    root: PathBuf,
+    session_id: String,
+}
+
+#[cfg(unix)]
+impl Drop for CancelledMoveWorkerCleanup {
+    fn drop(&mut self) {
+        if !self.root.join("hel").exists() {
+            return;
+        }
+        let backend = mj_controller::targets::TargetLocator::LocalBare {
+            worker_root: self.root.to_string_lossy().into_owned(),
+        };
+        let result = mj_controller::targets::stop_worker_plan(
+            &backend,
+            &self.session_id,
+            "stop cancelled Move test worker",
+        )
+        .and_then(|plan| {
+            plan.execute(
+                &mj_controller::targets::ProcessExecutor,
+                &mj_controller::controller::ControlWorker,
+            )
+        });
+        if let Err(error) = result {
+            eprintln!("test worker cleanup failed: {error:#}");
+        }
+    }
+}
+
+// A cancelled fenced Move must reopen the dead child relay only when Close runs.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a matching built mj-worker via MJ_WORKER_BINARY"]
+async fn fenced_dead_worker_in_place_move_close() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    const NAME: &str = "fenced_dead_worker_in_place_move_close";
+    let worker_binary = PathBuf::from(
+        std::env::var_os("MJ_WORKER_BINARY").expect("matching worker binary is required"),
+    );
+    mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
+    const CHILD: &str = "MJ_TEST_FENCED_DEAD_CHILD_CLOSE";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(module_path!(), NAME),
+        )
+        .include_ignored()
+        .env(CHILD, "1")
+        .env("MJ_WORKER_BINARY", &worker_binary)
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let root = tempfile::tempdir().unwrap();
+    let child_root = root.path().join(LATCH_RELAY_SESSION);
+    let _worker_cleanup = CancelledMoveWorkerCleanup {
+        root: child_root.clone(),
+        session_id: LATCH_RELAY_SESSION.into(),
+    };
+    seed_live_session(root.path(), &child_root);
+    std::fs::copy(&worker_binary, child_root.join("hel")).unwrap();
+    Config::update(|config| {
+        config
+            .targets
+            .insert("local".into(), mj_core::config::TargetTemplate::LocalBare);
+        Ok(())
+    })
+    .unwrap();
+    let final_event = "journal-only child output ".repeat(4096);
+    let mut journal =
+        mj_worker::relay::DurableRelay::open(&child_root, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    journal
+        .record_observation(mj_core::relay::RelayObservation::Warning {
+            message: final_event.clone(),
+        })
+        .unwrap();
+    drop(journal);
+
+    let workspace = mj_controller::database::create_workspace("Recover dead child close").unwrap();
+    let parent_id = "0123456789abcdef0123456789abcdef";
+    let parent_dir = root.path().join("parent-workspace");
+    std::fs::create_dir(&parent_dir).unwrap();
+    std::fs::write(parent_dir.join("parent-work"), "keep").unwrap();
+    let parent_root = root.path().join(parent_id);
+    std::fs::create_dir(&parent_root).unwrap();
+    std::fs::write(parent_root.join("private"), "parent worker").unwrap();
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.project_directory = Some(parent_dir.clone());
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: parent_root.clone(),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    let mut child = runtime_test_session(LATCH_RELAY_SESSION, &workspace.id, SessionState::Closing);
+    child.project_directory = Some(parent_dir.clone());
+    child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: child_root.clone(),
+    }));
+    let mut relation = runtime_test_subagent(LATCH_RELAY_SESSION, parent_id);
+    relation.working_directory = "deleted-child-cwd".into();
+    mj_controller::database::save_subagent_session(&child, &relation).unwrap();
+    let mut operation = retained_startup_test_move(&child);
+    operation.in_place = true;
+    operation.recovery_session = None;
+    operation.phase = mj_core::state::MovePhase::Cancelled;
+    operation.cancellation_requested = true;
+    operation.queue_admission_started = false;
+    let mut controller = Controller::load().unwrap();
+    let admission = mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let executor = mj_controller::targets::ProcessExecutor;
+    mj_controller::controller::test_support::seed_dead_worker_move_hold(
+        &controller,
+        &admission,
+        &mut operation,
+        &executor,
+    )
+    .await
+    .unwrap();
+    drop(admission);
+    let pid_before_recovery = std::fs::read(child_root.join(mj_core::relay::WORKER_PID_FILE)).ok();
+    let missing_cwd = parent_dir.join(&relation.working_directory);
+    assert!(!missing_cwd.exists());
+
+    let backend = mj_controller::targets::TargetLocator::LocalBare {
+        worker_root: child_root.to_string_lossy().into_owned(),
+    };
+    let reconnect = mj_controller::targets::reconnect_plan(&backend, LATCH_RELAY_SESSION)
+        .unwrap()
+        .commands
+        .remove(0);
+    let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
+    channels
+        .targets
+        .send(vec![mj_controller::session_manager::RelaySessionTarget {
+            session_id: LATCH_RELAY_SESSION.into(),
+            spec: reconnect,
+            worker_recovery: None,
+            project_memory: None,
+        }])
+        .unwrap();
+    channels
+        .control
+        .wait_for_session(LATCH_RELAY_SESSION, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let admission = mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    controller
+        .recover_move_managed_controlled(&admission, operation, &executor, &channels.control)
+        .await
+        .unwrap();
+    assert!(
+        !mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap()
+            .is_resolved()
+    );
+    assert!(
+        mj_controller::database::load_worker_restart(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        std::fs::read(child_root.join(mj_core::relay::WORKER_PID_FILE)).ok(),
+        pid_before_recovery,
+        "startup recovery must not start a worker"
+    );
+    drop(admission);
+    let recovery = channels.control.session_gate.clone();
+    let upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        channels.control.clone(),
+        controller,
+        recovery.clone(),
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    tokio::time::timeout(
+        Duration::from_secs(90),
+        state.close_subagent_request(
+            LATCH_RELAY_SESSION.into(),
+            parent_id.into(),
+            "recover-dead-child".into(),
+        ),
+    )
+    .await
+    .expect("child close timed out")
+    .unwrap();
+
+    assert!(
+        mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap()
+            .is_resolved()
+    );
+    let stored = mj_controller::database::load_state().unwrap();
+    assert_eq!(
+        stored.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Stopped
+    );
+    assert!(stored.sessions[LATCH_RELAY_SESSION].target.is_none());
+    assert!(stored.is_stopped_subagent(LATCH_RELAY_SESSION));
+    assert!(
+        crate::server_runtime::api::orchestrator_active_children_sync(parent_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !child_root.exists(),
+        "private root removed only after final sync"
+    );
+    assert!(!missing_cwd.exists(), "child cwd was not recreated");
+    assert_eq!(stored.sessions[parent_id], parent);
+    assert_eq!(
+        std::fs::read_to_string(parent_root.join("private")).unwrap(),
+        "parent worker"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent_dir.join("parent-work")).unwrap(),
+        "keep"
+    );
+    let history = mj_controller::database::load_materialized_session(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        history.execution,
+        mj_core::state::MaterializedExecutionState::Closed
+    );
+    assert!(
+        serde_json::to_string(&history)
+            .unwrap()
+            .contains(&final_event)
+    );
+    channels.shutdown.shutdown().await.unwrap();
+}
+
+// Hard-won: #1709: Cancelled unfenced in-place Move stayed unresolved forever and blocked sub-agent close and parent handback
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a matching built mj-worker via MJ_WORKER_BINARY"]
+async fn stuck_cancelled_in_place_move() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    const NAME: &str = "stuck_cancelled_in_place_move";
+    let worker_binary = PathBuf::from(
+        std::env::var_os("MJ_WORKER_BINARY").expect("matching worker binary is required"),
+    );
+    mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
+    const CHILD: &str = "MJ_TEST_STUCK_CANCELLED_IN_PLACE_MOVE";
+    if std::env::var_os(CHILD).is_none() {
+        for marker in ["none", "close"] {
+            let directory = tempfile::tempdir().unwrap();
+            mj_controller::controller::test_support::IsolatedTest::new(
+                mj_controller::controller::test_support::test_name(module_path!(), NAME),
+            )
+            .include_ignored()
+            .env(CHILD, marker)
+            .env("MJ_WORKER_BINARY", &worker_binary)
+            .isolated_store(directory.path())
+            .run();
+        }
+        return;
+    }
+
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let root = tempfile::tempdir().unwrap();
+    let child_root = root.path().join(LATCH_RELAY_SESSION);
+    let _worker_cleanup = CancelledMoveWorkerCleanup {
+        root: child_root.clone(),
+        session_id: LATCH_RELAY_SESSION.into(),
+    };
+    seed_live_session(root.path(), &child_root);
+    std::fs::copy(&worker_binary, child_root.join("hel")).unwrap();
+    Config::update(|config| {
+        config
+            .targets
+            .insert("local".into(), mj_core::config::TargetTemplate::LocalBare);
+        Ok(())
+    })
+    .unwrap();
+    let final_event = "journal-only child output ".repeat(4096);
+    let mut journal =
+        mj_worker::relay::DurableRelay::open(&child_root, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    journal
+        .record_observation(mj_core::relay::RelayObservation::Warning {
+            message: final_event.clone(),
+        })
+        .unwrap();
+    drop(journal);
+
+    let workspace = mj_controller::database::create_workspace("Recover dead child close").unwrap();
+    let parent_id = "0123456789abcdef0123456789abcdef";
+    let parent_dir = root.path().join("parent-workspace");
+    std::fs::create_dir(&parent_dir).unwrap();
+    std::fs::write(parent_dir.join("parent-work"), "keep").unwrap();
+    let parent_root = root.path().join(parent_id);
+    std::fs::create_dir(&parent_root).unwrap();
+    std::fs::write(parent_root.join("private"), "parent worker").unwrap();
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    parent.project_directory = Some(parent_dir.clone());
+    parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: parent_root.clone(),
+    }));
+    mj_controller::database::save_session(&parent).unwrap();
+    let mut child = runtime_test_session(LATCH_RELAY_SESSION, &workspace.id, SessionState::Closing);
+    child.project_directory = Some(parent_dir.clone());
+    child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: child_root.clone(),
+    }));
+    let mut relation = runtime_test_subagent(LATCH_RELAY_SESSION, parent_id);
+    relation.working_directory = "deleted-child-cwd".into();
+    mj_controller::database::save_subagent_session(&child, &relation).unwrap();
+    let mut operation = retained_startup_test_move(&child);
+    operation.in_place = true;
+    operation.recovery_session = None;
+    operation.phase = mj_core::state::MovePhase::Cancelled;
+    operation.cancellation_requested = true;
+    operation.queue_admission_started = false;
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    if std::env::var(CHILD).unwrap() == "close" {
+        let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        raw.execute("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", [LATCH_RELAY_SESSION]).unwrap();
+    }
+    let missing_cwd = parent_dir.join(&relation.working_directory);
+    assert!(!missing_cwd.exists());
+
+    let controller = Controller::load().unwrap();
+    let backend = mj_controller::targets::TargetLocator::LocalBare {
+        worker_root: child_root.to_string_lossy().into_owned(),
+    };
+    let reconnect = mj_controller::targets::reconnect_plan(&backend, LATCH_RELAY_SESSION)
+        .unwrap()
+        .commands
+        .remove(0);
+    let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
+    channels
+        .targets
+        .send(vec![mj_controller::session_manager::RelaySessionTarget {
+            session_id: LATCH_RELAY_SESSION.into(),
+            spec: reconnect,
+            worker_recovery: None,
+            project_memory: None,
+        }])
+        .unwrap();
+    channels
+        .control
+        .wait_for_session(LATCH_RELAY_SESSION, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let recovery = channels.control.session_gate.clone();
+    let upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        channels.control.clone(),
+        controller,
+        recovery.clone(),
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    let (operations, close_operations) = mj_controller::database::load_move_recovery().unwrap();
+    let owners = state
+        .recover_moves(operations, &close_operations, &BTreeSet::new())
+        .await
+        .unwrap();
+    if owners.closes.contains(LATCH_RELAY_SESSION) {
+        state
+            .recover_suspension(LATCH_RELAY_SESSION.into())
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let record = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+                .unwrap()
+                .unwrap();
+            if record.state == SessionState::Stopped {
+                break;
+            }
+            assert_ne!(
+                record.state,
+                SessionState::Error,
+                "startup close failed: {:?}",
+                record.last_error
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("startup did not complete child close");
+    assert!(
+        mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap()
+            .is_resolved()
+    );
+    let stored = mj_controller::database::load_state().unwrap();
+    assert_eq!(
+        stored.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Stopped
+    );
+    assert!(stored.sessions[LATCH_RELAY_SESSION].target.is_none());
+    assert!(stored.is_stopped_subagent(LATCH_RELAY_SESSION));
+    assert!(
+        crate::server_runtime::api::orchestrator_active_children_sync(parent_id)
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         !child_root.exists(),
         "private root removed only after final sync"

@@ -2091,22 +2091,37 @@ impl ApiBackend {
                 })
                 .await?;
                 if owns_environment {
-                    return Arc::clone(&self.exports)
-                        .close_orchestrator(child_session_id)
-                        .await;
+                    return match Arc::clone(&self.exports)
+                        .close_orchestrator(child_session_id.clone())
+                        .await
+                    {
+                        Ok(result) => Ok(result),
+                        Err(error) => Err(subagent_input::parent_unsealed_move_guidance(
+                            &child_session_id,
+                            error,
+                        )
+                        .await),
+                    };
                 }
-                if prepared.is_some() {
+                let result = if prepared.is_some() {
                     Arc::clone(&self.exports)
                         .close_subagent_request(
                             child_session_id.clone(),
                             parent_session_id.to_owned(),
                             request.request_id.clone(),
                         )
-                        .await?;
+                        .await
                 } else {
                     Arc::clone(&self.exports)
                         .close_subagent(child_session_id.clone())
-                        .await?;
+                        .await
+                };
+                if let Err(error) = result {
+                    return Err(subagent_input::parent_unsealed_move_guidance(
+                        &child_session_id,
+                        error,
+                    )
+                    .await);
                 }
                 Ok(serde_json::json!({"child_session_id":child_session_id,"closed":true}))
             }

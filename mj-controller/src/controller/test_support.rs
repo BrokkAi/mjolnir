@@ -576,3 +576,44 @@ impl crate::targets::CommandExecutor for RefusingExecutor {
         );
     }
 }
+
+/// Start a real checkpoint-only worker, hold its dispatch, then simulate a crash.
+#[cfg(unix)]
+pub async fn seed_dead_worker_move_hold(
+    controller: &super::Controller,
+    admission: &crate::recovery_gate::SessionAdmission,
+    operation: &mut mj_core::state::MoveOperation,
+    executor: &(impl mj_core::targets::CommandExecutor + Sync),
+) -> anyhow::Result<()> {
+    let id = &operation.selection.session_id;
+    let (backend, root) = controller.worker_placement(id)?;
+    let reconnect = crate::targets::reconnect_plan(&backend, id)?
+        .commands
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing reconnect command"))?;
+    let owner = crate::worker_lifecycle::WorkerPermit::acquire(id, admission)?;
+    let mut relay = owner
+        .scope(
+            controller
+                .restart_worker_for_checkpoint_only(id, executor, &backend, &root, &reconnect),
+        )
+        .await?;
+    let store_id = relay
+        .client
+        .status()
+        .await?
+        .store_id
+        .ok_or_else(|| anyhow::anyhow!("missing relay store"))?;
+    operation.in_place_expected_store_id = Some(store_id.clone());
+    crate::database::save_move_operation(operation)?;
+    operation.in_place_held_command_ids = relay
+        .client
+        .hold_in_place_move_dispatch(&operation.operation_id, &store_id)
+        .await?;
+    crate::database::save_move_operation(operation)?;
+    drop(relay);
+    // This fixture deliberately simulates an abrupt worker death.
+    super::worker_binary::kill_retired_worker(&owner, executor, &backend, &root)?;
+    Ok(())
+}

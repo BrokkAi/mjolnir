@@ -483,7 +483,21 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
-                        let controller = blocking(Controller::load).await?;
+                        let mut controller = blocking(Controller::load).await?;
+                        if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
+                            let id = session_id.clone();
+                            let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
+                            if operation.as_ref().is_some_and(mj_controller::controller::move_session::is_unsealed_cancelled_move) {
+                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                                executor.begin_resumable_work()?;
+                                let preflight = controller.settle_superseded_move_for_close(
+                                    &session_admission, &session_id, &executor, &state.session_manager,
+                                    None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
+                                ).await;
+                                executor.end_resumable_work("preflight cancelled Move before close")?;
+                                preflight?;
+                            }
+                        }
                         let record = controller
                             .state
                             .sessions
@@ -1214,8 +1228,10 @@ impl RuntimeState {
         };
         if controller
             .settle_superseded_move_for_close(
+                session_admission,
                 session_id,
                 executor,
+                &self.session_manager,
                 Some(self.stop_subagents_before_close(session_id, commit.cloned())),
                 settlement,
             )

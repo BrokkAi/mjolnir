@@ -1,7 +1,7 @@
 //! Daemon-owned move admission, supervision, and restart reconciliation.
 
 use super::*;
-use mj_core::state::MoveOperation;
+use mj_core::state::{MoveOperation, MovePhase};
 
 pub(super) struct MoveRecoveryOwners {
     pub(super) moves: BTreeSet<String>,
@@ -559,6 +559,12 @@ impl RuntimeState {
                 continue;
             }
             let id = operation.selection.session_id.clone();
+            let resume_legacy_close = operation.in_place
+                && operation.phase == MovePhase::Cancelled
+                && !operation.queue_admission_started
+                && operation.recovery_session.is_none()
+                && state == Some(SessionState::Closing);
+            let recovery_operation_id = operation.operation_id.clone();
             let key = format!("recovery:{}", operation.operation_id);
             let phase = if operation.recovery_session.is_some() {
                 LifecyclePhase::MovingDestination
@@ -621,6 +627,34 @@ impl RuntimeState {
                     _ => {}
                 }
                 state.remove_completed_lifecycle(&channel);
+                if resume_legacy_close {
+                    let ready = (|| -> Result<bool> {
+                        Ok(
+                            mj_controller::database::load_move_operation(&id)?.is_some_and(
+                                |operation| {
+                                    operation.operation_id == recovery_operation_id
+                                        && operation.is_resolved()
+                                },
+                            ) && mj_controller::database::load_session_record(&id)?
+                                .is_some_and(|session| session.state == SessionState::Closing),
+                        )
+                    })();
+                    match ready {
+                        Ok(true) => {
+                            if let Err(error) = state.recover_suspension(id.clone()).await {
+                                state.push_notice(
+                                    &id,
+                                    format!("Suspension recovery failed: {error:#}"),
+                                );
+                            }
+                        }
+                        Ok(false) => (),
+                        Err(error) => state.push_notice(
+                            &id,
+                            format!("Could not inspect suspension recovery: {error:#}"),
+                        ),
+                    }
+                }
             });
         }
         Ok(MoveRecoveryOwners {

@@ -65,6 +65,34 @@ pub(super) fn ensure_subagent_child_can_receive_work(
     Err(error)
 }
 
+pub(super) async fn parent_unsealed_move_guidance(
+    child: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let id = child.to_owned();
+    let unsealed = blocking("inspect child Move", move || {
+        let record = mj_controller::database::load_session_record(&id)?;
+        let operation = mj_controller::database::load_move_operation(&id)?;
+        Ok(
+            record.is_some_and(|record| record.state == SessionState::Error)
+                && operation.as_ref().is_some_and(
+                    mj_controller::controller::move_session::is_unsealed_cancelled_move,
+                ),
+        )
+    })
+    .await;
+    match unsealed {
+        Ok(true) => anyhow!(
+            "The child is already in Error and no longer blocks parent handback once any pending finish settles. A human must run `mj resume` with its current profile and target, or `mj destroy --session {child}`, instead of retrying close."
+        ),
+        Ok(false) => error,
+        Err(problem) => {
+            tracing::warn!(%problem, "could not inspect child Move for parent guidance");
+            error
+        }
+    }
+}
+
 impl ApiBackend {
     /// One authorization and routing operation shared by MCP and the
     /// authenticated HTTP/CLI surface for a message one session sends.
@@ -592,7 +620,9 @@ impl ApiBackend {
         {
             bail!("child startup failed: {message}");
         }
-        ensure_subagent_child_can_receive_work(&record, "message")?;
+        if let Err(error) = ensure_subagent_child_can_receive_work(&record, "message") {
+            return Err(parent_unsealed_move_guidance(child, error).await);
+        }
 
         let event_key = format!("subagent-message-{}", request.request_id);
         // Retries keep the first durable route even after config or worker changes.
@@ -661,7 +691,9 @@ impl ApiBackend {
             if let Some(StartStatus::Failed { message }) = &start {
                 bail!("child startup failed: {message}");
             }
-            ensure_subagent_child_can_receive_work(&record, "message")?;
+            if let Err(error) = ensure_subagent_child_can_receive_work(&record, "message") {
+                return Err(parent_unsealed_move_guidance(child, error).await);
+            }
             ensure!(
                 tokio::time::Instant::now() < deadline,
                 "child was not ready for queued message within 30 minutes"
