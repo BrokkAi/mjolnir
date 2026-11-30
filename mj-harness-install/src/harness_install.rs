@@ -53,6 +53,8 @@ const CODEX_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/codex/pack
 const CODEX_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/codex/package-lock.json");
 const CLAUDE_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/claude/package.json");
 const CLAUDE_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/claude/package-lock.json");
+const DSH_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/dsh/package.json");
+const DSH_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/dsh/package-lock.json");
 
 #[derive(Debug)]
 pub struct ManagedHarness {
@@ -207,23 +209,19 @@ pub async fn locate(
     let bridge = npm_bridge(harness).filter(|bridge| bridge.matches_launcher(command, args));
     let built_in = bridge.is_some()
         || mj_core::harness_runtime::is_fallback_launch(harness, execution_policy, command, args);
-    if harness == HarnessKind::Antigravity && !built_in {
+    if matches!(harness, HarnessKind::Antigravity | HarnessKind::Dsh) && !built_in {
         return Ok(Located::unchosen(command, args));
     }
+    let bridge = if built_in {
+        npm_bridge(harness)
+    } else {
+        bridge
+    };
     match policy {
         HarnessRuntimePolicy::Image if built_in => {
             locate_in_image(harness, execution_policy, environment).await
         }
         HarnessRuntimePolicy::Image => Ok(Located::unchosen(command, args)),
-        // DSH has no managed installation: its launch script resolves a
-        // compatible target `dsh-acp` or fetches the pinned package through
-        // npx.
-        _ if harness == HarnessKind::Dsh && built_in => {
-            let (command, args) =
-                mj_core::harness_runtime::fallback_launch(harness, execution_policy);
-            Ok(Located::unchosen(Path::new(&command), &args))
-        }
-        _ if harness == HarnessKind::Dsh => Ok(Located::unchosen(command, args)),
         HarnessRuntimePolicy::Managed => {
             resolve_with_environment(harness, execution_policy, environment)
                 .await
@@ -270,7 +268,14 @@ pub async fn locate(
                 if let Some(selected) = selected
                     && compatible_bridge(harness, bridge, &selected, environment, policy).await?
                 {
-                    return Ok(Located::unchosen(&selected, &[]));
+                    let mut located = Located::unchosen(&selected, &[]);
+                    if harness == HarnessKind::Dsh {
+                        located.environment =
+                            mj_core::harness_runtime::dsh_launch_environment(environment)?;
+                        located.entrypoint = Some(selected.clone());
+                        located.cli_entrypoint = Some(selected);
+                    }
+                    return Ok(located);
                 }
                 tracing::info!(
                     harness = harness.id(),
@@ -392,7 +397,9 @@ async fn locate_in_image(
         );
     }
     let (command, args) = match harness {
-        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse => (bridge, Vec::new()),
+        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse | HarnessKind::Dsh => {
+            (bridge, Vec::new())
+        }
         // OpenCode imports the session's staged logins before its ACP server
         // starts, as the managed launch does.
         HarnessKind::OpenCode => (
@@ -407,31 +414,6 @@ async fn locate_in_image(
                 bridge.to_string_lossy().into_owned(),
             ],
         ),
-        HarnessKind::Dsh => {
-            let mut probe = tokio::process::Command::new(&bridge);
-            probe.arg("--version").env_clear().envs(environment);
-            let output =
-                mj_core::subprocess::run_bounded(&mut probe, 4096, HARNESS_COMMAND_TIMEOUT)
-                    .await
-                    .context("check the image's dsh-acp version")?;
-            let reported = String::from_utf8_lossy(&output.stdout);
-            ensure!(
-                output.status.success()
-                    && mj_core::harness_runtime::dsh_acp_version_supported(&reported),
-                "the daemon's image carries {}; it needs dsh-acp {} or newer",
-                reported.trim(),
-                mj_core::harness_runtime::DSH_ACP_VERSION
-            );
-            (
-                PathBuf::from("sh"),
-                vec![
-                    "-c".to_owned(),
-                    mj_core::harness_runtime::dsh_acp_script(),
-                    "mj-dsh".to_owned(),
-                    bridge.to_string_lossy().into_owned(),
-                ],
-            )
-        }
         HarnessKind::Antigravity => {
             ensure!(
                 antigravity_matches_pin(&bridge, environment).await?,
@@ -451,7 +433,9 @@ async fn locate_in_image(
     Ok(Located {
         command,
         args,
-        environment: if harness == HarnessKind::Antigravity {
+        environment: if harness == HarnessKind::Dsh {
+            mj_core::harness_runtime::dsh_launch_environment(environment)?
+        } else if harness == HarnessKind::Antigravity {
             BTreeMap::from([("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into())])
         } else {
             BTreeMap::new()
@@ -471,7 +455,10 @@ async fn compatible_bridge(
     environment: &BTreeMap<String, String>,
     policy: HarnessRuntimePolicy,
 ) -> Result<bool> {
-    if !matches!(harness, HarnessKind::Codex | HarnessKind::Claude) {
+    if !matches!(
+        harness,
+        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh
+    ) {
         return Ok(true);
     }
     // The version probe needs no session or home files. Use a stable cwd so
@@ -508,6 +495,12 @@ async fn compatible_bridge(
         }
         result => result?,
     };
+    if harness == HarnessKind::Dsh {
+        return Ok(output.status.success()
+            && mj_core::harness_runtime::dsh_acp_version_supported(&String::from_utf8_lossy(
+                &output.stdout,
+            )));
+    }
     let expected = if harness == HarnessKind::Claude {
         bridge.version.to_owned()
     } else {
@@ -650,12 +643,6 @@ async fn resolve_with_environment(
     execution_policy: ExecutionPolicy,
     environment: &BTreeMap<String, String>,
 ) -> Result<ManagedHarness> {
-    if harness == HarnessKind::Dsh {
-        bail!(
-            "{} has no managed installation; launch it through its npx script",
-            harness.display_name()
-        );
-    }
     match managed_harness_cache_root(
         environment.get("XDG_CACHE_HOME").map(OsStr::new),
         environment.get("HOME").map(OsStr::new),
@@ -664,7 +651,7 @@ async fn resolve_with_environment(
         Err(cache_error) => {
             let mut environment = environment.clone();
             let mut managed_node = if harness_uses_node_runtime(harness) {
-                ensure_node_runtime(&mut environment).await?
+                ensure_node_runtime_for(harness, &mut environment).await?
             } else {
                 None
             };
@@ -684,7 +671,7 @@ async fn resolve_at_async(
 ) -> Result<ManagedHarness> {
     let mut environment = environment.clone();
     let mut managed_node = if harness_uses_node_runtime(harness) {
-        ensure_node_runtime(&mut environment).await?
+        ensure_node_runtime_for(harness, &mut environment).await?
     } else {
         None
     };
@@ -785,6 +772,11 @@ fn build_managed_harness(
 ) -> Result<ManagedHarness> {
     let selected = pin(harness);
     let mut launch_environment = BTreeMap::new();
+    if harness == HarnessKind::Dsh {
+        launch_environment.extend(mj_core::harness_runtime::dsh_launch_environment(
+            environment,
+        )?);
+    }
     if managed_node.is_some() {
         launch_environment.insert(
             "PATH".into(),
@@ -1002,13 +994,23 @@ async fn install_into(
         HarnessKind::OpenCode => install_opencode(staging.path(), environment).await?,
         HarnessKind::Antigravity => install_antigravity(staging.path(), environment).await?,
         HarnessKind::Dsh => {
-            unreachable!("DSH has no managed installation; resolve returns before installing")
+            install_npm(
+                staging.path(),
+                DSH_PACKAGE_JSON,
+                DSH_PACKAGE_LOCK,
+                harness,
+                environment,
+            )
+            .await?
         }
     }
     relativize_internal_links(staging.path(), staging.path())?;
     let installing = || format!("install managed {} package", harness.display_name());
     validate_entrypoint(staging.path(), selected, harness).with_context(installing)?;
-    if matches!(harness, HarnessKind::Codex | HarnessKind::Claude) {
+    if matches!(
+        harness,
+        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh
+    ) {
         let cli = staging.path().join(selected.cli_entrypoint);
         let mut probe = tokio::process::Command::new(&cli);
         probe
@@ -1642,7 +1644,8 @@ async fn ensure_node_runtime_with_minimum(
 
     if let Some(baked) = baked {
         let cached = root.join(baked.file_name().context("baked Node folder")?);
-        if managed_node_health(&cached, environment).await? != ManagedNodeHealth::Usable
+        if managed_node_health(&cached, environment, minimum_version).await?
+            != ManagedNodeHealth::Usable
             && baked_node_is_usable(&baked, minimum_version, &metadata)?
         {
             prepend_path(environment, &baked.join("bin"))?;
@@ -1698,7 +1701,7 @@ async fn install_managed_node(
     let install_lock = lock_file(install_lock, false, "managed Node.js installer").await?;
     remove_abandoned_staging(root)?;
 
-    let cached = managed_node_health(&install, environment).await?;
+    let cached = managed_node_health(&install, environment, minimum_version).await?;
     if cached != ManagedNodeHealth::Usable {
         if let Some(baked) = baked_node_dir(environment, metadata)?
             && baked_node_is_usable(&baked, minimum_version, metadata)?
@@ -1747,7 +1750,7 @@ async fn install_managed_node(
         .context("Node.js extraction task failed")??;
         let extracted = staging.path().join(&folder);
         if let ManagedNodeHealth::Unusable(reason) =
-            managed_node_health(&extracted, environment).await?
+            managed_node_health(&extracted, environment, minimum_version).await?
         {
             bail!("downloaded Node.js archive is not usable: {reason}");
         } else if !extracted.is_dir() {
@@ -1761,7 +1764,7 @@ async fn install_managed_node(
             Ok(()) => {}
             Err(error) if install.exists() => {
                 if let ManagedNodeHealth::Unusable(reason) =
-                    managed_node_health(&install, environment).await?
+                    managed_node_health(&install, environment, minimum_version).await?
                 {
                     return Err(error).context(format!(
                         "publish managed Node.js {}: {reason}",
@@ -1887,7 +1890,9 @@ async fn system_node_is_compatible(
         return false;
     }
     let output = match bounded_env_output(
-        tokio::process::Command::new("node").arg("--version"),
+        tokio::process::Command::new("node")
+            .arg("--version")
+            .current_dir("/"),
         environment,
     )
     .await
@@ -1925,7 +1930,9 @@ async fn system_node_is_compatible(
             return false;
         }
         let output = match bounded_env_output(
-            tokio::process::Command::new(command).arg("--version"),
+            tokio::process::Command::new(command)
+                .arg("--version")
+                .current_dir("/"),
             environment,
         )
         .await
@@ -1955,6 +1962,7 @@ async fn system_node_is_compatible(
 async fn managed_node_health(
     install: &Path,
     environment: &BTreeMap<String, String>,
+    minimum_version: &str,
 ) -> Result<ManagedNodeHealth> {
     if !install.exists() {
         return Ok(ManagedNodeHealth::Missing);
@@ -2000,7 +2008,7 @@ async fn managed_node_health(
             output.status
         )));
     }
-    if !node_version_is_at_least(version, NODE_MINIMUM_VERSION) {
+    if !node_version_is_at_least(version, minimum_version) {
         return Ok(ManagedNodeHealth::Unusable(format!(
             "node reports unsupported version {version:?}"
         )));
@@ -2483,42 +2491,158 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_dsh_launch_upgrades_under_ambient_and_managed_policies() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let policy = ExecutionPolicy::ConfiguredApprovals;
-        let legacy = vec![
-            "-c".into(),
-            mj_core::harness_runtime::legacy_dsh_acp_launch_script(),
-        ];
-        let current = mj_core::harness_runtime::fallback_launch(HarnessKind::Dsh, policy);
-        for runtime_policy in [HarnessRuntimePolicy::Ambient, HarnessRuntimePolicy::Managed] {
-            for args in [&legacy, &current.1] {
-                let located = runtime
-                    .block_on(locate(
-                        runtime_policy,
-                        HarnessKind::Dsh,
-                        policy,
-                        Path::new("sh"),
-                        args,
-                        &BTreeMap::new(),
-                    ))
-                    .unwrap();
-                assert_eq!(located.command, Path::new(&current.0));
-                assert_eq!(located.args, current.1);
-                assert!(located.managed.is_none());
+    fn npm_lockfiles_match_bridge_pins() {
+        for (kind, package, lock) in [
+            (HarnessKind::Codex, CODEX_PACKAGE_JSON, CODEX_PACKAGE_LOCK),
+            (
+                HarnessKind::Claude,
+                CLAUDE_PACKAGE_JSON,
+                CLAUDE_PACKAGE_LOCK,
+            ),
+            (HarnessKind::Dsh, DSH_PACKAGE_JSON, DSH_PACKAGE_LOCK),
+        ] {
+            let package: serde_json::Value = serde_json::from_slice(package).unwrap();
+            let lock: serde_json::Value = serde_json::from_slice(lock).unwrap();
+            let bridge = npm_bridge(kind).unwrap();
+            for document in [&package, &lock["packages"][""]] {
+                assert_eq!(document["dependencies"][bridge.package], bridge.version);
             }
-            let custom = vec!["-c".into(), "exec custom-dsh".into()];
-            let located = runtime
-                .block_on(locate(
+            assert_eq!(
+                lock["packages"][format!("node_modules/{}", bridge.package)]["version"],
+                bridge.version
+            );
+        }
+    }
+
+    // Hard-won: c330ea5f2: a pre-0.4 dsh-acp silently received no staged instructions.
+    #[test]
+    fn dsh_selection_rejects_old_ambient_bridges_and_keeps_custom_wrappers() {
+        let root = tempfile::tempdir().unwrap();
+        let baked = root.path().join("baked");
+        let mut environment = fake_node_tools(root.path(), &root.path().join("installs"));
+        environment.insert(
+            "DSH_ACP_DATA_DIR".into(),
+            root.path().join("data").display().to_string(),
+        );
+        environment.insert(
+            "MJ_TEST_BAKED_HARNESS_ROOT".into(),
+            baked.display().to_string(),
+        );
+        environment.insert(
+            "XDG_CACHE_HOME".into(),
+            root.path().join("cache").display().to_string(),
+        );
+        let pin = pin(HarnessKind::Dsh);
+        complete_fake(
+            &baked.join("harnesses/dsh"),
+            HarnessKind::Dsh,
+            pin.install_id,
+            pin.entrypoint,
+        );
+        let baked_entry =
+            mj_core::harness_runtime::baked_harness_install_dir(&baked, HarnessKind::Dsh)
+                .join(pin.entrypoint);
+        let ambient = root.path().join("bin/dsh-acp");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bridge-version.sh");
+        std::os::unix::fs::symlink(fixture, &ambient).unwrap();
+        let policy = ExecutionPolicy::ConfiguredApprovals;
+        let (command, args) = mj_core::harness_runtime::fallback_launch(HarnessKind::Dsh, policy);
+        let locate_dsh = |runtime_policy, environment: &BTreeMap<String, String>| {
+            run_async(locate(
+                runtime_policy,
+                HarnessKind::Dsh,
+                policy,
+                Path::new(&command),
+                &args,
+                environment,
+            ))
+        };
+        for version in ["0.3.0", "0.8.0", "0.8.2"] {
+            environment.insert(
+                "MJ_TEST_BRIDGE_VERSION".into(),
+                format!("dsh-acp {version}"),
+            );
+            let located = locate_dsh(HarnessRuntimePolicy::Ambient, &environment).unwrap();
+            assert_eq!(
+                located.command,
+                if version == "0.8.2" {
+                    ambient.canonicalize().unwrap()
+                } else {
+                    baked_entry.clone()
+                }
+            );
+            assert!(located.args.is_empty());
+            assert_eq!(located.environment["DSH_ACP_SYSTEM_PROMPT"], "");
+            assert_eq!(
+                located.environment["DSH_ACP_DSH_HOME"],
+                root.path().join("data/dsh-home").display().to_string()
+            );
+        }
+        assert_eq!(
+            locate_dsh(HarnessRuntimePolicy::Managed, &environment)
+                .unwrap()
+                .command,
+            baked_entry
+        );
+        let image = locate_dsh(HarnessRuntimePolicy::Image, &environment).unwrap();
+        assert_eq!(image.command, ambient.canonicalize().unwrap());
+        assert_eq!(image.environment["DSH_ACP_SYSTEM_PROMPT"], "");
+        assert!(image.args.is_empty());
+        let bridge = npm_bridge(HarnessKind::Dsh).unwrap();
+        for (cmd, argv) in [
+            ("dsh-acp", vec![]),
+            ("sh", vec!["-c".into(), bridge.bootstrap_script()]),
+        ] {
+            for runtime_policy in [
+                HarnessRuntimePolicy::Managed,
+                HarnessRuntimePolicy::Ambient,
+                HarnessRuntimePolicy::Image,
+            ] {
+                let located = run_async(locate(
                     runtime_policy,
                     HarnessKind::Dsh,
                     policy,
-                    Path::new("sh"),
-                    &custom,
-                    &BTreeMap::new(),
+                    Path::new(cmd),
+                    &argv,
+                    &environment,
                 ))
                 .unwrap();
-            assert_eq!(located.args, custom);
+                assert_ne!(located.command, Path::new("sh"));
+                assert!(located.args.is_empty());
+            }
+        }
+        let mut missing = environment.clone();
+        missing.remove("DSH_ACP_DATA_DIR");
+        assert!(
+            run_async(locate(
+                HarnessRuntimePolicy::Image,
+                HarnessKind::Dsh,
+                policy,
+                Path::new(&command),
+                &args,
+                &missing
+            ))
+            .unwrap_err()
+            .to_string()
+            .contains("DSH_ACP_DATA_DIR")
+        );
+        for runtime_policy in [
+            HarnessRuntimePolicy::Managed,
+            HarnessRuntimePolicy::Ambient,
+            HarnessRuntimePolicy::Image,
+        ] {
+            let custom = vec!["-c".into(), "exec custom-dsh".into()];
+            let result = run_async(locate(
+                runtime_policy,
+                HarnessKind::Dsh,
+                policy,
+                Path::new("sh"),
+                &custom,
+                &environment,
+            ))
+            .unwrap();
+            assert_eq!(result.args, custom);
         }
     }
 
@@ -2596,7 +2720,12 @@ mod tests {
             HarnessKind::Antigravity.home_env().into(),
             root.path().join("agy-home").display().to_string(),
         );
+        environment.insert(
+            "DSH_ACP_DATA_DIR".into(),
+            root.path().join("dsh-home").display().to_string(),
+        );
         for (kind, variable) in [
+            (HarnessKind::Dsh, "DSH_ACP_DSH_HOME"),
             (HarnessKind::Codex, "CODEX_PATH"),
             (HarnessKind::Claude, "CLAUDE_CODE_EXECUTABLE"),
             (HarnessKind::Muse, "MUSE_CLI"),
@@ -3869,13 +3998,11 @@ ln -s '{dispatcher}' "$cli"
                 PathBuf::from("/opt/custom-kimi"),
                 Vec::new(),
             ),
-            {
-                let (command, args) = mj_core::harness_runtime::fallback_launch(
-                    HarnessKind::Dsh,
-                    ExecutionPolicy::Unconstrained,
-                );
-                (HarnessKind::Dsh, PathBuf::from(command), args)
-            },
+            (
+                HarnessKind::Dsh,
+                PathBuf::from("sh"),
+                vec!["-c".into(), "exec custom-dsh".into()],
+            ),
         ] {
             let located = run_async(locate(
                 HarnessRuntimePolicy::Ambient,
@@ -4038,6 +4165,10 @@ ln -s '{dispatcher}' "$cli"
                     "MJ_ANTIGRAVITY_HOME".to_owned(),
                     home.path().to_string_lossy().into_owned(),
                 ),
+                (
+                    "DSH_ACP_DATA_DIR".to_owned(),
+                    home.path().to_string_lossy().into_owned(),
+                ),
             ])
         };
         for harness in HarnessKind::ALL {
@@ -4148,6 +4279,24 @@ ln -s '{dispatcher}' "$cli"
         assert!(runtime.is_none());
         assert_eq!(environment["PATH"], original_path);
         assert!(!temp.path().join("cache/mjolnir/node").exists());
+    }
+
+    #[test]
+    fn system_node_probe_does_not_use_a_project_dependent_shim() {
+        let temp = tempfile::tempdir().unwrap();
+        let environment = fake_node_tools(temp.path(), &temp.path().join("unused"));
+        let tools = temp.path().join("bin");
+        executable(
+            &tools.join("node"),
+            &format!(
+                "#!/bin/sh\n[ \"$PWD\" = '{}' ] || exit 1\necho v24.22.1\n",
+                std::env::current_dir().unwrap().display()
+            ),
+        );
+        assert!(!run_async(system_node_is_compatible(
+            &environment,
+            harness_node_minimum_version(HarnessKind::Dsh)
+        )));
     }
 
     #[test]

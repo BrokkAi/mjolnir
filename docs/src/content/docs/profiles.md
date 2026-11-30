@@ -1243,15 +1243,13 @@ OpenCode downloads the pinned OpenCode 2 package for the platform from npm
 and verifies it in-process. Linux and macOS, on x86-64 and ARM64, are supported.
 The pinned installation disables OpenCode's self-update so a running session
 never replaces its own binary.
-DSH is never installed. A launch uses the target's own `dsh-acp` on `PATH` when
-it is 0.8.2 or newer, or fetches the pinned `@brokkai/dsh-acp@0.8.2` package
-through `npx`, using the compatible system runtime or the managed Node
-described above; the npm package bundles the native bridge and pinned DSH
-runtime. An older
-`dsh-acp` on `PATH` is not used: Mjolnir falls back to `npx` when Node.js, npm,
-and npx are available, and otherwise refuses the launch with an upgrade
-instruction. Linux and macOS, on x86-64 and ARM64, are supported. Linux needs
-glibc 2.34 or newer, so musl distributions such as Alpine cannot run it.
+Mjolnir manages `@brokkai/dsh-acp@0.8.2` in its harness cache and bakes it into
+session images. A compatible `dsh-acp` already on the target's `PATH` may be
+reused; otherwise Mjolnir installs the pinned package. It needs Node.js 24.9 or
+newer. Mjolnir reuses a compatible system Node.js or supplies its managed Node.js
+24.22.1 when needed. The npm package bundles the native bridge and pinned DSH
+runtime. Linux and macOS, on x86-64 and ARM64, are supported. Linux needs glibc
+2.34 or newer, so musl distributions such as Alpine cannot run it.
 Mjolnir reports a missing prerequisite and leaves the existing worker alone; it
 does not invoke sudo or a system package manager.
 

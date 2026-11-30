@@ -68,6 +68,17 @@ def pinned_dsh_acp_version(source: str) -> str:
     return match.group(1)
 
 
+def pinned_dsh_acp_install_id(source: str) -> str:
+    harness = re.search(r"HarnessKind::Dsh\s*=>\s*HarnessPin\s*\{(.*?)\n\s*\}",
+                        source, re.S)
+    if not harness:
+        raise SystemExit(f"HarnessKind::Dsh pin not found in {RUNTIME_RS}")
+    match = re.search(r'install_id:\s*"([^"]+)"', harness.group(1))
+    if not match:
+        raise SystemExit(f"DSH install_id not found in {RUNTIME_RS}")
+    return match.group(1)
+
+
 def native_subagent_rows(source: str) -> list[str]:
     match = re.search(
         r"pub const DSH_NATIVE_SUBAGENT_PLUGIN_ROWS: &\[&str\] = &\[(.*?)\];",
@@ -109,9 +120,14 @@ def clean_env(**overrides: str) -> dict:
     return env
 
 
-def default_dsh_acp(pin: str) -> Path:
-    """The npx cache entry for the pinned dsh-acp, if one is installed."""
-    for package in sorted(Path.home().glob(".npm/_npx/*/node_modules/@brokkai/dsh-acp")):
+def default_dsh_acp(pin: str, install_id: str) -> Path:
+    """Find the pinned package in managed, baked, or legacy npx installations."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    managed_package = cache / "mjolnir/harnesses/dsh" / install_id / "node_modules/@brokkai/dsh-acp"
+    baked_package = Path("/opt/mj-harnesses/harnesses/dsh") / install_id / "node_modules/@brokkai/dsh-acp"
+    packages = [managed_package, baked_package]
+    packages.extend(sorted(Path.home().glob(".npm/_npx/*/node_modules/@brokkai/dsh-acp")))
+    for package in packages:
         try:
             version = json.loads((package / "package.json").read_text())["version"]
         except (OSError, json.JSONDecodeError, KeyError):
@@ -119,8 +135,19 @@ def default_dsh_acp(pin: str) -> Path:
         if version == pin:
             return package
     raise SystemExit(
-        f"no installed @brokkai/dsh-acp matches the pin {pin} under ~/.npm/_npx; "
-        f"run `npx -y @brokkai/dsh-acp@{pin} --version` once or pass --dsh-acp")
+        f"no installed @brokkai/dsh-acp matches the pin {pin}; checked managed cache "
+        f"{managed_package}, baked image path {baked_package}, and ~/.npm/_npx; "
+        f"pass --dsh-acp with a package directory, managed install root, or launcher path")
+
+
+def dsh_acp_launcher(candidate: Path) -> Path:
+    """Accept a package directory, managed install root, or launcher path."""
+    if candidate.is_dir():
+        managed_launcher = candidate / "node_modules/@brokkai/dsh-acp/bin/dsh-acp.cjs"
+        if managed_launcher.is_file():
+            return managed_launcher
+        return candidate / "bin/dsh-acp.cjs"
+    return candidate
 
 
 def resolve_dsh_js(node: str, dsh_acp_bin: Path) -> Path:
@@ -368,7 +395,7 @@ def run_acp_scenario(node: str, dsh_acp_bin: Path, patch: str) -> tuple[dict, st
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dsh-acp",
-                        help="path to the pinned @brokkai/dsh-acp package directory or its bin/dsh-acp.cjs")
+                        help="path to the package directory, managed install root, or bin/dsh-acp.cjs")
     arguments = parser.parse_args()
 
     node = shutil.which("node")
@@ -376,15 +403,13 @@ def main() -> None:
         raise SystemExit("dsh-acp needs Node.js on PATH")
     source = rust_source()
     pin = pinned_dsh_acp_version(source)
+    install_id = pinned_dsh_acp_install_id(source)
     rows = native_subagent_rows(source)
 
     if arguments.dsh_acp:
-        candidate = Path(arguments.dsh_acp)
-        if candidate.is_dir():
-            candidate = candidate / "bin/dsh-acp.cjs"
-        dsh_acp_bin = candidate
+        dsh_acp_bin = dsh_acp_launcher(Path(arguments.dsh_acp))
     else:
-        dsh_acp_bin = default_dsh_acp(pin) / "bin/dsh-acp.cjs"
+        dsh_acp_bin = default_dsh_acp(pin, install_id) / "bin/dsh-acp.cjs"
     if not dsh_acp_bin.is_file():
         raise SystemExit(f"dsh-acp launcher not found at {dsh_acp_bin}")
     version = subprocess.run([node, str(dsh_acp_bin), "--version"],

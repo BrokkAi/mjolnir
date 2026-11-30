@@ -58,7 +58,7 @@ export function selectStreamingEntryKey(
   const lastId = cached.orderedIds[cached.orderedIds.length - 1];
   const last = lastId ? cached.entriesById[lastId] : undefined;
   if (!last) return null;
-  if (last.role !== 'agent' && last.role !== 'message') return null;
+  if (last.role !== 'agent') return null;
   return entryKey(last);
 }
 

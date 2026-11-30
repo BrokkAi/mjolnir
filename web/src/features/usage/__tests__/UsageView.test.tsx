@@ -126,7 +126,7 @@ it('orders sections and collapses provider pace into a sorted over-100 summary',
   render(<UsageView />);
   const timeline = await screen.findByText('Last 24 hours');
   const total = screen.getByText(/Total.*estimated API USD/);
-  const pace = screen.getByRole('button', { name: /Provider Pace/ });
+  const pace = screen.getByRole('button', { name: /Weekly Pace/ });
   const sessions = screen.getByText('Sessions');
   expect(timeline.compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(total.compareDocumentPosition(pace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -142,6 +142,6 @@ it('orders sections and collapses provider pace into a sorted over-100 summary',
 
 it('shows a muted message when no providers exceed 100 percent', async () => {
   render(<UsageView />);
-  fireEvent.click(await screen.findByRole('button', { name: /Provider Pace/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Weekly Pace/ }));
   expect(screen.getByText('No providers over 100%')).toHaveClass('text-muted');
 });

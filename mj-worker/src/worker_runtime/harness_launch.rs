@@ -276,7 +276,7 @@ pub(super) async fn freeze_node_entrypoints(
         .args(["-p", "process.execPath"])
         .env_clear()
         .envs(&launch.environment)
-        .current_dir(&launch.spec.cwd);
+        .current_dir("/");
     let output = mj_core::subprocess::capture(&mut probe)
         .await
         .context("resolve bridge Node executable")?;
@@ -451,6 +451,38 @@ pub(super) use harness::find_command;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dsh_node_entrypoint_is_frozen_outside_project_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let entry = bin.join("dsh-acp");
+        std::fs::write(&entry, "#!/usr/bin/env node\n").unwrap();
+        mj_core::test_hooks::install_fake_command(
+            &bin,
+            "node",
+            "#!/bin/sh\n[ \"$PWD\" = / ] || exit 1\necho /opt/node/bin/node\n",
+        );
+        let mut launch = PreparedHarnessLaunch {
+            spec: AcpSupervisorSpec {
+                command: entry.clone(),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                excluded_environment: Vec::new(),
+                cwd: root.path().join("missing-project"),
+                harness_lease: None,
+                node_lease: None,
+            },
+            environment: BTreeMap::from([("PATH".into(), bin.display().to_string())]),
+            managed: None,
+            managed_node: None,
+        };
+        let setup = tempfile::tempdir().unwrap();
+        let _setup = freeze_node_entrypoints(setup, &mut launch).await.unwrap();
+        assert_eq!(launch.spec.command, Path::new("/opt/node/bin/node"));
+        assert_eq!(launch.spec.args, [entry.display().to_string()]);
+    }
 
     // Hard-won: dsh-acp 0.8 always drives the JavaScript DSH runtime.
     #[tokio::test]

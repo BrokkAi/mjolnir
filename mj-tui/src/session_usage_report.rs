@@ -1039,13 +1039,13 @@ fn provider_rows(
     let mut lines = vec![Line::styled(
         format!(
             "{:<26}{scale}   Pace      Tank    Est $   Forecast / Models",
-            "▾ Provider Pace"
+            "▾ Weekly Pace"
         ),
         theme::muted(),
     )];
     let mut map = vec![Some(0)];
     let mut keys = vec![None];
-    let mut over = Vec::new();
+    let mut forecasts = Vec::new();
     for (name, provider) in providers {
         let index = keys.len();
         keys.push(Some(name.clone()));
@@ -1059,9 +1059,6 @@ fn provider_rows(
             }
         }
         let (pct, partial) = pace(&quota, duration);
-        if let Some(p) = pct.filter(|p| *p > 100) {
-            over.push((p, name.clone(), partial));
-        }
         let equal = provider.profiles.iter().any(|profile| {
             provider
                 .quota
@@ -1170,6 +1167,7 @@ fn provider_rows(
         } else {
             theme::actionable()
         };
+        forecasts.push((name.clone(), note.clone(), note_style));
         lines.push(Line::from(vec![
             Span::styled(
                 format!(
@@ -1267,25 +1265,28 @@ fn provider_rows(
         }
     }
     if !dialog.pace_expanded {
-        over.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let mut spans = vec![Span::styled("▸ Provider Pace · ", theme::actionable())];
-        if over.is_empty() {
-            spans.push(Span::styled("No providers over 100%", theme::muted()));
+        forecasts.sort_by(|a, b| {
+            let rank = |note: &str| {
+                if note.starts_with("dry") {
+                    0u8
+                } else if note == "over pace" || note.starts_with("tight") {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(&a.1).cmp(&rank(&b.1)).then_with(|| a.0.cmp(&b.0))
+        });
+        let mut spans = vec![Span::styled("▸ Weekly Pace · ", theme::actionable())];
+        if forecasts.is_empty() {
+            spans.push(Span::styled("Forecast: none", theme::muted()));
         } else {
-            spans.push(Span::styled("Over 100%: ", theme::muted()));
-            for (i, (pct, name, partial)) in over.iter().enumerate() {
-                spans.push(Span::styled(
-                    format!(
-                        "{}{name} {}{pct}%",
-                        if i == 0 { "" } else { ", " },
-                        if *partial { "~" } else { "" }
-                    ),
-                    ratatui::style::Style::default().fg(if *pct > 130 {
-                        theme::palette().error
-                    } else {
-                        theme::palette().warning
-                    }),
-                ));
+            spans.push(Span::styled("Forecast: ", theme::muted()));
+            for (i, (name, note, style)) in forecasts.iter().enumerate() {
+                if i > 0 {
+                    spans.push(Span::styled(", ", theme::muted()));
+                }
+                spans.push(Span::styled(format!("{name} {note}"), *style));
             }
         }
         let mut remaining = usize::from(width);

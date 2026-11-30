@@ -382,7 +382,7 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
             for (kind, install) in [
                 (HarnessKind::Codex, "npm ci"),
                 (HarnessKind::Claude, "npm ci"),
-                (HarnessKind::Dsh, "npm install"),
+                (HarnessKind::Dsh, "npm ci"),
                 (HarnessKind::Muse, "npm install"),
                 (HarnessKind::Antigravity, "tar -xzOf"),
                 (HarnessKind::OpenCode, "tar -xzOf"),
@@ -402,6 +402,16 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
                     .unwrap();
                 assert!(layer.contains(install), "{layer}");
                 assert!(layer.contains(MANIFEST_FILE), "{layer}");
+                if matches!(
+                    kind,
+                    HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh
+                ) {
+                    assert!(layer.contains(INSTALL_SCRIPTS_CHECK), "{layer}");
+                    assert!(
+                        layer.contains(&format!("./{} --version", pin(kind).cli_entrypoint)),
+                        "{layer}"
+                    );
+                }
                 if harness_uses_node_runtime(kind) {
                     assert!(layer.contains("mkdir -p \"$HOME\""), "{layer}");
                 }
@@ -694,16 +704,21 @@ fn harness_stage(
             selected.install_id
         );
         let command = match kind {
-            HarnessKind::Codex | HarnessKind::Claude => {
+            HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh => {
                 let (package, lock): (&[u8], &[u8]) = if kind == HarnessKind::Codex {
                     (
                         include_bytes!("../assets/harnesses/codex/package.json"),
                         include_bytes!("../assets/harnesses/codex/package-lock.json"),
                     )
-                } else {
+                } else if kind == HarnessKind::Claude {
                     (
                         include_bytes!("../assets/harnesses/claude/package.json"),
                         include_bytes!("../assets/harnesses/claude/package-lock.json"),
+                    )
+                } else {
+                    (
+                        include_bytes!("../assets/harnesses/dsh/package.json"),
+                        include_bytes!("../assets/harnesses/dsh/package-lock.json"),
                     )
                 };
                 emit_embedded_file(&mut stage, &format!("{dir}/package.json"), package, "0644");
@@ -718,36 +733,16 @@ fn harness_stage(
                     selected.cli_entrypoint, selected.entrypoint, selected.cli_entrypoint
                 )
             }
-            HarnessKind::Dsh | HarnessKind::Muse => {
-                let prepare = if kind == HarnessKind::Muse {
-                    let artifact = crate::runtime_manifests::artifact("muse", &key)?;
-                    stage.push_str(&format!(
-                        "ADD --checksum=sha256:{} {} {dir}/bin/muse\n",
-                        artifact.sha256, artifact.url
-                    ));
-                    format!("chmod 0755 {dir}/bin/muse")
-                } else {
-                    format!("mkdir -p {dir}")
-                };
-                let (package, version) = if kind == HarnessKind::Dsh {
-                    (DSH_ACP_PACKAGE, DSH_ACP_VERSION)
-                } else {
-                    let bridge = npm_bridge(kind).expect("Muse adapter");
-                    (bridge.package, bridge.version)
-                };
-                let symlink = if kind == HarnessKind::Dsh {
-                    format!("ln -s node_modules/.bin/dsh-acp {dir}/dsh-acp && ")
-                } else {
-                    String::new()
-                };
+            HarnessKind::Muse => {
+                let artifact = crate::runtime_manifests::artifact("muse", &key)?;
+                stage.push_str(&format!(
+                    "ADD --checksum=sha256:{} {} {dir}/bin/muse\n",
+                    artifact.sha256, artifact.url
+                ));
+                let bridge = npm_bridge(kind).expect("Muse adapter");
                 format!(
-                    "{prepare} && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix {dir} {package}@{version} && {symlink}test -x {dir}/{} && test -x {dir}/node_modules/.bin/{} && rm -rf /tmp/mj-npm-cache \"$HOME\"",
-                    selected.entrypoint,
-                    if kind == HarnessKind::Dsh {
-                        "dsh-acp"
-                    } else {
-                        "muse-acp"
-                    }
+                    "chmod 0755 {dir}/bin/muse && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix {dir} {}@{} && test -x {dir}/{} && test -x {dir}/node_modules/.bin/muse-acp && rm -rf /tmp/mj-npm-cache \"$HOME\"",
+                    bridge.package, bridge.version, selected.entrypoint
                 )
             }
             _ => {

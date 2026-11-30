@@ -561,6 +561,16 @@ impl HarnessKind {
             self.home_env().into(),
             crate::target_path::text(config_root),
         );
+        if self == Self::Dsh {
+            environment.insert(
+                "DSH_ACP_DSH_HOME".into(),
+                crate::target_path::text(&crate::target_path::join(
+                    home,
+                    Path::new(crate::harness_runtime::DSH_HOME_DIRECTORY),
+                )),
+            );
+            environment.insert("DSH_ACP_SYSTEM_PROMPT".into(), String::new());
+        }
         if self == Self::Antigravity {
             // The managed pin owns updates, including during login/discovery.
             environment.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
@@ -939,7 +949,7 @@ impl HarnessKind {
         match self {
             Self::Claude => "CLAUDE.md",
             // dsh-acp reads AGENTS.md from its data directory and workspace
-            // roots ([`crate::harness_runtime::dsh_acp_script`]).
+            // roots.
             Self::Codex
             | Self::Kimi
             | Self::Grok
@@ -1035,7 +1045,10 @@ impl HarnessKind {
                 "Install it with `npm install -g @openai/codex` (Node.js 22 or newer)".to_owned()
             }
             Self::Claude => "Install it with `npm install -g @anthropic-ai/claude-code`".to_owned(),
-            Self::Dsh => "Install it with `npm install -g @brokkai/dsh-acp` (Node.js 24.9 or newer); the package includes the pinned DSH runtime. A release archive needs @deepseek-ai/dsh 0.2.2-rc.5 installed separately: https://github.com/BrokkAi/dsh-acp/releases".to_owned(),
+            Self::Dsh => {
+                "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
+                    .to_owned()
+            }
             other => format!("Install the {} CLI", other.display_name()),
         }
     }
