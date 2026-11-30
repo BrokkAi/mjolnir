@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, serde::Serialize, PartialEq, Eq)]
-enum SuspendInvocation {
+pub(super) enum SuspendInvocation {
     Standalone,
     Workspace,
     Parent,
@@ -412,7 +412,6 @@ impl RuntimeState {
             consent,
             control,
             SuspendInvocation::Standalone,
-            None,
         )
         .await
     }
@@ -428,31 +427,6 @@ impl RuntimeState {
                 consent,
                 LifecycleControl::default(),
                 SuspendInvocation::Recovery,
-                None,
-            )
-            .await?;
-        Self::wait_lifecycle_result(started.result).await?;
-        Ok(())
-    }
-
-    pub(super) async fn recover_suspension_after_move(
-        self: &Arc<Self>,
-        session_id: String,
-        expected_operation_id: String,
-    ) -> Result<()> {
-        let id = session_id.clone();
-        let Some(consent) =
-            blocking(move || mj_controller::database::load_closing_consent(&id)).await?
-        else {
-            return Ok(());
-        };
-        let started = self
-            .start_suspend_session_origin(
-                session_id,
-                consent,
-                LifecycleControl::default(),
-                SuspendInvocation::Recovery,
-                Some(expected_operation_id),
             )
             .await?;
         Self::wait_lifecycle_result(started.result).await?;
@@ -469,20 +443,18 @@ impl RuntimeState {
                 Default::default(),
                 LifecycleControl::default(),
                 SuspendInvocation::Workspace,
-                None,
             )
             .await?;
         Self::wait_lifecycle_result(started.result).await?;
         Ok(())
     }
 
-    fn start_suspend_session_origin(
+    pub(super) fn start_suspend_session_origin(
         self: &Arc<Self>,
         session_id: String,
         consent: mj_core::suspend_consent::SuspendConsent,
         control: LifecycleControl,
         invocation: SuspendInvocation,
-        expected_legacy_move_op: Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
         Box::pin(async move {
@@ -511,21 +483,13 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
-                        let mut consent = consent;
                         let mut controller = blocking(Controller::load).await?;
-                        if let Some(expected) = expected_legacy_move_op {
-                            let id = session_id.clone();
-                            let (matches_move, durable_consent) = blocking(move || Ok((
-                                mj_controller::database::load_move_operation(&id)?.is_some_and(|op| op.operation_id == expected && op.is_resolved()),
-                                mj_controller::database::load_closing_consent(&id)?,
-                            ))).await?;
-                            let Some(durable_consent) = durable_consent.filter(|_| {
-                                controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Closing) && matches_move
-                            }) else {
-                                accepted.send_replace(Some(Ok(())));
-                                return Ok(DaemonLifecycleResult::Done);
-                            };
-                            consent = durable_consent;
+                        controller.state.sessions.get(&session_id).context("unknown session")?;
+                        let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
+                        let owned_child = owns_environment && controller.state.subagents.contains_key(&session_id);
+                        if invocation == SuspendInvocation::Parent && !controller.state.can_suspend_owned_child(&session_id) {
+                            accepted.send_replace(Some(Ok(())));
+                            return Ok(DaemonLifecycleResult::Done);
                         }
                         if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
                             let id = session_id.clone();
@@ -546,18 +510,6 @@ impl RuntimeState {
                             .sessions
                             .get(&session_id)
                             .context("unknown session")?;
-                        let owns_environment = controller
-                            .state
-                            .owns_environment(&session_id)
-                            .context("session has no environment binding")?;
-                        let owned_child = owns_environment
-                            && controller.state.subagents.contains_key(&session_id);
-                        if invocation == SuspendInvocation::Parent
-                            && !controller.state.can_suspend_owned_child(&session_id)
-                        {
-                            accepted.send_replace(Some(Ok(())));
-                            return Ok(DaemonLifecycleResult::Done);
-                        }
                         if owned_child && invocation == SuspendInvocation::Standalone {
                             let id = session_id.clone();
                             blocking(move || {
@@ -687,7 +639,6 @@ impl RuntimeState {
                                                 consent,
                                                 LifecycleControl::default(),
                                                 SuspendInvocation::Parent,
-                                                None,
                                             )
                                             .await?;
                                         Self::wait_lifecycle_result(started.result).await?;

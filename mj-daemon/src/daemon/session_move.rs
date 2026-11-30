@@ -1,7 +1,7 @@
 //! Daemon-owned move admission, supervision, and restart reconciliation.
 
 use super::*;
-use mj_core::state::{MoveOperation, MovePhase};
+use mj_core::state::MoveOperation;
 
 pub(super) struct MoveRecoveryOwners {
     pub(super) moves: BTreeSet<String>,
@@ -559,12 +559,6 @@ impl RuntimeState {
                 continue;
             }
             let id = operation.selection.session_id.clone();
-            let resume_legacy_close = operation.in_place
-                && operation.phase == MovePhase::Cancelled
-                && !operation.queue_admission_started
-                && operation.recovery_session.is_none()
-                && state == Some(SessionState::Closing);
-            let recovery_operation_id = operation.operation_id.clone();
             let key = format!("recovery:{}", operation.operation_id);
             let phase = if operation.recovery_session.is_some() {
                 LifecyclePhase::MovingDestination
@@ -627,20 +621,6 @@ impl RuntimeState {
                     _ => {}
                 }
                 state.remove_completed_lifecycle(&channel);
-                if resume_legacy_close
-                    && let Err(error) = state
-                        .recover_suspension_after_move(id.clone(), recovery_operation_id)
-                        .await
-                {
-                    let message = error.to_string();
-                    if message.contains("a person's lifecycle request is waiting")
-                        || message.contains("another lifecycle operation is already running")
-                    {
-                        tracing::debug!(session_id = %id, %error, "legacy Move suspension recovery deferred");
-                    } else {
-                        state.push_notice(&id, format!("Suspension recovery failed: {error:#}"));
-                    }
-                }
             });
         }
         Ok(MoveRecoveryOwners {

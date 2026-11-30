@@ -10594,86 +10594,69 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
     }
 }
 
-// Hard-won: #1709: delayed Move close recovery could close a resumed session.
+// Hard-won: #1709: parent suspension could reconcile an ineligible Error child.
 #[cfg(unix)]
 #[tokio::test]
-async fn recover_suspension_after_move_rechecks_state_and_operation() {
-    if !in_isolated_parked_test("recover_suspension_after_move_rechecks_state_and_operation") {
+async fn parent_suspension_skips_error_owned_child_without_reconciling_move() {
+    if !in_isolated_parked_test(
+        "parent_suspension_skips_error_owned_child_without_reconciling_move",
+    ) {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
-    let workspace = mj_controller::database::create_workspace("Move close race").unwrap();
-    for (index, session_state, resolved, expected_matches, has_consent) in [
-        (1, SessionState::Running, true, true, true),
-        (2, SessionState::Closing, false, true, true),
-        (3, SessionState::Closing, true, false, true),
-        (4, SessionState::Closing, true, true, false),
-    ] {
-        let id = format!("1709{index:028x}");
-        let session = runtime_test_session(&id, &workspace.id, session_state);
-        mj_controller::database::save_session(&session).unwrap();
-        let mut operation = retained_startup_test_move(&session);
-        operation.operation_id = format!("move-{index}");
-        operation.phase = mj_core::state::MovePhase::Cancelled;
-        operation.cancellation_requested = true;
-        operation.queue_admission_started = false;
-        operation.queue_admission_finished = resolved;
-        operation.recovery_session = None;
-        mj_controller::database::save_move_operation(&operation).unwrap();
-        if has_consent {
-            let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
-            raw.execute(
-                "UPDATE sessions SET closing_consent='{}' WHERE session_id=?1",
-                [&id],
-            )
-            .unwrap();
-        }
-        let before = mj_controller::database::load_session_record(&id)
+    let workspace = mj_controller::database::create_workspace("Parent skip").unwrap();
+    let parent_id = "17090000000000000000000000000001";
+    let child_id = "17090000000000000000000000000002";
+    mj_controller::database::save_session(&runtime_test_session(
+        parent_id,
+        &workspace.id,
+        SessionState::Running,
+    ))
+    .unwrap();
+    let child = runtime_test_session(child_id, &workspace.id, SessionState::Error);
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &runtime_test_subagent(child_id, parent_id),
+        Vec::new(),
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    let mut operation = retained_startup_test_move(&child);
+    operation.in_place = true;
+    operation.phase = mj_core::state::MovePhase::Cancelled;
+    operation.cancellation_requested = true;
+    operation.queue_admission_started = false;
+    operation.recovery_session = None;
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    assert_eq!(
+        Controller::load().unwrap().state.owns_environment(child_id),
+        Some(true)
+    );
+    let state = test_runtime_state_loading_the_store();
+    let started = state
+        .start_suspend_session_origin(
+            child_id.into(),
+            Default::default(),
+            LifecycleControl::default(),
+            super::close::SuspendInvocation::Parent,
+        )
+        .await
+        .unwrap();
+    RuntimeState::wait_lifecycle_result(started.result)
+        .await
+        .unwrap();
+    assert_eq!(
+        mj_controller::database::load_move_operation(child_id)
             .unwrap()
-            .unwrap();
-        let before_consent = mj_controller::database::load_closing_consent(&id).unwrap();
-        let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
-        let before_marker: Option<String> = raw
-            .query_row(
-                "SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let expected = if expected_matches {
-            operation.operation_id.clone()
-        } else {
-            "another-move".into()
-        };
-        test_runtime_state_loading_the_store()
-            .recover_suspension_after_move(id.clone(), expected)
-            .await
-            .unwrap();
-        let after = mj_controller::database::load_session_record(&id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(after.state, before.state);
-        assert_eq!(after.updated_at, before.updated_at);
-        assert_eq!(after.target, before.target);
-        assert_eq!(
-            mj_controller::database::load_closing_consent(&id).unwrap(),
-            before_consent
-        );
-        let after_marker: Option<String> = raw
-            .query_row(
-                "SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(after_marker, before_marker);
-        assert_eq!(
-            mj_controller::database::load_move_operation(&id)
-                .unwrap()
-                .unwrap(),
-            operation
-        );
-    }
+            .unwrap(),
+        operation
+    );
+    assert_eq!(
+        mj_controller::database::load_session_state(child_id).unwrap(),
+        Some(SessionState::Error)
+    );
 }
 
 // Hard-won: #1709: repeated close of an Error session cycled through Closing.
@@ -13154,7 +13137,7 @@ async fn stuck_cancelled_in_place_move() {
     mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
     const CHILD: &str = "MJ_TEST_STUCK_CANCELLED_IN_PLACE_MOVE";
     if std::env::var_os(CHILD).is_none() {
-        for marker in ["close", "legacy-consent", "none"] {
+        for marker in ["close", "none"] {
             let directory = tempfile::tempdir().unwrap();
             mj_controller::controller::test_support::IsolatedTest::new(
                 mj_controller::controller::test_support::test_name(module_path!(), NAME),
@@ -13227,12 +13210,6 @@ async fn stuck_cancelled_in_place_move() {
     let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
     if scenario == "close" {
         raw.execute("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", [LATCH_RELAY_SESSION]).unwrap();
-    } else if scenario == "legacy-consent" {
-        raw.execute(
-            "UPDATE sessions SET closing_consent='{}' WHERE session_id=?1",
-            [LATCH_RELAY_SESSION],
-        )
-        .unwrap();
     }
     let missing_cwd = parent_dir.join(&relation.working_directory);
     assert!(!missing_cwd.exists());

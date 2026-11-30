@@ -180,8 +180,8 @@ fn save_move_outcome_with(
     anyhow::ensure!(updated == 1, "Move outcome session is missing");
     let failed_closing_source = if fail_closing_source {
         tx.execute(
-            "UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR (EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id) AND (?4=0 OR closing_consent IS NULL)))",
-            params![operation.selection.session_id, operation.in_place, operation.operation_id, operation.is_resolved()],
+            "UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
+            params![operation.selection.session_id, operation.in_place, operation.operation_id],
         )? != 0
     } else {
         false
@@ -1252,7 +1252,11 @@ pub(in crate::database) mod tests {
             (true, false, 0, false, true),
             (true, false, 2, false, true),
             (true, true, 1, false, false),
-            (true, true, 0, true, false),
+            (true, true, 0, true, true),
+            (true, true, 2, true, true),
+            (true, true, 1, true, false),
+            (true, false, 1, true, false),
+            (true, false, 0, true, true),
             (true, true, 0, false, true),
         ] {
             let directory = tempfile::tempdir().unwrap();
