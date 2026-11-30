@@ -1456,7 +1456,7 @@ mod tests {
             let no_host_mbx = dir.path().join("no-host-mbx");
             std::fs::create_dir(&no_host_mbx).unwrap();
             for utility in [
-                "mkdir", "cp", "chmod", "sh", "rm", "ln", "find", "dirname", "cat", "tar",
+                "mkdir", "cp", "chmod", "sh", "rm", "ln", "mv", "find", "dirname", "cat", "tar",
             ] {
                 let executable = ["/usr/bin", "/bin"]
                     .into_iter()

@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Claude Code's switch for its auto-memory directory and memory reminder.
 pub const CLAUDE_DISABLE_AUTO_MEMORY_ENV: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
@@ -104,9 +106,20 @@ pub fn install_memory_seed(
     seed: &Path,
     destination: &Path,
 ) -> Result<()> {
+    static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     let mut archive = tar::Builder::new(Vec::new());
     archive.append_dir_all(".", seed)?;
     let bytes = archive.into_inner()?;
+    let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staging_name = format!(
+        ".memory-seed-stage-{}-{counter}-{nonce}",
+        std::process::id()
+    );
     let command = targets::command_on_locator(
         mj_core::targets::SshTrafficClass::Bulk,
         locator,
@@ -121,7 +134,8 @@ case "$1" in
     *) parent=. ;;
 esac
 mkdir -p -- "$parent"
-tmp=$(mktemp -d "${parent}/.memory-seed-stage.XXXXXX")
+tmp="${parent%/}/$2"
+mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 tar -xf - -C "$tmp"
@@ -131,6 +145,7 @@ trap - EXIT HUP INT TERM"#
                 .into(),
             "mj-memory-seed".into(),
             destination.to_string_lossy().into_owned(),
+            staging_name,
         ],
         "install project memory seed",
     )?;
@@ -300,7 +315,7 @@ mod tests {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".memory-seed-stage.")
+                .starts_with(".memory-seed-stage")
         }));
     }
 }
