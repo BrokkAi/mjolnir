@@ -1274,6 +1274,9 @@ enum PeerSendReclaim {
     Busy,
     AlreadyAccepted,
     DaemonClaimed,
+    /// Another caller withdrew the queued request during an outage before
+    /// this caller could reclaim it; never deliver it now.
+    Withdrawn,
     Completed(SubagentToolResult),
 }
 
@@ -1759,6 +1762,11 @@ impl SubagentEndpoint {
             if let Some(result) = self.read_result(&state, request_id)? {
                 return Ok(PeerSendReclaim::Completed(result));
             }
+            // A sibling caller may have withdrawn this request while we waited
+            // on the peer slot; never deliver a withdrawn send.
+            if !state.requests.contains_key(request_id) {
+                return Ok(PeerSendReclaim::Withdrawn);
+            }
             self.claim_peer_send_locked(&mut state, request_id, &send.target.peer.session_id)?
         };
         // The guard's Drop takes the queue lock, so it is constructed only
@@ -1798,6 +1806,18 @@ impl SubagentEndpoint {
             return Ok((true, Some(result), mark, None));
         }
         let request_id = request.request_id.clone();
+        // A repeated request ID stays bound to the original queued operation,
+        // never to a different target or action carried by the incoming call.
+        let effective_peer_send = if let Some(existing) = state.requests.get(&request_id) {
+            if existing.action == request.action && existing.created_at_ms == request.created_at_ms
+            {
+                peer_send
+            } else {
+                self.prepare_peer_send(existing)
+            }
+        } else {
+            peer_send
+        };
         let mut next = state.clone();
         let mut changed = false;
         // A retry of a request already accepted before the gate closed is not
@@ -1846,7 +1866,7 @@ impl SubagentEndpoint {
             changed = true;
         }
         let mut acquired_peer_send = false;
-        let peer_plan = if let Some(send) = peer_send {
+        let peer_plan = if let Some(send) = effective_peer_send {
             if next.peer_accepted_requests.contains(&request_id) {
                 // A target already accepted this request. A retry returns that
                 // same answer and must not add a second ordering entry or send
@@ -1977,6 +1997,10 @@ impl SubagentEndpoint {
     /// guard, so no daemon claim can race this write.
     fn commit_peer_mailbox_route(&self, request_id: &str) -> Result<()> {
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        anyhow::ensure!(
+            state.requests.contains_key(request_id),
+            "sub-agent request {request_id} is no longer queued"
+        );
         let mut next = state.clone();
         let mut changed = next
             .peer_mailbox_routed_requests
@@ -2084,13 +2108,22 @@ impl SubagentEndpoint {
             return Ok(UnavailableReply::OutcomeUnknown { seconds });
         }
         let mut next = state.clone();
-        next.requests.remove(request_id);
+        let removed = next.requests.remove(request_id).is_some();
         remove_unconfirmed_send(&mut next, request_id);
-        next.peer_mailbox_routed_requests.remove(request_id);
-        next.peer_delivery_unconfirmed.remove(request_id);
-        next.pending_local_review_requests.remove(request_id);
-        self.persist(&mut next)?;
-        *state = next;
+        let removed_route = next.peer_mailbox_routed_requests.remove(request_id);
+        let removed_unconfirmed = next.peer_delivery_unconfirmed.remove(request_id);
+        let removed_review = next.pending_local_review_requests.remove(request_id);
+        if removed
+            || removed_route
+            || removed_unconfirmed
+            || removed_review
+            || next.unconfirmed_send_order != state.unconfirmed_send_order
+        {
+            self.persist(&mut next)?;
+            *state = next;
+        }
+        drop(state);
+        self.completed.notify_waiters();
         presence.arm_blocked_tool(tool, true, false);
         Ok(UnavailableReply::Withdrawn { seconds })
     }
@@ -2145,12 +2178,21 @@ impl SubagentEndpoint {
             presence.arm_unknown_outcome_tool(tool);
             return Ok(UnavailableReply::OutcomeUnknown { seconds });
         }
-        next.requests.remove(request_id);
+        let removed = next.requests.remove(request_id).is_some();
         remove_unconfirmed_send(&mut next, request_id);
-        next.peer_mailbox_routed_requests.remove(request_id);
-        next.pending_local_review_requests.remove(request_id);
-        self.persist(&mut next)?;
-        *state = next;
+        let removed_route = next.peer_mailbox_routed_requests.remove(request_id);
+        let removed_review = next.pending_local_review_requests.remove(request_id);
+        if changed
+            || removed
+            || removed_route
+            || removed_review
+            || next.unconfirmed_send_order != state.unconfirmed_send_order
+        {
+            self.persist(&mut next)?;
+            *state = next;
+        }
+        drop(state);
+        self.completed.notify_waiters();
         presence.arm_blocked_tool(tool, true, false);
         Ok(UnavailableReply::Withdrawn { seconds })
     }
@@ -2219,6 +2261,18 @@ impl SubagentEndpoint {
                         return self
                             .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
                             .await;
+                    }
+                    PeerSendReclaim::Withdrawn => {
+                        waiter.finish();
+                        let seconds = self
+                            .presence
+                            .as_ref()
+                            .map_or(0, |presence| presence.queue_unavailable_seconds());
+                        return Ok((
+                            false,
+                            Some(daemon_unavailable_result(request_id, tool_name, seconds)),
+                            false,
+                        ));
                     }
                     PeerSendReclaim::Completed(result) => {
                         waiter.finish();
@@ -2420,6 +2474,7 @@ impl SubagentEndpoint {
             Continue,
             Accepted,
             Unknown,
+            Withdrawn,
             WaitRelease,
             Resubmit,
         }
@@ -2437,7 +2492,9 @@ impl SubagentEndpoint {
                         LiveWaiter::remove_from(&mut waiter.active, request_id, &mut state);
                         return Ok((true, Some(result), true));
                     }
-                    if !presence.is_queue_unavailable_now() {
+                    if !state.requests.contains_key(request_id) {
+                        Action::Withdrawn
+                    } else if !presence.is_queue_unavailable_now() {
                         Action::Continue
                     } else if state.peer_accepted_requests.contains(request_id) {
                         Action::Accepted
@@ -2463,6 +2520,15 @@ impl SubagentEndpoint {
                         Some(reply) => return Ok(reply),
                         None => continue,
                     }
+                }
+                Action::Withdrawn => {
+                    waiter.finish();
+                    let seconds = presence.queue_unavailable_seconds();
+                    return Ok((
+                        false,
+                        Some(daemon_unavailable_result(request_id, tool_name, seconds)),
+                        false,
+                    ));
                 }
                 Action::WaitRelease => {
                     if !self
@@ -2503,6 +2569,15 @@ impl SubagentEndpoint {
                         Some(reply) => return Ok(reply),
                         None => continue,
                     }
+                }
+                PeerSendReclaim::Withdrawn => {
+                    waiter.finish();
+                    let seconds = presence.queue_unavailable_seconds();
+                    return Ok((
+                        false,
+                        Some(daemon_unavailable_result(request_id, tool_name, seconds)),
+                        false,
+                    ));
                 }
                 PeerSendReclaim::AlreadyAccepted => {
                     waiter.finish();
@@ -2645,6 +2720,7 @@ impl SubagentEndpoint {
             {
                 let state = self.state.lock().expect("sub-agent queue lock poisoned");
                 if !state.peer_send_in_flight.contains(request_id)
+                    || !state.requests.contains_key(request_id)
                     || state.completions.contains_key(request_id)
                     || state.peer_accepted_requests.contains(request_id)
                 {
@@ -6251,6 +6327,160 @@ enabled = false
             assert_eq!(
                 payload["note"],
                 "If the recipient is working, delivery is deferred until its current turn ends."
+            );
+            peer.shutdown();
+        }
+
+        /// Reusing a request ID that already names another queued operation
+        /// stays bound to the original queued target/action and never delivers
+        /// to a different sibling.
+        #[tokio::test]
+        async fn repeated_request_id_stays_bound_to_original_queued_target() {
+            const CHILD_B_ID: &str = "11111111111111111111111111111111";
+
+            let pair = WorkerPair::new(INSTANCE);
+            let child_b_root = pair.parent_root.parent().unwrap().join(CHILD_B_ID);
+            crate::worker_runtime::peer_client::test_support::write_worker_identity(
+                &child_b_root,
+                CHILD_B_ID,
+                Some(PARENT_ID),
+                Some(mj_core::subagent::SubagentKind::Worker),
+                false,
+                INSTANCE,
+            );
+
+            let peer_a = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, Vec::new()).await;
+            let peer_b = TestPeer::spawn(child_b_root, CHILD_B_ID, Vec::new()).await;
+            let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+
+            // Case 1: an already-queued send to child A, retried with the same
+            // request ID pointing at child B, must deliver only to child A.
+            endpoint
+                .enqueue(send_request("shared-id", CHILD_ID, "for child A"))
+                .unwrap();
+            let (served, read, _write) = start_call(
+                &endpoint,
+                send_request("shared-id", CHILD_B_ID, "for child B"),
+            )
+            .await;
+            let reply = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            let payload = reply_payload(&reply);
+            assert_eq!(payload["status"], "accepted", "{payload}");
+            assert_eq!(payload["child_session_id"], CHILD_ID, "{payload}");
+            assert_eq!(
+                peer_a
+                    .relay
+                    .lock()
+                    .unwrap()
+                    .operational_state()
+                    .undelivered_mailbox_event_keys,
+                vec!["subagent-message-shared-id"]
+            );
+            assert!(
+                peer_b
+                    .relay
+                    .lock()
+                    .unwrap()
+                    .operational_state()
+                    .undelivered_mailbox_event_keys
+                    .is_empty(),
+                "child B must never receive an event for a request ID bound to child A"
+            );
+
+            // Case 2: an already-queued non-send operation (ListAgents),
+            // retried with a send targeting child B, must stay bound to the
+            // original daemon-only operation and never contact child B.
+            endpoint
+                .enqueue(SubagentToolRequest {
+                    originating_command_id: None,
+                    request_id: "list-id".into(),
+                    created_at_ms: 7,
+                    action: SubagentToolAction::ListAgents,
+                })
+                .unwrap();
+            let (served_list, read_list, _write_list) = start_call(
+                &endpoint,
+                send_request("list-id", CHILD_B_ID, "must not deliver"),
+            )
+            .await;
+            tokio::task::yield_now().await;
+            endpoint.complete(done("list-id")).unwrap();
+            let list_reply = read_reply(read_list).await;
+            served_list.await.unwrap().unwrap();
+            assert_eq!(list_reply["result"]["message"], "done", "{list_reply}");
+            assert!(
+                peer_b
+                    .relay
+                    .lock()
+                    .unwrap()
+                    .operational_state()
+                    .undelivered_mailbox_event_keys
+                    .is_empty(),
+                "child B must never receive an event for a request ID bound to ListAgents"
+            );
+
+            peer_a.shutdown();
+            peer_b.shutdown();
+        }
+
+        /// When one caller withdraws a request during an outage, a concurrent
+        /// waiter that had seen the peer slot busy must observe the withdrawal
+        /// instead of reclaiming and delivering the withdrawn send.
+        #[tokio::test]
+        async fn withdrawn_send_is_never_reclaimed_by_a_concurrent_waiter() {
+            let pair = WorkerPair::new(INSTANCE);
+            let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            endpoint.presence = Some(unavailable(&pair.parent_root));
+
+            let req = send_request("withdrawn-race", CHILD_ID, "do not deliver after withdraw");
+            let prepared = endpoint.prepare_peer_send(&req).unwrap();
+            // Simulate caller 1 having enqueued and acquired the peer slot,
+            // while caller 2 queues behind it in `run_peer_send` (Busy).
+            let (accepted, cached, _, plan1) = endpoint
+                .enqueue_marked_at_origin_with(req.clone(), None, Some(prepared.clone()))
+                .unwrap();
+            assert!(accepted && cached.is_none());
+            let guard1 = plan1.expect("caller 1 owns slot").guard.expect("guard");
+
+            let (served2, read2, _write2) = start_call(&endpoint, req).await;
+            // Let caller 2 reach `wait_for_peer_send_release` before caller 1
+            // withdraws the request.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+
+            // Caller 1 fell back before writing, released its guard, and
+            // withdrew the request during the outage.
+            drop(guard1);
+            let withdrawn = endpoint
+                .answer_unavailable(
+                    "withdrawn-race",
+                    "send_message",
+                    endpoint.presence.as_ref().unwrap(),
+                )
+                .unwrap();
+            assert!(matches!(withdrawn, UnavailableReply::Withdrawn { .. }));
+
+            // Even if the peer comes online immediately after withdrawal,
+            // caller 2 must see `Withdrawn` and never deliver the message.
+            let peer = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, Vec::new()).await;
+            let reply2 = read_reply(read2).await;
+            served2.await.unwrap().unwrap();
+            assert_eq!(reply2["accepted"], false, "{reply2}");
+            assert_eq!(
+                reply_payload(&reply2)["status"],
+                "daemon_unavailable",
+                "{reply2}"
+            );
+            assert!(
+                peer.relay
+                    .lock()
+                    .unwrap()
+                    .operational_state()
+                    .undelivered_mailbox_event_keys
+                    .is_empty(),
+                "a withdrawn send must never be delivered after a caller was told it was safe to retry"
             );
             peer.shutdown();
         }
