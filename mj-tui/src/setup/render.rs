@@ -82,6 +82,57 @@ pub(crate) fn render_setup(
     dialog: &SetupDialog,
     surfaces: &mut FrameSurfaces,
 ) {
+    render_setup_background(frame, area, dashboard, dialog, surfaces);
+    if let Some(warning) = &dialog.warning_modal {
+        let width = area.width.min(60);
+        let text_width = width.saturating_sub(4).max(1);
+        let paragraph = Paragraph::new(warning.as_str()).wrap(Wrap { trim: false });
+        let height = u16::try_from(paragraph.line_count(text_width))
+            .unwrap_or(u16::MAX)
+            .saturating_add(5)
+            .min(area.height);
+        let modal = Rect::new(
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, modal);
+        frame.render_widget(
+            theme::modal()
+                .title(" Warning ")
+                .title_bottom(Line::raw(" Enter / Esc dismiss ")),
+            modal,
+        );
+        let inner = modal.inner(ratatui::layout::Margin {
+            horizontal: 2,
+            vertical: 1,
+        });
+        frame.render_widget(
+            paragraph,
+            Rect::new(
+                inner.x,
+                inner.y,
+                inner.width,
+                inner.height.saturating_sub(2),
+            ),
+        );
+        if inner.height > 0 {
+            frame.render_widget(
+                Paragraph::new("[ OK ]").alignment(Alignment::Center),
+                Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            );
+        }
+    }
+}
+
+fn render_setup_background(
+    frame: &mut Frame,
+    area: Rect,
+    dashboard: &DashboardState,
+    dialog: &SetupDialog,
+    surfaces: &mut FrameSurfaces,
+) {
     let popup = centered_modal_fixed(
         frame,
         surfaces,

@@ -12,7 +12,9 @@ use crate::{
     },
     widgets::{centered_modal_fixed, dismissible_modal_title},
 };
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use mj_chat::components::PathField;
 use mj_chat::components::{
     Checkbox, ChoiceList, ColumnAlign, ColumnSplit, ComboBox, ComboBoxState, ControlKind, Dialog,
@@ -25,10 +27,10 @@ use mj_chat::theme;
 use mj_core::config::Config;
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Alignment, Rect},
     style::Modifier,
     text::Line,
-    widgets::{Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -260,6 +262,7 @@ pub(crate) struct SetupDialog {
     /// Saved-profile statuses, used to keep Sign in off API-key profiles.
     login_statuses: std::collections::BTreeMap<String, mj_core::credentials::LoginStatus>,
     pub(crate) notice: Option<String>,
+    warning_modal: Option<String>,
     /// Where the notice was first shown. A status line belongs to the page
     /// or prompt that set it and goes when the dialog is no longer there.
     notice_anchor: Option<NoticeAnchor>,
@@ -389,6 +392,7 @@ impl SetupDialog {
             saved_profile_values,
             login_statuses,
             notice: None,
+            warning_modal: None,
             notice_anchor: None,
             detection_rejected: Vec::new(),
             report: None,

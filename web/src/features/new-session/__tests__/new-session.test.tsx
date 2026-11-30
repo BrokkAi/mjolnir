@@ -12,6 +12,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
 import { formatGiB } from '../../gib';
+import { GEMINI_SUBAGENT_TOS_WARNING } from '../../settings/geminiSubagentGuard';
 import NewSessionView from '../NewSessionView';
 
 const GIB = 1024 ** 3;
@@ -122,6 +123,54 @@ afterEach(() => {
 });
 
 describe('new session wizard', () => {
+  it.each(['Straightforward model', 'Subtle model', 'Oracle model'])(
+    'warns and reverts a Gemini selection for %s',
+    async label => {
+      const choices = [
+        { value: 'openai/gpt-4o', name: 'GPT-4o', description: null },
+        { value: 'provider/gemini-2.5-pro', name: 'Gemini 2.5 Pro', description: null },
+      ];
+      useSessionStore.getState().applySnapshot(snapshot([], {
+        meta: {
+          profiles: [viewerProfile('p1')],
+          targets: [viewerTarget('t1')],
+          bundles: [{ id: 'b1', primary_repository: 'app', repositories: [] }],
+          oracle_configured: true,
+          profile_capabilities: {
+            profiles: {
+              p1: {
+                choices: { status: 'ready', value: { model: 'openai/gpt-4o', models: choices, efforts: [], observed_at: 1 } },
+                efforts: {},
+              },
+            },
+          },
+        },
+      }));
+      mockFetch({
+        '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+        '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/profiles/p1/subagent-options': () => jsonResponse({ models: choices, efforts: [], unavailable: [] }),
+        '/api/v1/preflight/new': () => jsonResponse(preflight()),
+      });
+
+      render(<NewSessionView workspaceId="w1" />);
+      if (label === 'Oracle model') {
+        fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable the oracle tool' }));
+      } else {
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Sub-agent policy' }), {
+          target: { value: 'mjolnir' },
+        });
+      }
+      const model = await screen.findByRole('combobox', { name: label });
+      await waitFor(() => expect(model.querySelector('option[value="provider/gemini-2.5-pro"]')).not.toBeNull());
+      fireEvent.change(model, { target: { value: 'provider/gemini-2.5-pro' } });
+
+      expect(await screen.findByRole('dialog')).toHaveTextContent(GEMINI_SUBAGENT_TOS_WARNING);
+      expect(model).toHaveValue('');
+    },
+  );
+
   it('orders and filters bundles and resolves provider auto for the current target', async () => {
     const calls: Record<string, unknown>[] = [];
     const preflights: Record<string, unknown>[] = [];
