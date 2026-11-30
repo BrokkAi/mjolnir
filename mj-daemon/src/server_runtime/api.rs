@@ -2999,10 +2999,12 @@ impl ApiBackend {
                 child.output
             };
             let oracle = child.relation.kind == mj_core::subagent::SubagentKind::Oracle;
+            // The builder is for a plain completed report; #1717's unanswered
+            // mailbox events must go through `wait_agent_entry` to be named.
             let mut entry = if !oracle
                 && child.finished
                 && child.state == "completed"
-                && child.progress.unanswered_messages.is_none()
+                && child.progress.unanswered_event_keys.is_empty()
             {
                 let report = mj_core::subagent::build_completed_worker_report(
                     mj_core::subagent::CompletedWorkerReportInput {

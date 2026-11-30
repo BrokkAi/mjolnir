@@ -2310,6 +2310,7 @@ pub fn build_completed_worker_report(
         failure: None,
         pending_messages: vec![],
         message_deliveries: vec![],
+        unanswered_event_keys: vec![],
         output: output.as_ref().map(|(text, _)| text.clone()),
         report_dir: input.report_dir.map(str::to_owned),
         report_source: Some(input.report_source.into()),
