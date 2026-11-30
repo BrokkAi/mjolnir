@@ -207,7 +207,7 @@ mod tests {
                             if self.sent >= 128 * 1024 && !self.paused {
                                 self.paused = true;
                                 self.reached.send(()).unwrap();
-                                self.release.lock().unwrap().recv().unwrap();
+                                let _ = self.release.lock().unwrap().recv();
                             }
                             let read = self.input.read(buf)?;
                             self.sent += read;
@@ -248,12 +248,26 @@ mod tests {
             reached,
             release: Mutex::new(released),
         });
+        struct ReleaseOnDrop(Option<mpsc::Sender<()>>);
+        impl ReleaseOnDrop {
+            fn release(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.release();
+            }
+        }
         std::thread::scope(|scope| {
+            let mut release = ReleaseOnDrop(Some(release));
             let work = scope.spawn(|| {
                 install_memory_seed(&executor, &locator, "session-1", &seed, &destination)
             });
             if waiting.recv_timeout(Duration::from_secs(10)).is_err() {
-                let _ = release.send(());
+                release.release();
                 panic!("seed transfer did not reach its gate: {:?}", work.join());
             }
             assert_eq!(
@@ -261,7 +275,7 @@ mod tests {
                 "old"
             );
             assert!(!destination.join("note.md").exists());
-            release.send(()).unwrap();
+            release.release();
             work.join().unwrap().unwrap();
         });
         assert_eq!(

@@ -1177,9 +1177,9 @@ fn minimized_sessions_dashboard(projects: usize, per_project: usize) -> Dashboar
     dashboard
 }
 
-// Hard-won: #1707: a clipped Sessions row still drew pin/menu controls and accepted clicks.
+// Hard-won: #1707: a clipped Sessions row drew pin/menu controls over empty space and accepted clicks.
 #[test]
-fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
+fn sessions_rows_clip_at_the_pane_bottom_without_floating_actions() {
     let mut dashboard = minimized_sessions_dashboard(1, 1);
     let first_session = dashboard.state.sessions.get_mut("session-00").unwrap();
     first_session.title = "First clipped".into();
@@ -1188,7 +1188,7 @@ fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
     dashboard.select_active_session("session-00");
 
     // A compact session takes two lines; its project heading makes the first
-    // row three lines tall, while this frame leaves only two rows to display.
+    // row three lines tall. The heading and title fit in two rows.
     let mut terminal = Terminal::new(TestBackend::new(50, 5)).unwrap();
     let render = |frame: &mut ratatui::Frame<'_>, dashboard: &DashboardState| {
         let layout = crate::render::SessionsLayout::new(dashboard, frame.area().width - 2);
@@ -1201,10 +1201,12 @@ fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
         })
         .unwrap();
     let first = result.expect("Sessions render result");
-    assert!(first.session_row_areas.is_empty());
-    assert!(first.project_heading_areas.is_empty());
+    assert_eq!(first.session_row_areas.len(), 1);
+    assert_eq!(first.session_row_areas[0].1.height, 1);
+    assert_eq!(first.project_heading_areas.len(), 1);
     let lines = buffer_lines(terminal.backend().buffer());
-    assert!(!lines.join("\n").contains("First clipped"), "{lines:?}");
+    assert!(lines.join("\n").contains("proj00"), "{lines:?}");
+    assert!(lines.join("\n").contains("First clipped"), "{lines:?}");
     assert!(!lines.join("\n").contains("No sessions yet"), "{lines:?}");
 
     dashboard.session_row_areas = first.session_row_areas;
@@ -1214,6 +1216,9 @@ fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
         .draw(|frame| crate::surface_controls::render_session_row_actions(frame, &dashboard))
         .unwrap();
     dashboard.end_surface_frame();
+    let lines = buffer_lines(terminal.backend().buffer());
+    assert!(lines.join("\n").contains('◇'), "{lines:?}");
+    assert!(lines.join("\n").contains('⋯'), "{lines:?}");
     let first_index = dashboard
         .ordered_sessions()
         .iter()
@@ -1224,20 +1229,58 @@ fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
         form.control_area(crate::surface_controls::SurfaceControl::Session(
             first_index
         ))
-        .is_none()
+        .is_some()
     );
     assert!(
         form.control_area(crate::surface_controls::SurfaceControl::SessionPin(
             first_index
         ))
-        .is_none()
+        .is_some()
     );
     drop(form);
+
+    // With only the heading line available, the session title and its controls
+    // are clipped away and have no hit area.
+    let mut short_dashboard = minimized_sessions_dashboard(1, 1);
+    let session = short_dashboard
+        .state
+        .sessions
+        .get_mut("session-00")
+        .unwrap();
+    session.title = "First clipped".into();
+    session.acp_session_title = None;
+    short_dashboard.focus_sessions();
+    short_dashboard.select_active_session("session-00");
+    let mut short_terminal = Terminal::new(TestBackend::new(50, 4)).unwrap();
+    let mut short_result = None;
+    short_terminal
+        .draw(|frame| short_result = Some(render(frame, &short_dashboard)))
+        .unwrap();
+    let short = short_result.expect("short Sessions render result");
+    assert!(short.session_row_areas.is_empty());
+    assert_eq!(short.project_heading_areas.len(), 1);
+    let lines = buffer_lines(short_terminal.backend().buffer());
+    assert!(lines.join("\n").contains("proj00"), "{lines:?}");
+    assert!(!lines.join("\n").contains("First clipped"), "{lines:?}");
+    short_dashboard.session_row_areas = short.session_row_areas;
+    short_dashboard.project_heading_areas = short.project_heading_areas;
+    short_dashboard.begin_surface_frame();
+    short_terminal
+        .draw(|frame| crate::surface_controls::render_session_row_actions(frame, &short_dashboard))
+        .unwrap();
+    short_dashboard.end_surface_frame();
+    let lines = buffer_lines(short_terminal.backend().buffer());
+    assert!(!lines.join("\n").contains('◇'), "{lines:?}");
+    assert!(!lines.join("\n").contains('⋯'), "{lines:?}");
     assert_eq!(
-        dashboard.handle_mouse(mouse_at(MouseEventKind::Down(MouseButton::Right), (2, 3),)),
+        short_dashboard.handle_mouse(mouse_at(MouseEventKind::Down(MouseButton::Left), (2, 2),)),
         DashboardAction::None
     );
-    assert!(dashboard.pane_menu.is_none());
+    assert_eq!(
+        short_dashboard.handle_mouse(mouse_at(MouseEventKind::Down(MouseButton::Right), (2, 2),)),
+        DashboardAction::None
+    );
+    assert!(short_dashboard.pane_menu.is_none());
 
     // A final row whose content exactly fills the viewport is included even
     // though its project separator spills below the viewport.
@@ -3828,9 +3871,9 @@ fn sessions_wheel_scroll_keeps_click_areas_on_the_rows_drawn() {
     }
 }
 
-// A row taller than the short viewport stays hidden as the wheel reaches the end.
+// A row taller than the short viewport is drawn and its hit area is clipped with it.
 #[test]
-fn sessions_wheel_does_not_draw_rows_that_do_not_fit_in_a_short_pane() {
+fn sessions_wheel_draws_clipped_rows_with_visible_hit_areas() {
     let (mut dashboard, parent) = dashboard_with_subagents(&["worker-a", "worker-b"]);
     dashboard.open_subagent_workspace(parent);
     dashboard.clear_sessions_filter();
@@ -3852,15 +3895,19 @@ fn sessions_wheel_does_not_draw_rows_that_do_not_fit_in_a_short_pane() {
                 ));
             })
             .unwrap();
-        assert!(rendered.unwrap().session_row_areas.is_empty());
+        let visible = rendered.unwrap().session_row_areas;
+        assert!(!visible.is_empty());
+        let lines = buffer_lines(terminal.backend().buffer());
+        for (index, area) in visible {
+            assert!(area.height > 0);
+            let title = &dashboard.ordered_sessions()[index].title;
+            assert!(lines[usize::from(area.y)].contains(title), "{lines:?}");
+        }
     }
     let rows = terminal.backend().to_string();
-    assert!(!rows.contains("worker-a"), "{rows}");
-    assert!(!rows.contains("worker-b"), "{rows}");
     assert!(!rows.contains("No sessions"), "{rows}");
 
-    // Explicit selection of the last child remains hidden too; it cannot
-    // produce a partial row or a hit area below the available viewport.
+    // Explicit selection of the last child keeps visible text and matching hit areas.
     dashboard.select_active_session("worker-b");
     for delta in [-1, 1, 1, -1] {
         dashboard.scroll_sessions_view(delta);
@@ -3876,11 +3923,16 @@ fn sessions_wheel_does_not_draw_rows_that_do_not_fit_in_a_short_pane() {
                 ));
             })
             .unwrap();
-        assert!(rendered.unwrap().session_row_areas.is_empty());
+        let visible = rendered.unwrap().session_row_areas;
+        assert!(!visible.is_empty());
+        let lines = buffer_lines(terminal.backend().buffer());
+        for (index, area) in visible {
+            assert!(area.height > 0);
+            let title = &dashboard.ordered_sessions()[index].title;
+            assert!(lines[usize::from(area.y)].contains(title), "{lines:?}");
+        }
         let rows = terminal.backend().to_string();
         assert!(!rows.contains("No sessions"), "{rows}");
-        assert!(!rows.contains("worker-a"), "{rows}");
-        assert!(!rows.contains("worker-b"), "{rows}");
     }
 }
 

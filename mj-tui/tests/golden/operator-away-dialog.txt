@@ -10,7 +10,7 @@
 │  │ Cho  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
 │  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
+│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
 │  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
@@ -43,7 +43,7 @@
 │  │ I n  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
 │  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
+│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
 │  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
@@ -76,7 +76,7 @@
 │  │ I n  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
 │  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
+│  ○ Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
 │  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
@@ -109,7 +109,7 @@
 |  | Cho  |                    '==+=='  ##  ##  ##      ##  ##     //                    |  -------+
 |  |      |                       |     ######  #####   #####     /==                    |  -------+
 |         |                       |     ##  ##  ##      ##  ##     //                    |         |
-|         |                      [_]    ##  ##  ##      ##   ##   //                     |  en.    |
+|  ? Cla  |                      [_]    ##  ##  ##      ##   ##   //                     |  en.    |
 +-------  |                                                                              |  -------+
 + Target  |   While you are away, an agent that asks a question or needs permission is   |   -   = +
 |  Host   |  told that you are away and asked to do other useful work first. If it asks  |         |

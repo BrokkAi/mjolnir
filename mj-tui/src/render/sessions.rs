@@ -1331,31 +1331,6 @@ fn offset_showing_selected(
     offset
 }
 
-/// The end of the longest contiguous set of complete session rows that fits
-/// in the viewport. Heights include each table row's bottom margin.
-fn visible_session_rows_end(
-    layout: &SessionsLayout,
-    minimized: bool,
-    offset: usize,
-    viewport: usize,
-) -> usize {
-    let heights = layout.heights(minimized);
-    let mut end = offset;
-    let mut used = 0usize;
-    while end < heights.len() {
-        let remaining = viewport.saturating_sub(used);
-        let content_height = usize::from(layout.presentation(end, minimized).height());
-        let row_fits = content_height <= remaining;
-        if !row_fits {
-            break;
-        }
-        // The next row must also account for the separator beneath this one.
-        used += heights[end];
-        end += 1;
-    }
-    end
-}
-
 /// The pane name the title carries when there is room for it beside a label.
 const FULL_TITLE_PREFIX: &str = " Sessions · ";
 
@@ -1693,25 +1668,25 @@ pub(crate) fn render_sessions(
         }
         held.is_some()
     };
-    let mut reveal_selected = true;
     if let Some(selected) = selected {
         let content = usize::from(layout.presentation(selected, minimized).height());
         if take_selection_recenter(dashboard, Focus::Sessions) {
             offset = mj_chat::components::centered_offset(selected, row_heights, viewport);
         } else if wheel_scrolled {
             // The wheel moved the list, not the selection, so the selected row
-            // may be off screen. The table below must not scroll to it either:
-            // that would put its rows out of step with the hit areas, so it
-            // only marks a selection that already fits, whole, where it is.
-            reveal_selected = selected >= offset
-                && row_heights[offset..selected].iter().sum::<usize>() + content <= viewport;
+            // may be off screen; preserve the wheel's offset.
         } else if selected < offset {
             offset = selected;
         } else {
             offset = offset_showing_selected(offset, selected, content, row_heights, viewport);
         }
     }
-    let end = visible_session_rows_end(layout, minimized, offset, viewport);
+    let mut end = offset;
+    let mut used = 0usize;
+    while end < row_heights.len() && used < viewport {
+        used += row_heights[end];
+        end += 1;
+    }
     let options = if minimized {
         SessionRowsRenderOptions::MINIMIZED
     } else {
@@ -1726,13 +1701,8 @@ pub(crate) fn render_sessions(
         }),
         [Constraint::Min(1)],
     );
-    let mut state = TableState::default().with_selected(
-        selected
-            .filter(|selected| reveal_selected && *selected < end)
-            .and_then(|selected| selected.checked_sub(offset)),
-    );
-    frame.render_stateful_widget(table, rows_area, &mut state);
-    if drawn.is_empty() && row_heights.is_empty() && rows_area.height > 0 {
+    frame.render_widget(table, rows_area);
+    if drawn.is_empty() && rows_area.height > 0 {
         let lines = if dashboard.sessions_text.is_pending() {
             vec![Line::raw("Searching conversations…")]
         } else if dashboard.sessions_filter.is_some() {
@@ -1750,8 +1720,7 @@ pub(crate) fn render_sessions(
             rows_area,
         );
     }
-    // The table scrolled only as far as it had to; remember where it settled
-    // so the next frame does not scroll back to the top.
+    // Remember the pane's offset so the next frame preserves its scroll position.
     dashboard.sessions_scroll.set(offset);
 
     let mut row_y = rows_area.y;
@@ -1759,16 +1728,22 @@ pub(crate) fn render_sessions(
     let mut project_heading_areas = Vec::new();
     for row in &drawn {
         let heading_rows = u16::from(row.heading.is_some());
+        if row_y >= rows_area.bottom() {
+            break;
+        }
         if let Some(key) = row.heading.clone() {
             project_heading_areas.push((key, Rect::new(rows_area.x, row_y, rows_area.width, 1)));
         }
         if let Some(index) = row.session {
             let session_y = row_y.saturating_add(heading_rows);
             let height = row.content_height().saturating_sub(heading_rows);
-            session_row_areas.push((
-                index,
-                Rect::new(rows_area.x, session_y, rows_area.width, height),
-            ));
+            let visible_height = height.min(rows_area.bottom().saturating_sub(session_y));
+            if session_y < rows_area.bottom() && visible_height > 0 {
+                session_row_areas.push((
+                    index,
+                    Rect::new(rows_area.x, session_y, rows_area.width, visible_height),
+                ));
+            }
         }
         row_y = row_y.saturating_add(row.content_height().saturating_add(row.spacing));
     }
