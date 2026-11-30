@@ -20,6 +20,8 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 - [x] (2026-11-30) Milestone 3: Preflight repeated closes on `Error` sessions before writing `Closing`, surface verified user recovery (`mj resume`) and parent handback guidance, add hard-won `#1709` and end-to-end recovery regressions, and validate touched crates.
 - [x] (2026-11-30) Round-1 review fixes: reopen or safely verify unfenced subagent admission, retain committed destination launch on checkpoint-only reopen, and recheck legacy close ownership after lifecycle admission.
 - [x] (2026-11-30) Round-2 review fix: require a matching Close marker or persisted Suspend consent before teardown after Move recovery; settle bare Move-owned Closing rows to Error without retiring their placement.
+- [x] (2026-11-30) Round-3 review fixes: atomically publish in-place cancellation with its Closing disposition, and refuse checkpoint-only worker reopen while any pending reload record exists.
+
 
 
 
@@ -59,6 +61,10 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 ## Decision Log
 
+- Decision: Save a resolved cancelled in-place Move and its unconsented Closing-to-Error disposition in the existing outcome transaction. Before a dead worker is reopened checkpoint-only, reject any pending reload record, including a record belonging to another operation or one that cannot be decoded.
+  Rationale: A crash between separate Move and session writes could grant a later startup unintended Suspend authority. Worker startup rolls pending reloads forward before inspecting run mode, so a checkpoint-only restart cannot safely proceed while a record is present.
+  Date/Author: 2026-11-30 / Parent (round-3 review)
+
 - Decision: A matching `close_requested_operation_id` grants modern Close ownership. Without it, `closing_consent` grants legacy accepted Suspend authority only while the session is Closing; a resolved Move-owned Closing row with neither must become Error and retain its environment. Automatic recovery rereads consent and the exact resolved Move under lifecycle admission, never replacing missing consent with defaults.
   Rationale: A legacy Move itself could leave Closing without a Suspend request, and a future startup must not interpret that state as authorization to tear down the source.
   Date/Author: 2026-11-30 / Parent (round-2 review)
@@ -93,6 +99,8 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 
 ## Outcomes & Retrospective
+
+Round-3 validation: the controller Move suite passed 74 tests, including direct reconciliation without a later finish call and pending-reload refusal for both another operation and corrupt JSON. The store outcome filter passed 2 tests, the admitted recovery test passed, and both real-worker in-place tests passed, including fenced destination-profile cases that observe Error before explicit close. Four-crate clippy, workspace formatting, and `git diff --check` passed; no temporary-root test workers remained.
 
 Round-2 validation: the store outcome filter passed 2 tests (seven authority cases), the controller Move suite passed 72 tests, the post-admission no-op, repeated Error/Resume/Close, and cross-target regressions each passed, and the two real-worker tests passed all three scenarios apiece. Four-crate clippy and workspace formatting passed; the final process audit found no temporary-root test workers.
 

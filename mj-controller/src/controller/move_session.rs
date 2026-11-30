@@ -2914,6 +2914,35 @@ impl Controller {
         }
     }
 
+    fn save_resolved_cancelled_in_place_move(
+        &mut self,
+        operation: &mut MoveOperation,
+    ) -> Result<()> {
+        let id = operation.selection.session_id.clone();
+        let fail_closing_source = !operation.queue_admission_started
+            && !operation.awaits_worker_reload()
+            && self
+                .state
+                .sessions
+                .get(&id)
+                .is_some_and(|session| session.state == SessionState::Closing);
+        let last_error = self
+            .state
+            .sessions
+            .get(&id)
+            .and_then(|session| session.last_error.clone());
+        let failed_closing_source = crate::database::save_move_outcome(
+            operation,
+            last_error.as_deref(),
+            fail_closing_source,
+        )?;
+        if failed_closing_source && let Some(session) = self.state.sessions.get_mut(&id) {
+            session.state = SessionState::Error;
+            session.updated_at = operation.updated_at.clone();
+        }
+        Ok(())
+    }
+
     pub async fn reconcile_cancelled_in_place_move(
         &mut self,
         admission: &crate::recovery_gate::SessionAdmission,
@@ -2962,7 +2991,7 @@ impl Controller {
                 "in-place Move was cancelled before holding dispatch or committing a launch"
                     .to_owned();
             operation.error = Some(message.clone());
-            crate::database::save_move_operation(operation)?;
+            self.save_resolved_cancelled_in_place_move(operation)?;
             return Ok(InPlaceMoveReconciliation::Resolved { message });
         };
         let result: Result<String> = async {
@@ -2987,6 +3016,10 @@ impl Controller {
                 let liveness = super::worker_binary::probe_worker_liveness(executor, &backend, &id, &worker_root)?;
                 ensure!(liveness.status == 0 && String::from_utf8_lossy(&liveness.stdout).trim() == "dead", "worker is not confirmed dead");
                 let reconnect = crate::targets::reconnect_plan(&backend, &id)?.commands.into_iter().next().context("reconnect plan is empty")?;
+                let pending: Option<mj_core::worker_launch::PendingInPlaceReload> = super::lifecycle::origin_delta::read_wire(
+                    &backend, &id, &worker_root, mj_core::worker_launch::PENDING_RELOAD_FILE, executor,
+                )?;
+                ensure!(pending.is_none(), "cannot reopen dead Move worker in checkpoint-only mode while {} is pending roll-forward", mj_core::worker_launch::PENDING_RELOAD_FILE);
                 let installed = super::lifecycle::origin_delta::read_wire::<mj_core::worker_launch::WorkerLaunchConfig>(
                     &backend, &id, &worker_root, "launch.json", executor,
                 )?.filter(|launch| launch.accepted_reload_operation_id.as_deref() == Some(operation.operation_id.as_str()));
@@ -3050,7 +3083,7 @@ impl Controller {
             operation.phase = MovePhase::Cancelled;
             operation.queue_admission_finished = true;
             operation.updated_at = now();
-            crate::database::save_move_operation(operation)?;
+            self.save_resolved_cancelled_in_place_move(operation)?;
             Ok(if started { "in-place Move was cancelled after switching to destination profile; destination retained" } else { "in-place Move was cancelled; dispatch hold released" }.to_owned())
         }.await;
         match result {

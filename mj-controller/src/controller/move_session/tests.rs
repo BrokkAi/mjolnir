@@ -1465,6 +1465,110 @@ mod staged_in_place_tests {
             });
     }
 
+    // Hard-won: #1709: a crash after Move resolution could close an unconsented source.
+    #[test]
+    fn unfenced_cancel_reconciliation_atomically_fails_unconsented_closing() {
+        if !isolated("unfenced_cancel_reconciliation_atomically_fails_unconsented_closing") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let session = fixture
+            .controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap();
+        session.state = SessionState::Closing;
+        crate::database::save_lifecycle_session(session).unwrap();
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        crate::database::save_move_operation(&operation).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let channels = crate::session_manager::spawn_session_manager().unwrap();
+                let admission =
+                    crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+                let mut executor = executor();
+                executor.test_liveness = Some("dead");
+                let outcome = fixture
+                    .controller
+                    .reconcile_cancelled_in_place_move(
+                        &admission,
+                        &mut operation,
+                        &executor,
+                        &channels.control,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    super::super::InPlaceMoveReconciliation::Resolved { .. }
+                ));
+                assert!(
+                    crate::database::load_move_operation(LATCH_RELAY_SESSION)
+                        .unwrap()
+                        .unwrap()
+                        .is_resolved()
+                );
+                let saved = crate::database::load_session_record(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.state, SessionState::Error);
+                assert!(saved.target.is_some());
+                assert_eq!(
+                    fixture.controller.state.sessions[LATCH_RELAY_SESSION].state,
+                    SessionState::Error
+                );
+                channels.shutdown.shutdown().await.unwrap();
+            });
+    }
+
+    // Hard-won: #1709: a pending reload could start a harness during checkpoint-only recovery.
+    #[test]
+    fn fenced_dead_worker_with_pending_reload_refuses_checkpoint_only_reopen() {
+        if !isolated("fenced_dead_worker_with_pending_reload_refuses_checkpoint_only_reopen") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        operation.in_place_expected_store_id = Some("store".into());
+        crate::database::save_move_operation(&operation).unwrap();
+        let original_launch = fs::read(fixture.worker_root.join("launch.json")).unwrap();
+        let pending = mj_core::worker_launch::PendingInPlaceReload {
+            operation_id: "other-move".into(),
+            expected_store_id: "store".into(),
+            candidate_id: "candidate".into(),
+            git_setup_name: None,
+        };
+        let pending_path = fixture
+            .worker_root
+            .join(mj_core::worker_launch::PENDING_RELOAD_FILE);
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let channels = crate::session_manager::spawn_session_manager().unwrap();
+            let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+            let mut executor = executor();
+            executor.test_liveness = Some("dead");
+            for content in [serde_json::to_vec(&pending).unwrap(), b"invalid json".to_vec()] {
+                fs::write(&pending_path, content).unwrap();
+                let outcome = fixture.controller.reconcile_cancelled_in_place_move(&admission, &mut operation, &executor, &channels.control, true).await.unwrap();
+                assert!(matches!(outcome, super::super::InPlaceMoveReconciliation::NeedsRepair(super::super::super::lifecycle::LifecycleFailureReason::UnsealedMoveSource)));
+                assert!(!crate::database::load_move_operation(LATCH_RELAY_SESSION).unwrap().unwrap().is_resolved());
+                assert_eq!(fs::read(fixture.worker_root.join("launch.json")).unwrap(), original_launch);
+            }
+            assert!(executor.purposes().iter().all(|purpose| purpose.contains("liveness")));
+            channels.shutdown.shutdown().await.unwrap();
+        });
+    }
+
     // Hard-won: #1709: an interrupted unfenced Move left live subagent admission closed.
     #[test]
     fn cancelled_unfenced_move_reopens_live_subagent_admission() {

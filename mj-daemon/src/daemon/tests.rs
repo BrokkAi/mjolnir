@@ -13055,6 +13055,7 @@ async fn fenced_dead_worker_in_place_move_close() {
         let saved = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();
+        assert_eq!(saved.state, SessionState::Error);
         assert_eq!(saved.last_profile, "destination");
         let expected_aws = (scenario == "dest-aws").then_some("dest-aws");
         assert_eq!(saved.staged_aws_profile.as_deref(), expected_aws);
