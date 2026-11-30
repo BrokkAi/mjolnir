@@ -2403,6 +2403,74 @@ async fn child_snapshots_reads_turn_and_report_from_one_store_snapshot() {
     );
 }
 
+/// A failed turn's reason comes from the projected report view, not from a
+/// second copy of the body fetched into the progress snapshot.
+#[tokio::test]
+async fn a_failed_turn_reads_its_reason_from_the_projected_report_view() {
+    if !isolated_parked_test("a_failed_turn_reads_its_reason_from_the_projected_report_view") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut conversation = mj_core::state::MaterializedSession::empty("child-1");
+    conversation.applied_event_ordinal = 9;
+    conversation.applied_event_digest = format!("{:064x}", 9);
+    let mut turn = finished_turn("task");
+    turn.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: "refusal".into(),
+    };
+    conversation.last_turn_outcome = Some(turn);
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    let body = mj_core::state::TranscriptBody::Agent {
+        chunks: vec![serde_json::json!({
+            "content": {"type": "text", "text": "the provider refused this request"}
+        })],
+        streaming: false,
+    };
+    let connection = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    connection
+        .execute(
+            "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',?1)",
+            [serde_json::to_string(&body).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+    let backend = ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: "parent-1".into(),
+            accepted_ordinal: 1,
+            submitted: mpsc::unbounded_channel().0,
+            view: None,
+        })),
+        running_states(),
+        ParkingExports::new(SessionState::Parked, None),
+    );
+    let (observed, _) = backend
+        .child_snapshots(vec!["child-1".into()])
+        .await
+        .unwrap();
+    let (_, _, progress) = &observed[0];
+    assert_eq!(
+        progress.failure_message, None,
+        "the failure body belongs to the projected report view alone"
+    );
+    let ChildReportSelection::Selected(Some(view)) = &progress.report_view else {
+        panic!("the failed turn has a projected report view");
+    };
+    assert_eq!(
+        view.final_message.as_deref(),
+        Some("the provider refused this request")
+    );
+    assert_eq!(
+        progress.state,
+        ChildState::Failed {
+            state: "failed",
+            reason: "the provider refused this request".into(),
+            provider_failure: false,
+        }
+    );
+}
+
 /// An idle child that still owes its report is not finished: Mjolnir is about
 /// to remind it. A delivered report is the child's output, not its last
 /// message, and the answer says which one it is.

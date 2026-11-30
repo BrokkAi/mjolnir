@@ -4162,7 +4162,12 @@ fn child_progress_from_snapshot(
             active,
             last,
             wake_error: child_wake_error(snapshot.session.as_ref()),
-            failure_message: snapshot.failed_turn_message.clone(),
+            // `child_snapshots` immediately applies
+            // `ChildReportSelection::Selected`, so `resolve_child_states` reads
+            // `view.final_message` from `ChildReportView` directly; duplicating
+            // the failed turn's body here would retain a second copy on every
+            // listing and reconciliation.
+            failure_message: None,
         },
         liveness,
     )

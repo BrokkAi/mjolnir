@@ -1476,8 +1476,11 @@ mod tests {
         {
             let no_host_mbx = dir.path().join("no-host-mbx");
             std::fs::create_dir(&no_host_mbx).unwrap();
+            // `perl` is the seed transfer's lock tool when the target has no
+            // `flock` utility, which keeps the test portable to macOS.
             for utility in [
                 "mkdir", "cp", "chmod", "sh", "rm", "ln", "mv", "find", "dirname", "cat", "tar",
+                "perl",
             ] {
                 let executable = ["/usr/bin", "/bin"]
                     .into_iter()

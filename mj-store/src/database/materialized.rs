@@ -3611,7 +3611,6 @@ pub struct ChildProgressSnapshot {
     pub subagent: Option<mj_core::subagent::SubagentRecord>,
     pub report: mj_core::subagent::SubagentReport,
     pub session: Option<SessionRecord>,
-    pub failed_turn_message: Option<String>,
     pub report_view: Option<ChildReportView>,
     pub mailbox_deliveries: Vec<ProjectedMailboxDelivery>,
 }
@@ -3639,28 +3638,6 @@ pub(super) fn load_child_progress_snapshots_from(
             let report =
                 super::sessions::load_subagent_report_with(&connection, id)?.unwrap_or_default();
             let session = super::state_io::load_session_with(&connection, id, &sessions_root)?;
-            let wake_error = session
-                .as_ref()
-                .filter(|record| record.state == SessionState::Parked)
-                .and_then(|record| record.last_error.clone());
-            let failed_turn_message =
-                match turn_state.as_ref().and_then(|(_, _, last)| last.as_ref()) {
-                    Some(turn)
-                        if wake_error.is_none()
-                            && mj_core::subagent::failed_turn(turn, None).is_some() =>
-                    {
-                        match turn.turn_start_position {
-                            Some(start) => last_materialized_agent_message_within(
-                                &connection,
-                                id,
-                                start,
-                                turn.completed_ordinal,
-                            )?,
-                            None => None,
-                        }
-                    }
-                    _ => None,
-                };
             let turns = projected_turns(&connection, id)?;
             let handbacks = turn_handbacks(&connection, id)?;
             let report_view =
@@ -3674,7 +3651,6 @@ pub(super) fn load_child_progress_snapshots_from(
                     subagent,
                     report,
                     session,
-                    failed_turn_message,
                     report_view,
                     mailbox_deliveries,
                 },
