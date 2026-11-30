@@ -12998,12 +12998,16 @@ async fn fenced_dead_worker_in_place_move_close() {
         .recover_move_managed_controlled(&admission, operation, &executor, &channels.control)
         .await
         .unwrap();
-    assert!(
-        !mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
-            .unwrap()
-            .unwrap()
-            .is_resolved()
-    );
+    let pending = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert!(!pending.is_resolved());
+    assert!(pending.in_place_expected_store_id.is_some());
+    let saved = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.state, SessionState::Error);
+    assert!(saved.target.is_some());
     assert!(
         mj_controller::database::load_worker_restart(LATCH_RELAY_SESSION)
             .unwrap()

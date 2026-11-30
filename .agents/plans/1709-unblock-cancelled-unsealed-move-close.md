@@ -22,6 +22,7 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 - [x] (2026-11-30) Round-2 review fix (superseded in round 4): require a matching Close marker or persisted Suspend consent before teardown after Move recovery; settle bare Move-owned Closing rows to Error without retiring their placement.
 - [x] (2026-11-30) Round-3 review fixes: atomically publish in-place cancellation with its Closing disposition, and refuse checkpoint-only worker reopen while any pending reload record exists.
 - [x] (2026-11-30) Round-4 review: remove deferred legacy Close recovery; only an exact Close marker retains ownership, and skip ineligible Error children before parent-suspension preflight.
+- [x] (2026-11-30) Round-5 review: reject a foreign installed launch before checkpoint-only restart, preserve an existing unclaimed launch, and settle fenced Move-owned Closing failures to Error without removing the fence.
 
 
 
@@ -36,7 +37,7 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 - Observation: Subagent admission can already be durably closed before the Move records its dispatch fence, and a failed hold can also leave it closed. An unfenced cancellation therefore needs to reopen the reachable worker's admission or prove the worker dead before resolving. A failed reopen preserves the fence when the hold request itself fails.
   Evidence: `reopen_unfenced_move_admission`, `cancelled_unfenced_move_reopens_live_subagent_admission`, and `cancelled_unfenced_move_alive_unreachable_keeps_move_unresolved`.
 
-- Observation: An installed destination `launch.json` may be the only surviving proof of the committed reload and its AWS environment; generating a source launch during checkpoint-only restart destroys that proof. Close now passes the matching installed launch into the restart and changes only its run mode. The real-worker regression covers both destination AWS profile and absent profile.
+- Observation: An installed destination `launch.json` may be the only surviving proof of the committed reload and its AWS environment; generating a source launch during checkpoint-only restart destroys that proof. Close retains an installed launch with no Move owner or a matching owner, changing only its run mode, and refuses a foreign owner. The real-worker regression covers both destination AWS profile and absent profile.
   Evidence: `restart_worker_for_checkpoint_only_with_launch` and `fenced_dead_worker_in_place_move_close`.
 
 - Observation: Checking a legacy close before lifecycle admission allowed a completed Resume to be closed by stale automatic recovery. Round 4 removes that deferred legacy Close path entirely.
@@ -62,6 +63,10 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 
 ## Decision Log
+
+- Decision: Check the installed launch's Move owner before restart and retain the installed launch when it has no owner or matches. Publish fenced recovery failures through the guarded outcome transaction, including the interrupted-reload early return.
+  Rationale: Restart must not overwrite another Move's committed launch, and an unresolved fenced Move without an exact Close marker must not leave the session stuck in Closing.
+  Date/Author: 2026-11-30 / User (round-5 review)
 
 - Decision: Supersede the round-2 legacy-consent rule. Only `close_requested_operation_id == operation_id` grants automatic Close ownership; all other Move-owned Closing rows settle to Error and clear closing consent. Remove the deferred legacy Close recovery path. Parent suspension skips an ineligible child before any Move reconciliation.
   Rationale: The user approved the simpler single-owner rule, which eliminates the deferred recovery race and keeps source environments until an explicit Close or Resume.
@@ -105,6 +110,8 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 
 ## Outcomes & Retrospective
+
+Round-5 validation: the controller Move suite passed 75 tests including foreign-launch refusal; both store ownership tests passed. Both ignored real-worker daemon tests passed, including fenced recovery retaining its placement and fence while settling to Error in all three scenarios. Four-crate clippy, workspace formatting, and `git diff --check` passed; no temporary-root test workers remained.
 
 Round-4 validation: the store outcome filter passed 2 tests covering exact, missing, and stale markers with and without consent; the controller Move suite passed 74 tests. Parent Error-child skip, repeated Error/Resume/Close, and cross-target protection each passed. Both real-worker in-place tests passed, including the exact-marker and no-marker startup scenarios. Four-crate clippy, workspace formatting, and `git diff --check` passed; no temporary-root test workers remained.
 

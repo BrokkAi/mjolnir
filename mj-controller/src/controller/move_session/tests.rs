@@ -1569,6 +1569,67 @@ mod staged_in_place_tests {
         });
     }
 
+    #[test]
+    fn fenced_dead_worker_with_foreign_launch_refuses_checkpoint_only_reopen() {
+        if !isolated("fenced_dead_worker_with_foreign_launch_refuses_checkpoint_only_reopen") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        operation.in_place_expected_store_id = Some("store".into());
+        crate::database::save_move_operation(&operation).unwrap();
+        let path = fixture.worker_root.join("launch.json");
+        let mut launch = mj_core::worker_launch::WorkerLaunchConfig::read(&path).unwrap();
+        launch.accepted_reload_operation_id = Some("other-move".into());
+        launch
+            .environment
+            .insert("AWS_PROFILE".into(), "other-aws".into());
+        launch.write(&path).unwrap();
+        let original_launch = fs::read(&path).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let channels = crate::session_manager::spawn_session_manager().unwrap();
+                let admission =
+                    crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+                let mut executor = executor();
+                executor.test_liveness = Some("dead");
+                let outcome = fixture
+                    .controller
+                    .reconcile_cancelled_in_place_move(
+                        &admission,
+                        &mut operation,
+                        &executor,
+                        &channels.control,
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    super::super::InPlaceMoveReconciliation::NeedsRepair(
+                        super::super::super::lifecycle::LifecycleFailureReason::UnsealedMoveSource
+                    )
+                ));
+                assert!(
+                    !crate::database::load_move_operation(LATCH_RELAY_SESSION)
+                        .unwrap()
+                        .unwrap()
+                        .is_resolved()
+                );
+                assert_eq!(fs::read(path).unwrap(), original_launch);
+                let purposes = executor.purposes();
+                assert!(!purposes.is_empty());
+                assert!(purposes.iter().all(|purpose| purpose.contains("liveness")));
+                channels.shutdown.shutdown().await.unwrap();
+            });
+    }
+
     // Hard-won: #1709: an interrupted unfenced Move left live subagent admission closed.
     #[test]
     fn cancelled_unfenced_move_reopens_live_subagent_admission() {

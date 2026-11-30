@@ -2529,7 +2529,7 @@ impl Controller {
             let message = format!("{error:#}");
             operation.updated_at = now();
             operation.error = Some(message.clone());
-            crate::database::save_move_operation(operation)?;
+            self.save_in_place_move_outcome(operation)?;
             return Ok(outcome(
                 &operation.operation_id,
                 &operation.selection,
@@ -2563,9 +2563,7 @@ impl Controller {
         let session_id = operation.selection.session_id.clone();
         let fail_closing_source = result.is_err()
             && ((!operation.in_place && operation.holds_source_environment())
-                || (operation.in_place
-                    && !operation.queue_admission_started
-                    && !operation.awaits_worker_reload()))
+                || (operation.in_place && !operation.queue_admission_started))
             && self.state.sessions[&session_id].state == SessionState::Closing;
         let mut last_error = self
             .state
@@ -2914,13 +2912,9 @@ impl Controller {
         }
     }
 
-    fn save_resolved_cancelled_in_place_move(
-        &mut self,
-        operation: &mut MoveOperation,
-    ) -> Result<()> {
+    fn save_in_place_move_outcome(&mut self, operation: &mut MoveOperation) -> Result<()> {
         let id = operation.selection.session_id.clone();
         let fail_closing_source = !operation.queue_admission_started
-            && !operation.awaits_worker_reload()
             && self
                 .state
                 .sessions
@@ -2991,7 +2985,7 @@ impl Controller {
                 "in-place Move was cancelled before holding dispatch or committing a launch"
                     .to_owned();
             operation.error = Some(message.clone());
-            self.save_resolved_cancelled_in_place_move(operation)?;
+            self.save_in_place_move_outcome(operation)?;
             return Ok(InPlaceMoveReconciliation::Resolved { message });
         };
         let result: Result<String> = async {
@@ -3022,7 +3016,13 @@ impl Controller {
                 ensure!(pending.is_none(), "cannot reopen dead Move worker in checkpoint-only mode while {} is pending roll-forward", mj_core::worker_launch::PENDING_RELOAD_FILE);
                 let installed = super::lifecycle::origin_delta::read_wire::<mj_core::worker_launch::WorkerLaunchConfig>(
                     &backend, &id, &worker_root, "launch.json", executor,
-                )?.filter(|launch| launch.accepted_reload_operation_id.as_deref() == Some(operation.operation_id.as_str()));
+                )?;
+                if let Some(other) = installed.as_ref()
+                    .and_then(|launch| launch.accepted_reload_operation_id.as_deref())
+                    .filter(|other| *other != operation.operation_id.as_str())
+                {
+                    bail!("cannot reopen dead Move worker in checkpoint-only mode: launch.json belongs to Move operation {other}");
+                }
                 let owner = relay.owner().context("missing worker ownership")?;
                 let connection = owner.scope(self.restart_worker_for_checkpoint_only_with_launch(&id, executor, &backend, &worker_root, &reconnect, installed)).await?;
                 relay.0 = Some(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection).await?);
@@ -3083,7 +3083,7 @@ impl Controller {
             operation.phase = MovePhase::Cancelled;
             operation.queue_admission_finished = true;
             operation.updated_at = now();
-            self.save_resolved_cancelled_in_place_move(operation)?;
+            self.save_in_place_move_outcome(operation)?;
             Ok(if started { "in-place Move was cancelled after switching to destination profile; destination retained" } else { "in-place Move was cancelled; dispatch hold released" }.to_owned())
         }.await;
         match result {
