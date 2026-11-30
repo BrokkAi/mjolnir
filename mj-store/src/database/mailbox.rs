@@ -25,8 +25,12 @@ fn mailbox_delivery_state_with(
 ) -> Result<MailboxDeliveryState> {
     let (accepted, ordinal, failure): (bool, Option<u64>, Option<String>) = connection
         .query_row(
-            "SELECT accepted_at IS NOT NULL, accepted_ordinal, failure FROM mailbox_outbox
-             WHERE event_key=?1 AND target_session_id=?2",
+            "SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal,
+                    COALESCE(o.failure, s.discarded_reason)
+             FROM mailbox_outbox AS o
+             LEFT JOIN mailbox_delivery_state AS s
+               ON s.session_id=o.target_session_id AND s.event_key=o.event_key
+             WHERE o.event_key=?1 AND o.target_session_id=?2",
             params![event_key, session_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -804,6 +808,14 @@ mod tests {
         let connection = open(&path).unwrap();
         enqueue(&connection, "cleared", "before");
         enqueue(&connection, "cleared", "during");
+        enqueue(&connection, "cleared", "accepted-before-clear");
+        mark_mailbox_event_accepted_with(&connection, "accepted-before-clear", "delivery", 1)
+            .unwrap();
+        connection.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('cleared','accepted-before-clear',1,1)", []).unwrap();
+        assert_eq!(
+            mailbox_delivery_state_with(&connection, "cleared", "accepted-before-clear").unwrap(),
+            MailboxDeliveryState::Accepted(1)
+        );
         enqueue(&connection, "other", "other-message");
         assert!(complete_clear(&path, true).is_err());
         assert_eq!(
@@ -811,6 +823,18 @@ mod tests {
             MailboxDeliveryState::Pending
         );
         complete_clear(&path, false).unwrap();
+        assert_eq!(
+            mailbox_delivery_state_with(&connection, "cleared", "accepted-before-clear").unwrap(),
+            MailboxDeliveryState::Discarded
+        );
+        let failure: Option<String> = connection
+            .query_row(
+                "SELECT failure FROM mailbox_outbox WHERE event_key='accepted-before-clear'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(failure, None);
         for key in ["before", "during"] {
             assert_eq!(
                 mailbox_delivery_state_with(&connection, "cleared", key).unwrap(),

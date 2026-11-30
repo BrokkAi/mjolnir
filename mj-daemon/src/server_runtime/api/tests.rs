@@ -4526,6 +4526,16 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         .unwrap();
     assert_eq!(accepted["status"], "accepted");
     assert_eq!(accepted["event_key"], queued["event_key"]);
+    let conn = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',?1,1,?2)", rusqlite::params![queued["event_key"].as_str().unwrap(), mj_controller::database::MAILBOX_CLEARED_REASON]).unwrap();
+    let error = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("message was discarded by /clear")
+    );
     let mut wire = serde_json::to_value(response).unwrap();
     wire["event_key"] = "unexpected".into();
     assert!(serde_json::from_value::<crate::server::api::SessionMessageResponse>(wire).is_err());

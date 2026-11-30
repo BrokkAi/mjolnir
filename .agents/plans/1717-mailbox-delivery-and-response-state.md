@@ -20,9 +20,13 @@ After this change, the protocol-100 relay journal remains the single fact author
 - [x] (2026-11-30 19:51Z, reverified) Milestone 3: Cut over `InputProgress`, `list_agents`, finish notifications (with `#1459`-style transactional unanswered-key dedup in `enqueue_subagent_reports`), and `send_message` MCP receipts; delete `#1705` latest-handback heuristics and `accepted => delivered` mapping.
 - [x] (2026-11-30 19:51Z) Milestone 4: Audited the acceptance matrix, ran the real-worker fake-ACP scenario and web suites, and validated the affected workspace crates.
 - [x] (2026-11-30 20:10Z) Round-1 review: Record `/clear` discards for accepted pending mail, recover sender attribution for delivered pre-upgrade mail, and limit resend advice to parent-origin messages; validated all three regressions and affected suites.
+- [x] (2026-11-30 20:21Z) Round-2 review: Report cleared accepted receipts as discarded and carry outbox timestamps through the projected delivery view; validated receipt and chronological-order regressions, store and daemon API suites, and clippy.
 
 
 ## Surprises & Discoveries
+
+- Observation: The outbox receipt and projected delivery must both consult the sidecar discard, and the full outbox already supplies timestamps for older and peer messages omitted from the 64-row parent-message cache.
+  Evidence: `clear_mailbox_commits_with_projection_and_replay_preserves_newer_events` and `older_parent_and_peer_deliveries_keep_outbox_timestamps_and_order`.
 
 - Observation: `/clear` can discard a relay-accepted event before it is claimed; the projection must record that terminal discard alongside the outbox reset frontier and clear it only on a subsequent claim or explicit acknowledgement.
   Evidence: `mailbox_delivery_state_clear_discards_only_pending_and_allows_new_claims`.
@@ -123,6 +127,8 @@ After this change, the protocol-100 relay journal remains the single fact author
 All four milestones are implemented and verified. A real daemon and worker with a fake ACP harness exercised startup and mid-turn mail, multiple keys in an empty wake, restart and relay replay, deduplicated resend advice, and an output-bearing wake. The checkpoint, restart, legacy and failure cases are also covered at the store, controller, worker relay and API boundaries; the complete matrix is in the implementation report. The full core, transcript, store, daemon and server suites passed, as did the selected controller/worker suites, affected-crate clippy, seven web unit tests and 29 deterministic browser tests. The isolated E2E daemon and workers were stopped. Cross-store archives lacking both an outbox row and sidecar cannot enumerate a missing event key; consumers that already know a key treat its absence as unknown. The `/api/v1` response remains unchanged; the finish report's optional key list is consumed through rendered transcript text by the web UI.
 
 Round-1 review fixes distinguish cleared pending mail from accepted mail, retain sender attribution for post-upgrade deliveries, and reserve resend advice for the parent's own messages. The core, transcript, store, and daemon API tests and affected-crate clippy passed after these fixes.
+
+Round-2 fixes align retry receipts with cleared sidecar deliveries and preserve outbox timestamps in chronological delivery listings, including older parent and peer messages. The full store suite, daemon API suite, and affected-crate clippy passed.
 
 
 ## Context and Orientation

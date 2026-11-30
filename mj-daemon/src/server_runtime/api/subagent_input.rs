@@ -1139,7 +1139,11 @@ impl InputProgress {
                 self.remove_delivery(&child, request_id);
                 let status =
                     serde_json::to_value(delivery.status).expect("mailbox status serializes");
-                let mut value = serde_json::json!({"request_id": request_id, "event_key": key, "created_at_ms": timestamps.get(&(child.clone(),key.clone())).copied().unwrap_or(0), "status":status, "via":"mailbox"});
+                let created_at_ms = delivery
+                    .created_at_ms
+                    .or_else(|| timestamps.get(&(child.clone(), key.clone())).copied())
+                    .unwrap_or(0);
+                let mut value = serde_json::json!({"request_id": request_id, "event_key": key, "created_at_ms": created_at_ms, "status":status, "via":"mailbox"});
                 if let Some(path) = delivery.delivery_path {
                     value["delivery_path"] = match path {
                         mj_core::storage::ProjectedMailboxPath::Wake => "wake",
@@ -1317,6 +1321,7 @@ mod tests {
         );
         let make = |key: &str, status, path| mj_controller::database::ProjectedMailboxDelivery {
             event_key: format!("subagent-message-{key}"),
+            created_at_ms: None,
             sender_session_id: None,
             from_parent: true,
             delivery_path: path,
@@ -1371,6 +1376,81 @@ mod tests {
                 .map(|d| d.request_id)
                 .collect::<Vec<_>>(),
             ["failed"]
+        );
+    }
+
+    #[test]
+    fn older_parent_and_peer_deliveries_keep_outbox_timestamps_and_order() {
+        use mj_core::mailbox::{MailboxEvent, MailboxEventBody, Sender};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite3");
+        let child = mj_controller::controller::test_support::checkpoint_test_session("child");
+        mj_controller::database::save_session_to(&path, &child).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut recent = Vec::new();
+        for index in 0..66 {
+            let parent = index != 1;
+            let event = MailboxEvent {
+                key: if parent {
+                    format!("subagent-message-{index:02}")
+                } else {
+                    "peer-message".into()
+                },
+                source: "fixture".into(),
+                wake: true,
+                created_at_ms: match index {
+                    0 => 100,
+                    1 => 250,
+                    _ => 300 + index,
+                },
+                body: if parent {
+                    MailboxEventBody::ParentMessage {
+                        text: "parent".into(),
+                    }
+                } else {
+                    MailboxEventBody::SessionMessage {
+                        from: Sender::Session {
+                            id: "peer".into(),
+                            title: "Peer".into(),
+                        },
+                        text: "peer".into(),
+                    }
+                },
+            };
+            let json = serde_json::to_string(&event).unwrap();
+            conn.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES (?1,'child',?2,1,?3)", rusqlite::params![event.key,json,format!("{index:02}")]).unwrap();
+            if index < 2 {
+                conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms) VALUES ('child',?1,1)", [&event.key]).unwrap();
+            } else {
+                recent.push(mj_controller::database::SubagentMailboxMessage {
+                    event_key: event.key,
+                    target_session_id: "child".into(),
+                    event_json: json,
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                });
+            }
+        }
+        assert_eq!(recent.len(), 64);
+        let projected =
+            mj_controller::database::load_projected_mailbox_deliveries(&conn, "child").unwrap();
+        let mut progress = InputProgress::default();
+        progress.add_mailbox_messages(recent, BTreeMap::from([("child".into(), projected)]));
+        let mut listed = serde_json::json!({});
+        progress.annotate("child", &mut listed);
+        let rows = listed["message_deliveries"].as_array().unwrap();
+        assert_eq!(rows.len(), 66);
+        assert_eq!(rows[0]["event_key"], "subagent-message-00");
+        assert_eq!(rows[0]["created_at_ms"], 100);
+        assert_eq!(rows[1]["event_key"], "peer-message");
+        assert_eq!(rows[1]["created_at_ms"], 250);
+        assert_eq!(rows[2]["created_at_ms"], 302);
+        assert!(
+            rows.windows(2)
+                .all(|pair| pair[0]["created_at_ms"].as_u64().unwrap()
+                    <= pair[1]["created_at_ms"].as_u64().unwrap())
         );
     }
 }

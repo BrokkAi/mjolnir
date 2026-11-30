@@ -3235,6 +3235,7 @@ fn mailbox_path(path: mj_core::storage::ProjectedMailboxPath) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedMailboxDelivery {
     pub event_key: String,
+    pub created_at_ms: Option<u64>,
     pub sender_session_id: Option<String>,
     pub from_parent: bool,
     pub delivery_path: Option<mj_core::storage::ProjectedMailboxPath>,
@@ -3428,6 +3429,7 @@ pub fn load_projected_mailbox_deliveries(
             event_key.clone(),
             ProjectedMailboxDelivery {
                 event_key,
+                created_at_ms: None,
                 sender_session_id,
                 from_parent,
                 delivery_path,
@@ -3459,6 +3461,7 @@ pub fn load_projected_mailbox_deliveries(
             _ => None,
         };
         if let Some(existing) = deliveries.get_mut(&event_key) {
+            existing.created_at_ms = Some(event.created_at_ms);
             if existing.sender_session_id.is_none() {
                 existing.sender_session_id = sender_session_id;
             }
@@ -3479,6 +3482,7 @@ pub fn load_projected_mailbox_deliveries(
             event_key.clone(),
             ProjectedMailboxDelivery {
                 event_key,
+                created_at_ms: Some(event.created_at_ms),
                 sender_session_id,
                 from_parent: event.is_parent_message(),
                 delivery_path: None,
