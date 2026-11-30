@@ -2305,6 +2305,173 @@ fn finished_turn(command_id: &str) -> mj_core::state::MaterializedTurnOutcome {
     }
 }
 
+// Hard-won: #1725: a turn completing between the committed read and the report
+// read paired an older finish identity with a newer report.
+#[tokio::test]
+async fn child_snapshots_reads_turn_and_report_from_one_store_snapshot() {
+    if !isolated_parked_test("child_snapshots_reads_turn_and_report_from_one_store_snapshot") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut conversation = mj_core::state::MaterializedSession::empty("child-1");
+    conversation.applied_event_ordinal = 3;
+    conversation.applied_event_digest = format!("{:064x}", 3);
+    conversation.last_turn_outcome = Some(finished_turn("old-turn"));
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    assert_eq!(
+        mj_controller::database::committed_state()
+            .unwrap()
+            .unwrap()
+            .turns
+            .get("child-1")
+            .unwrap()
+            .state
+            .2
+            .as_ref()
+            .unwrap()
+            .command_id,
+        "old-turn"
+    );
+    // A newer turn commits in SQLite without a writer publication, exactly as
+    // a concurrent completion landing between the two old reads would.
+    let mut new_turn = finished_turn("new-turn");
+    new_turn.accepted_ordinal = Some(4);
+    new_turn.turn_start_position = Some(4);
+    new_turn.completed_ordinal = 5;
+    let mut wake = finished_turn("mailbox-wake-12345678");
+    wake.accepted_ordinal = Some(6);
+    wake.turn_start_position = Some(6);
+    wake.completed_ordinal = 7;
+    wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+    };
+    let connection = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    connection
+        .execute(
+            "UPDATE materialized_sessions SET last_turn_outcome_json=?1 WHERE session_id='child-1'",
+            [serde_json::json!({"raw_outcome": new_turn}).to_string()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_turn_usage VALUES ('child-1',?1,?2,?3,?4)",
+            rusqlite::params![
+                wake.command_id,
+                wake.completed_ordinal,
+                wake.turn_start_position,
+                serde_json::json!({"raw_outcome": wake}).to_string()
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms)
+             VALUES ('child-1','new-mail',1,'wake','mailbox-wake-12345678',1)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let backend = ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: "parent-1".into(),
+            accepted_ordinal: 1,
+            submitted: mpsc::unbounded_channel().0,
+            view: None,
+        })),
+        running_states(),
+        ParkingExports::new(SessionState::Parked, None),
+    );
+    let (observed, _) = backend
+        .child_snapshots(vec!["child-1".into()])
+        .await
+        .unwrap();
+    let (_, summary, progress) = &observed[0];
+    assert_eq!(
+        progress.answer.as_ref().unwrap().command_id,
+        "new-turn",
+        "the finish identity must come from the same snapshot as the report"
+    );
+    assert_eq!(progress.finished_span, Some((4, 5)));
+    let ChildReportSelection::Selected(Some(view)) = &progress.report_view else {
+        panic!("the newer turn has a report view");
+    };
+    assert_eq!(view.command_id, "new-turn");
+    assert_eq!(progress.unanswered_event_keys, ["new-mail"]);
+    assert_eq!(
+        summary.as_ref().unwrap().execution,
+        MaterializedExecutionState::Idle
+    );
+}
+
+/// A failed turn's reason comes from the projected report view, not from a
+/// second copy of the body fetched into the progress snapshot.
+#[tokio::test]
+async fn a_failed_turn_reads_its_reason_from_the_projected_report_view() {
+    if !isolated_parked_test("a_failed_turn_reads_its_reason_from_the_projected_report_view") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut conversation = mj_core::state::MaterializedSession::empty("child-1");
+    conversation.applied_event_ordinal = 9;
+    conversation.applied_event_digest = format!("{:064x}", 9);
+    let mut turn = finished_turn("task");
+    turn.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: "refusal".into(),
+    };
+    conversation.last_turn_outcome = Some(turn);
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    let body = mj_core::state::TranscriptBody::Agent {
+        chunks: vec![serde_json::json!({
+            "content": {"type": "text", "text": "the provider refused this request"}
+        })],
+        streaming: false,
+    };
+    let connection = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    connection
+        .execute(
+            "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',?1)",
+            [serde_json::to_string(&body).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+    let backend = ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: "parent-1".into(),
+            accepted_ordinal: 1,
+            submitted: mpsc::unbounded_channel().0,
+            view: None,
+        })),
+        running_states(),
+        ParkingExports::new(SessionState::Parked, None),
+    );
+    let (observed, _) = backend
+        .child_snapshots(vec!["child-1".into()])
+        .await
+        .unwrap();
+    let (_, _, progress) = &observed[0];
+    assert_eq!(
+        progress.failure_message, None,
+        "the failure body belongs to the projected report view alone"
+    );
+    let ChildReportSelection::Selected(Some(view)) = &progress.report_view else {
+        panic!("the failed turn has a projected report view");
+    };
+    assert_eq!(
+        view.final_message.as_deref(),
+        Some("the provider refused this request")
+    );
+    assert_eq!(
+        progress.state,
+        ChildState::Failed {
+            state: "failed",
+            reason: "the provider refused this request".into(),
+            provider_failure: false,
+        }
+    );
+}
+
 /// An idle child that still owes its report is not finished: Mjolnir is about
 /// to remind it. A delivered report is the child's output, not its last
 /// message, and the answer says which one it is.

@@ -2396,54 +2396,75 @@ impl ApiBackend {
             .collect::<BTreeMap<_, _>>();
         if let Some(committed) = mj_controller::database::committed_state()? {
             let mut starts = BTreeMap::new();
-            let summaries = ids
-                .into_iter()
+            for id in &ids {
+                if let Some(status) = startup_context(committed.startup_groups.get(id))?.1 {
+                    starts.insert(id.clone(), status);
+                }
+            }
+            let snapshots = {
+                let ids = ids.clone();
+                blocking("read child progress snapshots", move || {
+                    mj_controller::database::load_child_progress_snapshots(&ids)
+                })
+                .await?
+            };
+            let mut summaries = ids
+                .iter()
                 .map(|id| {
-                    if let Some(status) = startup_context(committed.startup_groups.get(&id))?.1 {
-                        starts.insert(id.clone(), status);
-                    }
-                    let summary = committed.turns.get(&id).map(|turn| {
-                        mj_core::state::MaterializedSessionSummary {
-                            session_id: id.clone(),
-                            applied_event_ordinal: 0,
-                            last_activity_at_ms: None,
-                            execution: turn.state.0,
-                            session_title: None,
-                            last_agent_message: None,
-                            last_user_message: None,
-                            last_agent_message_follows_last_user: false,
-                            agent_message_latest_content_ordinals: Vec::new(),
-                            interruption_event_ordinals: Vec::new(),
-                        }
-                    });
-                    let progress = child_progress(&committed, &id, &live[&id]);
-                    Ok((id, summary, progress))
+                    let snapshot = snapshots
+                        .get(id)
+                        .with_context(|| format!("missing child snapshot for {id}"))?;
+                    let summary = snapshot
+                        .turn_state
+                        .as_ref()
+                        .map(|(execution, _, _)| synthesized_child_summary(id, *execution));
+                    let mut progress = child_progress_from_snapshot(snapshot, &live[id]);
+                    apply_projected_child_report(
+                        &mut progress,
+                        &snapshot.report_view,
+                        &snapshot.mailbox_deliveries,
+                    );
+                    Ok((id.clone(), summary, progress))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let mut summaries = summaries;
-            load_projected_child_reports(&mut summaries).await?;
             self.resolve_child_states(&mut summaries, observations)
                 .await?;
             return Ok((summaries, starts));
         }
-        // An offline backend has no writer publication to observe.
-        let mut summaries = mj_core::runtime::spawn_blocking(move || {
-            ids.into_iter()
-                .map(|id| {
-                    let summary = mj_controller::database::load_materialized_session_summary(&id)?;
-                    let progress = load_child_progress(&id, &live[&id])?;
-                    Ok((id, summary, progress))
-                })
-                .collect::<Result<Vec<_>>>()
-        })
-        .await??;
+        // An offline backend has no writer publication to observe; one store
+        // snapshot supplies the turn, report, and delivery facts together.
+        let snapshots = {
+            let ids = ids.clone();
+            blocking("read child progress snapshots", move || {
+                mj_controller::database::load_child_progress_snapshots(&ids)
+            })
+            .await?
+        };
+        let mut summaries = ids
+            .iter()
+            .map(|id| {
+                let snapshot = snapshots
+                    .get(id)
+                    .with_context(|| format!("missing child snapshot for {id}"))?;
+                let summary = snapshot
+                    .turn_state
+                    .as_ref()
+                    .map(|(execution, _, _)| synthesized_child_summary(id, *execution));
+                let mut progress = child_progress_from_snapshot(snapshot, &live[id]);
+                apply_projected_child_report(
+                    &mut progress,
+                    &snapshot.report_view,
+                    &snapshot.mailbox_deliveries,
+                );
+                Ok((id.clone(), summary, progress))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut starts = std::collections::BTreeMap::new();
-        for (id, _, _) in &summaries {
+        for id in &ids {
             if let Some(status) = self.start_status(id.clone()).await? {
                 starts.insert(id.clone(), status);
             }
         }
-        load_projected_child_reports(&mut summaries).await?;
         self.resolve_child_states(&mut summaries, observations)
             .await?;
         Ok((summaries, starts))
@@ -4040,36 +4061,6 @@ impl ChildProgress {
     }
 }
 
-/// Read report and delivery facts off the runtime threads.
-async fn load_projected_child_reports(
-    children: &mut [(
-        String,
-        Option<mj_core::state::MaterializedSessionSummary>,
-        ChildProgress,
-    )],
-) -> Result<()> {
-    let ids = children
-        .iter()
-        .map(|(id, _, _)| id.clone())
-        .collect::<Vec<_>>();
-    let reports = blocking("read projected child reports", move || {
-        ids.into_iter()
-            .map(|id| {
-                let (report, deliveries) =
-                    mj_controller::database::child_report_and_mailbox_deliveries(&id)?;
-                Ok((id, (report, deliveries)))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()
-    })
-    .await?;
-    for (id, _, progress) in children {
-        if let Some((view, deliveries)) = reports.get(id) {
-            apply_projected_child_report(progress, view, deliveries);
-        }
-    }
-    Ok(())
-}
-
 fn apply_projected_child_report(
     progress: &mut ChildProgress,
     view: &Option<mj_controller::database::ChildReportView>,
@@ -4097,7 +4088,72 @@ fn apply_projected_child_report(
     progress.report_view = ChildReportSelection::Selected(view.clone().map(Box::new));
 }
 
+fn synthesized_child_summary(
+    id: &str,
+    execution: MaterializedExecutionState,
+) -> mj_core::state::MaterializedSessionSummary {
+    mj_core::state::MaterializedSessionSummary {
+        session_id: id.to_owned(),
+        applied_event_ordinal: 0,
+        last_activity_at_ms: None,
+        execution,
+        session_title: None,
+        last_agent_message: None,
+        last_user_message: None,
+        last_agent_message_follows_last_user: false,
+        agent_message_latest_content_ordinals: Vec::new(),
+        interruption_event_ordinals: Vec::new(),
+    }
+}
+
+/// The facts a child's progress reads, whichever snapshot they came from.
+struct ChildProgressFacts<'a> {
+    handback_tool: bool,
+    report: &'a mj_core::subagent::SubagentReport,
+    active: Option<&'a mj_core::state::MaterializedTurn>,
+    last: Option<&'a mj_core::state::MaterializedTurnOutcome>,
+    wake_error: Option<String>,
+    failure_message: Option<String>,
+}
+
+/// The one assembly rule for a child's progress. Committed records and store
+/// snapshots both supply the same facts, so the two paths cannot disagree.
+fn assemble_child_progress(
+    facts: ChildProgressFacts<'_>,
+    liveness: &mj_core::subagent::Liveness,
+) -> ChildProgress {
+    let in_flight = facts
+        .active
+        .into_iter()
+        .map(|turn| turn.command_id.as_str())
+        .collect::<Vec<_>>();
+    ChildProgress {
+        report_view: ChildReportSelection::Unloaded,
+        unanswered_event_keys: Vec::new(),
+        finished_span: facts.last.and_then(|turn| {
+            turn.turn_start_position
+                .map(|start| (start, turn.completed_ordinal))
+        }),
+        last_completed_ordinal: facts.last.map(|turn| turn.completed_ordinal),
+        report: mj_core::subagent::report_state(
+            facts.handback_tool,
+            facts.report,
+            facts.last,
+            liveness,
+            &in_flight,
+            mj_core::clock::epoch_millis(),
+        ),
+        awaited_ordinal: facts.report.awaited_ordinal,
+        answer: facts.last.cloned(),
+        state: ChildState::NoFailure,
+        wake_error: facts.wake_error,
+        failure_message: facts.failure_message,
+        report_dir: facts.report.report_dir.clone(),
+    }
+}
+
 /// Derive one child's progress from the writer's coherent committed records.
+#[cfg(test)]
 fn child_progress(
     committed: &mj_controller::database::CommittedState,
     child_id: &str,
@@ -4107,36 +4163,49 @@ fn child_progress(
     let empty = mj_core::subagent::SubagentReport::default();
     let recorded = committed.subagent_reports.get(child_id).unwrap_or(&empty);
     let turn = committed.turns.get(child_id);
-    let active = turn.and_then(|turn| turn.state.1.as_ref());
-    let last = turn.and_then(|turn| turn.state.2.as_ref());
-    let in_flight = active
-        .into_iter()
-        .map(|turn| turn.command_id.as_str())
-        .collect::<Vec<_>>();
-    let handback_tool = subagent.is_some_and(|record| record.handback_tool);
-    ChildProgress {
-        report_view: ChildReportSelection::Unloaded,
-        unanswered_event_keys: Vec::new(),
-        finished_span: last.and_then(|turn| {
-            turn.turn_start_position
-                .map(|start| (start, turn.completed_ordinal))
-        }),
-        last_completed_ordinal: last.map(|turn| turn.completed_ordinal),
-        report: mj_core::subagent::report_state(
-            handback_tool,
-            recorded,
+    assemble_child_progress(
+        ChildProgressFacts {
+            handback_tool: subagent.is_some_and(|record| record.handback_tool),
+            report: recorded,
+            active: turn.and_then(|turn| turn.state.1.as_ref()),
+            last: turn.and_then(|turn| turn.state.2.as_ref()),
+            wake_error: child_wake_error(committed.state.sessions.get(child_id)),
+            failure_message: turn.and_then(|turn| turn.failed_message.clone()),
+        },
+        liveness,
+    )
+}
+
+/// Derive one child's progress from a store snapshot.
+fn child_progress_from_snapshot(
+    snapshot: &mj_controller::database::ChildProgressSnapshot,
+    liveness: &mj_core::subagent::Liveness,
+) -> ChildProgress {
+    let (active, last) = snapshot
+        .turn_state
+        .as_ref()
+        .map_or((None, None), |(_, active, last)| {
+            (active.as_ref(), last.as_ref())
+        });
+    assemble_child_progress(
+        ChildProgressFacts {
+            handback_tool: snapshot
+                .subagent
+                .as_ref()
+                .is_some_and(|record| record.handback_tool),
+            report: &snapshot.report,
+            active,
             last,
-            liveness,
-            &in_flight,
-            mj_core::clock::epoch_millis(),
-        ),
-        awaited_ordinal: recorded.awaited_ordinal,
-        answer: last.cloned(),
-        state: ChildState::NoFailure,
-        wake_error: child_wake_error(committed.state.sessions.get(child_id)),
-        failure_message: turn.and_then(|turn| turn.failed_message.clone()),
-        report_dir: recorded.report_dir.clone(),
-    }
+            wake_error: child_wake_error(snapshot.session.as_ref()),
+            // `child_snapshots` immediately applies
+            // `ChildReportSelection::Selected`, so `resolve_child_states` reads
+            // `view.final_message` from `ChildReportView` directly; duplicating
+            // the failed turn's body here would retain a second copy on every
+            // listing and reconciliation.
+            failure_message: None,
+        },
+        liveness,
+    )
 }
 
 /// A failed wake owns the failure even if an earlier turn delivered a report.
@@ -4149,6 +4218,7 @@ fn child_wake_error(record: Option<&mj_core::state::SessionRecord>) -> Option<St
 /// Read a child's progress from the store. Report notifications and
 /// `list_agents` apply this one rule; the session wait and the reminder apply
 /// the same report rule to the turn they saw.
+#[cfg(test)]
 pub(crate) fn load_child_progress(
     child_id: &str,
     liveness: &mj_core::subagent::Liveness,

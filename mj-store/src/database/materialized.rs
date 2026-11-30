@@ -3318,10 +3318,19 @@ pub fn load_projected_mailbox_deliveries(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Vec<ProjectedMailboxDelivery>> {
-    use mj_core::event_outcome::TurnResultKind;
-    use mj_core::storage::{ProjectedMailboxPath as Path, ProjectedMailboxStatus as Status};
     let turns = projected_turns(conn, session_id)?;
     let reports = turn_handbacks(conn, session_id)?;
+    load_projected_mailbox_deliveries_from_parts(conn, session_id, &turns, &reports)
+}
+
+fn load_projected_mailbox_deliveries_from_parts(
+    conn: &Connection,
+    session_id: &str,
+    turns: &[MaterializedTurnOutcome],
+    reports: &BTreeMap<String, mj_core::subagent::SubagentHandback>,
+) -> Result<Vec<ProjectedMailboxDelivery>> {
+    use mj_core::event_outcome::TurnResultKind;
+    use mj_core::storage::{ProjectedMailboxPath as Path, ProjectedMailboxStatus as Status};
     let active: Option<String> = conn
         .query_row(
             "SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1",
@@ -3334,7 +3343,34 @@ pub fn load_projected_mailbox_deliveries(
         .as_deref()
         .map(serde_json::from_str::<MaterializedTurn>)
         .transpose()?;
+    let active_root = active
+        .as_ref()
+        .map(|turn| mj_core::continuation::carried_command(&turn.command_id));
     let queued = read_materialized_queued_command_ids(conn, session_id)?;
+    let queued_roots: HashSet<&str> = queued
+        .iter()
+        .map(|id| mj_core::continuation::carried_command(id))
+        .collect();
+    // `turns` is newest-first. Index each root once: the first entry is the
+    // turn the parent sees, and a later (older) entry says whether an
+    // interrupted or cancelled attempt preceded it.
+    let mut turns_by_root: HashMap<&str, (&MaterializedTurnOutcome, bool)> = HashMap::new();
+    for turn in turns {
+        let root = mj_core::continuation::carried_command(&turn.command_id);
+        match turns_by_root.entry(root) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((turn, false));
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if matches!(
+                    turn.result().kind,
+                    TurnResultKind::Interrupted | TurnResultKind::Cancelled
+                ) {
+                    entry.get_mut().1 = true;
+                }
+            }
+        }
+    }
     let mut statement = conn.prepare("SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key")?;
     let rows = statement.query_map([session_id], |row| {
         Ok((
@@ -3374,30 +3410,17 @@ pub fn load_projected_mailbox_deliveries(
         } else if let Some(root) = carrier.as_deref() {
             if reports.contains_key(root) {
                 Status::Acknowledged
-            } else if active.as_ref().is_some_and(|turn| {
-                mj_core::continuation::carried_command(&turn.command_id) == root
-            }) || queued
-                .iter()
-                .any(|id| mj_core::continuation::carried_command(id) == root)
-            {
+            } else if active_root == Some(root) || queued_roots.contains(root) {
                 Status::Sent
-            } else if let Some((index, turn)) = turns
-                .iter()
-                .enumerate()
-                .find(|(_, turn)| mj_core::continuation::carried_command(&turn.command_id) == root)
+            } else if let Some((turn, earlier_interrupted_or_cancelled)) =
+                turns_by_root.get(root).copied()
             {
                 if matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason } if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON)
                 {
                     // An empty recovery cannot say what the interrupted attempt saw.
                     let interrupted =
                         mj_core::continuation::is_restart_continuation(&turn.command_id)
-                            && turns.iter().skip(index + 1).any(|earlier| {
-                                mj_core::continuation::carried_command(&earlier.command_id) == root
-                                    && matches!(
-                                        earlier.result().kind,
-                                        TurnResultKind::Interrupted | TurnResultKind::Cancelled
-                                    )
-                            });
+                            && earlier_interrupted_or_cancelled;
                     if interrupted {
                         Status::Unknown
                     } else {
@@ -3514,9 +3537,19 @@ pub fn load_child_report_view(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<ChildReportView>> {
-    use mj_core::event_outcome::TurnResultKind;
     let reports = turn_handbacks(conn, session_id)?;
-    for turn in projected_turns(conn, session_id)? {
+    let turns = projected_turns(conn, session_id)?;
+    load_child_report_view_from_parts(conn, session_id, &turns, &reports)
+}
+
+fn load_child_report_view_from_parts(
+    conn: &Connection,
+    session_id: &str,
+    turns: &[MaterializedTurnOutcome],
+    reports: &BTreeMap<String, mj_core::subagent::SubagentHandback>,
+) -> Result<Option<ChildReportView>> {
+    use mj_core::event_outcome::TurnResultKind;
+    for turn in turns {
         let root = mj_core::continuation::carried_command(&turn.command_id);
         let handback = reports.get(root).cloned();
         let start = turn
@@ -3549,8 +3582,8 @@ pub fn load_child_report_view(
         };
         return Ok(Some(ChildReportView {
             turn: turn.clone(),
-            command_id: turn.command_id,
-            outcome: turn.outcome,
+            command_id: turn.command_id.clone(),
+            outcome: turn.outcome.clone(),
             turn_start_position: start,
             completed_ordinal: turn.completed_ordinal,
             final_message,
@@ -3570,14 +3603,58 @@ pub fn child_report_view_from(path: &Path, session_id: &str) -> Result<Option<Ch
     load_child_report_view(&tx, session_id)
 }
 
-/// Read a report and mailbox outcomes from the same SQLite snapshot.
-pub fn child_report_and_mailbox_deliveries(
-    session_id: &str,
-) -> Result<(Option<ChildReportView>, Vec<ProjectedMailboxDelivery>)> {
-    let mut reader = open_reader(&database_path())?;
-    let tx = reader.transaction()?;
-    Ok((
-        load_child_report_view(&tx, session_id)?,
-        load_projected_mailbox_deliveries(&tx, session_id)?,
-    ))
+/// One child's turn, report, and mailbox facts, all read from one snapshot.
+#[derive(Clone, Debug)]
+pub struct ChildProgressSnapshot {
+    /// `None` when the session has no materialized projection row.
+    pub turn_state: Option<MaterializedTurnState>,
+    pub subagent: Option<mj_core::subagent::SubagentRecord>,
+    pub report: mj_core::subagent::SubagentReport,
+    pub session: Option<SessionRecord>,
+    pub report_view: Option<ChildReportView>,
+    pub mailbox_deliveries: Vec<ProjectedMailboxDelivery>,
+}
+
+/// Read every child's turn, progress, report, and delivery facts from one
+/// snapshot, so a turn completing between two reads cannot pair an older
+/// finish identity with a newer report.
+pub fn load_child_progress_snapshots(
+    ids: &[String],
+) -> Result<BTreeMap<String, ChildProgressSnapshot>> {
+    load_child_progress_snapshots_from(&database_path(), ids)
+}
+
+pub(super) fn load_child_progress_snapshots_from(
+    path: &Path,
+    ids: &[String],
+) -> Result<BTreeMap<String, ChildProgressSnapshot>> {
+    let mut reader = open_reader(path)?;
+    let connection = reader.transaction()?;
+    let sessions_root = super::state_io::configured_sessions_root();
+    ids.iter()
+        .map(|id| {
+            let turn_state = read_materialized_turn_state(&connection, id)?;
+            let subagent = super::sessions::load_subagent_with(&connection, id)?;
+            let report =
+                super::sessions::load_subagent_report_with(&connection, id)?.unwrap_or_default();
+            let session = super::state_io::load_session_with(&connection, id, &sessions_root)?;
+            let turns = projected_turns(&connection, id)?;
+            let handbacks = turn_handbacks(&connection, id)?;
+            let report_view =
+                load_child_report_view_from_parts(&connection, id, &turns, &handbacks)?;
+            let mailbox_deliveries =
+                load_projected_mailbox_deliveries_from_parts(&connection, id, &turns, &handbacks)?;
+            Ok((
+                id.clone(),
+                ChildProgressSnapshot {
+                    turn_state,
+                    subagent,
+                    report,
+                    session,
+                    report_view,
+                    mailbox_deliveries,
+                },
+            ))
+        })
+        .collect()
 }

@@ -120,6 +120,15 @@ pub fn install_memory_seed(
         ".memory-seed-stage-{}-{counter}-{nonce}",
         std::process::id()
     );
+    // Target-side `flock(LOCK_EX)` on `.memory-seed.lock` serializes the sweep,
+    // extraction, and publication. The local `worker_lifecycle` owner does not
+    // cover a cancelled or disconnected SSH command that is still finishing on
+    // the target: a retry could otherwise sweep the previous shell's staging
+    // directory, then fail its own `mv` after `rm -rf`, or remove the retry's
+    // newly installed seed. The lock lives on fd 9 for the whole script, so the
+    // kernel releases it when the shell (and any inherited `tar`) exits, even
+    // after SIGKILL. Never unlink the lock file: a new inode would no longer
+    // exclude an overlapping holder.
     let command = targets::command_on_locator(
         mj_core::targets::SshTrafficClass::Bulk,
         locator,
@@ -134,6 +143,22 @@ case "$1" in
     *) parent=. ;;
 esac
 mkdir -p -- "$parent"
+lock="${parent%/}/.memory-seed.lock"
+exec 9>>"$lock"
+if command -v flock >/dev/null 2>&1; then
+    flock -x 9 </dev/null
+elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $f, ">>&=", 9) or die $!; flock($f, LOCK_EX) or die $!' </dev/null
+elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' </dev/null
+else
+    echo "install_memory_seed requires flock, perl, or python3 to serialize target staging" >&2
+    exit 1
+fi
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    rm -rf -- "$stale"
+done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -163,11 +188,132 @@ mod tests {
         Paused {
             reached: mpsc::Sender<()>,
             release: Mutex<mpsc::Receiver<()>>,
+            /// Replaces `PATH` for the target command, to exercise a branch of
+            /// the lock acquisition that the host's own `PATH` would not take.
+            restricted_path: Option<std::path::PathBuf>,
         },
         Truncated,
     }
 
     struct LocalTransfer(Transfer);
+
+    /// Releases a paused transfer when dropped, so a failed assertion cannot
+    /// leave its thread waiting forever.
+    struct ReleaseOnDrop(Option<mpsc::Sender<()>>);
+
+    impl ReleaseOnDrop {
+        fn release(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    /// Pauses the stdin stream once it has fed `tar` enough to have started
+    /// extracting, then waits until the test releases it.
+    struct PausedRead<'a> {
+        input: &'a mut (dyn Read + Send),
+        reached: &'a mpsc::Sender<()>,
+        release: &'a Mutex<mpsc::Receiver<()>>,
+        sent: usize,
+        paused: bool,
+    }
+
+    impl Read for PausedRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent >= 128 * 1024 && !self.paused {
+                self.paused = true;
+                self.reached.send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+            }
+            let read = self.input.read(buf)?;
+            self.sent += read;
+            Ok(read)
+        }
+    }
+
+    fn execute_with_stdin(
+        command: &CommandSpec,
+        input: &mut (dyn Read + Send),
+        restricted_path: Option<&std::path::Path>,
+    ) -> Result<targets::CommandOutput> {
+        match restricted_path {
+            Some(path) => {
+                let mut command = command.clone();
+                command
+                    .env
+                    .insert("PATH".into(), path.to_string_lossy().into_owned());
+                targets::ProcessExecutor.execute_with_stdin(&command, input)
+            }
+            None => targets::ProcessExecutor.execute_with_stdin(command, input),
+        }
+    }
+
+    fn staging_names(parent: &std::path::Path) -> Vec<String> {
+        let mut names = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".memory-seed-stage"))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    /// Whether another process holds the target's staging lock, probed from a
+    /// process that is not the transfer's shell.
+    fn target_lock_is_held(lock: &std::path::Path) -> bool {
+        match std::process::Command::new("flock")
+            .arg("-n")
+            .arg(lock)
+            .arg("true")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) => return !status.success(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("probe the memory seed lock: {error}"),
+        }
+        // macOS has no `flock` utility; the transfer's own lock branch uses
+        // perl there, so probe the same way.
+        let status = std::process::Command::new("perl")
+            .args([
+                "-MFcntl=:flock",
+                "-e",
+                r#"open(my $f, "<", $ARGV[0]) or die $!; exit(flock($f, LOCK_EX|LOCK_NB) ? 3 : 0)"#,
+            ])
+            .arg(lock)
+            .status()
+            .expect("the platform lock probe needs perl");
+        status.code() == Some(0)
+    }
+
+    fn executable_on_path(name: &str) -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|directory| directory.join(name))
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// A `PATH` holding the tools the seed transfer needs but not `flock`, as a
+    /// macOS host has, so the perl lock branch runs on every platform.
+    fn path_without_flock(root: &std::path::Path) -> std::path::PathBuf {
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["sh", "tar", "mkdir", "rm", "mv", "perl"] {
+            let tool = executable_on_path(name)
+                .unwrap_or_else(|| panic!("the seed transfer test needs {name} on PATH"));
+            std::os::unix::fs::symlink(tool, bin.join(name)).unwrap();
+        }
+        assert!(!bin.join("flock").exists());
+        bin
+    }
 
     impl CommandExecutor for LocalTransfer {
         fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
@@ -209,37 +355,21 @@ mod tests {
                     bytes.truncate(128 * 1024);
                     targets::ProcessExecutor.execute_with_stdin(command, &mut bytes.as_slice())
                 }
-                Transfer::Paused { reached, release } => {
-                    struct PausedRead<'a> {
-                        input: &'a mut (dyn Read + Send),
-                        reached: &'a mpsc::Sender<()>,
-                        release: &'a Mutex<mpsc::Receiver<()>>,
-                        sent: usize,
-                        paused: bool,
-                    }
-                    impl Read for PausedRead<'_> {
-                        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                            if self.sent >= 128 * 1024 && !self.paused {
-                                self.paused = true;
-                                self.reached.send(()).unwrap();
-                                let _ = self.release.lock().unwrap().recv();
-                            }
-                            let read = self.input.read(buf)?;
-                            self.sent += read;
-                            Ok(read)
-                        }
-                    }
-                    targets::ProcessExecutor.execute_with_stdin(
-                        command,
-                        &mut PausedRead {
-                            input,
-                            reached,
-                            release,
-                            sent: 0,
-                            paused: false,
-                        },
-                    )
-                }
+                Transfer::Paused {
+                    reached,
+                    release,
+                    restricted_path,
+                } => execute_with_stdin(
+                    command,
+                    &mut PausedRead {
+                        input,
+                        reached,
+                        release,
+                        sent: 0,
+                        paused: false,
+                    },
+                    restricted_path.as_deref(),
+                ),
             }
         }
     }
@@ -262,20 +392,8 @@ mod tests {
         let executor = LocalTransfer(Transfer::Paused {
             reached,
             release: Mutex::new(released),
+            restricted_path: None,
         });
-        struct ReleaseOnDrop(Option<mpsc::Sender<()>>);
-        impl ReleaseOnDrop {
-            fn release(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(());
-                }
-            }
-        }
-        impl Drop for ReleaseOnDrop {
-            fn drop(&mut self) {
-                self.release();
-            }
-        }
         std::thread::scope(|scope| {
             let mut release = ReleaseOnDrop(Some(release));
             let work = scope.spawn(|| {
@@ -317,5 +435,223 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".memory-seed-stage")
         }));
+    }
+
+    #[test]
+    fn install_memory_seed_sweeps_abandoned_staging_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(seed.join("nested")).unwrap();
+        std::fs::write(seed.join("note.md"), "new").unwrap();
+        std::fs::write(seed.join("nested/deep.md"), "deep").unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        for stale in [
+            ".memory-seed-stage-1234-0-5678",
+            ".memory-seed-stage.deadbeef",
+        ] {
+            let partial = parent.join(stale).join("nested");
+            std::fs::create_dir_all(&partial).unwrap();
+            std::fs::write(partial.join("partial.md"), vec![b'x'; 1024]).unwrap();
+        }
+        let memory = parent.join("memory");
+        std::fs::create_dir_all(memory.join("topic")).unwrap();
+        std::fs::write(memory.join("index.md"), "keep").unwrap();
+        std::fs::write(memory.join("topic/topic.md"), "keep topic").unwrap();
+        let baseline = parent.join(".hel-memory-baseline");
+        std::fs::create_dir_all(baseline.join("topic")).unwrap();
+        std::fs::write(baseline.join("index.md"), "keep baseline").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+
+        install_memory_seed(
+            &targets::ProcessExecutor,
+            &locator,
+            "session-1",
+            &seed,
+            &destination,
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(destination.join("note.md")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("nested/deep.md")).unwrap(),
+            "deep"
+        );
+        assert!(!destination.join("old.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(memory.join("index.md")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(memory.join("topic/topic.md")).unwrap(),
+            "keep topic"
+        );
+        assert_eq!(
+            std::fs::read_to_string(baseline.join("index.md")).unwrap(),
+            "keep baseline"
+        );
+        let mut names = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                ".hel-memory-baseline".to_owned(),
+                ".hel-memory-seed".to_owned(),
+                ".memory-seed.lock".to_owned(),
+                "memory".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn concurrent_memory_seed_transfers_serialize_through_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(first.join("first.md"), vec![b'a'; 512 * 1024]).unwrap();
+        std::fs::write(second.join("second.md"), "newer").unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+        let (reached, waiting) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let executor = LocalTransfer(Transfer::Paused {
+            reached,
+            release: Mutex::new(released),
+            restricted_path: None,
+        });
+        let lock = parent.join(".memory-seed.lock");
+        std::thread::scope(|scope| {
+            let mut release = ReleaseOnDrop(Some(release));
+            let first_work = scope.spawn(|| {
+                install_memory_seed(&executor, &locator, "session-1", &first, &destination)
+            });
+            if waiting.recv_timeout(Duration::from_secs(10)).is_err() {
+                release.release();
+                panic!(
+                    "the first seed transfer did not reach its gate: {:?}",
+                    first_work.join()
+                );
+            }
+            let staging = staging_names(&parent);
+            assert_eq!(
+                staging.len(),
+                1,
+                "the first transfer is extracting into its staging directory"
+            );
+            assert!(
+                target_lock_is_held(&lock),
+                "the first transfer holds the target lock while extracting"
+            );
+            let second_work = scope.spawn(|| {
+                install_memory_seed(
+                    &targets::ProcessExecutor,
+                    &locator,
+                    "session-1",
+                    &second,
+                    &destination,
+                )
+            });
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(
+                !second_work.is_finished(),
+                "the second transfer waits for the first to publish"
+            );
+            assert_eq!(
+                staging_names(&parent),
+                staging,
+                "the waiting transfer must not sweep the live staging directory"
+            );
+            assert_eq!(
+                std::fs::read_to_string(destination.join("old.md")).unwrap(),
+                "old",
+                "neither transfer has published while the first is paused"
+            );
+            release.release();
+            first_work.join().unwrap().unwrap();
+            second_work.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(destination.join("second.md")).unwrap(),
+            "newer"
+        );
+        assert!(!destination.join("first.md").exists());
+        assert!(!destination.join("old.md").exists());
+        assert!(
+            staging_names(&parent).is_empty(),
+            "neither transfer leaves a staging directory behind"
+        );
+        assert!(
+            !target_lock_is_held(&lock),
+            "the kernel releases the lock when the last shell exits"
+        );
+    }
+
+    #[test]
+    fn install_memory_seed_locks_through_perl_when_flock_is_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = path_without_flock(temp.path());
+        let seed = temp.path().join("source");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(seed.join("note.md"), vec![b'x'; 512 * 1024]).unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+        let (reached, waiting) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let executor = LocalTransfer(Transfer::Paused {
+            reached,
+            release: Mutex::new(released),
+            restricted_path: Some(bin),
+        });
+        let lock = parent.join(".memory-seed.lock");
+        std::thread::scope(|scope| {
+            let mut release = ReleaseOnDrop(Some(release));
+            let work = scope.spawn(|| {
+                install_memory_seed(&executor, &locator, "session-1", &seed, &destination)
+            });
+            if waiting.recv_timeout(Duration::from_secs(10)).is_err() {
+                release.release();
+                panic!(
+                    "the seed transfer did not reach its gate: {:?}",
+                    work.join()
+                );
+            }
+            assert!(
+                target_lock_is_held(&lock),
+                "a PATH without flock must acquire the target lock through perl"
+            );
+            release.release();
+            work.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            std::fs::read(destination.join("note.md")).unwrap().len(),
+            512 * 1024
+        );
+        assert!(!destination.join("old.md").exists());
+        assert!(
+            !target_lock_is_held(&lock),
+            "the perl-acquired lock is released when the shell exits"
+        );
     }
 }
