@@ -120,6 +120,10 @@ pub fn install_memory_seed(
         ".memory-seed-stage-{}-{counter}-{nonce}",
         std::process::id()
     );
+    // The sweep below is race-free by construction: every production caller runs
+    // under the per-session exclusive `worker_lifecycle` owner, and `parent` is a
+    // session-private replica directory (`hel-<project>-<session_id>`), so no
+    // concurrent transfer can be using a sibling staging directory here.
     let command = targets::command_on_locator(
         mj_core::targets::SshTrafficClass::Bulk,
         locator,
@@ -134,6 +138,10 @@ case "$1" in
     *) parent=. ;;
 esac
 mkdir -p -- "$parent"
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    rm -rf -- "$stale"
+done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -317,5 +325,80 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".memory-seed-stage")
         }));
+    }
+
+    #[test]
+    fn install_memory_seed_sweeps_abandoned_staging_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(seed.join("nested")).unwrap();
+        std::fs::write(seed.join("note.md"), "new").unwrap();
+        std::fs::write(seed.join("nested/deep.md"), "deep").unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        for stale in [
+            ".memory-seed-stage-1234-0-5678",
+            ".memory-seed-stage.deadbeef",
+        ] {
+            let partial = parent.join(stale).join("nested");
+            std::fs::create_dir_all(&partial).unwrap();
+            std::fs::write(partial.join("partial.md"), vec![b'x'; 1024]).unwrap();
+        }
+        let memory = parent.join("memory");
+        std::fs::create_dir_all(memory.join("topic")).unwrap();
+        std::fs::write(memory.join("index.md"), "keep").unwrap();
+        std::fs::write(memory.join("topic/topic.md"), "keep topic").unwrap();
+        let baseline = parent.join(".hel-memory-baseline");
+        std::fs::create_dir_all(baseline.join("topic")).unwrap();
+        std::fs::write(baseline.join("index.md"), "keep baseline").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+
+        install_memory_seed(
+            &targets::ProcessExecutor,
+            &locator,
+            "session-1",
+            &seed,
+            &destination,
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(destination.join("note.md")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("nested/deep.md")).unwrap(),
+            "deep"
+        );
+        assert!(!destination.join("old.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(memory.join("index.md")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            std::fs::read_to_string(memory.join("topic/topic.md")).unwrap(),
+            "keep topic"
+        );
+        assert_eq!(
+            std::fs::read_to_string(baseline.join("index.md")).unwrap(),
+            "keep baseline"
+        );
+        let mut names = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                ".hel-memory-baseline".to_owned(),
+                ".hel-memory-seed".to_owned(),
+                "memory".to_owned(),
+            ]
+        );
     }
 }
