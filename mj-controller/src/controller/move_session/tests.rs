@@ -1381,7 +1381,7 @@ mod staged_in_place_tests {
             return true;
         }
         let dir = tempfile::tempdir().unwrap();
-        crate::controller::test_support::IsolatedTest::new(
+        let mut child = crate::controller::test_support::IsolatedTest::new(
             crate::controller::test_support::test_name(module_path!(), name),
         )
         .env("MJ_TEST_STAGED_MOVE_CHILD", "1")
@@ -1391,8 +1391,11 @@ mod staged_in_place_tests {
             mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
         )
         .env("MJ_WORKER_BINARY", fake_worker_dispatcher())
-        .isolated_store(dir.path())
-        .run();
+        .isolated_store(dir.path());
+        if name == "cancelled_unfenced_move_reopens_live_subagent_admission" {
+            child = child.env(LATCH_RECORD_SUBAGENT_ADMISSION, "1");
+        }
+        child.run();
         false
     }
 
@@ -1424,7 +1427,9 @@ mod staged_in_place_tests {
                 let channels = crate::session_manager::spawn_session_manager().unwrap();
                 let admission =
                     crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
-                let executor = executor();
+                let mut executor = executor();
+                executor.test_liveness = Some("dead");
+                let original_launch = fs::read(fixture.worker_root.join("launch.json")).unwrap();
                 let outcome = fixture
                     .controller
                     .recover_move_managed_controlled(
@@ -1441,7 +1446,130 @@ mod staged_in_place_tests {
                     .unwrap();
                 assert!(saved.is_resolved());
                 assert!(saved.error.unwrap().contains("before holding dispatch"));
-                assert!(executor.command_lines().is_empty());
+                assert!(
+                    executor
+                        .purposes()
+                        .iter()
+                        .all(|purpose| purpose.contains("liveness"))
+                );
+                assert_eq!(
+                    fs::read(fixture.worker_root.join("launch.json")).unwrap(),
+                    original_launch
+                );
+                channels.shutdown.shutdown().await.unwrap();
+            });
+    }
+
+    // Hard-won: #1709: an interrupted unfenced Move left live subagent admission closed.
+    #[test]
+    fn cancelled_unfenced_move_reopens_live_subagent_admission() {
+        if !isolated("cancelled_unfenced_move_reopens_live_subagent_admission") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        assert!(
+            fixture
+                .controller
+                .source_has_request_queue(LATCH_RELAY_SESSION)
+        );
+        let relay_root = seed_source_relay(&fixture.worker_root);
+        let queue = fixture.worker_root.join("subagents.json");
+        fs::write(
+            &queue,
+            br#"{"requests":{},"results":{},"mutating_admission_open":false}"#,
+        )
+        .unwrap();
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        crate::database::save_move_operation(&operation).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let channels = start_source_relay_manager(&relay_root);
+                let admission =
+                    crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+                let outcome = fixture
+                    .controller
+                    .reconcile_cancelled_in_place_move(
+                        &admission,
+                        &mut operation,
+                        &executor(),
+                        &channels.control,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    super::super::InPlaceMoveReconciliation::Resolved { .. }
+                ));
+                let queue: serde_json::Value =
+                    serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
+                assert_eq!(queue["mutating_admission_open"], true);
+                assert!(
+                    crate::database::load_move_operation(LATCH_RELAY_SESSION)
+                        .unwrap()
+                        .unwrap()
+                        .is_resolved()
+                );
+                channels.shutdown.shutdown().await.unwrap();
+            });
+    }
+
+    // Hard-won: #1709: resolving without reconnecting an alive worker stranded its admission.
+    #[test]
+    fn cancelled_unfenced_move_alive_unreachable_keeps_move_unresolved() {
+        if !isolated("cancelled_unfenced_move_alive_unreachable_keeps_move_unresolved") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        fixture
+            .controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap()
+            .state = SessionState::Error;
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        crate::database::save_move_operation(&operation).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let channels = crate::session_manager::spawn_session_manager().unwrap();
+                let admission =
+                    crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+                let mut executor = executor();
+                executor.test_liveness = Some("alive");
+                let result = fixture
+                    .controller
+                    .reconcile_cancelled_in_place_move(
+                        &admission,
+                        &mut operation,
+                        &executor,
+                        &channels.control,
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    result,
+                    super::super::InPlaceMoveReconciliation::NeedsRepair(_)
+                ));
+                assert!(
+                    !crate::database::load_move_operation(LATCH_RELAY_SESSION)
+                        .unwrap()
+                        .unwrap()
+                        .is_resolved()
+                );
                 channels.shutdown.shutdown().await.unwrap();
             });
     }

@@ -412,6 +412,7 @@ impl RuntimeState {
             consent,
             control,
             SuspendInvocation::Standalone,
+            None,
         )
         .await
     }
@@ -427,6 +428,29 @@ impl RuntimeState {
                 consent,
                 LifecycleControl::default(),
                 SuspendInvocation::Recovery,
+                None,
+            )
+            .await?;
+        Self::wait_lifecycle_result(started.result).await?;
+        Ok(())
+    }
+
+    pub(super) async fn recover_suspension_after_move(
+        self: &Arc<Self>,
+        session_id: String,
+        expected_operation_id: String,
+    ) -> Result<()> {
+        let id = session_id.clone();
+        let consent = blocking(move || mj_controller::database::load_closing_consent(&id))
+            .await?
+            .unwrap_or_default();
+        let started = self
+            .start_suspend_session_origin(
+                session_id,
+                consent,
+                LifecycleControl::default(),
+                SuspendInvocation::Recovery,
+                Some(expected_operation_id),
             )
             .await?;
         Self::wait_lifecycle_result(started.result).await?;
@@ -443,6 +467,7 @@ impl RuntimeState {
                 Default::default(),
                 LifecycleControl::default(),
                 SuspendInvocation::Workspace,
+                None,
             )
             .await?;
         Self::wait_lifecycle_result(started.result).await?;
@@ -455,6 +480,7 @@ impl RuntimeState {
         consent: mj_core::suspend_consent::SuspendConsent,
         control: LifecycleControl,
         invocation: SuspendInvocation,
+        expected_legacy_move_op: Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<StartedLifecycle>> + Send + '_>>
     {
         Box::pin(async move {
@@ -484,6 +510,14 @@ impl RuntimeState {
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
                         let mut controller = blocking(Controller::load).await?;
+                        if let Some(expected) = expected_legacy_move_op {
+                            let id = session_id.clone();
+                            let matches_move = blocking(move || Ok(mj_controller::database::load_move_operation(&id)?.is_some_and(|op| op.operation_id == expected && op.is_resolved()))).await?;
+                            if !controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Closing) || !matches_move {
+                                accepted.send_replace(Some(Ok(())));
+                                return Ok(DaemonLifecycleResult::Done);
+                            }
+                        }
                         if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
                             let id = session_id.clone();
                             let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
@@ -644,6 +678,7 @@ impl RuntimeState {
                                                 consent,
                                                 LifecycleControl::default(),
                                                 SuspendInvocation::Parent,
+                                                None,
                                             )
                                             .await?;
                                         Self::wait_lifecycle_result(started.result).await?;

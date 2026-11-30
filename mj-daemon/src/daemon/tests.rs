@@ -10594,6 +10594,79 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
     }
 }
 
+// Hard-won: #1709: delayed Move close recovery could close a resumed session.
+#[cfg(unix)]
+#[tokio::test]
+async fn recover_suspension_after_move_rechecks_state_and_operation() {
+    if !in_isolated_parked_test("recover_suspension_after_move_rechecks_state_and_operation") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Move close race").unwrap();
+    for (index, session_state, resolved, expected_matches) in [
+        (1, SessionState::Running, true, true),
+        (2, SessionState::Closing, false, true),
+        (3, SessionState::Closing, true, false),
+    ] {
+        let id = format!("1709{index:028x}");
+        let session = runtime_test_session(&id, &workspace.id, session_state);
+        mj_controller::database::save_session(&session).unwrap();
+        let mut operation = retained_startup_test_move(&session);
+        operation.operation_id = format!("move-{index}");
+        operation.phase = mj_core::state::MovePhase::Cancelled;
+        operation.cancellation_requested = true;
+        operation.queue_admission_started = false;
+        operation.queue_admission_finished = resolved;
+        operation.recovery_session = None;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let before = mj_controller::database::load_session_record(&id)
+            .unwrap()
+            .unwrap();
+        let before_consent = mj_controller::database::load_closing_consent(&id).unwrap();
+        let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        let before_marker: Option<String> = raw
+            .query_row(
+                "SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let expected = if expected_matches {
+            operation.operation_id.clone()
+        } else {
+            "another-move".into()
+        };
+        test_runtime_state_loading_the_store()
+            .recover_suspension_after_move(id.clone(), expected)
+            .await
+            .unwrap();
+        let after = mj_controller::database::load_session_record(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.updated_at, before.updated_at);
+        assert_eq!(after.target, before.target);
+        assert_eq!(
+            mj_controller::database::load_closing_consent(&id).unwrap(),
+            before_consent
+        );
+        let after_marker: Option<String> = raw
+            .query_row(
+                "SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_marker, before_marker);
+        assert_eq!(
+            mj_controller::database::load_move_operation(&id)
+                .unwrap()
+                .unwrap(),
+            operation
+        );
+    }
+}
+
 // Hard-won: #1709: repeated close of an Error session cycled through Closing.
 #[cfg(unix)]
 #[tokio::test]
@@ -12798,15 +12871,17 @@ async fn fenced_dead_worker_in_place_move_close() {
     mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
     const CHILD: &str = "MJ_TEST_FENCED_DEAD_CHILD_CLOSE";
     if std::env::var_os(CHILD).is_none() {
-        let directory = tempfile::tempdir().unwrap();
-        mj_controller::controller::test_support::IsolatedTest::new(
-            mj_controller::controller::test_support::test_name(module_path!(), NAME),
-        )
-        .include_ignored()
-        .env(CHILD, "1")
-        .env("MJ_WORKER_BINARY", &worker_binary)
-        .isolated_store(directory.path())
-        .run();
+        for scenario in ["plain", "dest-aws", "no-aws"] {
+            let directory = tempfile::tempdir().unwrap();
+            mj_controller::controller::test_support::IsolatedTest::new(
+                mj_controller::controller::test_support::test_name(module_path!(), NAME),
+            )
+            .include_ignored()
+            .env(CHILD, scenario)
+            .env("MJ_WORKER_BINARY", &worker_binary)
+            .isolated_store(directory.path())
+            .run();
+        }
         return;
     }
 
@@ -12823,6 +12898,8 @@ async fn fenced_dead_worker_in_place_move_close() {
         config
             .targets
             .insert("local".into(), mj_core::config::TargetTemplate::LocalBare);
+        let destination = config.profiles.get("codex").unwrap().clone();
+        config.profiles.insert("destination".into(), destination);
         Ok(())
     })
     .unwrap();
@@ -12852,6 +12929,10 @@ async fn fenced_dead_worker_in_place_move_close() {
     mj_controller::database::save_session(&parent).unwrap();
     let mut child = runtime_test_session(LATCH_RELAY_SESSION, &workspace.id, SessionState::Closing);
     child.project_directory = Some(parent_dir.clone());
+    let scenario = std::env::var(CHILD).unwrap();
+    if scenario != "plain" {
+        child.staged_aws_profile = Some("source-aws".into());
+    }
     child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
         worker_root: child_root.clone(),
     }));
@@ -12864,6 +12945,9 @@ async fn fenced_dead_worker_in_place_move_close() {
     operation.phase = mj_core::state::MovePhase::Cancelled;
     operation.cancellation_requested = true;
     operation.queue_admission_started = false;
+    if scenario != "plain" {
+        operation.selection.profile_id = Some("destination".into());
+    }
     let mut controller = Controller::load().unwrap();
     let admission = mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
     let executor = mj_controller::targets::ProcessExecutor;
@@ -12875,6 +12959,21 @@ async fn fenced_dead_worker_in_place_move_close() {
     )
     .await
     .unwrap();
+    if scenario != "plain" {
+        mj_worker::stand_in_relay::seed_in_place_hold(&child_root, &operation.operation_id, true);
+        let mut launch =
+            mj_core::worker_launch::WorkerLaunchConfig::read(&child_root.join("launch.json"))
+                .unwrap();
+        launch.accepted_reload_operation_id = Some(operation.operation_id.clone());
+        if scenario == "dest-aws" {
+            launch
+                .environment
+                .insert("AWS_PROFILE".into(), "dest-aws".into());
+        } else {
+            launch.environment.remove("AWS_PROFILE");
+        }
+        launch.write(&child_root.join("launch.json")).unwrap();
+    }
     drop(admission);
     let pid_before_recovery = std::fs::read(child_root.join(mj_core::relay::WORKER_PID_FILE)).ok();
     let missing_cwd = parent_dir.join(&relation.working_directory);
@@ -12924,6 +13023,44 @@ async fn fenced_dead_worker_in_place_move_close() {
         "startup recovery must not start a worker"
     );
     drop(admission);
+    if scenario != "plain" {
+        let admission =
+            mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+        let mut pending = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        let result = controller
+            .reconcile_cancelled_in_place_move(
+                &admission,
+                &mut pending,
+                &executor,
+                &channels.control,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            mj_controller::controller::move_session::InPlaceMoveReconciliation::Resolved { .. }
+        ));
+        let saved = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.last_profile, "destination");
+        let expected_aws = (scenario == "dest-aws").then_some("dest-aws");
+        assert_eq!(saved.staged_aws_profile.as_deref(), expected_aws);
+        let installed =
+            mj_core::worker_launch::WorkerLaunchConfig::read(&child_root.join("launch.json"))
+                .unwrap();
+        assert_eq!(
+            installed.accepted_reload_operation_id.as_deref(),
+            Some(pending.operation_id.as_str())
+        );
+        assert_eq!(
+            installed.environment.get("AWS_PROFILE").map(String::as_str),
+            expected_aws
+        );
+    }
     let recovery = channels.control.session_gate.clone();
     let upgrades =
         crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &recovery);

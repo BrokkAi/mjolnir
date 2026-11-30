@@ -2835,6 +2835,86 @@ impl Controller {
         }
     }
 
+    async fn reopen_unfenced_move_admission(
+        &self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        id: &str,
+        state: SessionState,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+    ) -> Result<()> {
+        let mut relay = if matches!(
+            state,
+            SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing
+        ) {
+            match MoveSourceRelay::lease(admission, manager, id).await {
+                Ok(mut relay) => relay.0.take(),
+                Err(error) => {
+                    tracing::warn!(session_id = id, %error, "cannot lease unfenced Move relay");
+                    None
+                }
+            }
+        } else if let Some(handle) = manager.find_session(id).await? {
+            match handle.lease_connection(admission).await {
+                Ok(lease) => Some(super::checkpoint::ControllerRelayLease::Managed {
+                    handle,
+                    lease: Some(lease),
+                }),
+                Err(error) => {
+                    tracing::warn!(session_id = id, %error, "cannot lease unfenced Move relay");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(lease) = relay.as_mut() {
+            let conn = lease.connection_mut();
+            if let Ok(status) = conn.client.status().await {
+                if !status.checkpoint_only
+                    && (mj_core::relay::RelayRequest::SetSubagentAdmission { open: true })
+                        .supported_at(conn.protocol_version())
+                {
+                    conn.set_subagent_admission(true).await?;
+                }
+                if let Some(relay) = relay.take() {
+                    relay.release();
+                }
+                return Ok(());
+            }
+        }
+        drop(relay);
+        let (backend, worker_root) = self.worker_placement(id)?;
+        let liveness =
+            super::worker_binary::probe_worker_liveness(executor, &backend, id, &worker_root)?;
+        ensure!(liveness.status == 0, "worker liveness probe failed");
+        match String::from_utf8_lossy(&liveness.stdout).trim() {
+            "dead" => Ok(()),
+            "alive" => {
+                let owner = crate::worker_lifecycle::WorkerPermit::acquire(id, admission)?;
+                let reconnect = crate::targets::reconnect_plan(&backend, id)?
+                    .commands
+                    .into_iter()
+                    .next()
+                    .context("reconnect plan is empty")?;
+                owner
+                    .scope(async {
+                        let mut conn = StandaloneSession::connect_command(&reconnect, id).await?;
+                        let status = conn.client.status().await?;
+                        if !status.checkpoint_only
+                            && (mj_core::relay::RelayRequest::SetSubagentAdmission { open: true })
+                                .supported_at(conn.protocol_version())
+                        {
+                            conn.set_subagent_admission(true).await?;
+                        }
+                        Ok(())
+                    })
+                    .await
+            }
+            other => bail!("unknown worker liveness: {other}"),
+        }
+    }
+
     pub async fn reconcile_cancelled_in_place_move(
         &mut self,
         admission: &crate::recovery_gate::SessionAdmission,
@@ -2856,6 +2936,22 @@ impl Controller {
                     Ok(None)
                 )
             {
+                return Ok(repair());
+            }
+            if self.source_has_request_queue(&id)
+                && let Some(session) = self.state.sessions.get(&id)
+                && session.target.is_some()
+                && let Err(error) = self
+                    .reopen_unfenced_move_admission(
+                        admission,
+                        &id,
+                        session.state,
+                        executor,
+                        manager,
+                    )
+                    .await
+            {
+                tracing::warn!(session_id = %id, %error, "cannot reopen admission for cancelled unfenced Move");
                 return Ok(repair());
             }
             crate::database::clear_pending_retired_login(&id, &operation.operation_id)?;
@@ -2892,8 +2988,11 @@ impl Controller {
                 let liveness = super::worker_binary::probe_worker_liveness(executor, &backend, &id, &worker_root)?;
                 ensure!(liveness.status == 0 && String::from_utf8_lossy(&liveness.stdout).trim() == "dead", "worker is not confirmed dead");
                 let reconnect = crate::targets::reconnect_plan(&backend, &id)?.commands.into_iter().next().context("reconnect plan is empty")?;
+                let installed = super::lifecycle::origin_delta::read_wire::<mj_core::worker_launch::WorkerLaunchConfig>(
+                    &backend, &id, &worker_root, "launch.json", executor,
+                )?.filter(|launch| launch.accepted_reload_operation_id.as_deref() == Some(operation.operation_id.as_str()));
                 let owner = relay.owner().context("missing worker ownership")?;
-                let connection = owner.scope(self.restart_worker_for_checkpoint_only(&id, executor, &backend, &worker_root, &reconnect)).await?;
+                let connection = owner.scope(self.restart_worker_for_checkpoint_only_with_launch(&id, executor, &backend, &worker_root, &reconnect, installed)).await?;
                 relay.0 = Some(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection).await?);
             }
             let conn = relay.0.as_mut().context("missing relay")?.connection_mut();
@@ -3885,14 +3984,19 @@ impl Controller {
                 {
                     Ok(ids) => ids,
                     Err(err) => {
-                        if !had_prior_expected_store_id && !operation.in_place_harness_restarted {
+                        let reopened = if closed_subagent_admission {
+                            conn.set_subagent_admission(true).await
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(error) = &reopened {
+                            tracing::warn!(session_id = %id, %error, "could not reopen subagent admission after failed Move hold");
+                        }
+                        if reopened.is_ok() && !had_prior_expected_store_id && !operation.in_place_harness_restarted {
                             operation.in_place_expected_store_id = None;
                             operation.in_place_held_command_ids.clear();
                             operation.updated_at = now();
-                            let _ = crate::database::save_move_operation(operation);
-                        }
-                        if closed_subagent_admission {
-                            let _ = conn.set_subagent_admission(true).await;
+                            crate::database::save_move_operation(operation)?;
                         }
                         return Err(err);
                     }

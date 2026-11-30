@@ -196,7 +196,30 @@ impl Controller {
         worker_root: &str,
         reconnect: &targets::CommandSpec,
     ) -> Result<StandaloneSession> {
-        let mut launch = self.current_worker_launch_config(session_id, backend)?;
+        self.restart_worker_for_checkpoint_only_with_launch(
+            session_id,
+            executor,
+            backend,
+            worker_root,
+            reconnect,
+            None,
+        )
+        .await
+    }
+
+    pub(in crate::controller) async fn restart_worker_for_checkpoint_only_with_launch(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        backend: &targets::TargetLocator,
+        worker_root: &str,
+        reconnect: &targets::CommandSpec,
+        base_launch: Option<mj_core::worker_launch::WorkerLaunchConfig>,
+    ) -> Result<StandaloneSession> {
+        let mut launch = match base_launch {
+            Some(launch) => launch,
+            None => self.current_worker_launch_config(session_id, backend)?,
+        };
         launch.run_mode = mj_core::worker_launch::WorkerRunMode::CheckpointOnly;
         self.restart_worker_with_installed_binary(
             session_id,

@@ -627,32 +627,18 @@ impl RuntimeState {
                     _ => {}
                 }
                 state.remove_completed_lifecycle(&channel);
-                if resume_legacy_close {
-                    let ready = (|| -> Result<bool> {
-                        Ok(
-                            mj_controller::database::load_move_operation(&id)?.is_some_and(
-                                |operation| {
-                                    operation.operation_id == recovery_operation_id
-                                        && operation.is_resolved()
-                                },
-                            ) && mj_controller::database::load_session_record(&id)?
-                                .is_some_and(|session| session.state == SessionState::Closing),
-                        )
-                    })();
-                    match ready {
-                        Ok(true) => {
-                            if let Err(error) = state.recover_suspension(id.clone()).await {
-                                state.push_notice(
-                                    &id,
-                                    format!("Suspension recovery failed: {error:#}"),
-                                );
-                            }
-                        }
-                        Ok(false) => (),
-                        Err(error) => state.push_notice(
-                            &id,
-                            format!("Could not inspect suspension recovery: {error:#}"),
-                        ),
+                if resume_legacy_close
+                    && let Err(error) = state
+                        .recover_suspension_after_move(id.clone(), recovery_operation_id)
+                        .await
+                {
+                    let message = error.to_string();
+                    if message.contains("a person's lifecycle request is waiting")
+                        || message.contains("another lifecycle operation is already running")
+                    {
+                        tracing::debug!(session_id = %id, %error, "legacy Move suspension recovery deferred");
+                    } else {
+                        state.push_notice(&id, format!("Suspension recovery failed: {error:#}"));
                     }
                 }
             });
