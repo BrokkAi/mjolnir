@@ -735,7 +735,7 @@ fn daemon_waiter_ignores_shutdown_signals_and_records_a_nonzero_exit() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_daemon_launch_moves_from_the_login_cgroup_to_the_systemd_user_manager() {
+fn the_daemon_launch_moves_from_the_caller_to_its_own_user_scope() {
     let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
         eprintln!("skipping systemd user scope test without XDG_RUNTIME_DIR");
         return;
@@ -743,10 +743,6 @@ fn the_daemon_launch_moves_from_the_login_cgroup_to_the_systemd_user_manager() {
     // SAFETY: geteuid only reads the caller's effective user ID.
     let user_subtree = format!("/user@{}.service/", unsafe { libc::geteuid() });
     let parent_cgroups = fs::read_to_string("/proc/self/cgroup").unwrap();
-    if parent_cgroups.contains(&user_subtree) {
-        eprintln!("skipping systemd user scope test inside the user manager");
-        return;
-    }
     if !mj_harness_install::login_environment::account_name().is_ok_and(|user| {
         std::path::Path::new("/var/lib/systemd/linger")
             .join(user)
@@ -804,6 +800,10 @@ pull_policy = "never"
             .unwrap();
     let cgroups = fs::read_to_string(format!("/proc/{}/cgroup", metadata.pid)).unwrap();
     assert!(cgroups.contains(&user_subtree), "{cgroups}");
+    assert_ne!(
+        cgroups, parent_cgroups,
+        "daemon inherited the caller's unit"
+    );
     let command_line = fs::read(format!("/proc/{}/cmdline", metadata.pid)).unwrap();
     assert_eq!(
         command_line.split(|byte| *byte == 0).nth(1),

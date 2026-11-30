@@ -839,7 +839,7 @@ async fn launch_daemon(
             let in_session = client_in_session();
             #[cfg(target_os = "linux")]
             let service = in_session
-                .then(|| daemon_scope_launcher(login_environment.as_ref(), true))
+                .then(|| daemon_scope_launcher(login_environment.as_ref()))
                 .flatten();
             #[cfg(target_os = "linux")]
             let service = scope_with_live_manager(login_environment.as_ref(), service);
@@ -849,12 +849,25 @@ async fn launch_daemon(
             } else {
                 scope_with_live_manager(
                     login_environment.as_ref(),
-                    daemon_scope_launcher(login_environment.as_ref(), false),
+                    daemon_scope_launcher(login_environment.as_ref()),
                 )
             };
             #[cfg(not(target_os = "linux"))]
             let scope = None;
-            let mut command = host_daemon_command_with_scope(login_environment.clone(), scope)?;
+            #[cfg(target_os = "linux")]
+            let oom_support = scope
+                .as_ref()
+                .map(|(run, runtime)| {
+                    systemd_oom_support(
+                        run,
+                        &service_environment(login_environment.as_ref(), runtime),
+                    )
+                })
+                .unwrap_or_default();
+            #[cfg(not(target_os = "linux"))]
+            let oom_support = SystemdOomSupport::default();
+            let mut command =
+                host_daemon_command_with_scope(login_environment.clone(), scope, oom_support)?;
             strip_launcher_environment(&mut command);
             #[cfg(target_os = "linux")]
             let launched = if let Some((systemd_run, runtime_dir)) = service {
@@ -864,6 +877,7 @@ async fn launch_daemon(
                     &systemd_run,
                     &runtime_dir,
                     &log_path,
+                    oom_support.service,
                 )? {
                     Some((pid, unit, environment)) => (
                         pid.unwrap_or(0),
@@ -876,10 +890,22 @@ async fn launch_daemon(
                         // The instance store lock chooses the sole daemon owner.
                         let fallback_scope = scope_with_live_manager(
                             login_environment.as_ref(),
-                            daemon_scope_launcher(login_environment.as_ref(), false),
+                            daemon_scope_launcher(login_environment.as_ref()),
                         );
-                        let mut fallback =
-                            host_daemon_command_with_scope(login_environment, fallback_scope)?;
+                        let fallback_oom_support = fallback_scope
+                            .as_ref()
+                            .map(|(run, runtime)| {
+                                systemd_oom_support(
+                                    run,
+                                    &service_environment(login_environment.as_ref(), runtime),
+                                )
+                            })
+                            .unwrap_or_default();
+                        let mut fallback = host_daemon_command_with_scope(
+                            login_environment,
+                            fallback_scope,
+                            fallback_oom_support,
+                        )?;
                         strip_launcher_environment(&mut fallback);
                         (
                             mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
@@ -937,20 +963,29 @@ fn host_daemon_command(
     login_environment: Option<mj_harness_install::login_environment::Environment>,
 ) -> Result<std::process::Command> {
     #[cfg(target_os = "linux")]
-    let scope = daemon_scope_launcher(login_environment.as_ref(), false);
+    let scope = daemon_scope_launcher(login_environment.as_ref());
     #[cfg(not(target_os = "linux"))]
     let scope = None;
-    host_daemon_command_with_scope(login_environment, scope)
+    host_daemon_command_with_scope(login_environment, scope, SystemdOomSupport::default())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SystemdOomSupport {
+    #[cfg(target_os = "linux")]
+    scope: bool,
+    #[cfg(target_os = "linux")]
+    service: bool,
 }
 
 fn host_daemon_command_with_scope(
     login_environment: Option<mj_harness_install::login_environment::Environment>,
     scope: Option<(PathBuf, PathBuf)>,
+    oom_support: SystemdOomSupport,
 ) -> Result<std::process::Command> {
     use std::process::Command;
 
     #[cfg(not(target_os = "linux"))]
-    let _ = scope;
+    let _ = (scope, oom_support);
     let executable = daemon_launch_executable()?;
     let exit_dir = std::path::absolute(DataLayout::current().daemon_exits_dir())?;
     let mut command = Command::new(&executable);
@@ -983,7 +1018,11 @@ fn host_daemon_command_with_scope(
         command
             .arg(std::path::absolute(systemd_run)?)
             .args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--description=Mjolnir daemon ({instance})"))
+            .arg(format!("--description=Mjolnir daemon ({instance})"));
+        if oom_support.scope {
+            command.args(["-p", "OOMPolicy=continue"]);
+        }
+        command
             .args(["--", "/proc/self/exe", "daemon-run"])
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env(
@@ -1000,17 +1039,14 @@ fn host_daemon_command_with_scope(
 #[cfg(target_os = "linux")]
 fn daemon_scope_launcher(
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
-    force_scope: bool,
 ) -> Option<(PathBuf, PathBuf)> {
     // SAFETY: geteuid only reads the caller's effective user ID.
     let uid = unsafe { libc::geteuid() };
     let user = mj_harness_install::login_environment::account_name().ok()?;
     daemon_scope_launcher_at(
         login_environment,
-        force_scope,
         uid,
         &user,
-        Path::new("/proc/self/cgroup"),
         Path::new("/var/lib/systemd/linger"),
     )
 }
@@ -1018,10 +1054,8 @@ fn daemon_scope_launcher(
 #[cfg(target_os = "linux")]
 fn daemon_scope_launcher_at(
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
-    force_scope: bool,
     uid: u32,
     user: &str,
-    cgroup_file: &Path,
     linger_dir: &Path,
 ) -> Option<(PathBuf, PathBuf)> {
     // Check the environment systemd-run will receive, including when a session
@@ -1037,23 +1071,8 @@ fn daemon_scope_launcher_at(
     if !runtime_dir.join("systemd/private").exists() {
         return None;
     }
-    if !force_scope {
-        let user_service = format!("user@{uid}.service");
-        let cgroups = fs::read_to_string(cgroup_file).ok()?;
-        if cgroups
-            .lines()
-            .filter_map(|line| line.splitn(3, ':').nth(2))
-            .any(|path| {
-                Path::new(path)
-                    .iter()
-                    .any(|component| component == user_service.as_str())
-            })
-        {
-            return None;
-        }
-    }
-    // #1584: cgroup v2 checks write access at the common ancestor, so
-    // rootless Podman execs need to start inside the delegated user subtree.
+    // Use a separate unit even inside the user manager: the caller's unit can
+    // stop independently, taking an inherited daemon and its workers with it.
     let systemd_run = mj_harness_install::program_path::find_executable_on_path(
         "systemd-run",
         variable("PATH").as_deref(),
@@ -1260,6 +1279,62 @@ fn probe_user_manager_with_timeout(
 }
 
 #[cfg(target_os = "linux")]
+fn systemd_oom_support(systemd_run: &Path, environment: &ServiceEnvironment) -> SystemdOomSupport {
+    let detect = || -> Result<SystemdOomSupport> {
+        let mut manager = std::process::Command::new("systemctl");
+        manager.env_clear().envs(environment).args([
+            "--user",
+            "show",
+            "--property=Version",
+            "--value",
+        ]);
+        let mut client = std::process::Command::new(systemd_run);
+        client.env_clear().envs(environment).arg("--version");
+        let manager_version =
+            systemd_version(&mut manager, false).context("read user manager version")?;
+        let client_version =
+            systemd_version(&mut client, true).context("read systemd-run version")?;
+        let version = manager_version.min(client_version);
+        Ok(SystemdOomSupport {
+            // OOMPolicy was added to services in v243 and scopes in v253.
+            service: version >= 243,
+            scope: version >= 253,
+        })
+    };
+    match detect() {
+        Ok(support) => support,
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "cannot determine systemd versions; daemon units omit OOMPolicy=continue");
+            SystemdOomSupport::default()
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_version(command: &mut std::process::Command, client: bool) -> Result<u32> {
+    let output = run_bounded(command, SYSTEMD_QUERY_TIMEOUT)?;
+    let status = output
+        .status
+        .ok_or_else(|| anyhow!("systemd version query timed out"))?;
+    if !status.success() {
+        return Err(anyhow!("systemd version query exited {status}"));
+    }
+    let text = std::str::from_utf8(&output.stdout).context("systemd version is not UTF-8")?;
+    let text = if client {
+        text.strip_prefix("systemd ")
+            .context("unexpected systemd-run version")?
+    } else {
+        text
+    };
+    let digits: String = text
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().context("unrecognized systemd version")
+}
+
+#[cfg(target_os = "linux")]
 fn prepare_daemon_log(path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
@@ -1287,6 +1362,7 @@ fn launch_waiter_service(
     systemd_run: &Path,
     runtime_dir: &Path,
     log_path: &Path,
+    oom_policy: bool,
 ) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
     launch_waiter_service_with_timeouts(
         waiter,
@@ -1294,8 +1370,8 @@ fn launch_waiter_service(
         systemd_run,
         runtime_dir,
         log_path,
-        SYSTEMD_START_TIMEOUT,
-        SYSTEMD_QUERY_TIMEOUT,
+        oom_policy,
+        (SYSTEMD_START_TIMEOUT, SYSTEMD_QUERY_TIMEOUT),
     )
 }
 
@@ -1306,11 +1382,12 @@ fn launch_waiter_service_with_timeouts(
     systemd_run: &Path,
     runtime_dir: &Path,
     log_path: &Path,
-    start_timeout: Duration,
-    query_timeout: Duration,
+    oom_policy: bool,
+    timeouts: (Duration, Duration),
 ) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
     use std::ffi::OsString;
     use std::process::Command;
+    let (start_timeout, query_timeout) = timeouts;
 
     let mut environment = service_environment(login_environment, runtime_dir);
     let mut removed = Vec::new();
@@ -1343,6 +1420,9 @@ fn launch_waiter_service_with_timeouts(
         .arg(format!("--unit={unit}"))
         .arg(format!("--description=Mjolnir daemon waiter ({instance})"))
         .args(["-p", "KillMode=process", "-p", "Type=exec"]);
+    if oom_policy {
+        command.args(["-p", "OOMPolicy=continue"]);
+    }
     // The service also receives the user manager's environment. Pass values
     // only via our environment, never in world-readable process arguments.
     for name in environment.keys() {
@@ -5154,42 +5234,31 @@ esac
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn scope_selection_checks_manager_program_linger_and_cgroup() {
+    fn scope_selection_checks_manager_program_and_linger() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let runtime = dir.path().join("runtime");
         let programs = dir.path().join("bin");
         let linger = dir.path().join("linger");
-        let cgroup = dir.path().join("cgroup");
         fs::create_dir_all(runtime.join("systemd")).unwrap();
         fs::create_dir_all(&programs).unwrap();
         fs::create_dir_all(&linger).unwrap();
-        fs::write(&cgroup, "0::/user.slice/user@42.service/app.slice\n").unwrap();
         let mut env = mj_harness_install::login_environment::Environment::new();
         env.insert("PATH".into(), programs.to_string_lossy().into_owned());
         env.insert(
             "XDG_RUNTIME_DIR".into(),
             runtime.to_string_lossy().into_owned(),
         );
-        let choose =
-            |force| daemon_scope_launcher_at(Some(&env), force, 42, "tester", &cgroup, &linger);
-        assert!(choose(true).is_none(), "missing manager socket");
+        let choose = || daemon_scope_launcher_at(Some(&env), 42, "tester", &linger);
+        assert!(choose().is_none(), "missing manager socket");
         fs::write(runtime.join("systemd/private"), "").unwrap();
-        assert!(choose(true).is_none(), "missing systemd-run");
+        assert!(choose().is_none(), "missing systemd-run");
         let program = programs.join("systemd-run");
         fs::write(&program, "#!/bin/sh\n").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(choose(true).is_none(), "missing linger");
+        assert!(choose().is_none(), "missing linger");
         fs::write(linger.join("tester"), "").unwrap();
-        assert!(choose(false).is_none(), "already in user manager");
-        assert!(choose(true).is_some(), "service must force its own scope");
-        fs::write(&cgroup, "0::/user.slice/session-42.scope\n").unwrap();
-        assert!(choose(false).is_some(), "outside user manager");
-        fs::remove_file(&cgroup).unwrap();
-        assert!(
-            choose(true).is_some(),
-            "forced scope does not depend on client cgroup"
-        );
+        assert_eq!(choose(), Some((program, runtime)));
     }
 
     #[tokio::test]
@@ -5272,9 +5341,20 @@ esac
         let waiter = host_daemon_command_with_scope(
             Some(environment.clone()),
             Some((systemd_run.clone(), directory.path().to_path_buf())),
+            SystemdOomSupport {
+                scope: true,
+                service: true,
+            },
         )
         .unwrap();
         assert!(waiter.get_args().any(|arg| arg == "--scope"));
+        assert!(
+            waiter
+                .get_args()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|args| args == ["-p", "OOMPolicy=continue"])
+        );
         let selected_bus = format!("unix:path={}/bus", directory.path().display());
         for (name, expected) in [
             ("XDG_RUNTIME_DIR", directory.path().as_os_str()),
@@ -5302,6 +5382,7 @@ esac
             &systemd_run,
             directory.path(),
             &log,
+            true,
         )
         .unwrap();
         let (pid, _, control_environment) = result.unwrap();
@@ -5315,10 +5396,17 @@ esac
             Some(&std::ffi::OsString::from(&selected_bus))
         );
         assert!(!control_environment.contains_key(std::ffi::OsStr::new("MJ_TEST_SECRET")));
-        let args = fs::read_to_string(capture).unwrap();
+        let args = fs::read_to_string(&capture).unwrap();
         assert!(args.lines().any(|arg| arg == "--setenv=MJ_TEST_SECRET"));
         assert!(!args.contains("secret value"));
         assert!(args.lines().any(|arg| arg == "Type=exec"));
+        assert!(
+            args.lines()
+                .take_while(|arg| *arg != "--")
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|args| args == ["-p", "OOMPolicy=continue"])
+        );
         assert!(
             args.lines()
                 .any(|arg| arg == format!("/proc/{}/exe", std::process::id()))
@@ -5346,10 +5434,18 @@ esac
             &systemd_run,
             directory.path(),
             &log,
+            false,
         )
         .unwrap()
         .unwrap();
         assert_eq!(pid, Some(0), "an exited service reports MainPID zero");
+        let args = fs::read_to_string(&capture).unwrap();
+        assert!(
+            !args
+                .lines()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| arg == "OOMPolicy=continue")
+        );
         assert!(!process_is_alive(pid.unwrap()));
     }
 
@@ -5376,8 +5472,10 @@ esac
         let waiter = host_daemon_command_with_scope(
             Some(env.clone()),
             Some((run.clone(), dir.path().into())),
+            SystemdOomSupport::default(),
         )
         .unwrap();
+        assert!(!waiter.get_args().any(|arg| arg == "OOMPolicy=continue"));
         for (reply, accepted) in [
             ("LoadState=loaded\nActiveState=active\nJob=\n", true),
             ("LoadState=loaded\nActiveState=activating\nJob=\n", true),
@@ -5398,6 +5496,7 @@ esac
                 &run,
                 dir.path(),
                 &dir.path().join("log"),
+                false,
             )
             .unwrap();
             assert_eq!(result.is_some(), accepted, "{reply}");
@@ -5416,7 +5515,8 @@ esac
                 Some(&env),
                 &run,
                 dir.path(),
-                &dir.path().join("log")
+                &dir.path().join("log"),
+                false,
             )
             .unwrap()
             .is_some(),
@@ -5429,7 +5529,8 @@ esac
                 Some(&env),
                 &run,
                 dir.path(),
-                &dir.path().join("log")
+                &dir.path().join("log"),
+                false,
             )
             .unwrap()
             .is_none(),
@@ -5442,7 +5543,8 @@ esac
                 Some(&env),
                 &run,
                 dir.path(),
-                &dir.path().join("log")
+                &dir.path().join("log"),
+                false,
             )
             .unwrap()
             .is_none(),
@@ -5455,11 +5557,53 @@ esac
                 Some(&env),
                 &run,
                 dir.path(),
-                &dir.path().join("log")
+                &dir.path().join("log"),
+                false,
             )
             .unwrap()
             .is_some(),
             "query spawn failure must stay accepted"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn oom_policy_support_requires_both_client_and_manager_versions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("systemctl");
+        let run = dir.path().join("systemd-run");
+        let mut env = ServiceEnvironment::new();
+        env.insert("PATH".into(), dir.path().as_os_str().to_owned());
+        for (manager, client, service, scope) in [
+            ("239", "systemd 253", false, false),
+            ("243", "systemd 253", true, false),
+            ("252", "systemd 253", true, false),
+            (
+                "253 (distribution)",
+                "systemd 253 (distribution)",
+                true,
+                true,
+            ),
+            ("253", "systemd 252", true, false),
+            ("253", "systemd 242", false, false),
+            ("invalid", "systemd 253", false, false),
+            ("253", "invalid", false, false),
+        ] {
+            fs::write(&ctl, format!("#!/bin/sh\nprintf '%s\\n' '{manager}'\n")).unwrap();
+            fs::write(&run, format!("#!/bin/sh\nprintf '%s\\n' '{client}'\n")).unwrap();
+            for file in [&ctl, &run] {
+                fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert_eq!(
+                systemd_oom_support(&run, &env),
+                SystemdOomSupport { service, scope }
+            );
+        }
+        fs::remove_file(&run).unwrap();
+        assert_eq!(
+            systemd_oom_support(&run, &env),
+            SystemdOomSupport::default()
         );
     }
 
@@ -5550,6 +5694,7 @@ esac
         let waiter = host_daemon_command_with_scope(
             Some(environment.clone()),
             Some((run.clone(), dir.path().to_path_buf())),
+            SystemdOomSupport::default(),
         )
         .unwrap();
         let timeout = Duration::from_millis(300);
@@ -5560,8 +5705,8 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
-            timeout,
-            timeout,
+            false,
+            (timeout, timeout),
         )
         .unwrap()
         .expect("a timed-out start must stay ambiguous");
@@ -5579,8 +5724,8 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
-            timeout,
-            timeout,
+            false,
+            (timeout, timeout),
         )
         .unwrap()
         .expect("an accepted start must still be followed");
@@ -5687,6 +5832,7 @@ esac
         let waiter = host_daemon_command_with_scope(
             Some(env.clone()),
             Some((run.clone(), dir.path().into())),
+            SystemdOomSupport::default(),
         )
         .unwrap();
         for script in [
@@ -5706,6 +5852,7 @@ esac
                 &run,
                 dir.path(),
                 &dir.path().join("log"),
+                false,
             )
             .unwrap()
             .unwrap();
@@ -5759,6 +5906,7 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
+            false,
         )
         .unwrap();
         let args = fs::read_to_string(capture).unwrap();
