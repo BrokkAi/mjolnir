@@ -441,9 +441,11 @@ impl RuntimeState {
         expected_operation_id: String,
     ) -> Result<()> {
         let id = session_id.clone();
-        let consent = blocking(move || mj_controller::database::load_closing_consent(&id))
-            .await?
-            .unwrap_or_default();
+        let Some(consent) =
+            blocking(move || mj_controller::database::load_closing_consent(&id)).await?
+        else {
+            return Ok(());
+        };
         let started = self
             .start_suspend_session_origin(
                 session_id,
@@ -509,14 +511,21 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
+                        let mut consent = consent;
                         let mut controller = blocking(Controller::load).await?;
                         if let Some(expected) = expected_legacy_move_op {
                             let id = session_id.clone();
-                            let matches_move = blocking(move || Ok(mj_controller::database::load_move_operation(&id)?.is_some_and(|op| op.operation_id == expected && op.is_resolved()))).await?;
-                            if !controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Closing) || !matches_move {
+                            let (matches_move, durable_consent) = blocking(move || Ok((
+                                mj_controller::database::load_move_operation(&id)?.is_some_and(|op| op.operation_id == expected && op.is_resolved()),
+                                mj_controller::database::load_closing_consent(&id)?,
+                            ))).await?;
+                            let Some(durable_consent) = durable_consent.filter(|_| {
+                                controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Closing) && matches_move
+                            }) else {
                                 accepted.send_replace(Some(Ok(())));
                                 return Ok(DaemonLifecycleResult::Done);
-                            }
+                            };
+                            consent = durable_consent;
                         }
                         if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
                             let id = session_id.clone();

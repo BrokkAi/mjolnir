@@ -2564,7 +2564,6 @@ impl Controller {
         let fail_closing_source = result.is_err()
             && ((!operation.in_place && operation.holds_source_environment())
                 || (operation.in_place
-                    && !operation.is_resolved()
                     && !operation.queue_admission_started
                     && !operation.awaits_worker_reload()))
             && self.state.sessions[&session_id].state == SessionState::Closing;

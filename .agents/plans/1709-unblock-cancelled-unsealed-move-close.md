@@ -7,7 +7,7 @@ This ExecPlan is a living document. The sections `Progress`, `Surprises & Discov
 
 When an in-place Move (the only Move type sub-agents can run) is cancelled while `in_place_expected_store_id` is absent, Move startup recovery currently exits with `"in-place Move was cancelled; dispatch hold released"` without setting `queue_admission_finished = true`. The Move remains `Cancelled` and unresolved forever. Every subsequent close attempt hits `settle_superseded_move_for_close`, which refuses with `UnsealedMoveSource` (`Suspension could not establish a sealed Move checkpoint. Resume the session to repair its runtime, then retry suspension...`), while background worker recovery is suppressed every thirty seconds and a parent orchestrator cannot hand back. A second dead end occurs when a fenced cancelled in-place Move's worker dies (recovery currently requires an already-live connection), and a third occurs when a parent repeatedly closes a session already in `Error` with an unresolved Move, cycling `Error → Closing → Error` while receiving `Resume` guidance that a parent agent cannot invoke over MCP.
 
-After this change, Move recovery resolves an unfenced cancelled in-place Move after reopening admission on a reachable live worker or proving that the worker is dead, without starting a worker, allowing ordinary close (which already handles dead workers) to run and converging already-stuck `#1709` rows in one daemon restart. For fenced cancelled in-place Moves whose worker died, one shared Move-owned reconciliation function handles both startup recovery (without launching workers on down targets) and Close (reopening the relay checkpoint-only under Close's held admission to verify and release the hold). Cross-target Moves keep `#1542`'s strict unsealed-source protection unchanged, and repeated closes on an already-`Error` session preflight the Move gate before writing `Closing`, returning actionable guidance (including telling a parent agent that it can hand back now and naming the verified user recovery command `mj resume`).
+After this change, Move recovery resolves an unfenced cancelled in-place Move after reopening admission on a reachable live worker or proving that the worker is dead, without starting a worker, converging already-stuck `#1709` rows in one daemon restart. Ordinary close continues automatically only when a matching Close marker or durable Suspend consent authorizes it; a bare Move-owned `Closing` row becomes `Error` with its placement retained. For fenced cancelled in-place Moves whose worker died, one shared Move-owned reconciliation function handles both startup recovery (without launching workers on down targets) and Close (reopening the relay checkpoint-only under Close's held admission to verify and release the hold). Cross-target Moves keep `#1542`'s strict unsealed-source protection unchanged, and repeated closes on an already-`Error` session preflight the Move gate before writing `Closing`, returning actionable guidance (including telling a parent agent that it can hand back now and naming the verified user recovery command `mj resume`).
 
 
 ## Progress
@@ -19,10 +19,15 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 - [x] (2026-11-30) Milestone 2: Extract shared Move-owned fenced-cancellation reconciliation (`reconcile_cancelled_in_place_move`) shared by startup recovery (`allow_checkpoint_only_reopen = false`) and Close (`allow_checkpoint_only_reopen = true`), keeping `#1542` cross-target protection unchanged.
 - [x] (2026-11-30) Milestone 3: Preflight repeated closes on `Error` sessions before writing `Closing`, surface verified user recovery (`mj resume`) and parent handback guidance, add hard-won `#1709` and end-to-end recovery regressions, and validate touched crates.
 - [x] (2026-11-30) Round-1 review fixes: reopen or safely verify unfenced subagent admission, retain committed destination launch on checkpoint-only reopen, and recheck legacy close ownership after lifecycle admission.
+- [x] (2026-11-30) Round-2 review fix: require a matching Close marker or persisted Suspend consent before teardown after Move recovery; settle bare Move-owned Closing rows to Error without retiring their placement.
+
 
 
 
 ## Surprises & Discoveries
+
+- Observation: A legacy in-place Move could leave a session in `Closing` without any Suspend request. A missing Close marker alone does not authorize teardown: `closing_consent` distinguishes a previously accepted legacy Suspend from a bare Move-owned row.
+  Evidence: `in_place_move_outcome_requires_durable_close_authority` and the three `stuck_cancelled_in_place_move` scenarios.
 
 - Observation: Subagent admission can already be durably closed before the Move records its dispatch fence, and a failed hold can also leave it closed. An unfenced cancellation therefore needs to reopen the reachable worker's admission or prove the worker dead before resolving. A failed reopen preserves the fence when the hold request itself fails.
   Evidence: `reopen_unfenced_move_admission`, `cancelled_unfenced_move_reopens_live_subagent_admission`, and `cancelled_unfenced_move_alive_unreachable_keeps_move_unresolved`.
@@ -53,6 +58,10 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 
 ## Decision Log
+
+- Decision: A matching `close_requested_operation_id` grants modern Close ownership. Without it, `closing_consent` grants legacy accepted Suspend authority only while the session is Closing; a resolved Move-owned Closing row with neither must become Error and retain its environment. Automatic recovery rereads consent and the exact resolved Move under lifecycle admission, never replacing missing consent with defaults.
+  Rationale: A legacy Move itself could leave Closing without a Suspend request, and a future startup must not interpret that state as authorization to tear down the source.
+  Date/Author: 2026-11-30 / Parent (round-2 review)
 
 - Decision: Supersede the earlier no-lease unfenced recovery rule: when subagent admission may exist, reopen it through a live relay or prove the worker dead before resolving. Preserve a matching committed destination launch across checkpoint-only restart, and authorize deferred legacy suspension only after lifecycle admission.
   Rationale: Round-1 review found that the earlier rule could strand admission, overwrite the only committed destination launch, or close a session already resumed by a person.
@@ -85,9 +94,13 @@ After this change, Move recovery resolves an unfenced cancelled in-place Move af
 
 ## Outcomes & Retrospective
 
+Round-2 validation: the store outcome filter passed 2 tests (seven authority cases), the controller Move suite passed 72 tests, the post-admission no-op, repeated Error/Resume/Close, and cross-target regressions each passed, and the two real-worker tests passed all three scenarios apiece. Four-crate clippy and workspace formatting passed; the final process audit found no temporary-root test workers.
+
+Round-2 review closes the bare-Closing authority gap. Store publication distinguishes exact Close ownership, legacy durable consent, and no authority in one transaction. Only consented legacy closes continue automatically; otherwise the resolved Move's session becomes Error with its target and journal intact until an explicit close.
+
 Round-1 review fixes are validated: the controller Move suite passed 72 tests; the unfenced filter passed 4; the real-worker fenced test passed its plain, destination-AWS, and no-AWS scenarios; one-restart recovery, repeated Error/Resume/Close, post-admission ownership, and cross-target protection each passed. Four-crate clippy and workspace formatting checks passed, and no temporary-root test workers remained.
 
-All three milestones are implemented and validated. Cancelled in-place Moves reconcile through one Move-owned path; an unfenced safe cancellation resolves without a worker, and Close alone can reopen a dead fenced relay checkpoint-only. Legacy Move-owned Closing rows continue into suspension recovery in the same restart. Error-state close now preflights the Move before writing Closing; parent close and message failures identify the human recovery step and the handback consequence. Cross-target unsealed-source protection is unchanged.
+All three milestones are implemented and validated. Cancelled in-place Moves reconcile through one Move-owned path; an unfenced safe cancellation resolves without a worker, and Close alone can reopen a dead fenced relay checkpoint-only. Legacy Move-owned Closing rows with durable consent continue into suspension recovery in the same restart; bare rows become Error without teardown. Error-state close now preflights the Move before writing Closing; parent close and message failures identify the human recovery step and the handback consequence. Cross-target unsealed-source protection is unchanged.
 
 The targeted controller Move suite passed 70 tests; the two unfenced tests passed, the two real-worker daemon regressions passed individually, the repeated Error/Resume/Close regression passed, the cross-target regression passed, and the store ownership test passed. Four-crate clippy and formatting checks passed. Real-worker tests remain ignored for ordinary local runs, matching the existing worker-dependent test; the daemon CI lane explicitly builds a test-stamped worker and runs them. Their cleanup guards stop workers on early unwind, and the final process audit found no temporary-root test workers.
 

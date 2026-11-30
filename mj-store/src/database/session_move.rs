@@ -180,8 +180,8 @@ fn save_move_outcome_with(
     anyhow::ensure!(updated == 1, "Move outcome session is missing");
     let failed_closing_source = if fail_closing_source {
         tx.execute(
-            "UPDATE sessions SET state='error' WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
-            params![operation.selection.session_id, operation.in_place, operation.operation_id],
+            "UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR (EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id) AND (?4=0 OR closing_consent IS NULL)))",
+            params![operation.selection.session_id, operation.in_place, operation.operation_id, operation.is_resolved()],
         )? != 0
     } else {
         false
@@ -1241,6 +1241,68 @@ pub(in crate::database) mod tests {
             load_state_from(&path).unwrap().sessions[&session.id].state,
             SessionState::Error
         );
+    }
+
+    // Hard-won: #1709: Move-owned Closing without durable Suspend consent was torn down on restart.
+    #[test]
+    fn in_place_move_outcome_requires_durable_close_authority() {
+        for (in_place, resolved, marker, consent, expected_error) in [
+            (false, false, 1, false, true),
+            (true, false, 1, false, false),
+            (true, false, 0, false, true),
+            (true, false, 2, false, true),
+            (true, true, 1, false, false),
+            (true, true, 0, true, false),
+            (true, true, 0, false, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("controller.sqlite");
+            let mut session = super::super::tests::session("moving", "project");
+            session.state = SessionState::Closing;
+            save_session_to(&path, &session).unwrap();
+            let mut connection = open(&path).unwrap();
+            let mut intent = operation(&session);
+            intent.in_place = in_place;
+            intent.phase = MovePhase::Cancelled;
+            intent.cancellation_requested = true;
+            intent.queue_admission_started = false;
+            intent.queue_admission_finished = resolved;
+            save_move_operation_with(&connection, &intent).unwrap();
+            if marker == 1 {
+                connection.execute("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", [&session.id]).unwrap();
+            } else if marker == 2 {
+                connection.execute("UPDATE session_moves SET close_requested_operation_id='stale-operation' WHERE session_id=?1", [&session.id]).unwrap();
+            }
+            if consent {
+                connection
+                    .execute(
+                        "UPDATE sessions SET closing_consent='{}' WHERE session_id=?1",
+                        [&session.id],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                save_move_outcome_with(&mut connection, &intent, Some("failure"), true).unwrap(),
+                expected_error,
+                "in_place={in_place} resolved={resolved} marker={marker} consent={consent}"
+            );
+            let (state, saved_consent): (String, Option<String>) = connection
+                .query_row(
+                    "SELECT state, closing_consent FROM sessions WHERE session_id=?1",
+                    [&session.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, if expected_error { "error" } else { "closing" });
+            assert_eq!(
+                saved_consent.as_deref(),
+                if consent && !expected_error {
+                    Some("{}")
+                } else {
+                    None
+                }
+            );
+        }
     }
 
     #[test]

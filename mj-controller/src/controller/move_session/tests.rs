@@ -1445,6 +1445,11 @@ mod staged_in_place_tests {
                     .unwrap()
                     .unwrap();
                 assert!(saved.is_resolved());
+                let session = crate::database::load_session_record(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(session.state, SessionState::Error);
+                assert!(session.target.is_some());
                 assert!(saved.error.unwrap().contains("before holding dispatch"));
                 assert!(
                     executor

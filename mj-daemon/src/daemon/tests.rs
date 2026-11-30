@@ -10603,10 +10603,11 @@ async fn recover_suspension_after_move_rechecks_state_and_operation() {
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
     let workspace = mj_controller::database::create_workspace("Move close race").unwrap();
-    for (index, session_state, resolved, expected_matches) in [
-        (1, SessionState::Running, true, true),
-        (2, SessionState::Closing, false, true),
-        (3, SessionState::Closing, true, false),
+    for (index, session_state, resolved, expected_matches, has_consent) in [
+        (1, SessionState::Running, true, true, true),
+        (2, SessionState::Closing, false, true, true),
+        (3, SessionState::Closing, true, false, true),
+        (4, SessionState::Closing, true, true, false),
     ] {
         let id = format!("1709{index:028x}");
         let session = runtime_test_session(&id, &workspace.id, session_state);
@@ -10619,6 +10620,14 @@ async fn recover_suspension_after_move_rechecks_state_and_operation() {
         operation.queue_admission_finished = resolved;
         operation.recovery_session = None;
         mj_controller::database::save_move_operation(&operation).unwrap();
+        if has_consent {
+            let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+            raw.execute(
+                "UPDATE sessions SET closing_consent='{}' WHERE session_id=?1",
+                [&id],
+            )
+            .unwrap();
+        }
         let before = mj_controller::database::load_session_record(&id)
             .unwrap()
             .unwrap();
@@ -13144,7 +13153,7 @@ async fn stuck_cancelled_in_place_move() {
     mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
     const CHILD: &str = "MJ_TEST_STUCK_CANCELLED_IN_PLACE_MOVE";
     if std::env::var_os(CHILD).is_none() {
-        for marker in ["none", "close"] {
+        for marker in ["close", "legacy-consent", "none"] {
             let directory = tempfile::tempdir().unwrap();
             mj_controller::controller::test_support::IsolatedTest::new(
                 mj_controller::controller::test_support::test_name(module_path!(), NAME),
@@ -13213,9 +13222,16 @@ async fn stuck_cancelled_in_place_move() {
     operation.cancellation_requested = true;
     operation.queue_admission_started = false;
     mj_controller::database::save_move_operation(&operation).unwrap();
-    if std::env::var(CHILD).unwrap() == "close" {
-        let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    let scenario = std::env::var(CHILD).unwrap();
+    let raw = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    if scenario == "close" {
         raw.execute("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", [LATCH_RELAY_SESSION]).unwrap();
+    } else if scenario == "legacy-consent" {
+        raw.execute(
+            "UPDATE sessions SET closing_consent='{}' WHERE session_id=?1",
+            [LATCH_RELAY_SESSION],
+        )
+        .unwrap();
     }
     let missing_cwd = parent_dir.join(&relation.working_directory);
     assert!(!missing_cwd.exists());
@@ -13265,12 +13281,17 @@ async fn stuck_cancelled_in_place_move() {
             .await
             .unwrap();
     }
+    let expected_state = if scenario == "none" {
+        SessionState::Error
+    } else {
+        SessionState::Stopped
+    };
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let record = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
                 .unwrap()
                 .unwrap();
-            if record.state == SessionState::Stopped {
+            if record.state == expected_state {
                 break;
             }
             assert_ne!(
@@ -13283,7 +13304,27 @@ async fn stuck_cancelled_in_place_move() {
         }
     })
     .await
-    .expect("startup did not complete child close");
+    .expect("startup recovery did not settle child");
+    if scenario == "none" {
+        let kept = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.target, child.target);
+        assert!(child_root.exists());
+        assert!(child_root.join(mj_core::relay::RELAY_STATE_FILE).exists());
+        assert!(
+            !interrupted_suspend_session_ids(&Controller::load().unwrap())
+                .contains(&LATCH_RELAY_SESSION.to_string())
+        );
+        state
+            .close_subagent_request(
+                LATCH_RELAY_SESSION.into(),
+                parent_id.into(),
+                "explicit-close-after-move".into(),
+            )
+            .await
+            .unwrap();
+    }
     assert!(
         mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
             .unwrap()
