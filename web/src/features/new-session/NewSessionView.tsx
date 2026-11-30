@@ -39,6 +39,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from './MountsEditor';
 import { PathInput } from './PathInput';
 import { GIB, formatGiB, parseGiB } from '../gib';
+import { GEMINI_SUBAGENT_TOS_WARNING, GeminiSubagentWarningModal, isGeminiModel } from '../settings/geminiSubagentGuard';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type NewSessionViewProps = { workspaceId: string };
@@ -193,6 +194,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   const [delegationMode, setDelegationMode] = useState<DelegationMode>('default');
   const [straightforwardModel, setStraightforwardModel] = useState('');
+  const [warningModal, setWarningModal] = useState<string | null>(null);
   const [straightforwardEffort, setStraightforwardEffort] = useState('');
   const [subtleModel, setSubtleModel] = useState('');
   const [subtleEffort, setSubtleEffort] = useState('');
@@ -1323,7 +1325,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     label="Straightforward model"
                     value={straightforwardModel}
                     choices={subagentOptions?.models ?? []}
-                    onChange={setStraightforwardModel}
+                    onChange={next => {
+                      if (isGeminiModel(next)) {
+                        setWarningModal(GEMINI_SUBAGENT_TOS_WARNING);
+                        return;
+                      }
+                      setStraightforwardModel(next);
+                    }}
                   />
                   <ChoiceSelect
                     label="Straightforward effort"
@@ -1335,7 +1343,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     label="Subtle model"
                     value={subtleModel}
                     choices={subagentOptions?.models ?? []}
-                    onChange={setSubtleModel}
+                    onChange={next => {
+                      if (isGeminiModel(next)) {
+                        setWarningModal(GEMINI_SUBAGENT_TOS_WARNING);
+                        return;
+                      }
+                      setSubtleModel(next);
+                    }}
                   />
                   <ChoiceSelect
                     label="Subtle effort"
@@ -1377,7 +1391,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   <span>Oracle model</span>
                   <select
                     value={oracleModel}
-                    onChange={event => setOracleModel(event.target.value)}
+                    onChange={event => {
+                      const next = event.target.value;
+                      if (isGeminiModel(next)) {
+                        setWarningModal(GEMINI_SUBAGENT_TOS_WARNING);
+                        return;
+                      }
+                      setOracleModel(next);
+                    }}
                     className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                   >
                     <option value="">Profile default</option>
@@ -1563,6 +1584,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </p>
         )}
       </Section>
+      <GeminiSubagentWarningModal message={warningModal} onClose={() => setWarningModal(null)} />
     </section>
   );
 }

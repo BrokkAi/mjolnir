@@ -1,5 +1,141 @@
 use super::*;
 
+#[test]
+fn gemini_subagent_choice_warns_and_primary_choice_succeeds() {
+    use mj_core::profile_capabilities::{
+        CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
+    };
+    use mj_core::worker_launch::ProfileConfig;
+
+    for task in ["straightforward", "primary"] {
+        let mut dashboard = dashboard_with_session(stopped_session());
+        let choice = |value: &str| mj_core::acp::SessionConfigChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+        };
+        let profiles = dashboard
+            .config
+            .enabled_profiles()
+            .map(|(id, profile)| {
+                (
+                    profile.capabilities_key(id),
+                    ProfileCapabilities {
+                        choices: CapabilityState::Ready(ProfileConfig {
+                            model: Some("fast".into()),
+                            models: vec![choice("fast"), choice("gemini-4-neon")],
+                            efforts: vec![],
+                            observed_at: 1,
+                        }),
+                        efforts: Default::default(),
+                    },
+                )
+            })
+            .collect();
+        dashboard.set_profile_capabilities(ProfileCapabilitiesSnapshot { profiles });
+        let row = mj_core::config::SubagentChoice {
+            model: "fast".into(),
+            effort: None,
+        };
+        if task == "primary" {
+            dashboard.config.subagents.primary = vec![row];
+        } else {
+            dashboard.config.subagents.straightforward = vec![row];
+        }
+        dashboard.begin_settings_section("subagents", None);
+        choose(&mut dashboard, task);
+        let path = ["subagents", task, "0", "model"].map(str::to_owned);
+        setup_dialog_mut(&mut dashboard.mode)
+            .unwrap()
+            .focus_path(&path);
+        dashboard.handle_key(key(KeyCode::Enter));
+        select_choice(&mut dashboard, "gemini-4-neon");
+        let dialog = setup_dialog_mut(&mut dashboard.mode).unwrap();
+        if task == "primary" {
+            assert_eq!(dialog.draft["subagents"][task][0]["model"], "gemini-4-neon");
+            assert_eq!(dialog.warning_modal, None);
+            continue;
+        }
+        let warning = mj_client::settings::edit::GEMINI_SUBAGENT_TOS_WARNING;
+        assert_eq!(dialog.warning_modal.as_deref(), Some(warning));
+        assert_eq!(dialog.notice, None);
+        assert_eq!(dialog.draft["subagents"][task][0]["model"], "fast");
+        let lines = drawn(&mut dashboard, 140, 40);
+        let rendered = lines
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            rendered.contains("Using Gemini models as subagents"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("against Google's Terms of Service"),
+            "{rendered}"
+        );
+        dashboard.handle_key(key(KeyCode::Char('x')));
+        assert!(
+            setup_dialog_mut(&mut dashboard.mode)
+                .unwrap()
+                .warning_modal
+                .is_some()
+        );
+        dashboard.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            setup_dialog_mut(&mut dashboard.mode).unwrap().warning_modal,
+            None
+        );
+        // A second warning is also dismissed by Esc, without closing Settings.
+        dashboard.handle_key(key(KeyCode::Enter));
+        select_choice(&mut dashboard, "gemini-4-neon");
+        dashboard.handle_key(key(KeyCode::Esc));
+        assert_eq!(
+            setup_dialog_mut(&mut dashboard.mode).unwrap().warning_modal,
+            None
+        );
+    }
+}
+
+#[test]
+fn typed_gemini_subagent_model_reverts_field_and_warns() {
+    let mut dashboard = dashboard_with_session(stopped_session());
+    dashboard.config.subagents.subtle = vec![mj_core::config::SubagentChoice {
+        model: "fast".into(),
+        effort: None,
+    }];
+    dashboard.begin_settings_section("subagents", None);
+    choose(&mut dashboard, "subtle");
+    let path = ["subagents", "subtle", "0", "model"].map(str::to_owned);
+    let dialog = setup_dialog_mut(&mut dashboard.mode).unwrap();
+    dialog.focus_path(&path);
+    assert_eq!(
+        dialog
+            .descriptors
+            .iter()
+            .find(|c| c.path == path)
+            .unwrap()
+            .kind,
+        SettingKind::Field
+    );
+    dashboard.handle_key(key(KeyCode::End));
+    for _ in 0..4 {
+        dashboard.handle_key(key(KeyCode::Backspace));
+    }
+    for ch in "gemini-4-neon".chars() {
+        dashboard.handle_key(key(KeyCode::Char(ch)));
+    }
+    dashboard.handle_key(key(KeyCode::Enter));
+    let dialog = setup_dialog_mut(&mut dashboard.mode).unwrap();
+    assert_eq!(
+        dialog.warning_modal.as_deref(),
+        Some(mj_client::settings::edit::GEMINI_SUBAGENT_TOS_WARNING)
+    );
+    assert_eq!(dialog.fields[path.as_slice()].input.value(), "fast");
+    assert_eq!(dialog.fields[path.as_slice()].error, None);
+    assert_eq!(dialog.draft["subagents"]["subtle"][0]["model"], "fast");
+}
+
 /// Workers read the Jev switch when they start, so a running session keeps
 /// classifying until it is resumed or restarted. The page and the save
 /// notice say so instead of "Off: nothing is sent". Launch re-verification

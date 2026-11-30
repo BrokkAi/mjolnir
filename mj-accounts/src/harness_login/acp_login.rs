@@ -973,6 +973,44 @@ mod tests {
         );
         let ambient_home = directory.path().join("ambient-home");
         std::fs::create_dir(&ambient_home).unwrap();
+        // DSH is managed too: provide its install and Node tools so this
+        // shell-startup regression never waits for downloads or npm installs.
+        let tools = directory.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for name in ["node", "npm", "npx"] {
+            write_script(
+                &tools,
+                name,
+                if name == "node" {
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n"
+                } else {
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n"
+                },
+            );
+        }
+        let cache = directory.path().join("cache");
+        let cache_root = mj_core::harness_runtime::managed_harness_cache_root(
+            Some(cache.as_os_str()),
+            Some(ambient_home.as_os_str()),
+        )
+        .unwrap();
+        let install =
+            mj_core::harness_runtime::managed_harness_install_dir(&cache_root, HarnessKind::Dsh);
+        let selected = mj_core::harness_runtime::pin(HarnessKind::Dsh);
+        let bridge = install.join(selected.entrypoint);
+        std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
+        write_script(
+            bridge.parent().unwrap(),
+            bridge.file_name().unwrap().to_str().unwrap(),
+            "#!/bin/sh\nexit 0\n",
+        );
+        let manifest =
+            mj_core::harness_runtime::ManagedHarnessManifest::for_harness(HarnessKind::Dsh);
+        mj_core::config::atomic_write(
+            &install.join(mj_core::harness_runtime::MANIFEST_FILE),
+            &serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -984,6 +1022,8 @@ mod tests {
             .env("MJ_TEST_SIGNIN_ROOT", directory.path())
             .env("MJ_TEST_ACCOUNT_SHELL", &slow_shell)
             .env("MJ_TEST_AMBIENT_VALUE", "kept")
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
+            .env("XDG_CACHE_HOME", cache)
             .env("HOME", ambient_home);
         let result = tokio::time::timeout(
             Duration::from_secs(5),

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue, SettingsDocument, SettingsEdit, SettingsPage } from '../../api/types';
 import { useUiStore } from '../../stores/useUiStore';
+import { GEMINI_SUBAGENT_TOS_WARNING } from './geminiSubagentGuard';
 import SettingsView from './SettingsView';
 
 const api = vi.hoisted(() => ({ getSettings: vi.fn(), getSettingsPage: vi.fn(), editSettings: vi.fn(), saveSettings: vi.fn() }));
@@ -127,6 +128,59 @@ describe('SettingsView live settings', () => {
     expect(within(alert.parentElement as HTMLElement).getByRole('textbox', { name: 'Name' })).toHaveValue('bad');
     await changeName('good');
     await waitFor(() => expect(screen.queryByText('Invalid name')).not.toBeInTheDocument());
+  });
+
+  it('opens the Gemini warning and reverts a refused choice, then closes on OK', async () => {
+    const modelPage = page();
+    modelPage.groups = [{ rows: [{
+      path: ['subagents', 'primary', '0', 'model'],
+      label: 'Model',
+      control: 'choice',
+      value: 'openai/gpt-4o',
+      choices: [
+        { value: 'openai/gpt-4o', label: 'GPT-4o' },
+        { value: 'provider/gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+        { value: 'anthropic/claude-sonnet', label: 'Claude Sonnet' },
+        { value: 'openai/gpt-4.1', label: 'GPT-4.1' },
+      ],
+    }] }];
+    api.getSettings.mockResolvedValue({ ...doc(), page: modelPage });
+    api.editSettings.mockResolvedValueOnce({ draft: draft(), page: modelPage, error: GEMINI_SUBAGENT_TOS_WARNING });
+    render(<SettingsView path={[]} />);
+    const model = await screen.findByRole('combobox', { name: 'Model' });
+    fireEvent.change(model, { target: { value: JSON.stringify('provider/gemini-2.5-pro') } });
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(GEMINI_SUBAGENT_TOS_WARNING);
+    expect(model).toHaveValue(JSON.stringify('openai/gpt-4o'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the Gemini warning and restores typed text, then closes on Escape', async () => {
+    const modelPage = page();
+    modelPage.groups = [{ rows: [{
+      path: ['subagents', 'primary', '0', 'model'],
+      label: 'Model',
+      control: 'text',
+      value: 'openai/gpt-4o',
+      placeholder: '',
+      number: false,
+    }] }];
+    api.getSettings.mockResolvedValue({ ...doc(), page: modelPage });
+    api.editSettings.mockResolvedValueOnce({ draft: draft(), page: modelPage, error: GEMINI_SUBAGENT_TOS_WARNING });
+    render(<SettingsView path={[]} />);
+    const model = await screen.findByRole('textbox', { name: 'Model' });
+    fireEvent.change(model, { target: { value: 'provider/Gemini-2.5-Pro' } });
+    fireEvent.blur(model);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(GEMINI_SUBAGENT_TOS_WARNING);
+    await waitFor(() => expect(model).toHaveValue('openai/gpt-4o'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it.each(['escape', 'restore'])('clears a rejected value on %s and permits saving other edits', async method => {
