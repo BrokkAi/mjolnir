@@ -2543,23 +2543,27 @@ mod tests {
             mj_core::harness_runtime::baked_harness_install_dir(&baked, HarnessKind::Dsh)
                 .join(pin.entrypoint);
         let ambient = root.path().join("bin/dsh-acp");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bridge-version.sh");
+        std::os::unix::fs::symlink(fixture, &ambient).unwrap();
         let policy = ExecutionPolicy::ConfiguredApprovals;
         let (command, args) = mj_core::harness_runtime::fallback_launch(HarnessKind::Dsh, policy);
-        let locate_dsh = |runtime_policy| {
+        let locate_dsh = |runtime_policy, environment: &BTreeMap<String, String>| {
             run_async(locate(
                 runtime_policy,
                 HarnessKind::Dsh,
                 policy,
                 Path::new(&command),
                 &args,
-                &environment,
+                environment,
             ))
         };
         for version in ["0.3.0", "0.8.0", "0.8.2"] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&ambient, format!("#!/bin/sh\necho 'dsh-acp {version}'\n")).unwrap();
-            std::fs::set_permissions(&ambient, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let located = locate_dsh(HarnessRuntimePolicy::Ambient).unwrap();
+            environment.insert(
+                "MJ_TEST_BRIDGE_VERSION".into(),
+                format!("dsh-acp {version}"),
+            );
+            let located = locate_dsh(HarnessRuntimePolicy::Ambient, &environment).unwrap();
             assert_eq!(
                 located.command,
                 if version == "0.8.2" {
@@ -2576,10 +2580,12 @@ mod tests {
             );
         }
         assert_eq!(
-            locate_dsh(HarnessRuntimePolicy::Managed).unwrap().command,
+            locate_dsh(HarnessRuntimePolicy::Managed, &environment)
+                .unwrap()
+                .command,
             baked_entry
         );
-        let image = locate_dsh(HarnessRuntimePolicy::Image).unwrap();
+        let image = locate_dsh(HarnessRuntimePolicy::Image, &environment).unwrap();
         assert_eq!(image.command, ambient.canonicalize().unwrap());
         assert_eq!(image.environment["DSH_ACP_SYSTEM_PROMPT"], "");
         assert!(image.args.is_empty());
