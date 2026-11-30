@@ -267,7 +267,23 @@ fn unanswered_keys_listed_in_reports(
     parent: &str,
     child: &str,
 ) -> Result<std::collections::BTreeSet<String>> {
-    let mut statement = connection.prepare("SELECT DISTINCT keys.value FROM mailbox_outbox AS report, json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys WHERE report.target_session_id=?1 AND report.event_key LIKE 'subagent-finished-%' AND json_extract(report.event_json, '$.body.report.child_session_id')=?2")?;
+    // A report only counts as advice if the parent could have read it: a
+    // delivery failure (including an unaccepted /clear) or an accepted report
+    // the parent later discarded did not tell the parent anything, so a later
+    // finish must still name those keys.
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT keys.value
+         FROM mailbox_outbox AS report
+         LEFT JOIN mailbox_delivery_state AS state
+           ON state.session_id = report.target_session_id
+          AND state.event_key = report.event_key
+         CROSS JOIN json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys
+         WHERE report.target_session_id=?1
+           AND report.event_key LIKE 'subagent-finished-%'
+           AND json_extract(report.event_json, '$.body.report.child_session_id')=?2
+           AND report.failure IS NULL
+           AND state.discarded_reason IS NULL",
+    )?;
     Ok(statement
         .query_map(params![parent, child], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -869,6 +885,226 @@ mod tests {
             Some(newer)
         );
     }
+    // Hard-won: #1725: a failed or /clear-discarded finish report never reached
+    // the parent, so it must not suppress resend advice on a later finish.
+    #[test]
+    fn unanswered_keys_ignore_failed_and_clear_discarded_finish_reports() {
+        const CHILD: &str = "MJ_TEST_UNANSWERED_KEYS_REPORT_STATE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "unanswered_keys_ignore_failed_and_clear_discarded_finish_reports",
+            ))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "unanswered-report-state")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let parent = crate::database::test_fixtures::checkpoint_test_session("parent");
+        save_session(&parent).unwrap();
+        let children = ["queued", "delivered", "failed", "discarded"];
+        for child in children {
+            let relation: mj_core::subagent::SubagentRecord =
+                serde_json::from_value(serde_json::json!({
+                    "child_session_id":child, "parent_session_id":"parent", "task_name":"audit",
+                    "profile_id":"profile", "working_directory":"", "initial_prompt":"audit",
+                    "request_key":format!("task-{child}"), "created_at":"now"
+                }))
+                .unwrap();
+            save_subagent_session(
+                &crate::database::test_fixtures::checkpoint_test_session(child),
+                &relation,
+            )
+            .unwrap();
+        }
+        let seed_identity = |ordinal: u64| -> mj_core::subagent::SubagentFinishIdentity {
+            serde_json::from_value(serde_json::json!({
+                "kind":"terminal", "state":"completed", "detail":"prior report",
+                "last_completed_ordinal":ordinal
+            }))
+            .unwrap()
+        };
+        let report = |child: &str, keys: &[&str], deliveries: bool| {
+            let mut value = serde_json::json!({
+                "child_session_id":child, "task_name":"audit", "state":"completed",
+                "finished":true, "unanswered_event_keys":keys,
+                "output":"report", "report_dir":"/reports/child"
+            });
+            if deliveries {
+                value["message_deliveries"] = keys
+                    .iter()
+                    .map(|key| {
+                        serde_json::json!({
+                            "event_key":key, "status":"unanswered", "message":"queued"
+                        })
+                    })
+                    .collect();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let event = |key: &str, report: mj_core::mailbox::SubagentFinishedReport| {
+            serde_json::to_string(&mj_core::mailbox::MailboxEvent {
+                key: key.into(),
+                source: "mjolnir".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::SubagentFinished {
+                    report: Box::new(report),
+                },
+            })
+            .unwrap()
+        };
+        struct Seed {
+            child: &'static str,
+            accepted_at: Option<&'static str>,
+            accepted_ordinal: Option<u64>,
+            failure: Option<&'static str>,
+            state: bool,
+            discarded: bool,
+        }
+        let seeds = [
+            Seed {
+                child: "queued",
+                accepted_at: None,
+                accepted_ordinal: None,
+                failure: None,
+                state: false,
+                discarded: false,
+            },
+            Seed {
+                child: "delivered",
+                accepted_at: Some("2026-08-12T00:00:01Z"),
+                accepted_ordinal: Some(1),
+                failure: None,
+                state: true,
+                discarded: false,
+            },
+            Seed {
+                child: "failed",
+                accepted_at: Some("2026-08-12T00:00:02Z"),
+                accepted_ordinal: None,
+                failure: Some(crate::database::mailbox::MAILBOX_CLEARED_REASON),
+                state: false,
+                discarded: false,
+            },
+            Seed {
+                child: "discarded",
+                accepted_at: Some("2026-08-12T00:00:03Z"),
+                accepted_ordinal: Some(1),
+                failure: None,
+                state: true,
+                discarded: true,
+            },
+        ];
+        let seeded = seeds
+            .into_iter()
+            .map(|seed| {
+                let key = subagent_report_key("parent", seed.child, &seed_identity(1));
+                let json = event(&key, report(seed.child, &["A", "B"], false));
+                (
+                    seed.child,
+                    key,
+                    seed.accepted_at,
+                    seed.accepted_ordinal,
+                    seed.failure,
+                    seed.state,
+                    seed.discarded,
+                    json,
+                )
+            })
+            .collect::<Vec<_>>();
+        submit_database_write("seed finish reports", move |connection| {
+            for (_child, key, accepted_at, accepted_ordinal, failure, state, discarded, json) in
+                seeded
+            {
+                connection.execute(
+                    "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at,accepted_ordinal,failure)
+                     VALUES (?1,'parent',?2,1,0,'2026-08-12T00:00:00Z',?3,?4,?5)",
+                    params![key, json, accepted_at, accepted_ordinal, failure],
+                )?;
+                if state {
+                    connection.execute(
+                        "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason)
+                         VALUES ('parent',?1,?2,1,?3)",
+                        params![
+                            key,
+                            accepted_ordinal,
+                            discarded.then_some(crate::database::mailbox::MAILBOX_CLEARED_REASON)
+                        ],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut advised = std::collections::BTreeMap::new();
+        for child in children {
+            let identity = seed_identity(2);
+            enqueue_subagent_reports(
+                "parent".into(),
+                vec![(identity.clone(), report(child, &["A", "B", "C"], true))],
+                Vec::new(),
+            )
+            .unwrap();
+            let key = subagent_report_key("parent", child, &identity);
+            let stored: String = submit_database_write("read advised report", move |connection| {
+                Ok(connection.query_row(
+                    "SELECT event_json FROM mailbox_outbox WHERE event_key=?1",
+                    [key],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+            let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&stored).unwrap();
+            let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+                panic!("wrong report")
+            };
+            let deliveries = report
+                .message_deliveries
+                .iter()
+                .map(|delivery| {
+                    (
+                        delivery["event_key"].as_str().unwrap().to_owned(),
+                        delivery["status"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            advised.insert(child, (report.unanswered_event_keys, deliveries));
+        }
+        assert_eq!(
+            advised["queued"].0,
+            ["C"],
+            "a queued report was already advised"
+        );
+        assert_eq!(advised["queued"].1, [("C".into(), "unanswered".into())]);
+        assert_eq!(
+            advised["delivered"].0,
+            ["C"],
+            "a delivered report was already advised"
+        );
+        assert_eq!(
+            advised["failed"].0,
+            ["A", "B", "C"],
+            "a report that failed before acceptance never advised the parent"
+        );
+        assert_eq!(
+            advised["discarded"].0,
+            ["A", "B", "C"],
+            "a report discarded by /clear after acceptance never advised the parent"
+        );
+        assert_eq!(
+            advised["discarded"].1,
+            [
+                ("A".into(), "unanswered".into()),
+                ("B".into(), "unanswered".into()),
+                ("C".into(), "unanswered".into()),
+            ]
+        );
+    }
+
     // Hard-won: #1302: an undelivered old wait owned reports that reconciliation skipped.
     #[test]
     fn retiring_legacy_wait_transfers_reports_atomically() {

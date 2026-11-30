@@ -10859,6 +10859,12 @@ fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
         work_facts: None,
     };
     let conn = open(&path).unwrap();
+    let unanswered_root = "mailbox-wake-87654321";
+    let unanswered_continuation = mj_core::continuation::restart_continuation_id(unanswered_root);
+    let unanswered_earlier_2 =
+        mj_core::continuation::restart_continuation_id(&unanswered_continuation);
+    let unanswered_earlier_3 =
+        mj_core::continuation::restart_continuation_id(&unanswered_earlier_2);
     for entry in [
         turn(
             "ordinary-prompt",
@@ -10878,6 +10884,29 @@ fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
         turn(
             &continuation,
             6,
+            TurnOutcomeKind::Completed {
+                stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+            },
+        ),
+        // The same root with two older attempts is still an unanswered turn:
+        // neither earlier attempt was interrupted or cancelled.
+        turn(
+            &unanswered_earlier_2,
+            7,
+            TurnOutcomeKind::Completed {
+                stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+            },
+        ),
+        turn(
+            &unanswered_earlier_3,
+            8,
+            TurnOutcomeKind::Completed {
+                stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+            },
+        ),
+        turn(
+            &unanswered_continuation,
+            10,
             TurnOutcomeKind::Completed {
                 stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
             },
@@ -10914,11 +10943,35 @@ fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
         &mutation,
     )
     .unwrap();
+    let mutation = MaterializedSessionMutation {
+        mailbox_deliveries: vec![Delivery::ClaimedByCommand {
+            event_keys: vec!["key-2".into()],
+            carrier_command_id: unanswered_root.into(),
+            path: Path::Wake,
+            ordinal: 2,
+        }],
+        ..Default::default()
+    };
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        2,
+        &event_digest(1),
+        &event_digest(2),
+        &mutation,
+    )
+    .unwrap();
     let conn = open(&path).unwrap();
-    assert_eq!(
-        load_projected_mailbox_deliveries(&conn, "session-1").unwrap()[0].status,
-        Status::Unknown
-    );
+    let deliveries = load_projected_mailbox_deliveries(&conn, "session-1").unwrap();
+    let status = |key: &str| {
+        deliveries
+            .iter()
+            .find(|delivery| delivery.event_key == key)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status("key"), Status::Unknown);
+    assert_eq!(status("key-2"), Status::Unanswered);
     assert_eq!(
         load_child_report_view(&conn, "session-1")
             .unwrap()

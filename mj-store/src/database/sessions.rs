@@ -309,6 +309,13 @@ pub fn mark_subagent_turn_noticed(child_session_id: &str, turn: u64) -> Result<(
 
 pub fn load_subagent(child_session_id: &str) -> Result<Option<mj_core::subagent::SubagentRecord>> {
     let connection = open_reader(&database_path())?;
+    load_subagent_with(&connection, child_session_id)
+}
+
+pub(super) fn load_subagent_with(
+    connection: &Connection,
+    child_session_id: &str,
+) -> Result<Option<mj_core::subagent::SubagentRecord>> {
     connection
         .query_row(
             "SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1",
