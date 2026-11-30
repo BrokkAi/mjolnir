@@ -1265,6 +1265,18 @@ fn provider_rows(
         }
     }
     if !dialog.pace_expanded {
+        forecasts.sort_by(|a, b| {
+            let rank = |note: &str| {
+                if note.starts_with("dry") {
+                    0u8
+                } else if note == "over pace" || note.starts_with("tight") {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(&a.1).cmp(&rank(&b.1)).then_with(|| a.0.cmp(&b.0))
+        });
         let mut spans = vec![Span::styled("▸ Weekly Pace · ", theme::actionable())];
         if forecasts.is_empty() {
             spans.push(Span::styled("Forecast: none", theme::muted()));

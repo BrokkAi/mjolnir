@@ -1528,7 +1528,7 @@ fn golden_dashboard_dialogs() {
     }
     let collapsed = drawn(&mut usage, 120, 36);
     assert!(collapsed.iter().any(|line| {
-        line.contains("▸ Weekly Pace · Forecast: Anthropic slack · ~53% unused, OpenAI over pace")
+        line.contains("▸ Weekly Pace · Forecast: OpenAI over pace, Anthropic slack · ~53% unused")
     }));
     usage.handle_key(key(KeyCode::Right));
     drawn(&mut usage, 120, 36);
