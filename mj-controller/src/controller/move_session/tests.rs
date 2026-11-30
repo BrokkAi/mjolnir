@@ -1569,9 +1569,10 @@ mod staged_in_place_tests {
         });
     }
 
+    // Hard-won: #1724: a prior completed Move's receipt in launch.json blocked closing a dead worker during a later Move.
     #[test]
-    fn fenced_dead_worker_with_foreign_launch_refuses_checkpoint_only_reopen() {
-        if !isolated("fenced_dead_worker_with_foreign_launch_refuses_checkpoint_only_reopen") {
+    fn fenced_dead_worker_preserves_prior_move_receipt_on_checkpoint_only_reopen() {
+        if !isolated("fenced_dead_worker_preserves_prior_move_receipt_on_checkpoint_only_reopen") {
             return;
         }
         let _writer = crate::database::install_isolated_test_writer();
@@ -1583,12 +1584,11 @@ mod staged_in_place_tests {
         crate::database::save_move_operation(&operation).unwrap();
         let path = fixture.worker_root.join("launch.json");
         let mut launch = mj_core::worker_launch::WorkerLaunchConfig::read(&path).unwrap();
-        launch.accepted_reload_operation_id = Some("other-move".into());
+        launch.accepted_reload_operation_id = Some("prior-move".into());
         launch
             .environment
-            .insert("AWS_PROFILE".into(), "other-aws".into());
+            .insert("AWS_PROFILE".into(), "prior-aws".into());
         launch.write(&path).unwrap();
-        let original_launch = fs::read(&path).unwrap();
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1599,7 +1599,8 @@ mod staged_in_place_tests {
                     crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
                 let mut executor = executor();
                 executor.test_liveness = Some("dead");
-                let outcome = fixture
+                executor.fail_purpose = Some("start detached Mjolnir worker");
+                let _ = fixture
                     .controller
                     .reconcile_cancelled_in_place_move(
                         &admission,
@@ -1610,22 +1611,19 @@ mod staged_in_place_tests {
                     )
                     .await
                     .unwrap();
-                assert!(matches!(
-                    outcome,
-                    super::super::InPlaceMoveReconciliation::NeedsRepair(
-                        super::super::super::lifecycle::LifecycleFailureReason::UnsealedMoveSource
-                    )
-                ));
-                assert!(
-                    !crate::database::load_move_operation(LATCH_RELAY_SESSION)
-                        .unwrap()
-                        .unwrap()
-                        .is_resolved()
+                let reopened = mj_core::worker_launch::WorkerLaunchConfig::read(&path).unwrap();
+                assert_eq!(
+                    reopened.run_mode,
+                    mj_core::worker_launch::WorkerRunMode::CheckpointOnly
                 );
-                assert_eq!(fs::read(path).unwrap(), original_launch);
-                let purposes = executor.purposes();
-                assert!(!purposes.is_empty());
-                assert!(purposes.iter().all(|purpose| purpose.contains("liveness")));
+                assert_eq!(
+                    reopened.accepted_reload_operation_id.as_deref(),
+                    Some("prior-move")
+                );
+                assert_eq!(
+                    reopened.environment.get("AWS_PROFILE").map(String::as_str),
+                    Some("prior-aws")
+                );
                 channels.shutdown.shutdown().await.unwrap();
             });
     }

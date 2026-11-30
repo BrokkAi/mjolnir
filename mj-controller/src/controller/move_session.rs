@@ -3016,12 +3016,6 @@ impl Controller {
                 let installed = super::lifecycle::origin_delta::read_wire::<mj_core::worker_launch::WorkerLaunchConfig>(
                     &backend, &id, &worker_root, "launch.json", executor,
                 )?;
-                if let Some(other) = installed.as_ref()
-                    .and_then(|launch| launch.accepted_reload_operation_id.as_deref())
-                    .filter(|other| *other != operation.operation_id.as_str())
-                {
-                    bail!("cannot reopen dead Move worker in checkpoint-only mode: launch.json belongs to Move operation {other}");
-                }
                 let owner = relay.owner().context("missing worker ownership")?;
                 let connection = owner.scope(Box::pin(self.restart_worker_for_checkpoint_only_with_launch(&id, executor, &backend, &worker_root, &reconnect, installed))).await?;
                 relay.0 = Some(Box::pin(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection)).await?);

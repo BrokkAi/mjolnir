@@ -12863,7 +12863,7 @@ async fn fenced_dead_worker_in_place_move_close() {
     mj_core::worker_build::verify_worker_build(&worker_binary).unwrap();
     const CHILD: &str = "MJ_TEST_FENCED_DEAD_CHILD_CLOSE";
     if std::env::var_os(CHILD).is_none() {
-        for scenario in ["plain", "dest-aws", "no-aws"] {
+        for scenario in ["plain", "prior-move", "dest-aws", "no-aws"] {
             let directory = tempfile::tempdir().unwrap();
             mj_controller::controller::test_support::IsolatedTest::new(
                 mj_controller::controller::test_support::test_name(module_path!(), NAME),
@@ -12922,8 +12922,11 @@ async fn fenced_dead_worker_in_place_move_close() {
     let mut child = runtime_test_session(LATCH_RELAY_SESSION, &workspace.id, SessionState::Closing);
     child.project_directory = Some(parent_dir.clone());
     let scenario = std::env::var(CHILD).unwrap();
-    if scenario != "plain" {
+    let started_destination = matches!(scenario.as_str(), "dest-aws" | "no-aws");
+    if started_destination {
         child.staged_aws_profile = Some("source-aws".into());
+    } else if scenario == "prior-move" {
+        child.staged_aws_profile = Some("prior-aws".into());
     }
     child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
         worker_root: child_root.clone(),
@@ -12937,7 +12940,7 @@ async fn fenced_dead_worker_in_place_move_close() {
     operation.phase = mj_core::state::MovePhase::Cancelled;
     operation.cancellation_requested = true;
     operation.queue_admission_started = false;
-    if scenario != "plain" {
+    if started_destination || scenario == "prior-move" {
         operation.selection.profile_id = Some("destination".into());
     }
     let mut controller = Controller::load().unwrap();
@@ -12951,7 +12954,7 @@ async fn fenced_dead_worker_in_place_move_close() {
     )
     .await
     .unwrap();
-    if scenario != "plain" {
+    if started_destination {
         mj_worker::stand_in_relay::seed_in_place_hold(&child_root, &operation.operation_id, true);
         let mut launch =
             mj_core::worker_launch::WorkerLaunchConfig::read(&child_root.join("launch.json"))
@@ -12964,6 +12967,15 @@ async fn fenced_dead_worker_in_place_move_close() {
         } else {
             launch.environment.remove("AWS_PROFILE");
         }
+        launch.write(&child_root.join("launch.json")).unwrap();
+    } else if scenario == "prior-move" {
+        let mut launch =
+            mj_core::worker_launch::WorkerLaunchConfig::read(&child_root.join("launch.json"))
+                .unwrap();
+        launch.accepted_reload_operation_id = Some("prior-completed-move".into());
+        launch
+            .environment
+            .insert("AWS_PROFILE".into(), "prior-aws".into());
         launch.write(&child_root.join("launch.json")).unwrap();
     }
     drop(admission);
@@ -13019,7 +13031,7 @@ async fn fenced_dead_worker_in_place_move_close() {
         "startup recovery must not start a worker"
     );
     drop(admission);
-    if scenario != "plain" {
+    if started_destination || scenario == "prior-move" {
         let admission =
             mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
         let mut pending = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
@@ -13043,20 +13055,33 @@ async fn fenced_dead_worker_in_place_move_close() {
             .unwrap()
             .unwrap();
         assert_eq!(saved.state, SessionState::Error);
-        assert_eq!(saved.last_profile, "destination");
-        let expected_aws = (scenario == "dest-aws").then_some("dest-aws");
-        assert_eq!(saved.staged_aws_profile.as_deref(), expected_aws);
         let installed =
             mj_core::worker_launch::WorkerLaunchConfig::read(&child_root.join("launch.json"))
                 .unwrap();
-        assert_eq!(
-            installed.accepted_reload_operation_id.as_deref(),
-            Some(pending.operation_id.as_str())
-        );
-        assert_eq!(
-            installed.environment.get("AWS_PROFILE").map(String::as_str),
-            expected_aws
-        );
+        if started_destination {
+            assert_eq!(saved.last_profile, "destination");
+            let expected_aws = (scenario == "dest-aws").then_some("dest-aws");
+            assert_eq!(saved.staged_aws_profile.as_deref(), expected_aws);
+            assert_eq!(
+                installed.accepted_reload_operation_id.as_deref(),
+                Some(pending.operation_id.as_str())
+            );
+            assert_eq!(
+                installed.environment.get("AWS_PROFILE").map(String::as_str),
+                expected_aws
+            );
+        } else {
+            assert_eq!(saved.last_profile, "codex");
+            assert_eq!(saved.staged_aws_profile.as_deref(), Some("prior-aws"));
+            assert_eq!(
+                installed.accepted_reload_operation_id.as_deref(),
+                Some("prior-completed-move")
+            );
+            assert_eq!(
+                installed.environment.get("AWS_PROFILE").map(String::as_str),
+                Some("prior-aws")
+            );
+        }
     }
     let recovery = channels.control.session_gate.clone();
     let upgrades =
