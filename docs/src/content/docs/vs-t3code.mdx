@@ -6,23 +6,21 @@ description: Six concrete reasons to switch from T3 Code to Mjolnir—multi-host
 import { Image } from 'astro:assets';
 import usageDashboardShot from '../../assets/screenshots/web-usage-dashboard.png';
 
-T3 Code is a slick desktop and mobile GUI for driving coding agents on your
+T3 Code is a desktop and mobile GUI for driving coding agents on your
 machine. Mjolnir is a session control plane built for engineers who run a fleet
-of agents across multiple hosts, containers, and subscriptions—and want their
-infrastructure to stay out of the way while those agents actually ship code.
+of agents across multiple hosts, containers, and subscriptions, and want
+to automate management of routine tasks without giving up control of the ones
+that matter.
 
 ## What T3 Code does better than Mjolnir
 
-Be honest about the trade-off up front: **T3 Code has a polished Electron
-desktop app and native iOS and Android apps.** Mjolnir intentionally removed
-its native desktop shell and has no app-store mobile apps. Mjolnir gives you a
-fast native Rust terminal dashboard and a mobile-friendly [Web UI](/web-viewer/)
-(with PWA install and Web Push over Tailscale HTTPS), not an Electron window
-with a built-in PR browser.
+**T3 Code has a polished Electron
+desktop app and native iOS and Android apps.** Mjolnir has neither of those
+if a native desktop GUI or store-distributed phone app is your top priority,
+T3 Code wins.
 
-If a native desktop GUI or store-distributed phone app is your top priority,
-T3 Code wins that round. For almost everything else that breaks when you scale
-past a couple of local threads, switch to Mjolnir.
+For almost everything else that breaks when you scale
+past a couple of local threads, you should use Mjolnir. Here's why.
 
 ---
 
@@ -37,32 +35,30 @@ where it started, and there is no shared project memory across hosts or
 harnesses.
 
 Mjolnir puts **one controller daemon** in charge of state while lightweight
-workers run on every host you attach—your laptop, Linux boxes over SSH, or
-on-demand cloud instances:
+workers (managed by the daemon, not manually installed) run on every host
+you attach—your laptop, Linux boxes over SSH, or on-demand cloud instances:
 
-- **Central session history and shared project memory:** Every transcript lands
-  in the daemon's central store and SessionWiki index, so past work stays
-  searchable (both in the UI and by agents via `mj-memory`'s `search_history`
-  and `read_session`) even after a container or remote box is gone. Canonical
+- **Central session history and shared project memory:** this means that
+  past work stays
+  searchable (both in the UI and by agents) even after a container or remote box is gone. Canonical
   [project memory](/workspaces-bundles/) is staged into every session and
   three-way merged back across sessions, harnesses, and hosts.
 - **Move sessions between hosts (or profiles in place):** Start a task on your
   laptop, then **Move** the same logical session to a beefy SSH build box or
-  EC2 host. Moving to another host interrupts active processes, captures a
-  byte-for-byte verified Git-state checkpoint before tearing anything down, and
+  EC2 host. Moving to another host captures a Git-state checkpoint and
   rebuilds the session on the new host; moving in place on the same host
-  interrupts any active turn to swap profiles or harnesses while keeping the
+  interrupts the active turn to swap profiles or harnesses while keeping the
   checkout and build caches intact ([Durability and recovery](/durability/)).
   (T3 Code can switch providers within a thread on the same host using saved
   conversation context, but cannot move a thread to another host.)
 - **Daemon durability that survives restarts and upgrades:** On every host,
   `mj-worker` owns the durable prompt queue, event journal, active turns,
   pending questions, and in-flight code reviews independently of `mj daemon`.
-  Restart or upgrade the daemon—or close your laptop while remote hosts keep
-  working—and your agents never drop a turn. Restarting a T3 server interrupts
+  Restart or upgrade the daemon, or close your laptop while remote hosts keep
+  working, and your agents never drop a turn. Restarting a T3 server interrupts
   active turns.
 - **Built-in `mj ec2` host provisioning:** When local machines run out of CPU
-  or RAM, `mj ec2 create`, `list`, `tune`, and `destroy` spin up and manage
+  or RAM, `mj ec2` can `create`, `list`, `tune`, and `destroy` 
   cloud hosts straight from Mjolnir without turning every VM into a pet server
   ([AWS EC2](/aws/)).
 
@@ -72,9 +68,11 @@ multiple machines and bursting into EC2, see
 
 ### 2. You care about agent isolation
 
-Giving an agent unrestricted shell access in a bare Git worktree is not
-isolation—it is hoping the agent behaves. A worktree separates source files,
-not processes, credentials, ports, or your home directory.
+Giving an agent unrestricted shell access in a bare Git worktree means it's
+a matter of when, not if, an agent does something you regret in pursuit of
+its goal. A worktree separates source files,
+not processes, credentials, or ports, and it doesn't wall rogue tool calls
+off from your home directory or anything else.
 
 **Why not just use Git worktrees?** Mjolnir originally used linked worktrees
 too, and we moved managed sessions to **independent clones inside disposable
@@ -89,7 +87,8 @@ worktrees carry real structural baggage at scale:
   exceptions.
 - **Blast radius and messy cleanup:** On a bare host, an unconstrained agent
   can still touch your home directory, install stray packages, collide on
-  localhost ports, and clutter your host repository with session branches. In a
+  localhost ports, and clutter your host repository with session branches or
+  temporary state in hard-to-track places. In a
   Mjolnir container, the harness runs in full-access mode inside a disposable
   boundary with **no Git connection back to your host checkout**. When you
   suspend a session, Mjolnir verifies and archives its Git state before
@@ -127,35 +126,31 @@ failover across accounts.
 Mjolnir treats your subscriptions as a single pool and squeezes every dollar
 out of them ([Usage and quota](/usage-and-quota/)):
 
-- **Quota-aware load balancing and fault-driven probes:** Mjolnir tracks short
-  and weekly windows, burn-rate pace, and independent Antigravity pools across
-  all your accounts. New work automatically picks the best healthy pool using
-  runway checks rather than blind round-robin, fires deduplicated probes
-  immediately on `429`/overload responses, and strictly gates paid credit
+- **Quota-aware load balancing and fault-driven probes:** Mjolnir tracks 5h
+  and weekly windows and burn-rate pace
+  all your accounts. New work uses recent demand to automatically pick the best healthy pool by
+  role rather than blind round-robin, handles `429`/overload responses, and strictly gates paid credit
   overages.
 - **In-place automove on quota stops:** When a session hits a long-window
-  subscription limit (with Jev enabled), Mjolnir does not just stall until
-  tomorrow—it automatically moves the session in place to another eligible
+  subscription limit, Mjolnir automatically moves the session in place to another eligible
   account on the same harness, keeping the container, filesystem, and native
   conversation continuity intact. If no sibling account is free, it schedules
-  automatic resumption one minute after reset (up to 16 hours).
+  automatic resumption after quota reset.
 - **Distinct sub-agent roles instead of "let the parent spawn whatever":** T3's
   `delegate_task` lets a parent request arbitrary provider/model combinations,
-  which either couples prompts to brittle account setup or wastes frontier
-  tokens on mechanical work. We also tried letting a classifier pick sub-agent
-  effort adaptively—it rated 50 out of 56 tasks `xhigh`. Mjolnir instead splits
+  which is either wasteful (if the operator provides no guidance) or tedious
+  (if he does). Mjolnir instead splits
   sub-agents into explicit **`straightforward`** (fast/cheap model for bounded
   mapping, builds, tests, and mechanical edits) and **`subtle`** (frontier
   model for multi-file implementation and ambiguous design) roles, plus an
   optional read-only **`oracle`** advisor. The parent makes a clean semantic
   choice; Mjolnir routes each child to whichever eligible subscription has the
-  most quota, parks finished children to free memory, wakes them via mid-turn
-  mailboxes, and attaches worker-observed finish facts alongside their report.
-  In our benchmarks, letting Opus drive cheaper cross-provider sub-agents cut
+  most quota, parks finished children to free memory, wakes them as needed via mid-turn
+  mailboxes, and attaches facts about agents state (like still-running tests) alongside their report.
+  In our benchmarks, [letting Opus drive cheaper cross-provider sub-agents](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/) cut
   spend by **~60% with zero loss in intelligence** (at roughly 2× wall-clock
   latency for the delegated tasks).
-- **Cross-harness parity and Mjolnir's guardian so you aren't punished for
-  switching providers:** Using multiple subscriptions is miserable when every
+- **Cross-harness parity:** Using multiple subscriptions is miserable when every
   harness is missing a different basic feature. Mjolnir smooths out the rough
   edges across all eight harnesses:
   - **Universal shared project memory:** Works identically across all eight
@@ -164,7 +159,7 @@ out of them ([Usage and quota](/usage-and-quota/)):
   - **Mjolnir's guardian on raw hosts:** When you run a session bare on a host
     with configured approvals, Mjolnir's guardian reviews escalated tool
     permissions automatically (using a local classifier, a configured utility
-    model, or ACP fallback)—giving harnesses that ship no reviewer of their own
+    model, or ACP fallback), giving harnesses that ship no reviewer of their own
     (Kimi, OpenCode, DSH) the same low-friction safety net and keeping you from
     babysitting approval prompts on any harness.
   - **Backfilled harness tools via `mj-claude` MCP:** Selective worker tools
@@ -179,15 +174,12 @@ out of them ([Usage and quota](/usage-and-quota/)):
   <figcaption>Mjolnir's Usage Dashboard tracks provider pace, remaining tanks, primary vs. sub-agent role spend, and a selectable 24-hour timeline across all your subscriptions.</figcaption>
 </figure>
 
-Read the benchmarks behind this design in
-[A cheapskate's guide to coding with expensive models](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/).
-
 ### 4. You want to save time and money with BYOK review
 
-Hosted AI code review products charge $1+ per diff or steep per-seat fees—and
-human line-by-line review of agent-generated PRs doesn't scale once you're
+Hosted AI code review products charge $1+ per diff or steep per-seat fees, and
+[human line-by-line review of agent-generated PRs doesn't scale](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/) once you're
 running multiple sessions. T3 Code gives you a nice diff/PR UI and an on-demand
-review guide, not an enforced multi-model gate.
+review guide, but these are tools for 2025's agents.
 
 Mjolnir builds **BYOK, cross-provider pre-push code review** straight into the
 agent loop ([Code review](/turn-review/)):
@@ -196,7 +188,7 @@ agent loop ([Code review](/turn-review/)):
   independent reviewer slots (or click **Autoconfigure**), mix providers so a
   different model family challenges the author's code, and add an optional
   Relation Brief writer for cross-file call/state context.
-- **Faster, cheaper, and catches more bugs:** In our 70-diff benchmark, pairing
+- **Faster, cheaper, and catches more bugs:** In [our 70-diff benchmark](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), pairing
   **Sol 6.2/medium + Terra 6.1/xhigh** in Mjolnir caught **222 confirmed
   findings for $0.28 in 111s** (and fast mode `Sol 6.2/low + Terra 6.1/high`
   caught **165 findings for $0.20 in 55s**) versus Greptile's **117 findings
@@ -207,11 +199,6 @@ agent loop ([Code review](/turn-review/)):
   and Mjolnir's Git pre-push hook verifies `refs/mj/reviewed/` (or recorded
   overrides) before code leaves the checkout—with automatic exemptions for
   plain documentation changes and conflict-free upstream merges.
-
-See the data in
-[It's time to rip off the band-aid and stop performing code reviews](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/)
-and
-[Sol 6.2 is god-tier at code review](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/).
 
 ### 5. You have more than a handful of agents running concurrently
 
@@ -226,19 +213,19 @@ relay. Mjolnir goes further for high-concurrency unattended work
 
 - **Semantic attention classification (Jev / GLiDE) + automatic GitHub Watch:**
   Beyond explicit forms and failures, Mjolnir runs a hosted attention
-  classifier (Fastino's GLiDE, provided free through a Brokk proxy) that
+  classifier (Fastino's GLiDE, provided free through a hosted proxy) that
   distinguishes a turn that is genuinely waiting on your decision or produced
   an important finding from ordinary finished output. Separately,
   [GitHub Watch](/github-watch/) automatically subscribes sessions to GitHub
   issues and PRs they create, comment on, or review and delivers follow-up
   activity straight to the owning session's durable mailbox—without needing any
   relevance classifier.
-- **One Inbox, no Brokk push relay:** Review and answer open forms in the
+- **One Inbox, no relay:** Review and answer open forms in the
   terminal **Notifications** pane or the **Web UI Inbox** (`/#notifications`),
   jump straight to the most urgent session across workspaces with `prefix+o` or
   **Priority** sort, and receive encrypted **Web Push** on your phone using
   standard browser push delivery (paired with Tailscale HTTPS for the Web UI)
-  rather than routing traffic through a Mjolnir-hosted relay.
+  rather than routing traffic through a relay.
 - **AFK mode so agents don't stall when you walk away:** Hit **Go AFK** (from
   the TUI command palette, the Web Inbox, or `mj daemon afk on`)—or configure
   `auto_afk_minutes` to kick in automatically. AFK presence persists in the
@@ -251,14 +238,6 @@ Read how we benchmarked and chose the classifier in
 [Comparing Jev, Gemini, and OpenAI decision models](https://blog.slopcop.com/comparing-jev-gemini-and-openai-decision-models/).
 
 ### 6. You want a scriptable API
-
-T3 Code documents an OAuth MCP server (`/mcp`), a local `t3 thread` CLI
-(`start`/`send`/`show`/`list`), and task-trigger webhooks as its programmatic
-interface for external MCP clients and thread automation—but it does **not**
-ship a documented stable REST API (its internal HTTP and WebSocket endpoints
-are versioned client RPC, and MCP tokens are explicitly barred from `/api` and
-`/ws`), and it is **not** an outbound ACP agent server (T3 consumes ACP agents;
-editors and external orchestrators cannot speak ACP *to* T3).
 
 Mjolnir is built to be driven by scripts, CI jobs, editors, and other agents
 without brittle scraping:
@@ -284,15 +263,14 @@ without brittle scraping:
 | | T3 Code | Mjolnir |
 | --- | --- | --- |
 | **Desktop & mobile apps** | Electron desktop + native iOS and Android apps | Native Rust TUI + browser/PWA [Web UI](/web-viewer/) with encrypted Web Push |
-| **Multi-host state & sync** | Isolated `statev2.sqlite` per host; search fans out to online hosts only; threads stay on one host | Central daemon store + SessionWiki + shared [project memory](/workspaces-bundles/); checkpointed **Move** across hosts; built-in `mj ec2` |
+| **Multi-host state & sync** | Isolated `statev2.sqlite` per host; search fans out to online hosts only; threads stay on one host | Central daemon store + shared [project memory](/workspaces-bundles/); checkpointed **Move** across hosts; built-in `mj ec2` |
 | **Restart durability** | Restarting the T3 server interrupts active turns | Host-side `mj-worker` keeps turns, queues, questions, and reviews alive across daemon restarts and upgrades |
 | **Isolation & build speed** | Git worktrees + provider sandboxes on the host | Disposable Podman, Docker, and Apple containers with independent clones, shared Git object cache, and shared `mbx` build cache |
-| **Multiple subscriptions** | Manual selection or external proxy (`CLIProxyAPI`); reset waits stay on the same account | Built-in quota-aware load balancing, 429 fault probes, in-place automove, Usage Dashboard, and cross-harness tool/memory parity |
-| **Sub-agents** | Provider-native subagents + `delegate_task` with explicit provider/model choice | Semantic `straightforward` / `subtle` / `oracle` roles with automatic quota routing, parking/mailboxes, and `spawn_orchestrator` across hosts |
-| **Code review** | Interactive PR/diff UI + on-demand review guide | BYOK parallel cross-provider reviewers (up to 3) enforced by Git pre-push hook (`mj-review`) |
-| **High-concurrency triage** | Explicit provider states + mobile alerts via T3 Connect | GLiDE attention classifier, automatic [GitHub Watch](/github-watch/), unified Inbox, persisted AFK auto-continue, encrypted Web Push |
+| **Multiple subscriptions** | external proxy (`CLIProxyAPI`); reset waits stay on the same account | Built-in quota-aware load balancing, 429 fault probes, in-place automove, Usage Dashboard, and cross-harness tool/memory parity |
+| **Sub-agents** | `delegate_task` with explicit provider/model choice | Semantic roles with sophisticated load balancing |
+| **Code review** | Human-oriented PR/diff UI + review guide | BYOK parallel cross-provider reviewers (up to 3) enforced by Git pre-push hook (`mj-review`) |
+| **High-concurrency triage** | Provider states only | GLiDE attention classifier, automatic [GitHub Watch](/github-watch/), unified Inbox, persisted AFK auto-continue |
 | **Programmatic API** | OAuth MCP + local `t3 thread` CLI + task webhooks; no documented REST API or outbound ACP server | Documented bearer-token REST `/api/v1` + thin `mj` CLI (`--json`, diffs/exports/files) + outbound `mj acp` server |
-| **License** | MIT | GPL-3.0-only |
 
 ## Ready to switch?
 
