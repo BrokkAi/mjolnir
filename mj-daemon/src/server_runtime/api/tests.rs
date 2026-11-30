@@ -10176,8 +10176,8 @@ fn projected_wake_fixture(
         streaming: false,
     };
     conn.execute("INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child','answer',2,2,2,2,'agent',?1)",[serde_json::to_string(&body).unwrap()]).unwrap();
-    for key in ["parent-1", "peer-1"] {
-        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child',?1,1,'wake','mailbox-wake-12345678',1)",[key]).unwrap();
+    for (key, from_parent, sender) in [("parent-1", true, None), ("peer-1", false, Some("peer"))] {
+        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,sender_session_id,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child',?1,?2,?3,'wake','mailbox-wake-12345678',1)",rusqlite::params![key,from_parent,sender]).unwrap();
     }
     if answered {
         conn.execute("INSERT INTO subagent_turn_handbacks VALUES ('child','mailbox-wake-12345678','wake report',1)",[]).unwrap();
@@ -10196,12 +10196,8 @@ fn unanswered_wake_notice_retains_the_report_and_names_the_messages() {
     let (view, deliveries) = projected_wake_fixture(false);
     assert_eq!(view.final_message.as_deref(), Some("earlier report"));
     let mut progress = ChildProgress::settled(ReportState::Fallback);
-    progress.unanswered_event_keys = deliveries
-        .into_iter()
-        .filter(|d| d.status == mj_core::storage::ProjectedMailboxStatus::Unanswered)
-        .map(|d| d.event_key)
-        .collect();
-    progress.report_view = ChildReportSelection::Selected(Some(Box::new(view)));
+    apply_projected_child_report(&mut progress, &Some(view), &deliveries);
+    assert_eq!(progress.unanswered_event_keys, ["parent-1"]);
     let mut entry = wait_agent_entry(
         "child",
         "completed",
@@ -10211,6 +10207,18 @@ fn unanswered_wake_notice_retains_the_report_and_names_the_messages() {
         false,
     );
     entry["task_name"] = "audit".into();
+    let mut input = subagent_input::InputProgress::default();
+    input.add_mailbox_messages(Vec::new(), BTreeMap::from([("child".into(), deliveries)]));
+    input.annotate("child", &mut entry);
+    let rows = entry["message_deliveries"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["event_key"] == "parent-1" && row["status"] == "unanswered")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["event_key"] == "peer-1" && row["status"] == "unanswered")
+    );
     let report: mj_core::mailbox::SubagentFinishedReport = serde_json::from_value(entry).unwrap();
     let event = mj_core::mailbox::MailboxEvent {
         key: "child-finish".into(),
@@ -10223,11 +10231,17 @@ fn unanswered_wake_notice_retains_the_report_and_names_the_messages() {
     };
     let rendered = mj_core::mailbox::render_mailbox_event(&event);
     assert!(rendered.contains("earlier report"), "{rendered}");
+    assert!(rendered.contains("parent-1"), "{rendered}");
     assert!(
-        rendered.contains("parent-1") && rendered.contains("peer-1"),
+        rendered.contains("Message peer-1: unanswered via wake"),
         "{rendered}"
     );
-    assert!(rendered.contains("Resend your message"), "{rendered}");
+    let advice: Vec<_> = rendered
+        .lines()
+        .filter(|line| line.contains("Resend your message"))
+        .collect();
+    assert_eq!(advice.len(), 1, "{rendered}");
+    assert!(advice[0].contains("parent-1"), "{rendered}");
 }
 
 // Hard-won: #1705: a tool handback during an empty wake was called unanswered.

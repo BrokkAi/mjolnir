@@ -19,9 +19,16 @@ After this change, the protocol-100 relay journal remains the single fact author
 - [x] (2026-11-30 19:51Z, reverified) Milestone 2: Breaking SQLite migration (revision 168) adding `mailbox_delivery_state` and `subagent_turn_handbacks`, transactional projection, fixed `record_subagent_handback_to` duplicate/overwrite guards, unified read-time status derivation, and fixed `session_turn_usage` report query.
 - [x] (2026-11-30 19:51Z, reverified) Milestone 3: Cut over `InputProgress`, `list_agents`, finish notifications (with `#1459`-style transactional unanswered-key dedup in `enqueue_subagent_reports`), and `send_message` MCP receipts; delete `#1705` latest-handback heuristics and `accepted => delivered` mapping.
 - [x] (2026-11-30 19:51Z) Milestone 4: Audited the acceptance matrix, ran the real-worker fake-ACP scenario and web suites, and validated the affected workspace crates.
+- [x] (2026-11-30 20:10Z) Round-1 review: Record `/clear` discards for accepted pending mail, recover sender attribution for delivered pre-upgrade mail, and limit resend advice to parent-origin messages; validated all three regressions and affected suites.
 
 
 ## Surprises & Discoveries
+
+- Observation: `/clear` can discard a relay-accepted event before it is claimed; the projection must record that terminal discard alongside the outbox reset frontier and clear it only on a subsequent claim or explicit acknowledgement.
+  Evidence: `mailbox_delivery_state_clear_discards_only_pending_and_allows_new_claims`.
+
+- Observation: Deliveries after upgrade may be the first projected observation carrying sender metadata; matching retained outbox rows also supply missing attribution, while only parent-origin unanswered messages warrant parent resend advice.
+  Evidence: `mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution` and `unanswered_wake_notice_retains_the_report_and_names_the_messages`.
 
 - Observation: An output-bearing wake can be followed by the existing handback reminder, so the final substantive report may come from that reminder rather than the wake's raw output.
   Evidence: The real-worker fake-ACP scenario checks the wake's `acknowledged` state and the resulting report while leaving reminder policy intact.
@@ -114,6 +121,8 @@ After this change, the protocol-100 relay journal remains the single fact author
 ## Outcomes & Retrospective
 
 All four milestones are implemented and verified. A real daemon and worker with a fake ACP harness exercised startup and mid-turn mail, multiple keys in an empty wake, restart and relay replay, deduplicated resend advice, and an output-bearing wake. The checkpoint, restart, legacy and failure cases are also covered at the store, controller, worker relay and API boundaries; the complete matrix is in the implementation report. The full core, transcript, store, daemon and server suites passed, as did the selected controller/worker suites, affected-crate clippy, seven web unit tests and 29 deterministic browser tests. The isolated E2E daemon and workers were stopped. Cross-store archives lacking both an outbox row and sidecar cannot enumerate a missing event key; consumers that already know a key treat its absence as unknown. The `/api/v1` response remains unchanged; the finish report's optional key list is consumed through rendered transcript text by the web UI.
+
+Round-1 review fixes distinguish cleared pending mail from accepted mail, retain sender attribution for post-upgrade deliveries, and reserve resend advice for the parent's own messages. The core, transcript, store, and daemon API tests and affected-crate clippy passed after these fixes.
 
 
 ## Context and Orientation

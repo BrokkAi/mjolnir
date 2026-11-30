@@ -2581,7 +2581,7 @@ impl ProjectionPage<'_> {
                     from_parent,
                     ordinal,
                 } => {
-                    self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(excluded.sender_session_id,mailbox_delivery_state.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms", params![session_id,event_key,sender_session_id,from_parent,ordinal,now])?;
+                    self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms", params![session_id,event_key,sender_session_id,from_parent,ordinal,now])?;
                 }
                 Delivery::ClaimedByCommand {
                     event_keys,
@@ -2590,7 +2590,7 @@ impl ProjectionPage<'_> {
                     ordinal,
                 } => {
                     for key in event_keys {
-                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),carrier_command_id,ordinal,now])?;
+                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),carrier_command_id,ordinal,now])?;
                     }
                 }
                 Delivery::ExplicitlyAcknowledged {
@@ -2599,7 +2599,7 @@ impl ProjectionPage<'_> {
                     ordinal,
                 } => {
                     for key in event_keys {
-                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),ordinal,now])?;
+                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),ordinal,now])?;
                     }
                 }
             }
@@ -3334,7 +3334,7 @@ pub fn load_projected_mailbox_deliveries(
         .map(serde_json::from_str::<MaterializedTurn>)
         .transpose()?;
     let queued = read_materialized_queued_command_ids(conn, session_id)?;
-    let mut statement = conn.prepare("SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key")?;
+    let mut statement = conn.prepare("SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key")?;
     let rows = statement.query_map([session_id], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -3344,12 +3344,21 @@ pub fn load_projected_mailbox_deliveries(
             row.get::<_, Option<String>>(4)?,
             row.get::<_, bool>(5)?,
             row.get::<_, Option<u64>>(6)?,
+            row.get::<_, Option<String>>(7)?,
         ))
     })?;
     let mut deliveries = BTreeMap::new();
     for row in rows {
-        let (event_key, sender_session_id, from_parent, path, carrier, ack, accepted_ordinal) =
-            row?;
+        let (
+            event_key,
+            sender_session_id,
+            from_parent,
+            path,
+            carrier,
+            ack,
+            accepted_ordinal,
+            discarded,
+        ) = row?;
         let delivery_path = match path.as_deref() {
             None => None,
             Some("wake") => Some(Path::Wake),
@@ -3409,6 +3418,9 @@ pub fn load_projected_mailbox_deliveries(
             } else {
                 Status::Sent
             }
+        } else if let Some(discarded) = discarded {
+            reason = Some(discarded);
+            Status::Failed
         } else {
             Status::Accepted
         };
@@ -3438,9 +3450,6 @@ pub fn load_projected_mailbox_deliveries(
     })?;
     for row in rows {
         let (event_key, json, accepted, failure, accepted_ordinal) = row?;
-        if deliveries.contains_key(&event_key) {
-            continue;
-        }
         let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&json)?;
         let sender_session_id = match &event.body {
             mj_core::mailbox::MailboxEventBody::SessionMessage {
@@ -3449,6 +3458,16 @@ pub fn load_projected_mailbox_deliveries(
             } => Some(id.clone()),
             _ => None,
         };
+        if let Some(existing) = deliveries.get_mut(&event_key) {
+            if existing.sender_session_id.is_none() {
+                existing.sender_session_id = sender_session_id;
+            }
+            existing.from_parent |= event.is_parent_message();
+            if existing.accepted_ordinal.is_none() {
+                existing.accepted_ordinal = accepted_ordinal;
+            }
+            continue;
+        }
         let status = if failure.is_some() {
             Status::Failed
         } else if accepted {

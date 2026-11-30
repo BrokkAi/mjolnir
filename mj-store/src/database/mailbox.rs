@@ -58,6 +58,12 @@ pub(super) fn clear_mailbox_with(
     if changed > 0 {
         github_watch::clear_github_subscriptions_with(connection, session_id, ordinal)?;
         connection.execute(
+            "UPDATE mailbox_delivery_state SET discarded_reason=?2
+             WHERE session_id=?1 AND carrier_command_id IS NULL
+               AND explicitly_acknowledged=0 AND discarded_reason IS NULL",
+            params![session_id, MAILBOX_CLEARED_REASON],
+        )?;
+        connection.execute(
             "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
              WHERE target_session_id=?1 AND accepted_at IS NULL",
             params![session_id, Utc::now().to_rfc3339(), MAILBOX_CLEARED_REASON],

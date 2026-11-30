@@ -1057,6 +1057,9 @@ pub(super) fn project_observation(
             steering,
             ..
         } => {
+            for mailbox_event in events {
+                accept_mailbox_event(mutation, mailbox_event, event.ordinal);
+            }
             match path {
                 mj_core::mailbox::MailboxDeliveryPath::Prompt => {
                     if let Some(command_id) = prompt_command_id {

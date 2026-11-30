@@ -1116,7 +1116,7 @@ impl InputProgress {
         progress
     }
 
-    fn add_mailbox_messages(
+    pub(super) fn add_mailbox_messages(
         &mut self,
         messages: Vec<mj_controller::database::SubagentMailboxMessage>,
         projected: BTreeMap<String, Vec<mj_controller::database::ProjectedMailboxDelivery>>,

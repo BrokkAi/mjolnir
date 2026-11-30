@@ -11000,3 +11000,198 @@ fn mailbox_delivery_state_projects_worker_origin_wake_without_outbox() {
     assert_eq!(delivery.delivery_path, Some(ProjectedMailboxPath::Wake));
     assert_eq!(delivery.status, ProjectedMailboxStatus::Sent);
 }
+
+#[test]
+fn mailbox_delivery_state_clear_discards_only_pending_and_allows_new_claims() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let accepted = |key: &str, ordinal| Delivery::Accepted {
+        event_key: key.into(),
+        sender_session_id: None,
+        from_parent: true,
+        ordinal,
+    };
+    let apply = |ordinal, mutation: MaterializedSessionMutation| {
+        let previous = if ordinal == 1 {
+            RELAY_EVENT_GENESIS_DIGEST.to_owned()
+        } else {
+            event_digest(ordinal - 1)
+        };
+        apply_projection_event_to(
+            &path,
+            "session-1",
+            ordinal,
+            &previous,
+            &event_digest(ordinal),
+            &mutation,
+        )
+        .unwrap();
+    };
+    apply(
+        1,
+        MaterializedSessionMutation {
+            mailbox_deliveries: vec![
+                accepted("pending", 1),
+                accepted("claimed", 1),
+                accepted("acknowledged", 1),
+                accepted("redelivered-claim", 1),
+                accepted("redelivered-ack", 1),
+                accepted("redelivered-unclaimed", 1),
+                Delivery::ClaimedByCommand {
+                    event_keys: vec!["claimed".into()],
+                    carrier_command_id: "prompt".into(),
+                    path: Path::Prompt,
+                    ordinal: 1,
+                },
+                Delivery::ExplicitlyAcknowledged {
+                    event_keys: vec!["acknowledged".into()],
+                    path: Path::ToolHook,
+                    ordinal: 1,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    apply(
+        2,
+        MaterializedSessionMutation {
+            clear_mailbox: true,
+            ..Default::default()
+        },
+    );
+    apply(
+        3,
+        MaterializedSessionMutation {
+            mailbox_deliveries: vec![
+                accepted("new", 3),
+                accepted("redelivered-claim", 3),
+                accepted("redelivered-unclaimed", 3),
+                Delivery::ClaimedByCommand {
+                    event_keys: vec!["redelivered-claim".into()],
+                    carrier_command_id: "new-prompt".into(),
+                    path: Path::Prompt,
+                    ordinal: 3,
+                },
+                Delivery::ExplicitlyAcknowledged {
+                    event_keys: vec!["redelivered-ack".into()],
+                    path: Path::ToolHook,
+                    ordinal: 3,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let conn = open(&path).unwrap();
+    // Replaying an old reset must not discard acceptances after that reset.
+    mailbox::clear_mailbox_with(&conn, "session-1", 2).unwrap();
+    let rows: BTreeMap<_, _> = load_projected_mailbox_deliveries(&conn, "session-1")
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.event_key.clone(), row))
+        .collect();
+    assert_eq!(rows["pending"].status, Status::Failed);
+    assert_eq!(
+        rows["pending"].reason.as_deref(),
+        Some(mailbox::MAILBOX_CLEARED_REASON)
+    );
+    assert_eq!(rows["claimed"].status, Status::Sent);
+    assert_eq!(rows["acknowledged"].status, Status::Acknowledged);
+    assert_eq!(rows["new"].status, Status::Accepted);
+    assert_eq!(rows["redelivered-unclaimed"].status, Status::Failed);
+    assert_eq!(rows["redelivered-claim"].status, Status::Sent);
+    assert_eq!(rows["redelivered-ack"].status, Status::Acknowledged);
+    for key in [
+        "claimed",
+        "acknowledged",
+        "new",
+        "redelivered-claim",
+        "redelivered-ack",
+    ] {
+        let reason: Option<String> = conn.query_row("SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id='session-1' AND event_key=?1", [key], |row| row.get(0)).unwrap();
+        assert_eq!(reason, None, "{key}");
+    }
+}
+
+#[test]
+fn mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution() {
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody, Sender};
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let conn = open(&path).unwrap();
+    for (key, parent) in [
+        ("parent-prompt", true),
+        ("parent-hook", true),
+        ("peer-prompt", false),
+        ("peer-hook", false),
+    ] {
+        let event = MailboxEvent {
+            key: key.into(),
+            source: "fixture".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: if parent {
+                MailboxEventBody::ParentMessage {
+                    text: "parent".into(),
+                }
+            } else {
+                MailboxEventBody::SessionMessage {
+                    from: Sender::Session {
+                        id: "peer".into(),
+                        title: "Peer".into(),
+                    },
+                    text: "peer".into(),
+                }
+            },
+        };
+        conn.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,'session-1',?2,1,'now','now',7)", params![key, serde_json::to_string(&event).unwrap()]).unwrap();
+    }
+    drop(conn);
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &MaterializedSessionMutation {
+            mailbox_deliveries: vec![
+                Delivery::ClaimedByCommand {
+                    event_keys: vec!["parent-prompt".into(), "peer-prompt".into()],
+                    carrier_command_id: "prompt".into(),
+                    path: Path::Prompt,
+                    ordinal: 1,
+                },
+                Delivery::ExplicitlyAcknowledged {
+                    event_keys: vec!["parent-hook".into(), "peer-hook".into()],
+                    path: Path::ToolHook,
+                    ordinal: 1,
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let conn = open(&path).unwrap();
+    let rows: BTreeMap<_, _> = load_projected_mailbox_deliveries(&conn, "session-1")
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.event_key.clone(), row))
+        .collect();
+    for suffix in ["prompt", "hook"] {
+        let parent = &rows[&format!("parent-{suffix}")];
+        assert!(parent.from_parent);
+        assert_eq!(parent.accepted_ordinal, Some(7));
+        let peer = &rows[&format!("peer-{suffix}")];
+        assert!(!peer.from_parent);
+        assert_eq!(peer.sender_session_id.as_deref(), Some("peer"));
+        assert_eq!(peer.accepted_ordinal, Some(7));
+    }
+}

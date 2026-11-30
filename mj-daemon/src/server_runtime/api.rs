@@ -4002,28 +4002,37 @@ async fn load_projected_child_reports(
     .await?;
     for (id, _, progress) in children {
         if let Some((view, deliveries)) = reports.get(id) {
-            progress.unanswered_event_keys = deliveries
-                .iter()
-                .filter(|delivery| {
-                    delivery.status == mj_core::storage::ProjectedMailboxStatus::Unanswered
-                })
-                .map(|delivery| delivery.event_key.clone())
-                .collect();
-            if let Some(view) = view {
-                let is_current = progress
-                    .answer
-                    .as_ref()
-                    .is_some_and(|turn| turn.command_id == view.command_id);
-                if let Some(handback) = &view.handback {
-                    progress.report = ReportState::Delivered(handback.message.clone());
-                } else if !is_current {
-                    progress.report = ReportState::Fallback;
-                }
-            }
-            progress.report_view = ChildReportSelection::Selected(view.clone().map(Box::new));
+            apply_projected_child_report(progress, view, deliveries);
         }
     }
     Ok(())
+}
+
+fn apply_projected_child_report(
+    progress: &mut ChildProgress,
+    view: &Option<mj_controller::database::ChildReportView>,
+    deliveries: &[mj_controller::database::ProjectedMailboxDelivery],
+) {
+    progress.unanswered_event_keys = deliveries
+        .iter()
+        .filter(|delivery| {
+            delivery.status == mj_core::storage::ProjectedMailboxStatus::Unanswered
+                && delivery.from_parent
+        })
+        .map(|delivery| delivery.event_key.clone())
+        .collect();
+    if let Some(view) = view {
+        let is_current = progress
+            .answer
+            .as_ref()
+            .is_some_and(|turn| turn.command_id == view.command_id);
+        if let Some(handback) = &view.handback {
+            progress.report = ReportState::Delivered(handback.message.clone());
+        } else if !is_current {
+            progress.report = ReportState::Fallback;
+        }
+    }
+    progress.report_view = ChildReportSelection::Selected(view.clone().map(Box::new));
 }
 
 /// Derive one child's progress from the writer's coherent committed records.

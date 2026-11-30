@@ -1468,11 +1468,19 @@ fn a_post_tool_batch_steer_has_the_same_turn_projection_as_acp_steering() {
     let delivery = event(
         &session,
         RelayObservation::MailboxEventsDelivered {
-            event_keys: Vec::new(),
+            event_keys: vec!["parent-key".into()],
             path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
             prompt_command_id: None,
             hook_event: Some("PostToolBatch".into()),
-            events: Vec::new(),
+            events: vec![mj_core::mailbox::MailboxEvent {
+                key: "parent-key".into(),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "message".into(),
+                },
+            }],
             lease_id: Some("hook-lease".into()),
             steering: Some(mj_core::relay::MailboxHookSteering {
                 command_id: "steer-1".into(),
@@ -1485,8 +1493,14 @@ fn a_post_tool_batch_steer_has_the_same_turn_projection_as_acp_steering() {
     assert_eq!(
         mutation.mailbox_deliveries,
         vec![
+            mj_core::storage::MaterializedMailboxDeliveryEvent::Accepted {
+                event_key: "parent-key".into(),
+                sender_session_id: None,
+                from_parent: true,
+                ordinal: delivery.ordinal
+            },
             mj_core::storage::MaterializedMailboxDeliveryEvent::ExplicitlyAcknowledged {
-                event_keys: vec![],
+                event_keys: vec!["parent-key".into()],
                 path: mj_core::storage::ProjectedMailboxPath::Steering,
                 ordinal: delivery.ordinal
             }
@@ -4658,13 +4672,13 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
         project(RelayObservation::CommandQueued {
             command_id: "auto-continue-restart-1-mailbox-wake-12345678".into(),
             command: RelayCommand::MailboxWake {
-                events: vec![message]
+                events: vec![message.clone()]
             },
             created_at_ms: 1,
             insert_at_front: false
         }),
         vec![
-            accepted,
+            accepted.clone(),
             Delivery::ClaimedByCommand {
                 event_keys: vec!["key".into()],
                 carrier_command_id: "mailbox-wake-12345678".into(),
@@ -4678,7 +4692,7 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
         path,
         prompt_command_id,
         hook_event: None,
-        events: vec![],
+        events: vec![message.clone()],
         lease_id: None,
         steering: None,
     };
@@ -4687,19 +4701,25 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
             MailboxDeliveryPath::Prompt,
             Some("auto-continue-restart-1-prompt-id".into())
         )),
-        vec![Delivery::ClaimedByCommand {
-            event_keys: vec!["key".into()],
-            carrier_command_id: "prompt-id".into(),
-            path: Path::Prompt,
-            ordinal: 1
-        }]
+        vec![
+            accepted.clone(),
+            Delivery::ClaimedByCommand {
+                event_keys: vec!["key".into()],
+                carrier_command_id: "prompt-id".into(),
+                path: Path::Prompt,
+                ordinal: 1
+            }
+        ]
     );
     assert_eq!(
         project(delivered(MailboxDeliveryPath::ToolHook, None)),
-        vec![Delivery::ExplicitlyAcknowledged {
-            event_keys: vec!["key".into()],
-            path: Path::ToolHook,
-            ordinal: 1
-        }]
+        vec![
+            accepted,
+            Delivery::ExplicitlyAcknowledged {
+                event_keys: vec!["key".into()],
+                path: Path::ToolHook,
+                ordinal: 1
+            }
+        ]
     );
 }
