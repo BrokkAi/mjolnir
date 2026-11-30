@@ -41,8 +41,15 @@ pub const DAEMON_UNAVAILABLE_GRACE: Duration = Duration::from_secs(45);
 pub struct DaemonReturnNotice {
     pub incident_id: String,
     pub armed_at_ms: i64,
+    /// Daemon-only calls refused before they were queued or executed. They
+    /// can be retried safely once the daemon collects requests again.
     #[serde(default)]
     pub blocked_tools: BTreeSet<String>,
+    /// Calls the daemon claimed before it stopped collecting. They stayed
+    /// queued, so their outcome is unknown and a mutating call must not be
+    /// blindly retried.
+    #[serde(default)]
+    pub unknown_outcome_tools: BTreeSet<String>,
     #[serde(default)]
     pub needs_subagent_queue: bool,
     #[serde(default)]
@@ -251,6 +258,21 @@ impl DaemonPresence {
         }
     }
 
+    /// Mark a connection as the queue owner as soon as it starts polling,
+    /// before `feed.poll` takes the queue lock.
+    ///
+    /// A poll that is already reading the queue proves the daemon is
+    /// collecting again, so a withdrawal decision serialized behind the queue
+    /// lock must observe this connection instead of declaring the link lost.
+    /// The notice is not flushed here: only a successful drain does that.
+    pub fn queue_poll_started(&self, connection_id: u64) {
+        {
+            let mut inner = self.lock();
+            inner.queue_link = LinkState::active(connection_id, Instant::now());
+        }
+        self.notify();
+    }
+
     /// Record a successful queue drain. This — never `Attach` or
     /// `WaitForChange` — is what makes a connection the queue owner.
     pub fn queue_drained(self: &Arc<Self>, connection_id: u64) -> Option<DaemonReturnNotice> {
@@ -278,23 +300,38 @@ impl DaemonPresence {
         let mut changed = false;
         {
             let mut inner = self.lock();
-            if matches!(
-                inner.queue_link,
-                LinkState::Active { connection_id: owner, .. } if owner == connection_id
-            ) {
-                inner.queue_link = LinkState::disconnected(now);
+            if let LinkState::Active {
+                connection_id: owner,
+                last_contact,
+            } = inner.queue_link
+                && owner == connection_id
+            {
+                inner.queue_link = LinkState::disconnected(self.since_close(now, last_contact));
                 changed = true;
             }
-            if matches!(
-                inner.history_link,
-                LinkState::Active { connection_id: owner, .. } if owner == connection_id
-            ) {
-                inner.history_link = LinkState::disconnected(now);
+            if let LinkState::Active {
+                connection_id: owner,
+                last_contact,
+            } = inner.history_link
+                && owner == connection_id
+            {
+                inner.history_link = LinkState::disconnected(self.since_close(now, last_contact));
                 changed = true;
             }
         }
         if changed {
             self.notify();
+        }
+    }
+
+    /// The instant a closing link was last heard from. A connection that was
+    /// already silent for the whole grace keeps that silence (it is
+    /// unavailable at once); a fresh one starts its grace at the close.
+    fn since_close(&self, now: Instant, last_contact: Instant) -> Instant {
+        if last_contact.elapsed() >= self.grace {
+            last_contact
+        } else {
+            now
         }
     }
 
@@ -385,8 +422,25 @@ impl DaemonPresence {
         self.arm_locked_with_needs(
             &mut inner,
             tool_name,
+            NoticeToolKind::Blocked,
             needs_subagent_queue,
             needs_history_queue,
+        );
+        drop(inner);
+        self.notify();
+    }
+
+    /// Record a call the daemon claimed before it stopped collecting. Its
+    /// outcome is unknown, so the return wake must tell the agent to inspect
+    /// state before retrying a mutation.
+    pub fn arm_unknown_outcome_tool(&self, tool_name: &str) {
+        let mut inner = self.lock();
+        self.arm_locked_with_needs(
+            &mut inner,
+            tool_name,
+            NoticeToolKind::UnknownOutcome,
+            true,
+            false,
         );
         drop(inner);
         self.notify();
@@ -396,6 +450,7 @@ impl DaemonPresence {
         self.arm_locked_with_needs(
             inner,
             tool_name,
+            NoticeToolKind::Blocked,
             link == QueueOrHistory::Queue,
             link == QueueOrHistory::History,
         );
@@ -405,6 +460,7 @@ impl DaemonPresence {
         &self,
         inner: &mut PresenceInner,
         tool_name: &str,
+        kind: NoticeToolKind,
         needs_subagent_queue: bool,
         needs_history_queue: bool,
     ) {
@@ -414,10 +470,16 @@ impl DaemonPresence {
                 incident_id: incident_id(),
                 armed_at_ms: chrono::Utc::now().timestamp_millis(),
                 blocked_tools: BTreeSet::new(),
+                unknown_outcome_tools: BTreeSet::new(),
                 needs_subagent_queue: false,
                 needs_history_queue: false,
             });
-        notice.blocked_tools.insert(tool_name.to_owned());
+        match kind {
+            NoticeToolKind::Blocked => notice.blocked_tools.insert(tool_name.to_owned()),
+            NoticeToolKind::UnknownOutcome => {
+                notice.unknown_outcome_tools.insert(tool_name.to_owned())
+            }
+        };
         notice.needs_subagent_queue |= needs_subagent_queue;
         notice.needs_history_queue |= needs_history_queue;
         let notice = notice.clone();
@@ -477,6 +539,15 @@ impl DaemonPresence {
         }
         inner.armed_notice = Some(notice);
     }
+}
+
+/// Which retry guidance a tool needs in the daemon-return wake.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeToolKind {
+    /// Refused before the daemon could execute it; safe to retry.
+    Blocked,
+    /// Claimed before the daemon stopped; its outcome is unknown.
+    UnknownOutcome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -688,6 +759,66 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_ne!(notice.incident_id, flushed.incident_id);
         assert_eq!(notice.blocked_tools, BTreeSet::from(["list_agents".into()]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_separates_blocked_from_unknown_outcome_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let presence = test_presence(root.path(), DAEMON_UNAVAILABLE_GRACE);
+        presence.arm_blocked_tool("spawn_worker", true, false);
+        presence.arm_unknown_outcome_tool("send_message");
+        let file = root.path().join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            notice.blocked_tools,
+            BTreeSet::from(["spawn_worker".into()]),
+            "an unclaimed refusal is retryable"
+        );
+        assert_eq!(
+            notice.unknown_outcome_tools,
+            BTreeSet::from(["send_message".into()]),
+            "a claimed call is not safe to blind-retry"
+        );
+        assert!(notice.needs_subagent_queue);
+        assert!(!notice.needs_history_queue);
+    }
+
+    /// A half-open connection that closes only after its silence already
+    /// outlived the grace must stay unavailable at once; a fresh connection
+    /// still starts a full grace period when it closes.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_keeps_a_stale_connections_silence_when_it_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let presence = test_presence(root.path(), DAEMON_UNAVAILABLE_GRACE);
+        let stale = presence.connect();
+        presence.queue_drained(stale.connection_id());
+        presence.history_drained(stale.connection_id());
+        tokio::time::advance(DAEMON_UNAVAILABLE_GRACE).await;
+        assert!(presence.is_queue_unavailable_now());
+        assert!(presence.is_history_unavailable_now());
+
+        // EOF finally arrives after the whole grace: it must not restart the
+        // clock, or a dead SSH proxy would hide for another 45 s.
+        drop(stale);
+        assert!(presence.is_queue_unavailable_now());
+        assert!(presence.is_history_unavailable_now());
+        assert!(
+            presence
+                .check_or_arm_queue_unavailable("spawn_worker")
+                .is_some()
+        );
+
+        let fresh = presence.connect();
+        presence.queue_drained(fresh.connection_id());
+        drop(fresh);
+        tokio::time::advance(DAEMON_UNAVAILABLE_GRACE - Duration::from_secs(1)).await;
+        assert!(
+            !presence.is_queue_unavailable_now(),
+            "a fresh close keeps the full grace"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(presence.is_queue_unavailable_now());
     }
 
     #[tokio::test(start_paused = true)]

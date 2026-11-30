@@ -1145,10 +1145,12 @@ fn default_mutating_admission() -> bool {
 enum UnavailableReply {
     /// The daemon completed the request before the link was declared lost.
     Completed(SubagentToolResult),
+    /// A daemon poll reconnected before the queue lock was taken; keep waiting.
+    StillConnected,
     /// No daemon could have executed the request; it was removed from the queue.
-    Withdrawn,
+    Withdrawn { seconds: u64 },
     /// The daemon claimed the request before it stopped; keep it queued.
-    OutcomeUnknown,
+    OutcomeUnknown { seconds: u64 },
 }
 
 /// Drop a withdrawn or failed request from its target's unconfirmed send order.
@@ -1567,6 +1569,15 @@ impl SubagentEndpoint {
                 .context("a completed request has a durable reply")?;
             return Ok(UnavailableReply::Completed(result));
         }
+        // The wait that woke this decision ran before this lock. A poll that
+        // started meanwhile owns the queue and has already proven the daemon
+        // is collecting, so wait again instead of withdrawing or guessing.
+        // Reading presence under the queue lock serializes this decision with
+        // the poll: a request visible to `feed.poll` can never be withdrawn.
+        if !presence.is_queue_unavailable_now() {
+            return Ok(UnavailableReply::StillConnected);
+        }
+        let seconds = presence.queue_unavailable_seconds();
         let claimed = state.claimed_requests.contains(request_id);
         let answered = state.answered_without_ack.contains(request_id);
         if claimed || answered {
@@ -1576,9 +1587,10 @@ impl SubagentEndpoint {
                 self.persist(&mut next)?;
                 *state = next;
             }
-            drop(state);
-            presence.arm_blocked_tool(tool, true, false);
-            return Ok(UnavailableReply::OutcomeUnknown);
+            // Claimed before the daemon stopped: keep it queued, and wake the
+            // agent with outcome-unknown guidance rather than "retry now".
+            presence.arm_unknown_outcome_tool(tool);
+            return Ok(UnavailableReply::OutcomeUnknown { seconds });
         }
         let mut next = state.clone();
         next.requests.remove(request_id);
@@ -1586,9 +1598,8 @@ impl SubagentEndpoint {
         next.pending_local_review_requests.remove(request_id);
         self.persist(&mut next)?;
         *state = next;
-        drop(state);
         presence.arm_blocked_tool(tool, true, false);
-        Ok(UnavailableReply::Withdrawn)
+        Ok(UnavailableReply::Withdrawn { seconds })
     }
 
     pub fn complete(&self, result: SubagentToolResult) -> Result<bool> {
@@ -3753,6 +3764,37 @@ enabled = false
         assert_eq!(reply["acknowledgment_required"], true, "{reply}");
     }
 
+    /// The queue wait can wake just before a daemon poll takes the queue
+    /// lock. The serialized decision must then observe that live poll and keep
+    /// waiting instead of withdrawing a request the daemon is already reading.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_keeps_waiting_when_a_poll_reconnects_before_withdrawal() {
+        use super::super::daemon_presence::DaemonPresence;
+
+        let directory = tempfile::tempdir().unwrap();
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.attach_presence(presence.clone());
+        endpoint.enqueue(request("still-connected")).unwrap();
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert!(presence.is_queue_unavailable_now());
+
+        // The daemon's poll started between the wait waking and this decision.
+        let poll = presence.connect();
+        presence.queue_poll_started(poll.connection_id());
+        let reply = endpoint
+            .answer_unavailable("still-connected", "list_agents", &presence)
+            .unwrap();
+        assert!(matches!(reply, UnavailableReply::StillConnected));
+        let state = endpoint.state.lock().unwrap();
+        assert!(state.requests.contains_key("still-connected"));
+        assert!(!state.answered_without_ack.contains("still-connected"));
+        assert!(!state.claimed_requests.contains("still-connected"));
+    }
+
     /// A claimed request survives a worker restart, is never withdrawn, and
     /// its outcome-unknown answer transfers the caller receipt so the reply
     /// retires once the daemon acknowledges it.
@@ -4064,21 +4106,17 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
                         break (true, result, acknowledgment_required);
                     }
                     _ = presence.wait_until_queue_unavailable() => {
-                        // A reconnect that landed between the deadline and
-                        // this check keeps the ordinary wait; only a link
-                        // still unavailable may withdraw or answer unknown.
-                        if !presence.is_queue_unavailable_now() {
-                            continue;
-                        }
-                        let seconds = presence.queue_unavailable_seconds();
                         break match endpoint.answer_unavailable(&request_id, tool_name, presence)? {
+                            // A poll reconnected before the queue lock was
+                            // taken; keep the ordinary wait.
+                            UnavailableReply::StillConnected => continue,
                             UnavailableReply::Completed(result) => (true, Some(result), true),
-                            UnavailableReply::Withdrawn => (
+                            UnavailableReply::Withdrawn { seconds } => (
                                 false,
                                 Some(daemon_unavailable_result(&request_id, tool_name, seconds)),
                                 false,
                             ),
-                            UnavailableReply::OutcomeUnknown => (
+                            UnavailableReply::OutcomeUnknown { seconds } => (
                                 true,
                                 Some(daemon_unavailable_outcome_unknown_result(
                                     &request_id,

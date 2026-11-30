@@ -1725,6 +1725,49 @@ mod history_tests {
         }
     }
 
+    /// The wake must never invite a blind retry of a call the daemon already
+    /// claimed. Retryable refusals and unknown outcomes stay in separate
+    /// sentences.
+    #[test]
+    fn daemon_return_wake_separates_retryable_and_unknown_outcome_tools() {
+        use super::super::daemon_presence::DaemonReturnNotice;
+
+        let both = DaemonReturnNotice {
+            incident_id: "incident".into(),
+            armed_at_ms: 1,
+            blocked_tools: std::collections::BTreeSet::from(["spawn_worker".into()]),
+            unknown_outcome_tools: std::collections::BTreeSet::from(["send_message".into()]),
+            needs_subagent_queue: true,
+            needs_history_queue: false,
+        };
+        let text = daemon_return_notice_text(&both);
+        assert!(
+            text.contains("not queued or executed") && text.contains("can now be retried"),
+            "{text}"
+        );
+        assert!(
+            text.contains("claimed before collection stopped")
+                && text.contains("outcome is unknown")
+                && text.contains("check state")
+                && text.contains("list_agents"),
+            "{text}"
+        );
+        assert!(!text.contains("Retry any"), "{text}");
+        assert!(
+            text.find("spawn_worker").unwrap() < text.find("send_message").unwrap(),
+            "the retryable refusal is named before the unknown outcome: {text}"
+        );
+
+        let unknown_only = DaemonReturnNotice {
+            blocked_tools: Default::default(),
+            ..both
+        };
+        let text = daemon_return_notice_text(&unknown_only);
+        assert!(text.contains("send_message"), "{text}");
+        assert!(!text.contains("can now be retried"), "{text}");
+        assert!(text.contains("before retrying a mutation"), "{text}");
+    }
+
     /// One drained queue at a time: the wake is taken only when every queue
     /// the armed incident depends on is collecting again, and the file is
     /// removed only after the wake is journaled.
@@ -4147,6 +4190,39 @@ pub(super) async fn serve_client_with_memory(
 ///
 /// The incident was taken under the presence lock before this call, so exactly
 /// one connection journals this wake even when two resume at once.
+/// The wake text for an armed incident.
+///
+/// A call refused before execution is safe to retry; a call the daemon already
+/// claimed has an unknown outcome and must be inspected first. Keeping the two
+/// lists in separate sentences is what stops an agent from blindly repeating a
+/// claimed `spawn_worker` or `send_message`.
+fn daemon_return_notice_text(notice: &super::daemon_presence::DaemonReturnNotice) -> String {
+    let mut text = "Mjolnir is collecting this session's requests again.".to_owned();
+    if !notice.blocked_tools.is_empty() {
+        let tools = notice
+            .blocked_tools
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!(
+            " These calls were not queued or executed while the daemon was away and can now be retried: {tools}."
+        ));
+    }
+    if !notice.unknown_outcome_tools.is_empty() {
+        let tools = notice
+            .unknown_outcome_tools
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!(
+            " These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents) before retrying a mutation: {tools}."
+        ));
+    }
+    text
+}
+
 fn deliver_daemon_return_notice(
     presence: &super::daemon_presence::DaemonPresence,
     notice: Option<super::daemon_presence::DaemonReturnNotice>,
@@ -4156,15 +4232,7 @@ fn deliver_daemon_return_notice(
     let Some(notice) = notice else {
         return;
     };
-    let tools = notice
-        .blocked_tools
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    let text = format!(
-        "Mjolnir is collecting this session's requests again, so these deferred tools can be used now: {tools}. Retry any call that was deferred while the daemon was unavailable."
-    );
+    let text = daemon_return_notice_text(&notice);
     let delivered = relay
         .lock()
         .expect("relay state lock poisoned")
@@ -4797,6 +4865,13 @@ pub(super) async fn serve_client_with_shared_credentials(
                 } else {
                     match (&request_subagents, envelope.request) {
                     (endpoint, RelayRequest::PollSubagentQueue { acknowledged }) => {
+                        // Publish that this connection is draining before the
+                        // poll takes the queue lock, so a withdrawal decision
+                        // serialized behind that lock sees a live daemon and
+                        // waits instead of withdrawing a visible request.
+                        if let (Some(presence), Some(connection_id)) = (&presence, connection_id) {
+                            presence.queue_poll_started(connection_id);
+                        }
                         match subagent_feed.poll(endpoint.as_ref(), acknowledged) {
                             Ok(page) => {
                                 daemon_queue_resumed(&presence, connection_id, true, &relay, &dispatch_wake);
