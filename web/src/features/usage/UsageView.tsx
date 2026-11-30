@@ -238,7 +238,7 @@ export default function UsageView() {
             Total {costText(report.cost_usd_ticks, reportPartial)} · {appliedSelection === null ? 'Last 24h' : `${appliedSelection.length} selected hours`} · estimated API USD
           </section>
           <section className="overflow-x-auto rounded-lg border border-line bg-surface p-4">
-            <h2 className="font-semibold"><button type="button" aria-expanded={paceExpanded} onClick={() => setPaceExpanded(value => !value)}>{paceExpanded ? '▾' : '▸'} Provider Pace</button></h2>
+            <h2 className="font-semibold"><button type="button" aria-expanded={paceExpanded} onClick={() => setPaceExpanded(value => !value)}>{paceExpanded ? '▾' : '▸'} Weekly Pace</button></h2>
             {!paceExpanded && <div className="truncate text-sm text-muted">{overPace.length ? <>Over 100%: {overPace.map((row, i) => <Fragment key={row.name}>{i > 0 && ', '}<span className={row.pace! <= 130 ? 'text-warn' : 'text-danger'}>{row.name} {row.partial ? '~' : ''}{row.pace}%</span></Fragment>)}</> : 'No providers over 100%'}</div>}
             {paceExpanded && <>
             <div className={`${columns} pb-2 text-xs text-muted`}>

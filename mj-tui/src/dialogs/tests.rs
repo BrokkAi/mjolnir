@@ -1511,14 +1511,14 @@ fn golden_dashboard_dialogs() {
     let screen = drawn(&mut usage, 120, 36);
     let locate = |text: &str| screen.iter().position(|line| line.contains(text)).unwrap();
     assert!(locate("$0 ") < locate("Total "));
-    assert!(locate("Total ") < locate("Provider Pace"));
-    assert!(locate("Provider Pace") < locate("Write release notes"));
+    assert!(locate("Total ") < locate("Weekly Pace"));
+    assert!(locate("Weekly Pace") < locate("Write release notes"));
     assert!(
         screen
             .iter()
             .any(|line| line.contains("▸ Write release notes"))
     );
-    let header_y = locate("▾ Provider Pace");
+    let header_y = locate("▾ Weekly Pace");
     let header_x = screen[header_y].chars().position(|c| c == '▾').unwrap();
     for kind in [
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
@@ -1527,11 +1527,9 @@ fn golden_dashboard_dialogs() {
         usage.handle_mouse(mouse_at(kind, (header_x as u16, header_y as u16)));
     }
     let collapsed = drawn(&mut usage, 120, 36);
-    assert!(
-        collapsed
-            .iter()
-            .any(|line| line.contains("▸ Provider Pace · Over 100%: OpenAI 140%"))
-    );
+    assert!(collapsed.iter().any(|line| {
+        line.contains("▸ Weekly Pace · Forecast: OpenAI over pace, Anthropic slack · ~53% unused")
+    }));
     usage.handle_key(key(KeyCode::Right));
     drawn(&mut usage, 120, 36);
     if let Mode::SessionUsageReport(dialog) = &mut usage.mode {
@@ -2792,7 +2790,7 @@ fn usage_timeline_range_and_provider_interactions() {
         .unwrap();
     let pace_y = screen
         .iter()
-        .position(|line| line.contains("Provider Pace"))
+        .position(|line| line.contains("Weekly Pace"))
         .unwrap();
     let sessions_y = screen
         .iter()
@@ -2807,7 +2805,7 @@ fn usage_timeline_range_and_provider_interactions() {
     let screen = drawn(&mut usage, 120, 36);
     let pace_y = screen
         .iter()
-        .position(|line| line.contains("▾ Provider Pace"))
+        .position(|line| line.contains("▾ Weekly Pace"))
         .unwrap();
     let pace_x = screen[pace_y].chars().position(|c| c == '▾').unwrap();
     for kind in [
@@ -2820,7 +2818,7 @@ fn usage_timeline_range_and_provider_interactions() {
     assert!(
         collapsed
             .iter()
-            .any(|line| line.contains("No providers over 100%"))
+            .any(|line| line.contains("▸ Weekly Pace · Forecast: OpenAI idle"))
     );
     usage.handle_key(key(KeyCode::Right));
     usage.apply_session_usage_result(first, Ok(report.clone()));
