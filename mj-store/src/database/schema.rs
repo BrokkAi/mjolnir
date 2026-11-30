@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 167;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 168;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -3980,6 +3980,29 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
         "#, deleted = gone_session_rows_v167_sql("OLD"), destroyed = gone_session_rows_v167_sql("NEW")))?;
         transaction.commit()?;
     }
+    // Breaking: older writers would advance projections without the mailbox sidecar.
+    if version < 168 {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(r#"
+            CREATE TABLE IF NOT EXISTS mailbox_delivery_state (
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                event_key TEXT NOT NULL, sender_session_id TEXT, from_parent INTEGER NOT NULL DEFAULT 0,
+                delivery_path TEXT, carrier_command_id TEXT, explicitly_acknowledged INTEGER NOT NULL DEFAULT 0,
+                accepted_ordinal INTEGER, claimed_ordinal INTEGER, updated_at_ms INTEGER NOT NULL,
+                discarded_reason TEXT,
+                PRIMARY KEY(session_id, event_key)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS subagent_turn_handbacks (
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                root_command_id TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, root_command_id)
+            ) STRICT;
+            UPDATE schema_compatibility SET minimum_compatible_version = 168 WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (168, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version=168;
+        "#)?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6179,6 +6202,38 @@ mod reader_tests {
     }
 
     #[test]
+    fn migration_168_preserves_sessions_and_refuses_revision_167() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("168.sqlite3");
+        save_session_to(&path, &super::super::tests::session("kept", "project")).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, 168);
+        assert_eq!(state.minimum_compatible, Some(168));
+        assert!(state.ensure_supported_by(167).is_err());
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM sessions WHERE session_id='kept'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        connection.execute_batch("PRAGMA foreign_keys=ON; INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms) VALUES ('kept','key',1); DELETE FROM sessions WHERE session_id='kept';").unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM mailbox_delivery_state", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn github_revision_167_migrates_creators_and_seeds_tool_cursors() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("github-167.sqlite3");
@@ -6190,7 +6245,8 @@ mod reader_tests {
             INSERT INTO github_watch_classifications VALUES ('a','b',2,'follower','pull_request','title','url','2026',1,0);
             INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
             INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
-            DELETE FROM schema_migrations WHERE version=167;
+            DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks;
+            DELETE FROM schema_migrations WHERE version>=167;
             UPDATE schema_compatibility SET minimum_compatible_version=165;
             PRAGMA user_version=166;").unwrap();
         migrate_schema(&c, None).unwrap();
@@ -6226,7 +6282,7 @@ mod reader_tests {
         }
         assert_eq!(c.execute("INSERT INTO github_watch_subscriptions VALUES ('a','b',3,'missing','participant','2026')",[]).unwrap(),0);
         assert_eq!(c.execute("INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,NULL,1,2)",[]).unwrap(),0);
-        assert_eq!(read_schema_state(&c).unwrap().minimum_compatible, Some(167));
+        assert_eq!(read_schema_state(&c).unwrap().minimum_compatible, Some(168));
     }
 
     #[test]
@@ -7657,6 +7713,9 @@ mod reader_tests {
             return;
         }
         let connection = Connection::open(path).unwrap();
+        if version < 168 {
+            connection.execute_batch("DROP TABLE IF EXISTS mailbox_delivery_state; DROP TABLE IF EXISTS subagent_turn_handbacks;").unwrap();
+        }
         if (85..167).contains(&version) {
             restore_github_v166_schema(&connection);
         }

@@ -237,6 +237,7 @@ pub struct RecordingProcessExecutor {
     pub move_stop_calls: std::sync::atomic::AtomicUsize,
     /// Purpose substring whose command fails instead of running.
     pub fail_purpose: Option<&'static str>,
+    pub test_liveness: Option<&'static str>,
     pub cancelled: std::sync::atomic::AtomicBool,
     pub drain_wait: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub handoff_gate: Option<std::sync::Arc<crate::upgrade::Gate>>,
@@ -266,6 +267,7 @@ impl RecordingProcessExecutor {
             notices: Default::default(),
             move_stop_calls: Default::default(),
             fail_purpose: None,
+            test_liveness: None,
             cancelled: Default::default(),
             drain_wait: None,
             handoff_gate: None,
@@ -350,6 +352,15 @@ impl CommandExecutor for RecordingProcessExecutor {
 
     fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
         self.record(command);
+        if command.purpose == "probe Mjolnir worker daemon liveness"
+            && let Some(status) = self.test_liveness
+        {
+            return Ok(CommandOutput {
+                status: 0,
+                stdout: format!("{status}\n").into_bytes(),
+                stderr: Vec::new(),
+            });
+        }
         if let Some(failing) = self.fail_purpose
             && command.purpose.contains(failing)
         {

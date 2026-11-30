@@ -258,6 +258,12 @@ jobs:
         esac
         cargo test --no-fail-fast ${{ matrix.tests }} -- "$@"
 
+    - name: Test cancelled Move recovery with a real worker
+      if: matrix.name == 'daemon'
+      run: |
+        MJ_WORKER_INPUTS_ID=0000000000000000000000000000000000000000 cargo build -p brokk-mj-worker --bin mj-worker
+        MJ_WORKER_BINARY="$PWD/target/${CARGO_BUILD_TARGET}/debug/mj-worker" cargo test -p brokk-mj-daemon in_place_move -- --ignored
+
   # Check-ins run Linux only. macOS and Windows run nightly in nightly.yml,
   # and here only when release.yml calls this workflow for a tag, so a release
   # still publishes only after every platform lane passes.

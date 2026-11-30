@@ -2718,10 +2718,8 @@ fn a_child_is_done_only_when_its_newest_prompt_is_answered_and_says_how_it_faile
     let progress =
         |awaited: Option<u64>, answered: Option<u64>, failed: Option<(&'static str, &str)>| {
             ChildProgress {
-                report_answer: None,
-                unanswered_messages: None,
-                observed_handback: None,
-                report_failure_message: None,
+                report_view: ChildReportSelection::Unloaded,
+                unanswered_event_keys: Vec::new(),
                 finished_span: None,
                 last_completed_ordinal: answered.map(|ordinal| ordinal + 1),
                 report: ReportState::Fallback,
@@ -2803,10 +2801,8 @@ fn a_child_whose_login_was_refused_fails_naming_its_profile_and_the_fix() {
         interruption_event_ordinals: Vec::new(),
     };
     let progress = ChildProgress {
-        report_answer: None,
-        unanswered_messages: None,
-        observed_handback: None,
-        report_failure_message: None,
+        report_view: ChildReportSelection::Unloaded,
+        unanswered_event_keys: Vec::new(),
         finished_span: None,
         last_completed_ordinal: Some(21),
         report: ReportState::Fallback,
@@ -4509,6 +4505,43 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         .unwrap()
         .is_none()
     );
+    let response = crate::server::api::SessionMessageResponse {
+        session_id: "child-1".into(),
+        via: "mailbox".into(),
+        note: None,
+        mailbox_delivery: None,
+        turn_id: None,
+        managed_child: true,
+    };
+    let queued = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["event_key"], "subagent-message-before-attachment");
+    mj_controller::database::mark_mailbox_event_accepted(
+        "subagent-message-before-attachment",
+        "delivery-command",
+        9,
+    )
+    .unwrap();
+    let accepted = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap();
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(accepted["event_key"], queued["event_key"]);
+    let conn = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',?1,1,?2)", rusqlite::params![queued["event_key"].as_str().unwrap(), mj_controller::database::MAILBOX_CLEARED_REASON]).unwrap();
+    let error = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("message was discarded by /clear")
+    );
+    let mut wire = serde_json::to_value(response).unwrap();
+    wire["event_key"] = "unexpected".into();
+    assert!(serde_json::from_value::<crate::server::api::SessionMessageResponse>(wire).is_err());
     manager.shutdown.shutdown().await.unwrap();
 }
 
@@ -6172,6 +6205,7 @@ async fn outbox_fails_queued_parent_message_for_protocol_33_and_reports_it() {
             child["message_deliveries"][0],
             serde_json::json!({
                 "request_id":"queued-before-worker-version",
+                "event_key":"subagent-message-queued-before-worker-version",
                 "created_at_ms":123,
                 "status":"failed",
                 "via":"mailbox",
@@ -6574,6 +6608,21 @@ fn pending_child_inputs_hide_old_reports_and_a_failed_delivery_leaves_the_child_
     // A later delivery does not undo the failed one: its work is still lost
     // (#1459).
     assert_eq!(failures(&recovered), login_refused);
+    snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult {
+        request_id: "historic".into(), completed_at_ms: 5, is_error: false,
+        message: serde_json::json!({"child_session_id":"child","status":"delivered","via":"mailbox","created_at_ms":4}).to_string(),
+    }));
+    let historic = InputProgress::from_snapshot(&snapshot);
+    let mut entry = serde_json::json!({});
+    historic.annotate("child", &mut entry);
+    let delivery = entry["message_deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["request_id"] == "historic")
+        .unwrap();
+    assert_eq!(delivery["status"], "unknown");
+    assert_eq!(delivery["event_key"], "subagent-message-historic");
 }
 
 #[tokio::test]
@@ -6758,6 +6807,30 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
         },
     )
     .unwrap();
+    let mut wake = finished_turn("mailbox-wake-12345678");
+    wake.completed_ordinal = 13;
+    wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+    };
+    let conn = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    conn.execute(
+        "INSERT INTO session_turn_usage VALUES ('child-1',?1,?2,?3,?4)",
+        rusqlite::params![
+            wake.command_id,
+            wake.completed_ordinal,
+            wake.turn_start_position,
+            serde_json::json!({"raw_outcome":wake}).to_string()
+        ],
+    )
+    .unwrap();
+    for key in [
+        "subagent-message-A",
+        "subagent-message-B",
+        "subagent-message-C",
+    ] {
+        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1',?1,1,'wake','mailbox-wake-12345678',1)",[key]).unwrap();
+    }
+    drop(conn);
     for failed in [false, true] {
         let mut parent = ready_view("model");
         let snapshot = parent.snapshot.as_mut().unwrap();
@@ -6822,8 +6895,14 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
             // keeps the parked child active for the queued delivery.
             assert_eq!(child["state"], "running");
             if failed {
-                assert_eq!(child["message_deliveries"][0]["error"], "restart refused");
-                assert_eq!(child["message_deliveries"][0]["via"], "turn");
+                let failure = child["message_deliveries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["request_id"] == "follow-up")
+                    .unwrap();
+                assert_eq!(failure["error"], "restart refused");
+                assert_eq!(failure["via"], "turn");
                 assert_eq!(
                     child["pending_messages"],
                     serde_json::json!(["pending-message"])
@@ -6834,17 +6913,39 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
                     serde_json::json!(["follow-up", "pending-message"])
                 );
             }
+            let deliveries = child["message_deliveries"].as_array().unwrap();
+            let historic = deliveries
+                .iter()
+                .find(|v| v["request_id"] == "delivered-message")
+                .unwrap();
             assert_eq!(
-                child["message_deliveries"][if failed { 1 } else { 0 }],
-                serde_json::json!({
-                    "request_id":"delivered-message",
-                    "created_at_ms":2,
-                    "status":"delivered",
-                    "via":"mailbox",
-                    "command_id":"mailbox-delivered",
-                    "accepted_ordinal":12
+                historic,
+                &serde_json::json!({
+                    "request_id":"delivered-message", "event_key":"subagent-message-delivered-message",
+                    "created_at_ms":2, "status":"unknown", "via":"mailbox", "accepted_ordinal":12
                 })
             );
+            assert_eq!(
+                deliveries
+                    .iter()
+                    .find(|v| v["request_id"] == "pending-message")
+                    .unwrap()["status"],
+                "queued"
+            );
+            let unanswered = deliveries
+                .iter()
+                .filter(|v| v["status"] == "unanswered")
+                .map(|v| v["event_key"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                unanswered,
+                [
+                    "subagent-message-A",
+                    "subagent-message-B",
+                    "subagent-message-C"
+                ]
+            );
+
             assert_eq!(child["pending_inputs"], child["pending_messages"]);
             assert_eq!(child["input_deliveries"], child["message_deliveries"]);
         }
@@ -10048,52 +10149,89 @@ async fn session_checkout_probes_read_the_registered_target_during_drain() {
     );
 }
 
+fn projected_wake_fixture(
+    answered: bool,
+) -> (
+    mj_controller::database::ChildReportView,
+    Vec<mj_controller::database::ProjectedMailboxDelivery>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    let record = mj_controller::controller::test_support::checkpoint_test_session("child");
+    mj_controller::database::save_session_to(&path, &record).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let mut prior = finished_turn("subagent-input-original");
+    prior.accepted_ordinal = Some(1);
+    prior.turn_start_position = Some(1);
+    prior.completed_ordinal = 3;
+    let mut wake = finished_turn("mailbox-wake-12345678");
+    wake.accepted_ordinal = Some(4);
+    wake.turn_start_position = Some(5);
+    wake.completed_ordinal = 6;
+    wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+    };
+    for turn in [&prior, &wake] {
+        conn.execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                "child",
+                turn.command_id,
+                turn.completed_ordinal,
+                turn.turn_start_position,
+                serde_json::json!({"raw_outcome":turn}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    let body = mj_core::state::TranscriptBody::Agent {
+        chunks: vec![serde_json::json!({"content":{"type":"text","text":"earlier report"}})],
+        streaming: false,
+    };
+    conn.execute("INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child','answer',2,2,2,2,'agent',?1)",[serde_json::to_string(&body).unwrap()]).unwrap();
+    for (key, from_parent, sender) in [("parent-1", true, None), ("peer-1", false, Some("peer"))] {
+        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,sender_session_id,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child',?1,?2,?3,'wake','mailbox-wake-12345678',1)",rusqlite::params![key,from_parent,sender]).unwrap();
+    }
+    if answered {
+        conn.execute("INSERT INTO subagent_turn_handbacks VALUES ('child','mailbox-wake-12345678','wake report',1)",[]).unwrap();
+    }
+    let report = mj_controller::database::load_child_report_view(&conn, "child")
+        .unwrap()
+        .unwrap();
+    let deliveries =
+        mj_controller::database::load_projected_mailbox_deliveries(&conn, "child").unwrap();
+    (report, deliveries)
+}
+
 // Hard-won: #1705: an unanswered wake hid the child's report from its parent.
 #[test]
 fn unanswered_wake_notice_retains_the_report_and_names_the_messages() {
-    let mut record = mj_controller::controller::test_support::checkpoint_test_session("child");
-    record.state = SessionState::Running;
-    let summary = mj_core::state::MaterializedSessionSummary {
-        session_id: "child".into(),
-        applied_event_ordinal: 12,
-        last_activity_at_ms: None,
-        execution: MaterializedExecutionState::Idle,
-        session_title: None,
-        last_agent_message: None,
-        last_user_message: None,
-        last_agent_message_follows_last_user: false,
-        agent_message_latest_content_ordinals: Vec::new(),
-        interruption_event_ordinals: Vec::new(),
-    };
+    let (view, deliveries) = projected_wake_fixture(false);
+    assert_eq!(view.final_message.as_deref(), Some("earlier report"));
     let mut progress = ChildProgress::settled(ReportState::Fallback);
-    progress.answer = Some(finished_turn("mailbox-wake-12345678"));
-    progress.report_answer = Some(finished_turn("subagent-input-original"));
-    progress.report_answer.as_mut().unwrap().work_facts = Some(observed_work());
-    let wake_facts = mj_core::work_facts::WorkFacts::unavailable("wake observation unavailable");
-    progress.answer.as_mut().unwrap().work_facts = Some(wake_facts.clone());
-    assert_eq!(finish_facts(&progress), wake_facts);
-    progress.unanswered_messages = Some(vec![
-        mj_controller::database::UnansweredMailboxMessage {
-            key: "parent-1".into(),
-            sender: "Message from parent".into(),
-            from_parent: true,
-        },
-        mj_controller::database::UnansweredMailboxMessage {
-            key: "peer-1".into(),
-            sender: "Message from session Peer".into(),
-            from_parent: false,
-        },
-    ]);
-    let (state, output, finished) = subagent_status(
-        Some(&record),
-        Some(&summary),
-        None,
-        Some("earlier report"),
-        false,
+    apply_projected_child_report(&mut progress, &Some(view), &deliveries);
+    assert_eq!(progress.unanswered_event_keys, ["parent-1"]);
+    let mut entry = wait_agent_entry(
+        "child",
+        "completed",
+        Some("earlier report".into()),
+        true,
         &progress,
+        false,
     );
-    let mut entry = wait_agent_entry("child", &state, output, finished, &progress, false);
     entry["task_name"] = "audit".into();
+    let mut input = subagent_input::InputProgress::default();
+    input.add_mailbox_messages(Vec::new(), BTreeMap::from([("child".into(), deliveries)]));
+    input.annotate("child", &mut entry);
+    let rows = entry["message_deliveries"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["event_key"] == "parent-1" && row["status"] == "unanswered")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["event_key"] == "peer-1" && row["status"] == "unanswered")
+    );
     let report: mj_core::mailbox::SubagentFinishedReport = serde_json::from_value(entry).unwrap();
     let event = mj_core::mailbox::MailboxEvent {
         key: "child-finish".into(),
@@ -10105,66 +10243,148 @@ fn unanswered_wake_notice_retains_the_report_and_names_the_messages() {
         },
     };
     let rendered = mj_core::mailbox::render_mailbox_event(&event);
-    assert!(rendered.contains("State: completed"), "{rendered}");
     assert!(rendered.contains("earlier report"), "{rendered}");
+    assert!(rendered.contains("parent-1"), "{rendered}");
     assert!(
-        rendered.contains("Message from parent (parent-1)"),
+        rendered.contains("Message peer-1: unanswered via wake"),
         "{rendered}"
     );
-    assert!(
-        rendered.contains("Message from session Peer (peer-1)"),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("Resend your message if needed"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("may not have acted"), "{rendered}");
-    progress.unanswered_messages.as_mut().unwrap().remove(0);
-    let peer_only = wait_agent_entry("child", "completed", None, true, &progress, false);
-    let warning = peer_only["failure"]["summary"].as_str().unwrap();
-    assert!(
-        warning.contains("Message from session Peer (peer-1)"),
-        "{warning}"
-    );
-    assert!(!warning.contains("Resend"), "{warning}");
-    progress.state = ChildState::Failed {
-        state: "failed",
-        reason: "provider unavailable".into(),
-        provider_failure: true,
-    };
-    let entry = wait_agent_entry(
-        "child",
-        "failed",
-        Some("provider unavailable".into()),
-        true,
-        &progress,
-        false,
-    );
-    let warning = entry["failure"]["summary"].as_str().unwrap();
-    assert!(warning.contains("provider unavailable"), "{warning}");
-    assert!(warning.contains("peer-1"), "{warning}");
+    let advice: Vec<_> = rendered
+        .lines()
+        .filter(|line| line.contains("Resend your message"))
+        .collect();
+    assert_eq!(advice.len(), 1, "{rendered}");
+    assert!(advice[0].contains("parent-1"), "{rendered}");
 }
 
 // Hard-won: #1705: a tool handback during an empty wake was called unanswered.
-#[tokio::test]
-async fn unanswered_wake_handback_counts_as_an_answer() {
+#[test]
+fn unanswered_wake_handback_counts_as_an_answer() {
+    let (view, deliveries) = projected_wake_fixture(true);
+    assert_eq!(view.final_message.as_deref(), Some("wake report"));
+    assert!(
+        deliveries
+            .iter()
+            .all(|d| d.status == mj_core::storage::ProjectedMailboxStatus::Acknowledged)
+    );
+}
+
+#[test]
+fn substantive_turn_failure_sets_child_state_even_with_handback() {
+    let (mut view, _) = projected_wake_fixture(true);
+    view.turn.outcome = mj_core::state::TurnOutcomeKind::Rejected {
+        message: "provider failed".into(),
+        reason: None,
+    };
     let mut progress = ChildProgress::settled(ReportState::Delivered("wake report".into()));
+    progress.report_view = ChildReportSelection::Selected(Some(Box::new(view)));
+    progress.state = ChildState::Failed {
+        state: "failed",
+        reason: "provider failed".into(),
+        provider_failure: true,
+    };
+    let mut record = mj_controller::controller::test_support::checkpoint_test_session("child");
+    record.state = SessionState::Running;
+    let summary = mj_core::state::MaterializedSessionSummary {
+        session_id: "child".into(),
+        applied_event_ordinal: 6,
+        last_activity_at_ms: None,
+        execution: MaterializedExecutionState::Idle,
+        session_title: None,
+        last_agent_message: None,
+        last_user_message: None,
+        last_agent_message_follows_last_user: false,
+        agent_message_latest_content_ordinals: Vec::new(),
+        interruption_event_ordinals: Vec::new(),
+    };
+    let (state, _, finished) =
+        subagent_status(Some(&record), Some(&summary), None, None, false, &progress);
+    assert_eq!(state, "failed");
+    assert!(finished);
+}
+
+#[test]
+fn no_substantive_report_does_not_reuse_the_wakes_output() {
+    let mut progress = ChildProgress::settled(ReportState::Fallback);
+    progress.report_view = ChildReportSelection::Selected(None);
     let mut wake = finished_turn("mailbox-wake-12345678");
     wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
         stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
     };
-    progress.observed_handback = Some(mj_core::subagent::SubagentHandback {
-        command_id: wake.command_id.clone(),
-        message: "wake report".into(),
-        recorded_at_ms: 1,
-    });
     progress.answer = Some(wake);
-    let mut children = vec![("child".to_owned(), None, progress)];
-    load_unanswered_wake_reports(&mut children).await.unwrap();
-    assert_eq!(
-        children[0].2.report,
-        ReportState::Delivered("wake report".into())
+    let mut record = mj_controller::controller::test_support::checkpoint_test_session("child");
+    record.state = SessionState::Running;
+    let summary = mj_core::state::MaterializedSessionSummary {
+        session_id: "child".into(),
+        applied_event_ordinal: 9,
+        last_activity_at_ms: None,
+        execution: MaterializedExecutionState::Idle,
+        session_title: None,
+        last_agent_message: Some("unrelated".into()),
+        last_user_message: None,
+        last_agent_message_follows_last_user: false,
+        agent_message_latest_content_ordinals: Vec::new(),
+        interruption_event_ordinals: Vec::new(),
+    };
+    let (state, output, finished) = subagent_status(
+        Some(&record),
+        Some(&summary),
+        None,
+        Some("unrelated"),
+        false,
+        &progress,
     );
-    assert!(children[0].2.unanswered_messages.is_none());
+    assert_eq!(
+        (state.as_str(), output, finished),
+        ("completed", None, true)
+    );
+}
+
+#[test]
+fn cross_store_checkpoint_mailbox_key_without_sidecar_is_unknown() {
+    use super::subagent_input::InputProgress;
+    use mj_core::state::{MaterializedQueuedPrompt, QueuedCommandKind};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.sqlite3");
+    let destination = dir.path().join("destination.sqlite3");
+    let record = mj_controller::controller::test_support::checkpoint_test_session("child");
+    mj_controller::database::save_session_to(&source, &record).unwrap();
+    mj_controller::database::save_session_to(&destination, &record).unwrap();
+    let mut projection = mj_core::state::MaterializedSession::empty("child");
+    projection.applied_event_ordinal = 1;
+    projection.applied_event_digest = format!("{:064x}", 1);
+    projection.queued_prompts.push(MaterializedQueuedPrompt {
+        command_id: "mailbox-wake-12345678".into(),
+        kind: QueuedCommandKind::Prompt,
+        content: Vec::new(),
+        queued_at_ms: 1,
+        accepted_ordinal: Some(1),
+    });
+    mj_controller::database::save_materialized_session_to(&source, &projection).unwrap();
+    let archive =
+        mj_transcript::projection::canonical_session_from_materialized(&projection).unwrap();
+    let bytes = serde_json::to_vec(&archive).unwrap();
+    let archive = serde_json::from_slice(&bytes).unwrap();
+    let restored =
+        mj_transcript::projection::materialized_session_from_canonical("child", &archive).unwrap();
+    assert_eq!(
+        restored.queued_prompts[0].command_id,
+        "mailbox-wake-12345678"
+    );
+    mj_controller::database::save_materialized_session_to(&destination, &restored).unwrap();
+    assert!(
+        mj_controller::database::projected_mailbox_deliveries_from(&destination, "child")
+            .unwrap()
+            .is_empty()
+    );
+    let mut snapshot = ready_view("model").snapshot.unwrap();
+    snapshot.subagent_completions.push(mj_core::subagent::SubagentCompletion::from(&mj_core::subagent::SubagentToolResult { request_id:"known".into(),completed_at_ms:2,is_error:false,message:serde_json::json!({"child_session_id":"child","created_at_ms":1,"status":"delivered","via":"mailbox","event_key":"subagent-message-known"}).to_string() }));
+    let progress = InputProgress::from_snapshot(&snapshot);
+    let mut entry = serde_json::json!({});
+    progress.annotate("child", &mut entry);
+    assert_eq!(
+        entry["message_deliveries"][0]["event_key"],
+        "subagent-message-known"
+    );
+    assert_eq!(entry["message_deliveries"][0]["status"], "unknown");
 }

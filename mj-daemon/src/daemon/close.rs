@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, serde::Serialize, PartialEq, Eq)]
-enum SuspendInvocation {
+pub(super) enum SuspendInvocation {
     Standalone,
     Workspace,
     Parent,
@@ -449,7 +449,7 @@ impl RuntimeState {
         Ok(())
     }
 
-    fn start_suspend_session_origin(
+    pub(super) fn start_suspend_session_origin(
         self: &Arc<Self>,
         session_id: String,
         consent: mj_core::suspend_consent::SuspendConsent,
@@ -483,24 +483,33 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
-                        let controller = blocking(Controller::load).await?;
+                        let mut controller = blocking(Controller::load).await?;
+                        controller.state.sessions.get(&session_id).context("unknown session")?;
+                        let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
+                        let owned_child = owns_environment && controller.state.subagents.contains_key(&session_id);
+                        if invocation == SuspendInvocation::Parent && !controller.state.can_suspend_owned_child(&session_id) {
+                            accepted.send_replace(Some(Ok(())));
+                            return Ok(DaemonLifecycleResult::Done);
+                        }
+                        if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
+                            let id = session_id.clone();
+                            let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
+                            if operation.as_ref().is_some_and(mj_controller::controller::move_session::is_unsealed_cancelled_move) {
+                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                                executor.begin_resumable_work()?;
+                                let preflight = Box::pin(controller.settle_superseded_move_for_close(
+                                    &session_admission, &session_id, &executor, &state.session_manager,
+                                    None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
+                                )).await;
+                                executor.end_resumable_work("preflight cancelled Move before close")?;
+                                preflight?;
+                            }
+                        }
                         let record = controller
                             .state
                             .sessions
                             .get(&session_id)
                             .context("unknown session")?;
-                        let owns_environment = controller
-                            .state
-                            .owns_environment(&session_id)
-                            .context("session has no environment binding")?;
-                        let owned_child = owns_environment
-                            && controller.state.subagents.contains_key(&session_id);
-                        if invocation == SuspendInvocation::Parent
-                            && !controller.state.can_suspend_owned_child(&session_id)
-                        {
-                            accepted.send_replace(Some(Ok(())));
-                            return Ok(DaemonLifecycleResult::Done);
-                        }
                         if owned_child && invocation == SuspendInvocation::Standalone {
                             let id = session_id.clone();
                             blocking(move || {
@@ -652,15 +661,14 @@ impl RuntimeState {
                                 );
                             }
                         }
-                        let outcome = state
-                            .suspend_admitted(
-                                &session_admission,
-                                session_id.clone(),
-                                control,
-                                consent,
-                                Some(accepted_record),
-                            )
-                            .await;
+                        let outcome = Box::pin(state.suspend_admitted(
+                            &session_admission,
+                            session_id.clone(),
+                            control,
+                            consent,
+                            Some(accepted_record),
+                        ))
+                        .await;
                         if invocation == SuspendInvocation::Parent {
                             let id = session_id.clone();
                             let stopped = blocking(move || {
@@ -1212,14 +1220,15 @@ impl RuntimeState {
         } else {
             SuspendSettlement::TemporaryStop
         };
-        if controller
-            .settle_superseded_move_for_close(
-                session_id,
-                executor,
-                Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                settlement,
-            )
-            .await?
+        if Box::pin(controller.settle_superseded_move_for_close(
+            session_admission,
+            session_id,
+            executor,
+            &self.session_manager,
+            Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+            settlement,
+        ))
+        .await?
         {
             return Ok(DaemonLifecycleResult::Done);
         }
@@ -1250,30 +1259,28 @@ impl RuntimeState {
         }
         let deferred = match route {
             CloseRoute::Borrower => {
-                controller
-                    .suspend_subagent_controlled(
-                        session_admission,
-                        session_id,
-                        executor,
-                        Some(&self.session_manager),
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                    )
-                    .await?
+                Box::pin(controller.suspend_subagent_controlled(
+                    session_admission,
+                    session_id,
+                    executor,
+                    Some(&self.session_manager),
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                ))
+                .await?
             }
             // `prepare_suspension` marks a live session `Closing`,
             // so this is also the route of every live workspace-owning suspend.
             CloseRoute::RecoverInterrupted => {
-                controller
-                    .recover_interrupted_close_managed(
-                        session_admission,
-                        session_id,
-                        executor,
-                        &self.session_manager,
-                        consent,
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                        settlement,
-                    )
-                    .await?
+                Box::pin(controller.recover_interrupted_close_managed(
+                    session_admission,
+                    session_id,
+                    executor,
+                    &self.session_manager,
+                    consent,
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    settlement,
+                ))
+                .await?
             }
             // Nothing to archive and no relay to latch, so this
             // close only tears down and settles. The route was
@@ -1295,17 +1302,16 @@ impl RuntimeState {
                 outcome.deferred
             }
             _ => {
-                controller
-                    .suspend_session_managed_controlled(
-                        session_admission,
-                        session_id,
-                        executor,
-                        &self.session_manager,
-                        consent,
-                        Some(self.stop_subagents_before_close(session_id, commit.cloned())),
-                        settlement,
-                    )
-                    .await?
+                Box::pin(controller.suspend_session_managed_controlled(
+                    session_admission,
+                    session_id,
+                    executor,
+                    &self.session_manager,
+                    consent,
+                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    settlement,
+                ))
+                .await?
             }
         };
         Ok(if deferred {

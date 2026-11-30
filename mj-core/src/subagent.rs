@@ -905,6 +905,8 @@ impl From<&SubagentToolResult> for SubagentCompletion {
                     "turn_id",
                     "command_id",
                     "accepted_ordinal",
+                    "event_key",
+                    "delivery_path",
                     "error",
                 ] {
                     if let Some(value) = v.get(key) {

@@ -22,6 +22,7 @@ let server;
 /** Mutable stream state: the mock conversation endpoint reads from this. */
 let streamLines;
 let streamSeq;
+let mailboxReport;
 
 function streamEntry() {
   return transcriptEntry(99, {
@@ -34,6 +35,17 @@ function streamEntry() {
 }
 
 function conversationBody(query) {
+  if (mailboxReport) {
+    return transcript({ entries: [transcriptEntry(1, {
+      role: 'system', tone: 'system', label: 'Mjolnir', stable_id: 'mailbox-report',
+      lines: ['Mailbox events:', '  - Sub-agent audit finished', '    State: completed',
+        '    Message subagent-message-A got no response; the child may not have acted on it. Resend your message if needed.',
+        '    Earlier report'],
+      disclosures: [{ summary: ['Sub-agent audit finished'], body: ['State: completed',
+        'Message subagent-message-A got no response; the child may not have acted on it. Resend your message if needed.',
+        'Earlier report'] }],
+    })] });
+  }
   const after = Number(query.after_seq || 0);
   if (after > 0) {
     return {
@@ -98,6 +110,7 @@ test.beforeEach(() => {
   server.log.length = 0;
   streamLines = tallLines(4, 'stream opening');
   streamSeq = 50;
+  mailboxReport = false;
   server.setSnapshot(
     snapshot({
       sessions: [
@@ -110,6 +123,21 @@ test.beforeEach(() => {
       ],
     }),
   );
+});
+
+test('mailbox finish report shows the retained answer and unanswered key', async ({ browser }) => {
+  mailboxReport = true;
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await openConversation(page);
+    await page.getByRole('button', { name: /Sub-agent audit finished/ }).click();
+    await expect(page.getByText('Earlier report')).toBeVisible();
+    await expect(page.getByText(/Message subagent-message-A got no response/)).toBeVisible();
+    await expect(page.getByText(/Resend your message if needed/)).toBeVisible();
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
 });
 
 test('streaming deltas update the streaming row without rebuilding earlier rows', async ({ browser }) => {
