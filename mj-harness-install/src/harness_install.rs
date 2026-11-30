@@ -2582,6 +2582,30 @@ mod tests {
         let image = locate_dsh(HarnessRuntimePolicy::Image).unwrap();
         assert_eq!(image.command, ambient.canonicalize().unwrap());
         assert_eq!(image.environment["DSH_ACP_SYSTEM_PROMPT"], "");
+        assert!(image.args.is_empty());
+        let bridge = npm_bridge(HarnessKind::Dsh).unwrap();
+        for (cmd, argv) in [
+            ("dsh-acp", vec![]),
+            ("sh", vec!["-c".into(), bridge.bootstrap_script()]),
+        ] {
+            for runtime_policy in [
+                HarnessRuntimePolicy::Managed,
+                HarnessRuntimePolicy::Ambient,
+                HarnessRuntimePolicy::Image,
+            ] {
+                let located = run_async(locate(
+                    runtime_policy,
+                    HarnessKind::Dsh,
+                    policy,
+                    Path::new(cmd),
+                    &argv,
+                    &environment,
+                ))
+                .unwrap();
+                assert_ne!(located.command, Path::new("sh"));
+                assert!(located.args.is_empty());
+            }
+        }
         let mut missing = environment.clone();
         missing.remove("DSH_ACP_DATA_DIR");
         assert!(

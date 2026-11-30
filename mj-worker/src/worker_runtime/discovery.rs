@@ -68,18 +68,24 @@ pub async fn discover_profile_config(spec: ProfileProbeSpec) -> Result<ProfileCo
         session_environment.remove(name);
     }
     let supervisor = spec.cwd.join("acp-supervisor.json");
-    AcpSupervisorSpec {
-        command,
-        args,
-        environment,
-        excluded_environment: spec.excluded_environment.clone(),
-        cwd: spec.cwd.clone(),
-        harness_lease: lease_path,
-        node_lease: managed_node
-            .as_ref()
-            .and_then(|node| node.lease_path().map(Path::to_path_buf)),
-    }
-    .write_spec(&supervisor)?;
+    let mut prepared = super::harness_launch::PreparedHarnessLaunch {
+        spec: AcpSupervisorSpec {
+            command,
+            args,
+            environment: environment.clone(),
+            excluded_environment: spec.excluded_environment.clone(),
+            cwd: spec.cwd.clone(),
+            harness_lease: lease_path,
+            node_lease: managed_node
+                .as_ref()
+                .and_then(|node| node.lease_path().map(Path::to_path_buf)),
+        },
+        environment: environment.clone(),
+        managed,
+        managed_node,
+    };
+    let _setup = freeze_discovery_entrypoints(&mut prepared, &mut session_environment).await?;
+    prepared.spec.write_spec(&supervisor)?;
     let launch = LaunchSpec {
         operator_away: Default::default(),
         imported_logins: None,
@@ -125,9 +131,23 @@ pub async fn discover_profile_config(spec: ProfileProbeSpec) -> Result<ProfileCo
     };
     let result = probe(launch, spec.model).await;
     // The installation leases last until the probe's harness has stopped.
-    drop(managed);
-    drop(managed_node);
+    drop(prepared);
     result
+}
+
+async fn freeze_discovery_entrypoints(
+    prepared: &mut super::harness_launch::PreparedHarnessLaunch,
+    session_environment: &mut std::collections::BTreeMap<String, String>,
+) -> Result<tempfile::TempDir> {
+    let setup = tempfile::tempdir_in(&prepared.spec.cwd)?;
+    let before = prepared.spec.environment.clone();
+    let setup = super::harness_launch::freeze_node_entrypoints(setup, prepared).await?;
+    for (name, value) in &prepared.spec.environment {
+        if before.get(name) != Some(value) {
+            session_environment.insert(name.clone(), value.clone());
+        }
+    }
+    Ok(setup)
 }
 
 async fn probe(launch: LaunchSpec, model: Option<String>) -> Result<ProfileConfig> {
@@ -289,6 +309,56 @@ fn discovered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovery_freezes_node_and_provider_in_neutral_cwd() {
+        use std::collections::BTreeMap;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let entry = bin.join("dsh-acp");
+        let provider = bin.join("provider");
+        std::fs::write(&entry, "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(&provider, "#!/usr/bin/env node\n").unwrap();
+        mj_core::test_hooks::install_fake_command(
+            &bin,
+            "node",
+            "#!/bin/sh\n[ \"$PWD\" = / ] || exit 1\necho /opt/node/bin/node\n",
+        );
+        let environment = BTreeMap::from([
+            ("PATH".into(), bin.display().to_string()),
+            ("CODEX_PATH".into(), provider.display().to_string()),
+        ]);
+        let mut session_environment = environment.clone();
+        let mut prepared = super::super::harness_launch::PreparedHarnessLaunch {
+            spec: AcpSupervisorSpec {
+                command: entry.clone(),
+                args: Vec::new(),
+                environment: environment.clone(),
+                excluded_environment: Vec::new(),
+                cwd: root.path().to_owned(),
+                harness_lease: None,
+                node_lease: None,
+            },
+            environment,
+            managed: None,
+            managed_node: None,
+        };
+        let setup = freeze_discovery_entrypoints(&mut prepared, &mut session_environment)
+            .await
+            .unwrap();
+        assert_eq!(prepared.spec.command, Path::new("/opt/node/bin/node"));
+        assert_eq!(prepared.spec.args, [entry.display().to_string()]);
+        let frozen_provider = &prepared.spec.environment["CODEX_PATH"];
+        assert_eq!(session_environment["CODEX_PATH"], *frozen_provider);
+        assert!(Path::new(frozen_provider).starts_with(setup.path()));
+        assert!(
+            std::fs::read_to_string(frozen_provider)
+                .unwrap()
+                .contains("/opt/node/bin/node")
+        );
+    }
+
     #[test]
     fn discovery_cleanup_errors_do_not_replace_results() {
         let config = discovered(mj_core::config::HarnessKind::Kimi, vec![], vec![]);
