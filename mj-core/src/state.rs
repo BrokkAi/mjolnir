@@ -638,6 +638,11 @@ pub struct ManagedSessionSnapshot {
     /// Compact completion receipts; full tool replies remain worker-private.
     pub subagent_completions:
         crate::snapshot_map::SharedSnapshot<Vec<crate::subagent::SubagentCompletion>>,
+    /// Requests a colocated target worker already accepted while they remain
+    /// queued. The daemon must keep their mailbox route even before the
+    /// target's relay protocol is published, instead of falling back to a turn.
+    pub subagent_peer_accepted_requests:
+        crate::snapshot_map::SharedSnapshot<std::collections::BTreeSet<String>>,
     /// Delegation transport failures do not make the worker's controls unreachable.
     pub subagent_queue_error: Option<String>,
 }

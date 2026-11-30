@@ -1904,6 +1904,7 @@ pub(crate) mod tests {
                 worker_build: None,
                 subagent_requests: Default::default(),
                 subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
                 subagent_queue_error: None,
             }),
             ..Default::default()

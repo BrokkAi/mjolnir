@@ -247,6 +247,7 @@ fn view_of(
         snapshot: Some(ManagedSessionSnapshot {
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,

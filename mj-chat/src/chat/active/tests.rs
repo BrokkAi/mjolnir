@@ -329,6 +329,7 @@ fn managed_view(session: MaterializedSession) -> ManagedSessionView {
             worker_build: None,
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             operational: mj_core::relay::RelayOperationalState {
                 review_open: false,

@@ -949,6 +949,12 @@ pub struct SubagentQueuePage {
     pub sequence: u64,
     pub changes: Vec<SubagentQueueChange>,
     pub has_more: bool,
+    /// Requests a colocated target worker already accepted while they remain
+    /// queued for the daemon's catch-up. The daemon must keep their mailbox
+    /// route even before the target's relay protocol is published, so it can
+    /// never fall back to a turn that would duplicate the message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peer_accepted_request_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

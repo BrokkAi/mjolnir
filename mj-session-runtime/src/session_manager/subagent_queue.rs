@@ -6,8 +6,16 @@ use mj_core::subagent::{SubagentCompletion, SubagentToolRequest};
 struct Observation {
     requests: mj_core::snapshot_map::SharedSnapshot<Vec<SubagentToolRequest>>,
     completions: mj_core::snapshot_map::SharedSnapshot<Vec<SubagentCompletion>>,
+    peer_accepted: mj_core::snapshot_map::SharedSnapshot<std::collections::BTreeSet<String>>,
     error: Option<String>,
 }
+
+type ObservationSnapshot = (
+    mj_core::snapshot_map::SharedSnapshot<Vec<SubagentToolRequest>>,
+    mj_core::snapshot_map::SharedSnapshot<Vec<SubagentCompletion>>,
+    mj_core::snapshot_map::SharedSnapshot<std::collections::BTreeSet<String>>,
+    Option<String>,
+);
 
 pub struct SubagentQueueObserver {
     view: watch::Receiver<Observation>,
@@ -47,6 +55,7 @@ impl SubagentQueueObserver {
         let (tx, view) = watch::channel(Observation {
             requests: Default::default(),
             completions: Default::default(),
+            peer_accepted: Default::default(),
             error: Some("delegation queue is connecting".into()),
         });
         let (active, activity) = watch::channel(true);
@@ -79,13 +88,15 @@ impl SubagentQueueObserver {
                     let waits =
                         client.protocol_version() >= mj_core::relay::RELAY_CHANGE_WAIT_PROTOCOL;
                     if queue_due || !waits {
-                        let (requests, completions) = client.subagent_requests().await?;
+                        let (requests, completions, peer_accepted) =
+                            client.subagent_requests().await?;
                         // Wake the actor now. The following change wait can
                         // hold for its full bound while this request needs a reply.
                         let published = tx.send_if_modified(|view| {
                             let next = Observation {
                                 requests,
                                 completions,
+                                peer_accepted,
                                 error: None,
                             };
                             if *view == next {
@@ -218,14 +229,7 @@ impl SubagentQueueObserver {
         guardian != std::mem::replace(&mut self.guardian_seen, guardian)
     }
 
-    pub fn observe(
-        &self,
-        active: bool,
-    ) -> (
-        mj_core::snapshot_map::SharedSnapshot<Vec<SubagentToolRequest>>,
-        mj_core::snapshot_map::SharedSnapshot<Vec<SubagentCompletion>>,
-        Option<String>,
-    ) {
+    pub fn observe(&self, active: bool) -> ObservationSnapshot {
         self.active.send_if_modified(|previous| {
             if *previous == active {
                 false
@@ -243,6 +247,7 @@ impl SubagentQueueObserver {
         (
             observation.requests.clone(),
             observation.completions.clone(),
+            observation.peer_accepted.clone(),
             error,
         )
     }
@@ -289,7 +294,7 @@ mod tests {
         // The subprocess has the wait and cannot answer it. The preceding
         // queue exchange must already have woken the actor.
         assert!(observer.relay_changed().now_or_never().is_some());
-        let (requests, _, error) = observer.observe(true);
+        let (requests, _, _, error) = observer.observe(true);
         assert_eq!(requests.as_slice(), std::slice::from_ref(&request));
         assert!(error.is_none());
 

@@ -1046,12 +1046,6 @@ const LONG_SOCKET_TASKS: usize = 32;
 const CONTROL_SOCKET_TASKS: usize = 32;
 pub(crate) const SOCKET_IO_DEADLINE: Duration = Duration::from_secs(2);
 
-/// How many unconfirmed sends to one target may accumulate before the next
-/// send stops accelerating. Past this bound the accelerator would have to
-/// either drop the oldest ordering evidence or pass an unbounded key list, so
-/// the send takes the daemon route instead; ordering is never weakened.
-const MAX_UNCONFIRMED_PEER_SENDS: usize = 16;
-
 struct SocketAdmission {
     long: Arc<Semaphore>,
     control: Arc<Semaphore>,
@@ -1118,6 +1112,11 @@ struct QueueState {
     /// retry must not claim `status: "accepted"` for it.
     #[serde(default)]
     peer_accepted_requests: BTreeSet<String>,
+    /// The one `serve_one` currently submitting or withdrawing a peer send,
+    /// in this process. Another call for the same request must wait instead
+    /// of running a second delivery or a withdrawal alongside it.
+    #[serde(skip)]
+    peer_send_in_flight: BTreeSet<String>,
     /// Unconfirmed `(request_id, event_key)` sends per target session, in
     /// submission order.
     #[serde(default)]
@@ -1143,6 +1142,7 @@ impl Default for QueueState {
             claimed_requests: BTreeSet::new(),
             answered_without_ack: BTreeSet::new(),
             peer_accepted_requests: BTreeSet::new(),
+            peer_send_in_flight: BTreeSet::new(),
             unconfirmed_send_order: BTreeMap::new(),
             pending_local_review_requests: BTreeSet::new(),
         }
@@ -1174,20 +1174,65 @@ type UnknownOutcomeReply = Option<(bool, Option<SubagentToolResult>, bool)>;
 /// One accelerated send, decided and durably recorded with its queue write.
 struct PeerSendPlan {
     send: super::peer_client::PreparedPeerSend,
-    /// Unconfirmed predecessor keys, in submission order. A target only
-    /// accepts the send after it holds every one of them, so this send cannot
-    /// overtake an earlier daemon-routed message.
+    /// The single unconfirmed predecessor key, if any. By FIFO induction a
+    /// target holding that newest predecessor has every earlier one too, so
+    /// the wire list stays at zero or one key even after a long daemon-only
+    /// stretch.
     after_event_keys: Vec<String>,
-    /// The queue already held too many unconfirmed sends; this one takes the
-    /// daemon route and its entry stays in the order for later confirmation.
-    skip_local_accelerate: bool,
     /// A colocated target already accepted this request, so a retry returns
     /// the same synthetic acceptance without sending the event again.
     already_accepted: bool,
+    /// Exclusive right to submit this request, released on drop.
+    guard: Option<PeerSendInFlightGuard>,
 }
 
-/// Remove this send and every predecessor the target just proved it holds
-/// from the target's unconfirmed order.
+/// Borrowed identity of one peer submission attempt.
+struct PeerSendAttempt<'a> {
+    request_id: &'a str,
+    send: &'a super::peer_client::PreparedPeerSend,
+    after_event_keys: &'a [String],
+}
+
+/// Releases the peer-send claim and wakes every caller waiting on it.
+struct PeerSendInFlightGuard {
+    state: Arc<Mutex<QueueState>>,
+    completed: Arc<Notify>,
+    request_id: String,
+}
+
+impl Drop for PeerSendInFlightGuard {
+    fn drop(&mut self) {
+        {
+            let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+            state.peer_send_in_flight.remove(&self.request_id);
+        }
+        self.completed.notify_waiters();
+    }
+}
+
+/// Under the queue lock, the outcome of trying to own a peer send.
+enum PeerSendClaim {
+    Acquired { after_event_keys: Vec<String> },
+    Busy,
+    AlreadyAccepted,
+}
+
+/// Under the queue lock in `reclaim_peer_send`, including a completed reply.
+enum PeerSendReclaim {
+    Acquired {
+        guard: PeerSendInFlightGuard,
+        after_event_keys: Vec<String>,
+    },
+    Busy,
+    AlreadyAccepted,
+    Completed(SubagentToolResult),
+}
+
+/// Remove this send and every predecessor the target just proved it holds.
+///
+/// Delivery is FIFO per target, so a target holding the newest predecessor
+/// also holds every earlier entry; the whole prefix through this request can
+/// go at once.
 fn confirm_unconfirmed_sends(
     state: &mut QueueState,
     target_id: &str,
@@ -1198,13 +1243,53 @@ fn confirm_unconfirmed_sends(
         return false;
     };
     let before = order.len();
-    order.retain(|(id, key)| {
-        id != request_id && !after_event_keys.iter().any(|proven| proven == key)
-    });
+    let request_index = order.iter().position(|(id, _)| id == request_id);
+    let proven_index = after_event_keys
+        .first()
+        .and_then(|key| order.iter().position(|(_, event_key)| event_key == key));
+    let cut = match (request_index, proven_index) {
+        (Some(request), Some(proven)) => Some(request.max(proven)),
+        (Some(request), None) => Some(request),
+        (None, Some(proven)) => Some(proven),
+        (None, None) => None,
+    };
+    if let Some(cut) = cut {
+        order.drain(..=cut);
+    }
     let changed = order.len() != before;
     if order.is_empty() {
         state.unconfirmed_send_order.remove(target_id);
     }
+    changed
+}
+
+/// Keep the unconfirmed order bounded without weakening FIFO evidence.
+///
+/// The tail and every request still queued stay: the tail is the newest
+/// predecessor other sends name, and a queued request has not been accounted
+/// for anywhere else. Older entries whose request already completed are
+/// implied by the tail, so they are the only ones dropped.
+fn bound_unconfirmed_order(state: &mut QueueState) -> bool {
+    let mut bounded = BTreeMap::new();
+    let mut changed = false;
+    let requests = &state.requests;
+    for (target, mut order) in std::mem::take(&mut state.unconfirmed_send_order) {
+        while order.len() > mj_core::relay::RELAY_RETRY_ID_RETENTION {
+            let tail = order.last().map(|(id, _)| id.clone());
+            let Some(index) = order
+                .iter()
+                .position(|(id, _)| Some(id) != tail.as_ref() && !requests.contains_key(id))
+            else {
+                break;
+            };
+            order.remove(index);
+            changed = true;
+        }
+        if !order.is_empty() {
+            bounded.insert(target, order);
+        }
+    }
+    state.unconfirmed_send_order = bounded;
     changed
 }
 
@@ -1216,6 +1301,21 @@ fn remove_unconfirmed_send(state: &mut QueueState, request_id: &str) {
     state
         .unconfirmed_send_order
         .retain(|_, order| !order.is_empty());
+}
+
+/// Whether a completed `send_message` reply proves the target received the
+/// event. Both mailbox routes answer `accepted` or `submitted` once the event
+/// is durable, while `queued` only means the daemon has not swept it yet.
+fn send_result_confirms_delivery(message: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(message)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_some_and(|status| matches!(status.as_str(), "accepted" | "submitted"))
 }
 
 /// The refusal a caller reads when the daemon is not collecting requests and
@@ -1557,6 +1657,69 @@ impl SubagentEndpoint {
         Ok((accepted, result, mark))
     }
 
+    fn peer_send_guard(&self, request_id: &str) -> PeerSendInFlightGuard {
+        PeerSendInFlightGuard {
+            state: self.state.clone(),
+            completed: self.completed.clone(),
+            request_id: request_id.to_owned(),
+        }
+    }
+
+    /// Claim the one peer-send slot for `request_id` under the queue lock.
+    fn claim_peer_send_locked(
+        &self,
+        state: &mut QueueState,
+        request_id: &str,
+        target_id: &str,
+    ) -> Result<PeerSendClaim> {
+        if state.peer_accepted_requests.contains(request_id) {
+            return Ok(PeerSendClaim::AlreadyAccepted);
+        }
+        if !state.peer_send_in_flight.insert(request_id.to_owned()) {
+            return Ok(PeerSendClaim::Busy);
+        }
+        // The single newest predecessor. FIFO delivery means a target holding
+        // it also holds every earlier entry, so one key is enough.
+        let after_event_keys = state
+            .unconfirmed_send_order
+            .get(target_id)
+            .and_then(
+                |order| match order.iter().position(|(id, _)| id == request_id) {
+                    Some(0) => None,
+                    Some(index) => Some(order[index - 1].1.clone()),
+                    None => order.last().map(|(_, event_key)| event_key.clone()),
+                },
+            )
+            .into_iter()
+            .collect();
+        Ok(PeerSendClaim::Acquired { after_event_keys })
+    }
+
+    /// Try to take over a peer send another call owned, after it releases.
+    fn reclaim_peer_send(
+        &self,
+        request_id: &str,
+        send: &super::peer_client::PreparedPeerSend,
+    ) -> Result<PeerSendReclaim> {
+        let claim = {
+            let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+            if let Some(result) = self.read_result(&state, request_id)? {
+                return Ok(PeerSendReclaim::Completed(result));
+            }
+            self.claim_peer_send_locked(&mut state, request_id, &send.target.peer.session_id)?
+        };
+        // The guard's Drop takes the queue lock, so it is constructed only
+        // after this lock is released.
+        Ok(match claim {
+            PeerSendClaim::Acquired { after_event_keys } => PeerSendReclaim::Acquired {
+                guard: self.peer_send_guard(request_id),
+                after_event_keys,
+            },
+            PeerSendClaim::Busy => PeerSendReclaim::Busy,
+            PeerSendClaim::AlreadyAccepted => PeerSendReclaim::AlreadyAccepted,
+        })
+    }
+
     /// Admit `request`, and in the same queue write decide this send's
     /// unconfirmed predecessor keys and whether it may accelerate locally.
     ///
@@ -1628,48 +1791,71 @@ impl SubagentEndpoint {
             next.requests.entry(request_id.clone()).or_insert(request);
             changed = true;
         }
-        let peer_plan = peer_send.map(|send| {
+        let mut acquired_peer_send = false;
+        let peer_plan = if let Some(send) = peer_send {
             if next.peer_accepted_requests.contains(&request_id) {
                 // A target already accepted this request. A retry returns that
                 // same answer and must not add a second ordering entry or send
                 // the event again. An outcome-unknown request is deliberately
                 // not in this set: its retry must resubmit.
-                return PeerSendPlan {
+                Some(PeerSendPlan {
                     send,
                     after_event_keys: Vec::new(),
-                    skip_local_accelerate: true,
                     already_accepted: true,
-                };
+                    guard: None,
+                })
+            } else {
+                let target_id = send.target.peer.session_id.clone();
+                // Record the send in FIFO order before claiming it, so the
+                // claim reads the one predecessor immediately before it.
+                let order = next
+                    .unconfirmed_send_order
+                    .entry(target_id.clone())
+                    .or_default();
+                if !order.iter().any(|(id, _)| id == &request_id) {
+                    order.push((request_id.clone(), send.event_key.clone()));
+                    changed = true;
+                }
+                changed |= bound_unconfirmed_order(&mut next);
+                match self.claim_peer_send_locked(&mut next, &request_id, &target_id)? {
+                    PeerSendClaim::Acquired { after_event_keys } => {
+                        acquired_peer_send = true;
+                        Some(PeerSendPlan {
+                            send,
+                            after_event_keys,
+                            already_accepted: false,
+                            guard: None,
+                        })
+                    }
+                    PeerSendClaim::Busy => Some(PeerSendPlan {
+                        send,
+                        after_event_keys: Vec::new(),
+                        already_accepted: false,
+                        guard: None,
+                    }),
+                    PeerSendClaim::AlreadyAccepted => Some(PeerSendPlan {
+                        send,
+                        after_event_keys: Vec::new(),
+                        already_accepted: true,
+                        guard: None,
+                    }),
+                }
             }
-            let target_id = send.target.peer.session_id.clone();
-            let order = next.unconfirmed_send_order.entry(target_id).or_default();
-            let existing = order.iter().position(|(id, _)| id == &request_id);
-            let after_event_keys = match existing {
-                Some(index) => order[..index]
-                    .iter()
-                    .map(|(_, event_key)| event_key.clone())
-                    .collect(),
-                None => order
-                    .iter()
-                    .map(|(_, event_key)| event_key.clone())
-                    .collect(),
-            };
-            let unconfirmed_others = order.len() - usize::from(existing.is_some());
-            let skip_local_accelerate = unconfirmed_others >= MAX_UNCONFIRMED_PEER_SENDS;
-            if existing.is_none() {
-                order.push((request_id.clone(), send.event_key.clone()));
-                changed = true;
-            }
-            PeerSendPlan {
-                send,
-                after_event_keys,
-                skip_local_accelerate,
-                already_accepted: false,
-            }
-        });
+        } else {
+            None
+        };
         if changed {
             self.persist(&mut next)?;
-            *state = next;
+        }
+        // The in-flight claim is process-local, so commit it even when no
+        // durable field changed.
+        *state = next;
+        drop(state);
+        // Construct guards only after releasing the queue lock: their Drop
+        // takes it again.
+        let mut peer_plan = peer_plan;
+        if acquired_peer_send && let Some(plan) = peer_plan.as_mut() {
+            plan.guard = Some(self.peer_send_guard(&request_id));
         }
         Ok((true, None, mark, peer_plan))
     }
@@ -1731,6 +1917,12 @@ impl SubagentEndpoint {
         if !presence.is_queue_unavailable_now() {
             return Ok(UnavailableReply::StillConnected);
         }
+        // An in-flight peer submission may already have reached the target.
+        // Never withdraw beside it; its owner releases this slot before any
+        // withdrawal decision of its own.
+        if state.peer_send_in_flight.contains(request_id) {
+            return Ok(UnavailableReply::StillConnected);
+        }
         let seconds = presence.queue_unavailable_seconds();
         let claimed = state.claimed_requests.contains(request_id);
         let answered = state.answered_without_ack.contains(request_id);
@@ -1778,35 +1970,98 @@ impl SubagentEndpoint {
         )
     }
 
-    /// Try the colocated accelerator, then fall back to the daemon route
-    /// without ever withdrawing an outcome that may already have happened.
+    /// Try the colocated accelerator, waiting for any concurrent call that
+    /// already owns this request instead of submitting or withdrawing beside
+    /// it.
     async fn run_peer_send(
         &self,
         request_id: &str,
-        plan: &PeerSendPlan,
+        mut plan: PeerSendPlan,
         tool_name: &str,
         deadline: Instant,
         waiter: &mut LiveWaiter,
     ) -> Result<(bool, Option<SubagentToolResult>, bool)> {
-        match super::peer_client::submit_peer_mailbox(
-            &plan.send.target,
-            &plan.send.event,
-            &plan.after_event_keys,
-        )
-        .await
-        {
-            super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery } => {
-                self.finish_accepted_peer_send(request_id, plan, mailbox_delivery, waiter)
-            }
-            // Nothing was accepted: the target refused, was unreachable, or
-            // speaks an older protocol. The durable daemon route owns it now.
-            super::peer_client::PeerSubmitOutcome::ExplicitFallback { .. } => {
-                self.wait_for_daemon_result(request_id, tool_name, deadline, waiter)
-                    .await
-            }
-            super::peer_client::PeerSubmitOutcome::LostAck => {
-                self.wait_after_lost_peer_ack(request_id, plan, tool_name, deadline, waiter)
-                    .await
+        loop {
+            let (guard, after_event_keys) = match plan.guard.take() {
+                Some(guard) => (guard, plan.after_event_keys.clone()),
+                None => match self.reclaim_peer_send(request_id, &plan.send)? {
+                    PeerSendReclaim::Acquired {
+                        guard,
+                        after_event_keys,
+                    } => (guard, after_event_keys),
+                    PeerSendReclaim::Busy => {
+                        // Another call owns the send. Wait for its release
+                        // (or a completion), then re-evaluate.
+                        let notified = self.completed.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        {
+                            let state = self.state.lock().expect("sub-agent queue lock poisoned");
+                            if !state.peer_send_in_flight.contains(request_id)
+                                || state.completions.contains_key(request_id)
+                                || state.peer_accepted_requests.contains(request_id)
+                            {
+                                continue;
+                            }
+                        }
+                        tokio::select! {
+                            _ = &mut notified => continue,
+                            _ = sleep_until(deadline) => {
+                                let result = waiter.finish_and_take_result(self)?;
+                                let acknowledgment_required = result.is_some();
+                                return Ok((true, result, acknowledgment_required));
+                            }
+                        }
+                    }
+                    PeerSendReclaim::AlreadyAccepted => {
+                        waiter.finish();
+                        return Ok((
+                            true,
+                            Some(accelerated_send_result(&plan.send, request_id, None)),
+                            false,
+                        ));
+                    }
+                    PeerSendReclaim::Completed(result) => {
+                        waiter.finish();
+                        return Ok((true, Some(result), true));
+                    }
+                },
+            };
+            let attempt = PeerSendAttempt {
+                request_id,
+                send: &plan.send,
+                after_event_keys: &after_event_keys,
+            };
+            match super::peer_client::submit_peer_mailbox(
+                &attempt.send.target,
+                &attempt.send.event,
+                attempt.after_event_keys,
+            )
+            .await
+            {
+                super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery } => {
+                    return self.finish_accepted_peer_send(
+                        attempt.request_id,
+                        attempt.send,
+                        attempt.after_event_keys,
+                        mailbox_delivery,
+                        waiter,
+                    );
+                }
+                // Nothing was accepted: the target refused, was unreachable,
+                // or speaks an older protocol. Release the slot before the
+                // ordinary daemon wait so another caller may retry it.
+                super::peer_client::PeerSubmitOutcome::ExplicitFallback { .. } => {
+                    drop(guard);
+                    return self
+                        .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
+                        .await;
+                }
+                super::peer_client::PeerSubmitOutcome::LostAck => {
+                    return self
+                        .wait_after_lost_peer_ack(&attempt, guard, tool_name, deadline, waiter)
+                        .await;
+                }
             }
         }
     }
@@ -1821,7 +2076,8 @@ impl SubagentEndpoint {
     fn finish_accepted_peer_send(
         &self,
         request_id: &str,
-        plan: &PeerSendPlan,
+        send: &super::peer_client::PreparedPeerSend,
+        after_event_keys: &[String],
         mailbox_delivery: Option<mj_core::mailbox::MailboxDeliveryMode>,
         waiter: &mut LiveWaiter,
     ) -> Result<(bool, Option<SubagentToolResult>, bool)> {
@@ -1829,9 +2085,9 @@ impl SubagentEndpoint {
         let mut next = state.clone();
         let mut changed = confirm_unconfirmed_sends(
             &mut next,
-            &plan.send.target.peer.session_id,
+            &send.target.peer.session_id,
             request_id,
-            &plan.after_event_keys,
+            after_event_keys,
         );
         if next.completions.contains_key(request_id) {
             if changed {
@@ -1850,6 +2106,7 @@ impl SubagentEndpoint {
         if next.peer_accepted_requests.insert(request_id.to_owned()) {
             changed = true;
         }
+        changed |= bound_unconfirmed_order(&mut next);
         if changed {
             self.persist(&mut next)?;
             *state = next;
@@ -1857,11 +2114,7 @@ impl SubagentEndpoint {
         LiveWaiter::remove_from(&mut waiter.active, request_id, &mut state);
         Ok((
             true,
-            Some(accelerated_send_result(
-                &plan.send,
-                request_id,
-                mailbox_delivery,
-            )),
+            Some(accelerated_send_result(send, request_id, mailbox_delivery)),
             false,
         ))
     }
@@ -1918,12 +2171,13 @@ impl SubagentEndpoint {
     /// reports an unknown outcome.
     async fn wait_after_lost_peer_ack(
         &self,
-        request_id: &str,
-        plan: &PeerSendPlan,
+        attempt: &PeerSendAttempt<'_>,
+        guard: PeerSendInFlightGuard,
         tool_name: &str,
         deadline: Instant,
         waiter: &mut LiveWaiter,
     ) -> Result<(bool, Option<SubagentToolResult>, bool)> {
+        let request_id = attempt.request_id;
         let Some(presence) = self.presence.clone() else {
             return self
                 .wait_for_daemon_result(request_id, tool_name, deadline, waiter)
@@ -1967,16 +2221,17 @@ impl SubagentEndpoint {
                 continue;
             }
             match super::peer_client::submit_peer_mailbox(
-                &plan.send.target,
-                &plan.send.event,
-                &plan.after_event_keys,
+                &attempt.send.target,
+                &attempt.send.event,
+                attempt.after_event_keys,
             )
             .await
             {
                 super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery } => {
                     return self.finish_accepted_peer_send(
                         request_id,
-                        plan,
+                        attempt.send,
+                        attempt.after_event_keys,
                         mailbox_delivery,
                         waiter,
                     );
@@ -1987,6 +2242,9 @@ impl SubagentEndpoint {
                     // The target refused an idempotent retry, which proves its
                     // accepted-bypass did not match: it never accepted this
                     // event, so Milestone 2's clean withdrawal is safe.
+                    // Release the slot first: `answer_unavailable` must see
+                    // this caller, not its own in-flight claim.
+                    drop(guard);
                     return match self.answer_unavailable(request_id, tool_name, &presence)? {
                         UnavailableReply::StillConnected => {
                             self.wait_for_daemon_result(request_id, tool_name, deadline, waiter)
@@ -2117,7 +2375,11 @@ impl SubagentEndpoint {
         if next.answered_without_ack.remove(&request_id) {
             next.caller_acknowledged.insert(request_id.clone());
         }
-        if result.is_error {
+        let unconfirmed = next
+            .unconfirmed_send_order
+            .values()
+            .any(|order| order.iter().any(|(id, _)| id == &request_id));
+        if result.is_error || (unconfirmed && send_result_confirms_delivery(&result.message)) {
             remove_unconfirmed_send(&mut next, &request_id);
         }
         self.write_result(&result)?;
@@ -4814,10 +5076,8 @@ enabled = false
             let third = peer.next_attempt().await;
             assert_eq!(
                 third.after_event_keys,
-                vec![
-                    "subagent-message-message-1".to_owned(),
-                    "subagent-message-message-2".to_owned()
-                ]
+                vec!["subagent-message-message-2".to_owned()],
+                "the single newest predecessor stands for the whole prefix"
             );
             endpoint.complete(done("message-3")).unwrap();
             let reply = read_reply(read).await;
@@ -4832,11 +5092,7 @@ enabled = false
             let fourth = peer.next_attempt().await;
             assert_eq!(
                 fourth.after_event_keys,
-                vec![
-                    "subagent-message-message-1".to_owned(),
-                    "subagent-message-message-2".to_owned(),
-                    "subagent-message-message-3".to_owned()
-                ]
+                vec!["subagent-message-message-3".to_owned()]
             );
             let reply = read_reply(read).await;
             served.await.unwrap().unwrap();
@@ -4851,46 +5107,136 @@ enabled = false
             peer.shutdown();
         }
 
-        /// Past 16 unconfirmed sends the accelerator stops rather than
-        /// dropping the oldest ordering evidence; the daemon route continues.
+        fn queued_result(id: &str) -> SubagentToolResult {
+            SubagentToolResult {
+                request_id: id.into(),
+                completed_at_ms: 2,
+                is_error: false,
+                message: serde_json::json!({"status":"queued","via":"mailbox"}).to_string(),
+            }
+        }
+
+        /// Twenty daemon-routed sends that completed as `queued` must not
+        /// permanently lock out the accelerator: one newest predecessor is
+        /// enough, and an accepted send prunes the whole prefix.
         #[tokio::test]
-        async fn more_than_sixteen_unconfirmed_sends_take_the_daemon_route() {
+        async fn twenty_queued_daemon_sends_do_not_lock_out_the_accelerator() {
             let pair = WorkerPair::new(INSTANCE);
             let mut peer = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, Vec::new()).await;
+            set_checkpoint_barrier(&peer);
             let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
             let (presence, _connection) = connected(&pair.parent_root);
             endpoint.presence = Some(presence);
+
+            for index in 1..=20 {
+                let request_id = format!("queued-{index}");
+                let (served, read, _write) = start_call(
+                    &endpoint,
+                    send_request(&request_id, CHILD_ID, "queued while parked"),
+                )
+                .await;
+                let attempt = peer.next_attempt().await;
+                let expected = if index == 1 {
+                    Vec::new()
+                } else {
+                    vec![format!("subagent-message-queued-{}", index - 1)]
+                };
+                assert_eq!(attempt.after_event_keys, expected, "send {index}");
+                endpoint.complete(queued_result(&request_id)).unwrap();
+                let reply = read_reply(read).await;
+                served.await.unwrap().unwrap();
+                assert_eq!(reply["acknowledgment_required"], true, "{reply}");
+            }
             {
-                let mut state = endpoint.state.lock().unwrap();
-                state.unconfirmed_send_order.insert(
-                    CHILD_ID.into(),
-                    (0..16)
-                        .map(|index| {
-                            (
-                                format!("seed-{index}"),
-                                format!("subagent-message-seed-{index}"),
-                            )
-                        })
-                        .collect(),
-                );
+                let state = endpoint.state.lock().unwrap();
+                assert_eq!(state.unconfirmed_send_order[CHILD_ID].len(), 20);
+                assert!(state.peer_accepted_requests.is_empty());
             }
 
-            let (served, read, _write) =
-                start_call(&endpoint, send_request("so-many", CHILD_ID, "late")).await;
-            peer.no_attempt().await;
-            endpoint.complete(done("so-many")).unwrap();
+            peer.relay
+                .lock()
+                .unwrap()
+                .cancel_checkpoint_barrier_on_disconnect("barrier-command-1")
+                .unwrap();
+            // The daemon's catch-up reaches the 20th event; by FIFO the target
+            // holds everything before it.
+            deliver_event_to_target(&endpoint, &mut peer, "queued-20", "queued while parked").await;
+
+            let (served, read, _write) = start_call(
+                &endpoint,
+                send_request("after-outage", CHILD_ID, "now live"),
+            )
+            .await;
+            let attempt = peer.next_attempt().await;
+            assert_eq!(
+                attempt.after_event_keys,
+                vec!["subagent-message-queued-20".to_owned()]
+            );
             let reply = read_reply(read).await;
             served.await.unwrap().unwrap();
-            assert_eq!(reply["acknowledgment_required"], true, "{reply}");
-
+            assert_eq!(reply_payload(&reply)["status"], "accepted");
             let state = endpoint.state.lock().unwrap();
-            let order = &state.unconfirmed_send_order[CHILD_ID];
-            assert_eq!(order.len(), 17, "no ordering entry is silently dropped");
-            assert_eq!(order[0].0, "seed-0");
-            assert_eq!(
-                order.last().unwrap(),
-                &("so-many".to_owned(), "subagent-message-so-many".to_owned())
+            assert!(
+                state.unconfirmed_send_order.is_empty(),
+                "the whole 20-entry prefix is pruned"
             );
+            peer.shutdown();
+        }
+
+        /// Two concurrent calls for one request ID must not submit twice or
+        /// withdraw while the first submission is still in flight.
+        #[tokio::test]
+        async fn concurrent_identical_send_submits_once_and_never_withdraws() {
+            let pair = WorkerPair::new(INSTANCE);
+            let (step, release) = delayed();
+            let mut peer = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, vec![step]).await;
+            let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+            // The daemon is already unavailable, so the old code's withdrawal
+            // check is live for the second caller while the first is blocked.
+            endpoint.presence = Some(unavailable(&pair.parent_root));
+            let request = send_request("same-request", CHILD_ID, "keep going");
+
+            let (first_served, first_read, _first_write) =
+                start_call(&endpoint, request.clone()).await;
+            assert_eq!(
+                peer.next_attempt().await.event_key,
+                "subagent-message-same-request"
+            );
+
+            let (second_served, second_read, _second_write) = start_call(&endpoint, request).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            {
+                let state = endpoint.state.lock().unwrap();
+                assert!(
+                    state.peer_send_in_flight.contains("same-request"),
+                    "the first caller still owns the submission"
+                );
+                assert!(
+                    state.requests.contains_key("same-request"),
+                    "the waiting caller must never withdraw the request"
+                );
+                assert!(!state.answered_without_ack.contains("same-request"));
+            }
+            // No second submit while the first is in flight.
+            peer.no_attempt().await;
+
+            release.send(()).unwrap();
+            let first = read_reply(first_read).await;
+            first_served.await.unwrap().unwrap();
+            let second = read_reply(second_read).await;
+            second_served.await.unwrap().unwrap();
+
+            assert_eq!(first["acknowledgment_required"], false, "{first}");
+            assert_eq!(second["acknowledgment_required"], false, "{second}");
+            assert_eq!(reply_payload(&first)["status"], "accepted");
+            assert_eq!(reply_payload(&second)["status"], "accepted");
+            {
+                let state = endpoint.state.lock().unwrap();
+                assert!(state.peer_accepted_requests.contains("same-request"));
+                assert!(state.answered_without_ack.contains("same-request"));
+                assert!(!state.peer_send_in_flight.contains("same-request"));
+            }
+            peer.no_attempt().await;
             peer.shutdown();
         }
 
@@ -5494,9 +5840,8 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
         Some(cached) => (true, Some(cached), true),
         None if queued_input.is_some() => (true, queued_input, false),
         None => match peer_plan {
-            // The request was already answered without an acknowledgement by
-            // an earlier attempt; answer this retry from the same decision,
-            // without sending the event a second time.
+            // A target already accepted this request; answer this retry from
+            // that fact without sending the event a second time.
             Some(plan) if plan.already_accepted => {
                 waiter
                     .as_mut()
@@ -5508,18 +5853,18 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
                     false,
                 )
             }
-            Some(plan) if !plan.skip_local_accelerate => {
+            Some(plan) => {
                 endpoint
                     .run_peer_send(
                         &request_id,
-                        &plan,
+                        plan,
                         tool_name,
                         started + deadline_budget,
                         waiter.as_mut().expect("a waiting request has a waiter"),
                     )
                     .await?
             }
-            _ => {
+            None => {
                 endpoint
                     .wait_for_daemon_result(
                         &request_id,

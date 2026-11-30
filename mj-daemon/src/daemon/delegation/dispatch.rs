@@ -15,6 +15,9 @@ enum Phase {
 }
 struct Entry {
     request: SubagentToolRequest,
+    /// The worker reported that a colocated target already accepted this
+    /// request, so execution must keep its mailbox route.
+    peer_accepted: bool,
     phase: Phase,
     /// Set by the running attempt while the session gate defers it. A
     /// deferred attempt waits on its holder, so it does not occupy a slot
@@ -34,11 +37,20 @@ pub(super) struct SubagentDispatch {
     available: BTreeSet<String>,
 }
 pub(super) enum Job {
-    Execute(SubagentToolRequest),
+    Execute(SubagentToolRequest, bool),
     Deliver(DelegationResult),
 }
 impl SubagentDispatch {
+    #[cfg(test)]
     pub fn observe(&mut self, parent: &str, requests: &[SubagentToolRequest]) {
+        self.observe_with_peer(parent, requests, &BTreeSet::new());
+    }
+    pub fn observe_with_peer(
+        &mut self,
+        parent: &str,
+        requests: &[SubagentToolRequest],
+        peer_accepted: &BTreeSet<String>,
+    ) {
         self.available.insert(parent.to_owned());
         self.entries.retain(|(id, request), entry| {
             id != parent
@@ -52,14 +64,18 @@ impl SubagentDispatch {
                 )
         });
         for request in requests {
-            self.entries
+            let entry = self
+                .entries
                 .entry((parent.to_owned(), request.request_id.clone()))
                 .or_insert_with(|| {
                     tracing::debug!(parent_session_id = parent, request_id = %request.request_id,
                         age_ms = chrono::Utc::now().timestamp_millis().saturating_sub(request.created_at_ms),
                         "delegation request observed");
-                    Entry { request: request.clone(), phase: Phase::Pending(Instant::now()), deferred: Default::default(), failures: 0, last_failure: None }
+                    Entry { request: request.clone(), peer_accepted: false, phase: Phase::Pending(Instant::now()), deferred: Default::default(), failures: 0, last_failure: None }
                 });
+            // A worker publishes this until the daemon completes the request,
+            // so follow the newest observation even for an existing entry.
+            entry.peer_accepted = peer_accepted.contains(&request.request_id);
         }
     }
     pub fn retire(&mut self, parent: &str) {
@@ -129,7 +145,7 @@ impl SubagentDispatch {
                         .deferred
                         .store(false, std::sync::atomic::Ordering::Release);
                     entry.phase = Phase::Executing;
-                    ready.push((id, Job::Execute(entry.request.clone())));
+                    ready.push((id, Job::Execute(entry.request.clone(), entry.peer_accepted)));
                 }
                 Phase::Delivery(result, at)
                     if *at <= now && delivering[delivery_lane(&entry.request)] < 32 =>
@@ -301,7 +317,7 @@ mod tests {
         let id = ("p".into(), "first".into());
         assert!(matches!(
             queue.ready(Instant::now()).pop().unwrap().1,
-            Job::Execute(_)
+            Job::Execute(..)
         ));
         queue.executed(&id, result("first"));
         assert!(matches!(
@@ -349,7 +365,7 @@ mod tests {
         queue.observe("p", std::slice::from_ref(&request));
         assert!(matches!(
             queue.ready(Instant::now()).pop().unwrap().1,
-            Job::Execute(_)
+            Job::Execute(..)
         ));
         queue.executed(&id, result("first"));
         queue.retire("p");
@@ -434,7 +450,7 @@ mod tests {
         requests.push(listing);
         queue.observe("parent", &requests);
         let listing = queue.ready(Instant::now());
-        let [(id, Job::Execute(_))] = listing.as_slice() else {
+        let [(id, Job::Execute(..))] = listing.as_slice() else {
             panic!("only listing should execute");
         };
         assert_eq!(id.1, "list");
@@ -488,7 +504,7 @@ mod tests {
                 .pop()
                 .unwrap()
                 .1,
-            Job::Execute(_)
+            Job::Execute(..)
         ));
     }
 

@@ -1044,6 +1044,7 @@ mod tests {
             let mut tracker = CredentialSyncSignalTracker::default();
             let mut snapshot = DelegationObservation {
                 requests: Default::default(),
+                peer_accepted: Default::default(),
                 completed: Vec::new(),
                 outcome: None,
                 in_flight: Vec::new(),

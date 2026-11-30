@@ -841,6 +841,7 @@ fn subagent_connection_response(
             mj_core::relay::RelayResponsePayload::SubagentQueue {
                 page: mj_core::subagent::SubagentQueuePage {
                     sequence: acknowledged.unwrap_or(0) + 1,
+                    peer_accepted_request_ids: Vec::new(),
                     changes: requests()
                         .into_iter()
                         .map(mj_core::subagent::SubagentQueueChange::Request)
@@ -1168,6 +1169,7 @@ pub fn serve_leased_relay() {
                                 sequence: acknowledged.unwrap_or(0) + 1,
                                 changes,
                                 has_more: false,
+                                peer_accepted_request_ids: Vec::new(),
                             },
                         })
                     } else {

@@ -128,7 +128,11 @@ impl LocalPeer {
         let own_child = peer.parent_session_id.as_deref() == Some(self.peer.session_id.as_str())
             && peer.subagent_kind == Some(SubagentKind::Worker)
             && !peer.oracle;
-        let own_parent = self.peer.parent_session_id.as_deref() == Some(peer.session_id.as_str());
+        // A reviewer or oracle session reports to its parent through the
+        // daemon's review/oracle path, never through a parent mailbox.
+        let own_parent = self.peer.parent_session_id.as_deref() == Some(peer.session_id.as_str())
+            && self.peer.subagent_kind == Some(SubagentKind::Worker)
+            && !self.peer.oracle;
         if !own_child && !own_parent {
             return None;
         }
@@ -259,7 +263,13 @@ pub(crate) async fn submit_peer_mailbox(
             },
         },
     };
-    if write_frame(&mut write, &hello).await.is_err() {
+    // A stalled target must never hold the caller past the frame deadline.
+    // Nothing of the submit frame has been written yet, so a failed hello is
+    // a clean fallback.
+    if !matches!(
+        tokio::time::timeout(SOCKET_IO_DEADLINE, write_frame(&mut write, &hello)).await,
+        Ok(Ok(()))
+    ) {
         return PeerSubmitOutcome::ExplicitFallback {
             target_refused: false,
         };
@@ -307,12 +317,15 @@ pub(crate) async fn submit_peer_mailbox(
             after_event_keys: after_event_keys.to_vec(),
         },
     };
-    // A write failure means the newline-terminated frame never reached the
-    // target's line reader, so the target cannot have accepted it.
-    if write_frame(&mut write, &submit).await.is_err() {
-        return PeerSubmitOutcome::ExplicitFallback {
-            target_refused: false,
-        };
+    // A timeout or reset can still leave the newline-terminated frame with
+    // the target's line reader (the bytes may have been accepted before the
+    // write returned), so this is a lost ACK: only an idempotent resubmit of
+    // the same command ID can decide whether the target accepted it.
+    if !matches!(
+        tokio::time::timeout(SOCKET_IO_DEADLINE, write_frame(&mut write, &submit)).await,
+        Ok(Ok(()))
+    ) {
+        return PeerSubmitOutcome::LostAck;
     }
     let reply = match tokio::time::timeout(
         PEER_SUBMIT_READ_TIMEOUT,
@@ -458,7 +471,13 @@ pub(crate) mod test_support {
     impl TestPeer {
         /// Serve every connection, one at a time, until dropped.
         pub(crate) async fn spawn(root: PathBuf, session_id: &str, steps: Vec<PeerStep>) -> Self {
-            Self::start(root, session_id, steps, false).await
+            Self::start(root, session_id, steps, false, false).await
+        }
+
+        /// Answer `Hello`, then stop reading so a large submit frame fills
+        /// the socket buffer. Exercises the bounded frame write.
+        pub(crate) async fn spawn_stalled(root: PathBuf, session_id: &str) -> Self {
+            Self::start(root, session_id, Vec::new(), false, true).await
         }
 
         /// Accept exactly one connection, then drop the listener before the
@@ -469,10 +488,16 @@ pub(crate) mod test_support {
             session_id: &str,
             steps: Vec<PeerStep>,
         ) -> Self {
-            Self::start(root, session_id, steps, true).await
+            Self::start(root, session_id, steps, true, false).await
         }
 
-        async fn start(root: PathBuf, session_id: &str, steps: Vec<PeerStep>, once: bool) -> Self {
+        async fn start(
+            root: PathBuf,
+            session_id: &str,
+            steps: Vec<PeerStep>,
+            once: bool,
+            stall_after_hello: bool,
+        ) -> Self {
             std::fs::create_dir_all(&root).unwrap();
             let relay = Arc::new(Mutex::new(
                 DurableRelay::open(&root, session_id, "test").unwrap(),
@@ -500,6 +525,7 @@ pub(crate) mod test_support {
                         served_relay.clone(),
                         steps.clone(),
                         attempts_tx.clone(),
+                        stall_after_hello,
                     )
                     .await;
                     if once {
@@ -541,6 +567,7 @@ pub(crate) mod test_support {
         relay: Arc<Mutex<DurableRelay>>,
         steps: Arc<Mutex<VecDeque<PeerStep>>>,
         attempts: mpsc::UnboundedSender<PeerAttempt>,
+        stall_after_hello: bool,
     ) {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read);
@@ -585,6 +612,11 @@ pub(crate) mod test_support {
                     };
                     if write_reply(&mut write, &reply).await.is_err() {
                         return;
+                    }
+                    if stall_after_hello {
+                        // Keep both halves open but never read again, so a
+                        // later submit frame can only fill the socket buffer.
+                        std::future::pending::<()>().await;
                     }
                 }
                 RelayRequest::SubmitPeerMailbox {
@@ -792,6 +824,29 @@ mod tests {
         assert!(local(&pair.parent_root).resolve_target(CHILD_ID).is_none());
     }
 
+    /// A reviewer or oracle child reports through the daemon's review/oracle
+    /// path; it must never message its parent over the parent's mailbox.
+    #[test]
+    fn reviewer_and_oracle_children_never_resolve_a_direct_parent() {
+        let pair = WorkerPair::new(INSTANCE);
+        for (id, kind, oracle) in [
+            (REVIEWER_ID, SubagentKind::Reviewer, false),
+            (ORACLE_ID, SubagentKind::Oracle, true),
+        ] {
+            let root = pair.temporary.path().join(id);
+            write_worker_identity(&root, id, Some(PARENT_ID), Some(kind), oracle, INSTANCE);
+            let child = local(&root);
+            assert!(
+                child.resolve_parent().is_none(),
+                "{kind:?} must use the daemon for parent messages"
+            );
+            assert!(
+                child.resolve_target(PARENT_ID).is_none(),
+                "{kind:?} must not bypass daemon routing"
+            );
+        }
+    }
+
     #[test]
     fn reviewer_oracle_and_unrelated_siblings_fall_through() {
         let pair = WorkerPair::new(INSTANCE);
@@ -873,6 +928,33 @@ mod tests {
                 .operational_state()
                 .undelivered_mailbox_event_keys,
             vec![send.event_key]
+        );
+        peer.shutdown();
+    }
+
+    /// A peer that answers `Hello` and then stops reading must not hold the
+    /// sender past the frame deadline: a large submit frame fills the socket
+    /// buffer, the bounded write expires, and the ambiguous frame is reported
+    /// as a lost ACK so the idempotent resubmit decides.
+    #[tokio::test]
+    async fn stalled_peer_bounds_the_submit_write_and_reports_a_lost_ack() {
+        let pair = WorkerPair::new(INSTANCE);
+        let peer = TestPeer::spawn_stalled(pair.child_root.clone(), CHILD_ID).await;
+        let text = "x".repeat(2 * 1024 * 1024);
+        let send = local(&pair.parent_root)
+            .prepare_send_message(CHILD_ID, "request-big", &text, 7)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let outcome = submit_peer_mailbox(&send.target, &send.event, &[]).await;
+        let elapsed = started.elapsed();
+        assert_eq!(outcome, PeerSubmitOutcome::LostAck);
+        assert!(
+            elapsed >= SOCKET_IO_DEADLINE,
+            "the bounded write must wait for its deadline: {elapsed:?}"
+        );
+        assert!(
+            elapsed < SOCKET_IO_DEADLINE * 4,
+            "the write must not hang past its deadline: {elapsed:?}"
         );
         peer.shutdown();
     }

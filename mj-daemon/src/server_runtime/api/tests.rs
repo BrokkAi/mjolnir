@@ -1108,6 +1108,7 @@ fn ready_view(model: &str) -> ManagedSessionView {
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,
@@ -4496,6 +4497,93 @@ async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicati
     );
 }
 
+/// A peer-accepted send must keep the mailbox route even when the target's
+/// relay protocol is not published yet. Falling back to a turn here would
+/// deliver the same message twice under a different command ID.
+#[tokio::test]
+async fn send_message_peer_accepted_keeps_the_mailbox_route_without_a_protocol() {
+    if !isolated_parked_test(
+        "send_message_peer_accepted_keeps_the_mailbox_route_without_a_protocol",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut peer = parent_record("peer-1", "peer");
+    peer.no_github_events = true;
+    mj_controller::database::save_session(&peer).unwrap();
+
+    // The target has a live actor but no published relay protocol yet, the
+    // exact window in which the old code chose a prompt turn.
+    let (submitted, mut delivered) = mpsc::unbounded_channel();
+    let mut view = ready_view("model");
+    view.snapshot
+        .as_mut()
+        .unwrap()
+        .operational
+        .relay_protocol_version = None;
+    let session = ScriptedSession {
+        inner: FakeSession {
+            session_id: "peer-1".into(),
+            accepted_ordinal: 9,
+            submitted,
+            view: Some(view),
+        },
+        failures: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        on_failure: Arc::new(|| {}),
+        reserved_syncs: Arc::default(),
+        connected_after: None,
+    };
+    let backend = Arc::new(ApiBackend::new(
+        SessionControl::new(ScriptedControl(session)),
+        running_states(),
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+    ));
+
+    let delivery = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "keep going".into(),
+            "peer-accepted-route".into(),
+            7,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery.via, "mailbox", "{delivery:?}");
+    assert!(delivery.turn_id.is_none(), "{delivery:?}");
+    assert!(
+        delivered.try_recv().is_err(),
+        "a peer-accepted send must never submit a prompt turn"
+    );
+    let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert_eq!(pending.len(), 1, "one durable mailbox route");
+    assert_eq!(pending[0].target_session_id, "peer-1");
+    assert_eq!(pending[0].event_key, "session-message-peer-accepted-route");
+
+    // Control: the same unpublished target without the peer-accepted fact
+    // takes the legacy turn route, so the test above is not vacuous.
+    let fallback = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "control message".into(),
+            "peer-unpublished-control".into(),
+            8,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback.via, "turn", "{fallback:?}");
+    assert!(fallback.turn_id.is_some(), "{fallback:?}");
+    let (_command_id, command) = delivered.try_recv().unwrap();
+    assert!(
+        matches!(command, mj_core::relay::RelayCommand::Prompt { .. }),
+        "an unpublished non-peer message still uses a prompt: {command:?}"
+    );
+}
+
 #[tokio::test]
 async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender() {
     if !isolated_parked_test(
@@ -4609,7 +4697,7 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
     };
     for _ in 0..2 {
         let result = backend
-            .deliver_subagent_input("child-1", "queued during startup", &request)
+            .deliver_subagent_input("child-1", "queued during startup", &request, false)
             .await
             .unwrap();
         assert!(matches!(
@@ -4704,7 +4792,7 @@ async fn failed_startup_settles_queued_parent_messages_without_attachment() {
         },
     };
     backend
-        .deliver_subagent_input("child-1", "context during provisioning", &request)
+        .deliver_subagent_input("child-1", "context during provisioning", &request, false)
         .await
         .unwrap();
     let mut child = mj_controller::database::load_session_record("child-1")
@@ -4751,7 +4839,7 @@ async fn failed_startup_settles_queued_parent_messages_without_attachment() {
     let mut late_request = request.clone();
     late_request.request_id = "after-startup-failure".into();
     let error = late_backend
-        .deliver_subagent_input("child-1", "late context", &late_request)
+        .deliver_subagent_input("child-1", "late context", &late_request, false)
         .await
         .err()
         .expect("terminal enqueue must fail the original call");
@@ -4867,7 +4955,7 @@ async fn recovered_child_create_queues_new_messages_before_attachment() {
     );
     assert!(matches!(
         backend
-            .deliver_subagent_input("child-1", "queued context", &request)
+            .deliver_subagent_input("child-1", "queued context", &request, false)
             .await
             .unwrap(),
         super::subagent_input::SubagentInputDelivery::Mailbox
@@ -4903,7 +4991,7 @@ async fn recovered_child_create_queues_new_messages_before_attachment() {
     followup.request_id = "after-daemon-replacement".into();
     assert!(matches!(
         backend
-            .deliver_subagent_input("child-1", "new context", &followup)
+            .deliver_subagent_input("child-1", "new context", &followup, false)
             .await
             .unwrap(),
         super::subagent_input::SubagentInputDelivery::Mailbox
@@ -9507,7 +9595,13 @@ async fn the_first_question_starts_one_oracle_like_a_spawn_and_a_later_one_asks_
         }),
     };
     let replay = backend
-        .execute_subagent_tool_prepared("parent-1".into(), first.clone(), Some(&prepared), None)
+        .execute_subagent_tool_prepared(
+            "parent-1".into(),
+            first.clone(),
+            Some(&prepared),
+            None,
+            false,
+        )
         .await;
     assert!(!replay.is_error, "{}", replay.message);
     assert_eq!(exports.requests().len(), 1);

@@ -166,6 +166,7 @@ impl ApiBackend {
             question,
             request.request_id.clone(),
             request.created_at_ms,
+            false,
         )
         .await?;
         Ok(serde_json::json!({

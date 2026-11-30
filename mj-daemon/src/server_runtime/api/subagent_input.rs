@@ -106,6 +106,7 @@ impl ApiBackend {
         text: String,
         request_id: String,
         created_at_ms: i64,
+        peer_accepted: bool,
     ) -> Result<crate::server::api::SessionMessageResponse> {
         let requested_target_for_auth = requested_target_id.clone();
         let sender_for_auth = sender_session_id.clone();
@@ -193,7 +194,13 @@ impl ApiBackend {
 
         if own_child {
             return self
-                .deliver_to_own_child(target_session_id, text, request_id, created_at_ms)
+                .deliver_to_own_child(
+                    target_session_id,
+                    text,
+                    request_id,
+                    created_at_ms,
+                    peer_accepted,
+                )
                 .await;
         }
 
@@ -322,8 +329,13 @@ impl ApiBackend {
                 }
             }
         };
-        let mailbox_supported = protocol
-            .is_some_and(|protocol| protocol >= mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL);
+        // A target worker that already accepted this event keeps the mailbox
+        // route even before its relay protocol is published. That route waits
+        // in `mailbox_outbox` for the target and hits its Layer-1 command-ID
+        // dedup; a turn here would deliver the same text a second time.
+        let mailbox_supported = peer_accepted
+            || protocol
+                .is_some_and(|protocol| protocol >= mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL);
         if mailbox_supported {
             self.enqueue_session_message(&target_session_id, &event, &event_key, managed_child)
                 .await?;
@@ -360,6 +372,7 @@ impl ApiBackend {
         text: String,
         request_id: String,
         created_at_ms: i64,
+        peer_accepted: bool,
     ) -> Result<crate::server::api::SessionMessageResponse> {
         let request = SubagentToolRequest {
             originating_command_id: None,
@@ -371,7 +384,7 @@ impl ApiBackend {
             },
         };
         let delivery = self
-            .deliver_subagent_input(&child_session_id, &text, &request)
+            .deliver_subagent_input(&child_session_id, &text, &request, peer_accepted)
             .await?;
         let via = delivery.via();
         let turn_id = match delivery {
@@ -616,6 +629,7 @@ impl ApiBackend {
         child: &str,
         message: &str,
         request: &SubagentToolRequest,
+        peer_accepted: bool,
     ) -> Result<SubagentInputDelivery> {
         let picked_up = tokio::time::Instant::now();
         ensure!(
@@ -645,6 +659,14 @@ impl ApiBackend {
             .await?
         };
         if mailbox_route_exists {
+            self.enqueue_parent_message(child, message, request, &event_key)
+                .await?;
+            return Ok(SubagentInputDelivery::Mailbox);
+        }
+        // A colocated target already accepted this event. Queueing the same
+        // event key lets the target's Layer-1 dedup absorb the daemon's
+        // catch-up; a legacy prompt would deliver it a second time.
+        if peer_accepted {
             self.enqueue_parent_message(child, message, request, &event_key)
                 .await?;
             return Ok(SubagentInputDelivery::Mailbox);
