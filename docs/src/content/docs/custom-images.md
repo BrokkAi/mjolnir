@@ -45,13 +45,15 @@ deliver only part of an equivalent environment setting.
 For each harness, Mjolnir first looks for an image-baked bridge binary on
 `PATH`: `codex-acp`, `claude-agent-acp`, `kimi`, `grok`, `opencode`, or `dsh-acp`. If it doesn't find
 one, the worker installs Mjolnir's exact pinned artifact into a leased cache.
-Codex and Claude Code use `npm ci`; the other harnesses use their direct
-artifacts or pinned packages. Mjolnir reuses Node.js 22+ with npm and npx from
-the image, or downloads and verifies its pinned Node.js into the user's cache
-with its own HTTPS client. Harness installation does not require `curl`, `tar`,
-or a shell-based vendor installer. Codex also uses the pinned installation when
-the image's bridge version differs from Mjolnir's pin. Selection and
-installation finish before the worker starts an ACP session.
+Codex, Claude Code, and DSH use `npm ci`; the other harnesses use their direct
+artifacts or pinned packages. Mjolnir reuses compatible Node.js and npm from the
+image, or downloads and verifies its pinned Node.js into the user's cache with
+its own HTTPS client. DSH needs Node.js 24.9 or newer; when the image lacks a
+compatible runtime, Mjolnir supplies managed Node.js 24.22.1. Harness
+installation does not require `curl`, `tar`, or a shell-based vendor installer.
+Codex also uses the pinned installation when the image's bridge version differs
+from Mjolnir's pin. Selection and installation finish before the worker starts
+an ACP session.
 
 Pinned Node.js releases for Linux are glibc builds. A musl image must provide
 its own compatible Node.js 22+ runtime or an image-baked bridge; Mjolnir
@@ -60,18 +62,13 @@ reports the missing glibc loader before downloading an unusable archive.
 An image-baked `opencode` must be OpenCode 2, because each session imports its
 logins with `opencode auth import` before it starts.
 
-`dsh-acp` is the ACP frontend for the pinned official DSH runtime. Without it
-on `PATH`, a session falls back to `npx -y @brokkai/dsh-acp@0.8.2`, using
-Node.js 24.9 or newer with npm and npx; the npm package bundles the release
-binaries and the pinned DSH runtime. An older `dsh-acp` on `PATH` is likewise
-skipped, so the image needs the same Node.js tools for the fallback unless its
-binary is 0.8.2 or newer. Mjolnir supplies the pinned Node runtime when the
-image has no compatible one. To bake it in, run
-`npm install -g @brokkai/dsh-acp@0.8.2`
-(Node.js 24.9 or newer), or put the `dsh-acp` binary from a release archive at
-<https://github.com/BrokkAi/dsh-acp/releases> on `PATH` together with its
-pinned `@deepseek-ai/dsh@0.2.2-rc.5` runtime. The Linux binaries need glibc
-2.34 or newer, so musl images such as Alpine cannot run DSH.
+The default Mjolnir session image bakes `@brokkai/dsh-acp@0.8.2`. On a custom
+image, Mjolnir reuses a compatible `dsh-acp` on `PATH` when available;
+otherwise it installs the pinned npm package into its managed harness cache.
+The package bundles the release binaries and pinned DSH runtime and needs
+Node.js 24.9 or newer. Mjolnir supplies managed Node.js 24.22.1 when the image
+does not have a compatible runtime. Linux needs glibc 2.34 or newer, so musl
+images such as Alpine cannot run DSH.
 
 Baking the bridges into a custom image avoids that installation cost.
 Codex images should install the bridge version pinned by

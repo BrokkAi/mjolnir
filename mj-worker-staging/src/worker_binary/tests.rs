@@ -3013,22 +3013,26 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
         "Keep durable results in the repository.\n\nQuote \"this\", `not this`, $HOME and 'that'.";
     std::fs::write(staged.join("AGENTS.md"), format!("{instructions}\n")).unwrap();
     let launch = |data_dir: Option<&Path>| {
-        let (command, arguments) =
-            bridge_launch(HarnessKind::Dsh, ExecutionPolicy::ConfiguredApprovals);
-        let mut process = std::process::Command::new(command);
+        let mut process = std::process::Command::new(bin.join("dsh-acp"));
+        let mut environment = BTreeMap::new();
+        if let Some(data_dir) = data_dir {
+            environment.insert(
+                "DSH_ACP_DATA_DIR".to_owned(),
+                data_dir.display().to_string(),
+            );
+        }
+        let launch_environment = mj_core::harness_runtime::dsh_launch_environment(&environment)?;
         process
-            .args(arguments)
             .env_clear()
             .env("HOME", root.path())
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("DSH_ACP_SYSTEM_PROMPT", "from the login shell");
-        if let Some(data_dir) = data_dir {
-            process.env(HarnessKind::Dsh.home_env(), data_dir);
-        }
-        mj_core::subprocess::run_with_input(&mut process, &[]).unwrap()
+            .env("DSH_ACP_SYSTEM_PROMPT", "from the login shell")
+            .envs(environment)
+            .envs(launch_environment);
+        Ok::<_, anyhow::Error>(mj_core::subprocess::run_with_input(&mut process, &[]).unwrap())
     };
 
-    let output = launch(Some(&staged));
+    let output = launch(Some(&staged)).unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
@@ -3069,7 +3073,7 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
     profile
         .ensure_staged_instructions_deliverable("dsh", &staged)
         .unwrap();
-    let output = launch(Some(&staged));
+    let output = launch(Some(&staged)).unwrap();
     assert!(output.status.success(), "{:?}", output.status);
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
@@ -3150,99 +3154,18 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
     );
 
     std::fs::remove_file(staged.join("AGENTS.md")).unwrap();
-    let output = launch(Some(&staged));
+    let output = launch(Some(&staged)).unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!("||{}|{}/dsh-home", staged.display(), staged.display())
     );
 
-    let output = launch(None);
-    assert!(!output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("DSH_ACP_DATA_DIR"),
-        "{output:?}"
-    );
-}
-
-#[cfg(unix)]
-// Hard-won: c330ea5f2: a pre-0.4 dsh-acp on PATH silently received no staged instructions.
-#[test]
-fn dsh_launch_does_not_select_a_pre_native_loader() {
-    let root = tempfile::tempdir().unwrap();
-    let legacy_bin = root.path().join("legacy-bin");
-    let tools_bin = root.path().join("tools-bin");
-    std::fs::create_dir_all(&legacy_bin).unwrap();
-    std::fs::create_dir_all(&tools_bin).unwrap();
-    mj_core::test_hooks::install_fake_command(
-        &legacy_bin,
-        "dsh-acp",
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp 0.3.0'; else echo legacy; fi\n",
-    );
-    for tool in ["node", "npm"] {
-        mj_core::test_hooks::install_fake_command(&tools_bin, tool, "#!/bin/sh\nexit 0\n");
-    }
-    mj_core::test_hooks::install_fake_command(
-        &tools_bin,
-        "npx",
-        "#!/bin/sh\nprintf 'npx|%s' \"$*\"\n",
-    );
-
-    let launch = |path: &Path| {
-        let staged = root.path().join("staged");
-        std::fs::create_dir_all(&staged).unwrap();
-        let (command, arguments) =
-            bridge_launch(HarnessKind::Dsh, ExecutionPolicy::ConfiguredApprovals);
-        assert_eq!(command, "sh");
-        let mut process = std::process::Command::new("/bin/sh");
-        process
-            .args(arguments)
-            .env_clear()
-            .env("HOME", root.path())
-            .env("PATH", path)
-            .env(HarnessKind::Dsh.home_env(), &staged);
-        mj_core::subprocess::run_with_input(&mut process, &[]).unwrap()
-    };
-
-    let fallback_path: PathBuf = std::env::join_paths([legacy_bin.as_path(), tools_bin.as_path()])
-        .unwrap()
-        .into();
-    let output = launch(&fallback_path);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!(
-            "npx|-y {}@{}",
-            mj_core::harness_runtime::DSH_ACP_PACKAGE,
-            mj_core::harness_runtime::DSH_ACP_VERSION
-        )
-    );
-
-    let output = launch(&legacy_bin);
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(&format!(
-            "requires dsh-acp {} or newer",
-            mj_core::harness_runtime::DSH_ACP_VERSION
-        )) && stderr.contains(
-            "install or upgrade dsh-acp, Node.js, npm, and npx in the target environment"
-        ),
-        "{stderr}"
-    );
-
-    mj_core::test_hooks::install_fake_command(
-        &tools_bin,
-        "node",
-        "#!/bin/sh\nif [ \"$1\" = -e ]; then exit 1; fi\nexit 0\n",
-    );
-    let output = launch(&fallback_path);
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Node.js 24.9.0+") && stderr.contains("npm, and npx"),
-        "{output:?}"
+        launch(None)
+            .unwrap_err()
+            .to_string()
+            .contains("DSH_ACP_DATA_DIR")
     );
 }
 

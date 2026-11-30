@@ -356,8 +356,11 @@ the next night's run.
 Harness versions are pinned in `mj-core/src/harness_runtime.rs`. Update the
 corresponding managed-install assets when changing a pin.
 
-- Codex and Claude bridges, Kimi Code, Grok, and OpenCode: update the applicable
-  package files in `mj-harness-install/assets/harnesses/`.
+- Codex, Claude, and DSH bridges: update their managed npm package files in
+  `mj-harness-install/assets/harnesses/`; DSH uses
+  `mj-harness-install/assets/harnesses/dsh/{package.json,package-lock.json}`.
+- Kimi Code, Grok, and OpenCode: update the applicable package files in
+  `mj-harness-install/assets/harnesses/`.
 - Claude Code or its bridge: run `python3 tests/e2e/claude_stripped_credentials.py`
   against the new pin on Linux and on a Mac. Sessions hold a login without a
   refresh token and rely on Claude Code never refreshing it and rereading a
@@ -379,12 +382,13 @@ corresponding managed-install assets when changing a pin.
   and still matches a grant to the owning server rather than the call title.
 - Muse: update `mj-harness-install/assets/muse/runtime.json`, which the managed
   installer uses to verify the native binary.
-- dsh-acp: update `DSH_ACP_VERSION` in `mj-core/src/harness_runtime.rs`.
-  Sessions and the model discovery probe use `dsh_acp_launch_script()` for
-  the `npx -y @brokkai/dsh-acp@<version>` fallback.
-  Then run `python3 tests/e2e/dsh_native_subagent_patch.py`: Mjolnir's DSH
-  home patch disables native sub-agent plugin rows by id, and the script
-  checks those ids still exist and still remove the root-agent identity.
+- dsh-acp: update `DSH_ACP_VERSION` and
+  `pin(HarnessKind::Dsh).install_id` in `mj-core/src/harness_runtime.rs`, then
+  regenerate `mj-harness-install/assets/harnesses/dsh/{package.json,package-lock.json}`
+  while preserving its `allowScripts` policy. Run
+  `python3 tests/e2e/dsh_native_subagent_patch.py`: Mjolnir's DSH home patch
+  disables native sub-agent plugin rows by id, and the script checks those ids
+  still exist and still remove the root-agent identity.
 - OpenCode: regenerate `mj-core/assets/opencode-provider-environment.txt`
   with `scripts/generate-opencode-provider-environment.py` from a checkout of
   the new tag. The test

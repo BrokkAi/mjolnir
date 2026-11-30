@@ -4,6 +4,7 @@
 //! pin metadata and managed-install paths and manifests so the controller
 //! and worker agree on installations.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -334,19 +335,30 @@ pub fn dsh_native_subagents_patch(suppress_native_subagents: bool) -> String {
     patch
 }
 
-/// The shell commands that start dsh-acp, which the positional arguments
-/// name (`"$@"`), for bare and container targets alike.
-///
-/// dsh-acp reads [`HarnessKind::agent_instructions_file`] from its data
-/// directory, the session working directory and each additional workspace
-/// root, rebuilding that prompt whenever a session is opened. The command
-/// points DSH at a private `dsh-home` inside the staged data directory, then
-/// clears `DSH_ACP_SYSTEM_PROMPT` so a value from the target's login shell
-/// cannot add a second prompt beside the staged file. Without
-/// `DSH_ACP_DATA_DIR` dsh-acp would keep its sessions in a `.dsh-acp`
-/// directory inside the repository and DSH would use the target account's
-/// `~/.dsh`, so the command refuses to start.
-pub fn dsh_acp_script() -> String {
+pub fn dsh_launch_environment(
+    environment: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    let data = environment
+        .get(HarnessKind::Dsh.home_env())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Mjolnir requires DSH_ACP_DATA_DIR to keep dsh-acp sessions outside the workspace"
+            )
+        })?;
+    Ok(BTreeMap::from([
+        (
+            "DSH_ACP_DSH_HOME".into(),
+            crate::target_path::text(&crate::target_path::join(
+                Path::new(data),
+                Path::new(DSH_HOME_DIRECTORY),
+            )),
+        ),
+        ("DSH_ACP_SYSTEM_PROMPT".into(), String::new()),
+    ]))
+}
+
+fn legacy_dsh_home_script() -> String {
     let kind = HarnessKind::Dsh;
     format!(
         "if [ -z \"${{{data}:-}}\" ]; then echo 'Mjolnir requires {data} to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_DSH_HOME=\"${{{data}}}/{home}\"; export DSH_ACP_DSH_HOME; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"",
@@ -383,35 +395,10 @@ pub fn dsh_acp_version_supported(version_output: &str) -> bool {
         .is_some_and(|version| version >= dsh_acp_required_version())
 }
 
-/// A POSIX shell command that succeeds when the `dsh-acp` on `PATH` is at
-/// least [`DSH_ACP_VERSION`]; it mirrors [`dsh_acp_version_supported`]. The
-/// caller checks that the command exists first.
-pub fn dsh_acp_version_supported_script() -> String {
-    dsh_acp_version_supported_script_for(dsh_acp_required_version())
-}
-
 fn dsh_acp_version_supported_script_for((major, minor, patch): (u64, u64, u64)) -> String {
     format!(
         "{{ reported=\"$(dsh-acp --version 2>/dev/null)\" || reported=; case \"$reported\" in 'dsh-acp '*.*.*) reported=\"${{reported#dsh-acp }}\" ;; *) reported= ;; esac; found_major=\"${{reported%%.*}}\"; rest=\"${{reported#*.}}\"; found_minor=\"${{rest%%.*}}\"; rest=\"${{rest#*.}}\"; found_patch=\"${{rest%%.*}}\"; case \"$found_major\" in ''|*[!0-9]*) found_major= ;; esac; case \"$found_minor\" in ''|*[!0-9]*) found_minor= ;; esac; case \"$found_patch\" in ''|*[!0-9]*) found_patch= ;; esac; [ -n \"$found_major\" ] && [ -n \"$found_minor\" ] && [ -n \"$found_patch\" ] && {{ [ \"$found_major\" -gt {major} ] || {{ [ \"$found_major\" -eq {major} ] && {{ [ \"$found_minor\" -gt {minor} ] || {{ [ \"$found_minor\" -eq {minor} ] && [ \"$found_patch\" -ge {patch} ]; }}; }}; }}; }}; }}",
     )
-}
-
-/// The shell commands that start dsh-acp on any target: the target's own
-/// `dsh-acp` when it is at least [`DSH_ACP_VERSION`], otherwise
-/// the pinned npm package through `npx`, running [`dsh_acp_script`] with the
-/// resolved command as its positional arguments. DSH has no managed
-/// installation — the npm package bundles the native bridge and pinned DSH
-/// runtime — so this one script is the whole launch path for bare and
-/// container targets alike, and for the model discovery probe.
-pub fn dsh_acp_launch_script() -> String {
-    dsh_acp_launch_script_for_version(DSH_ACP_VERSION, true)
-        .expect("DSH_ACP_VERSION is numeric major.minor.patch")
-}
-
-/// Recognize persisted launch descriptions written before baked harness images.
-pub fn legacy_dsh_acp_launch_script() -> String {
-    dsh_acp_launch_script_for_version(DSH_ACP_VERSION, false)
-        .expect("DSH_ACP_VERSION is numeric major.minor.patch")
 }
 
 fn dsh_acp_launch_script_for_version(version: &str, include_baked: bool) -> Option<String> {
@@ -425,7 +412,7 @@ fn dsh_acp_launch_script_for_version(version: &str, include_baked: bool) -> Opti
             .join(MANAGED_HARNESSES_DIR)
             .join(HarnessKind::Dsh.id())
             .join(format!("dsh-acp-{version}"))
-            .join(pin(HarnessKind::Dsh).entrypoint);
+            .join("dsh-acp");
         let baked = crate::target_path::text(&baked);
         format!(
             "elif [ -x '{}' ] && command -v node >/dev/null 2>&1 && {node_check}; then set -- '{}'; ",
@@ -450,7 +437,7 @@ fn dsh_acp_launch_script_for_version(version: &str, include_baked: bool) -> Opti
         version_supported = dsh_acp_version_supported_script_for(required),
         package = DSH_ACP_PACKAGE,
         version = version,
-        script = dsh_acp_script(),
+        script = legacy_dsh_home_script(),
     ))
 }
 
@@ -466,7 +453,7 @@ pub fn fallback_launch(
             let flag = harness.launch_flag_for(policy).unwrap_or("");
             ("sh".into(), vec!["-c".into(), format!("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry {flag}")])
         }
-        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse => {
+        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse | HarnessKind::Dsh => {
             let bridge = npm_bridge(harness).expect("npm harness has a bridge");
             (
                 "sh".into(),
@@ -502,10 +489,7 @@ pub fn fallback_launch(
                 ),
             ],
         ),
-        HarnessKind::Dsh => (
-            "sh".into(),
-            vec!["-c".into(), dsh_acp_launch_script()],
-        ),
+
     }
 }
 
@@ -536,10 +520,55 @@ fn is_dsh_fallback_launch(command: &Path, args: &[String]) -> bool {
     let Some((version, _)) = rest.split_once(';') else {
         return false;
     };
-    [true, false].into_iter().any(|include_baked| {
-        dsh_acp_launch_script_for_version(version, include_baked)
-            .is_some_and(|expected| args[1] == expected)
-    })
+    const V2_76: &str = "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && node -e 'const [major, minor] = process.versions.node.split(\".\").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' && { reported=\"$(dsh-acp --version 2>/dev/null)\" || reported=; case \"$reported\" in 'dsh-acp '*) reported=\"${reported#dsh-acp }\" ;; *) reported= ;; esac; major=\"${reported%%.*}\"; rest=\"${reported#*.}\"; minor=\"${rest%%.*}\"; case \"$major\" in ''|*[!0-9]*) major= ;; esac; case \"$minor\" in ''|*[!0-9]*) minor= ;; esac; [ -n \"$major\" ] && [ -n \"$minor\" ] && { [ \"$major\" -gt 0 ] || { [ \"$major\" -eq 0 ] && [ \"$minor\" -ge 8 ]; }; }; }; then set -- dsh-acp; elif [ -x '/opt/mj-harnesses/harnesses/dsh/dsh-acp-0.8.0/dsh-acp' ] && command -v node >/dev/null 2>&1 && node -e 'const [major, minor] = process.versions.node.split(\".\").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)'; then set -- '/opt/mj-harnesses/harnesses/dsh/dsh-acp-0.8.0/dsh-acp'; elif command -v node >/dev/null 2>&1 && node -e 'const [major, minor] = process.versions.node.split(\".\").map(Number); process.exit(major > 24 || (major === 24 && minor >= 9) ? 0 : 1)' && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then set -- npx -y @brokkai/dsh-acp@0.8.0; else echo 'Mjolnir requires dsh-acp 0.8.0 or newer with Node.js 24.9.0+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; if [ -z \"${DSH_ACP_DATA_DIR:-}\" ]; then echo 'Mjolnir requires DSH_ACP_DATA_DIR to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_DSH_HOME=\"${DSH_ACP_DATA_DIR}/dsh-home\"; export DSH_ACP_DSH_HOME; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"";
+    if let Some((0, minor @ 4..=8, patch)) = parse_dsh_acp_version(version)
+        && (minor < 8 || patch == 0)
+    {
+        let baked = V2_76.replace("0.8.0", version).replace(
+            "[ \"$minor\" -ge 8 ]",
+            &format!("[ \"$minor\" -ge {minor} ]"),
+        );
+        if args[1] == baked {
+            return true;
+        }
+        // Earlier pre-image releases used a nested PATH check and did not
+        // yet require a Node version probe or an isolated DSH home.
+        if minor <= 5 {
+            let gate_start = baked.find("{ reported=\"").expect("legacy version gate");
+            let gate_end = baked
+                .find("; then set -- dsh-acp;")
+                .expect("legacy gate end");
+            let gate = &baked[gate_start..gate_end];
+            let home = legacy_dsh_home_script();
+            let old_home = home.replace(
+                "DSH_ACP_DSH_HOME=\"${DSH_ACP_DATA_DIR}/dsh-home\"; export DSH_ACP_DSH_HOME; ",
+                "",
+            );
+            for suffix in [home, old_home] {
+                let expected = format!(
+                    "if command -v dsh-acp >/dev/null 2>&1; then if {gate}; then set -- dsh-acp; elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then set -- npx -y {DSH_ACP_PACKAGE}@{version}; else echo 'Mjolnir requires dsh-acp {version} or newer to load AGENTS.md; upgrade it or install Node.js 22+, npm, and npx to use the pinned release' >&2; exit 127; fi; elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then set -- npx -y {DSH_ACP_PACKAGE}@{version}; else echo 'Mjolnir needs dsh-acp or Node.js, npm, and npx on PATH; install one in the target environment' >&2; exit 127; fi; {suffix}"
+                );
+                if args[1] == expected {
+                    return true;
+                }
+            }
+        }
+        if let (Some(start), Some(end)) = (
+            baked.find("elif [ -x '/opt/mj-harnesses/"),
+            baked.find("elif command -v node"),
+        ) {
+            let mut pre_baked = baked.clone();
+            pre_baked.replace_range(start..end, "");
+            if args[1] == pre_baked {
+                return true;
+            }
+        }
+    }
+    ["0.8.1", "0.8.2"].contains(&version)
+        && [true, false].into_iter().any(|include_baked| {
+            dsh_acp_launch_script_for_version(version, include_baked)
+                .is_some_and(|expected| args[1] == expected)
+        })
 }
 
 /// The built-in npm launcher, selected on the worker before ACP startup.
@@ -562,6 +591,11 @@ pub const fn npm_bridge(kind: HarnessKind) -> Option<NpmBridge> {
             package: "@agentclientprotocol/claude-agent-acp",
             version: CLAUDE_ACP_VERSION,
         }),
+        HarnessKind::Dsh => Some(NpmBridge {
+            command: "dsh-acp",
+            package: DSH_ACP_PACKAGE,
+            version: DSH_ACP_VERSION,
+        }),
         // The npm package carries the adapter only; the native Muse server
         // keeps its own verified download.
         HarnessKind::Muse => Some(NpmBridge {
@@ -576,8 +610,7 @@ pub const fn npm_bridge(kind: HarnessKind) -> Option<NpmBridge> {
 /// Whether preparing this harness may need Node.js, npm, and npx.
 ///
 /// Kimi, Grok, and OpenCode install and launch native executables.
-/// Codex, Claude, and Muse install npm packages or adapters. DSH itself is not
-/// managed, but its fallback fetches the pinned package through npx.
+/// Codex, Claude, Muse, and DSH install npm packages or adapters.
 pub const fn harness_uses_node_runtime(kind: HarnessKind) -> bool {
     matches!(
         kind,
@@ -695,10 +728,10 @@ pub const fn pin(kind: HarnessKind) -> HarnessPin {
             cli_entrypoint: "opencode",
         },
         HarnessKind::Dsh => HarnessPin {
-            install_id: "dsh-acp-0.8.2",
+            install_id: "dsh-acp-0.8.2_pkg2",
             display_version: "dsh-acp 0.8.2",
-            entrypoint: "dsh-acp",
-            cli_entrypoint: "dsh-acp",
+            entrypoint: "node_modules/.bin/dsh-acp",
+            cli_entrypoint: "node_modules/.bin/dsh-acp",
         },
     }
 }
@@ -742,115 +775,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dsh_fallback_recognizes_persisted_pre_baked_launch_scripts() {
-        use crate::config::ExecutionPolicy;
-        let legacy = legacy_dsh_acp_launch_script();
-        let previous_pin = dsh_acp_launch_script_for_version("0.8.1", true).unwrap();
-        let previous_legacy = dsh_acp_launch_script_for_version("0.8.1", false).unwrap();
-        assert!(!legacy.contains(BAKED_HARNESS_ROOT));
-        assert_ne!(legacy, dsh_acp_launch_script());
-        assert_ne!(previous_pin, dsh_acp_launch_script());
-        for policy in [
-            ExecutionPolicy::ConfiguredApprovals,
-            ExecutionPolicy::Unconstrained,
-        ] {
-            let (command, args) = fallback_launch(HarnessKind::Dsh, policy);
-            assert!(is_fallback_launch(
-                HarnessKind::Dsh,
-                policy,
-                Path::new(&command),
-                &args
-            ));
-            for saved in [&legacy, &previous_pin, &previous_legacy] {
-                assert!(is_fallback_launch(
-                    HarnessKind::Dsh,
-                    policy,
+    fn dsh_fallback_recognizes_previous_generated_scripts() {
+        for version in ["0.8.1", "0.8.2"] {
+            for baked in [false, true] {
+                let script = dsh_acp_launch_script_for_version(version, baked).unwrap();
+                assert!(is_dsh_fallback_launch(
                     Path::new("sh"),
-                    &["-c".into(), saved.clone()]
+                    &["-c".into(), script]
                 ));
             }
-            assert!(!is_fallback_launch(
-                HarnessKind::Dsh,
-                policy,
-                Path::new("sh"),
-                &["-c".into(), "exec custom-dsh".into()]
-            ));
-            assert!(!is_fallback_launch(
-                HarnessKind::Dsh,
-                policy,
-                Path::new("sh"),
-                &[
-                    "-c".into(),
-                    format!("set -- npx -y {DSH_ACP_PACKAGE}@0.8.1; exec custom-dsh")
-                ]
-            ));
         }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn dsh_acp_host_version_gate_compares_patch_in_rust_and_shell() {
-        // The pin is 0.8.2; 0.8.1 omits native DSH per-turn usage.
-        assert_eq!(DSH_ACP_VERSION, "0.8.2", "update the cases with the pin");
-        let cases = [
-            ("dsh-acp 0.8.0", false),
-            ("dsh-acp 0.8.1", false),
-            ("dsh-acp 0.8.2", true),
-            ("dsh-acp 0.8.3", true),
-            ("dsh-acp 0.9.0", true),
-            ("dsh-acp 1.0.0", true),
-            ("dsh-acp 0.7.9", false),
-            ("dsh-acp 0.8", false),
-            ("dsh-acp 0.8.x", false),
-            ("dsh-acp 0.9.0-rc.1", false),
-            ("dsh-acp ", false),
-            ("dsh-acp", false),
-            ("0.8.2", false),
-            ("other 0.9.0", false),
-            ("", false),
-            ("garbage", false),
-        ];
-        let script = dsh_acp_version_supported_script();
-        let root = tempfile::tempdir().unwrap();
-        for (output, expected) in cases {
-            assert_eq!(
-                dsh_acp_version_supported(output),
-                expected,
-                "rust: {output:?}"
-            );
-            let bin = root.path().join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            crate::test_hooks::install_fake_command(
-                &bin,
-                "dsh-acp",
-                &format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n"),
-            );
-            let status = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(&script)
-                .env_clear()
-                .env("PATH", &bin)
-                .status()
-                .unwrap();
-            assert_eq!(status.success(), expected, "shell: {output:?}");
-        }
-    }
-
-    #[test]
-    fn dsh_launch_precedence_is_path_then_baked_then_npx() {
-        let script = dsh_acp_launch_script();
-        let baked = format!(
-            "{BAKED_HARNESS_ROOT}/harnesses/{}/{}/{}",
-            HarnessKind::Dsh.id(),
-            pin(HarnessKind::Dsh).install_id,
-            pin(HarnessKind::Dsh).entrypoint
-        );
-        assert!(script.contains(&format!("[ -x '{baked}' ]")));
-        assert!(script.contains(&format!("set -- '{baked}'")));
-        assert!(
-            script.find("command -v dsh-acp").unwrap() < script.find("/opt/mj-harnesses/").unwrap()
-        );
-        assert!(script.find("/opt/mj-harnesses/").unwrap() < script.find("set -- npx").unwrap());
+        assert!(!is_dsh_fallback_launch(
+            Path::new("sh"),
+            &["-c".into(), "exec custom-dsh".into()]
+        ));
     }
 
     #[test]
