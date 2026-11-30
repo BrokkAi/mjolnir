@@ -331,66 +331,18 @@ fn retire_seed(seed: &Path) -> Result<()> {
                     retired_root.display()
                 )
             })?;
-            match rename_into_dir(seed, &retired_dir, std::ffi::OsStr::new(&retired)) {
-                Ok(()) => Ok(Some((retired_dir, retired))),
-                Err(error) => Err(error),
-            }
+            rename_into_dir(seed, &retired_dir, std::ffi::OsStr::new(&retired))
         };
         #[cfg(windows)]
         let renamed = {
             let target = retired_root.join(&retired);
-            std::fs::rename(seed, &target).map(|()| Some((target, String::new())))
+            std::fs::rename(seed, &target)
         };
         match renamed {
-            Ok(Some((retired_dir, retired_name))) => {
-                // The committed reload only needs the rename. Delete the retired
-                // tree on a detached OS thread so a large or stalled tree cannot
-                // hold the relocation open; startup sweeps anything the thread
-                // loses.
-                if let Err(error) = std::thread::Builder::new()
-                    .name("retired-memory-seed-gc".into())
-                    .spawn(move || {
-                        #[cfg(windows)]
-                        let _ = retired_name;
-                        #[cfg(unix)]
-                        match remove_tree::remove_dir_all_in(
-                            &retired_dir,
-                            std::ffi::OsStr::new(&retired_name),
-                        ) {
-                            Ok(RemoveOutcome::Removed) => {}
-                            Ok(RemoveOutcome::Leftovers { path }) => tracing::warn!(
-                                path = %path.display(),
-                                "could not empty the retired project memory seed; the next start will retry"
-                            ),
-                            Err(error) => tracing::warn!(
-                                path = %retired_name,
-                                %error,
-                                "could not remove the retired project memory seed; the next start will retry"
-                            ),
-                        }
-                        #[cfg(windows)]
-                        match remove_tree::remove_dir_all(&retired_dir) {
-                            Ok(RemoveOutcome::Removed) => {}
-                            Ok(RemoveOutcome::Leftovers { path }) => tracing::warn!(
-                                path = %path.display(),
-                                "could not empty the retired project memory seed; the next start will retry"
-                            ),
-                            Err(error) => tracing::warn!(
-                                path = %retired_dir.display(),
-                                %error,
-                                "could not remove the retired project memory seed; the next start will retry"
-                            ),
-                        }
-                    })
-                {
-                    tracing::warn!(
-                        %error,
-                        "could not start retired project memory seed cleanup; the next start will retry"
-                    );
-                }
+            Ok(()) => {
+                retired_seed_sweeper().request(retired_root);
                 return Ok(());
             }
-            Ok(None) => return Ok(()),
             // Another owner consumed it first.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error)
@@ -547,16 +499,55 @@ fn sweep_retired_memory_seeds(root: &Path) {
 /// Retired seeds are consumed garbage; a large or stalled tree must not delay
 /// startup. The detached thread loses its work at process exit, and the next
 /// start tries again.
-fn spawn_retired_seed_cleanup(root: std::path::PathBuf) {
-    if let Err(error) = std::thread::Builder::new()
-        .name("retired-memory-seed-gc".into())
-        .spawn(move || sweep_retired_memory_seeds(&root))
-    {
-        tracing::warn!(
-            %error,
-            "could not start retired project memory seed cleanup; the next start will retry"
-        );
+#[derive(Default)]
+struct RetiredSeedSweeper {
+    active: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+}
+
+impl RetiredSeedSweeper {
+    fn request(self: &std::sync::Arc<Self>, root: std::path::PathBuf) {
+        self.request_with(root, std::sync::Arc::new(sweep_retired_memory_seeds));
     }
+
+    fn request_with(
+        self: &std::sync::Arc<Self>,
+        root: std::path::PathBuf,
+        sweep: std::sync::Arc<dyn Fn(&Path) + Send + Sync>,
+    ) {
+        let mut active = self.active.lock().expect("retired seed sweeper lock");
+        if let Some(dirty) = active.get_mut(&root) {
+            *dirty = true;
+            return;
+        }
+        active.insert(root.clone(), false);
+        let owner = self.clone();
+        let task_root = root.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("retired-memory-seed-gc".into())
+            .spawn(move || {
+                loop {
+                    sweep(&task_root);
+                    let mut active = owner.active.lock().expect("retired seed sweeper lock");
+                    let dirty = active.get_mut(&task_root).expect("active seed sweep");
+                    if *dirty {
+                        *dirty = false;
+                    } else {
+                        active.remove(&task_root);
+                        break;
+                    }
+                }
+            })
+        {
+            active.remove(&root);
+            tracing::warn!(%error, "could not start retired project memory seed cleanup; the next start will retry");
+        }
+    }
+}
+
+fn retired_seed_sweeper() -> &'static std::sync::Arc<RetiredSeedSweeper> {
+    static SWEEPER: std::sync::OnceLock<std::sync::Arc<RetiredSeedSweeper>> =
+        std::sync::OnceLock::new();
+    SWEEPER.get_or_init(Default::default)
 }
 
 /// Prepare the replica for startup; a failed recovery is retried by Snapshot.
@@ -566,7 +557,7 @@ pub(super) fn prepare_project_memory(
 ) -> Result<()> {
     let seed = mj_core::worker_launch::project_memory_seed_root(&memory.baseline_root);
     if let Some(parent) = seed.parent() {
-        spawn_retired_seed_cleanup(parent.join(RETIRED_SEEDS_DIR));
+        retired_seed_sweeper().request(parent.join(RETIRED_SEEDS_DIR));
     }
     ensure_project_memory_replica(memory)?;
     let span = tracing::info_span!("project_memory_recovery", %session_id);
@@ -594,6 +585,48 @@ mod tests {
     };
     use mj_core::relay::ProjectMemoryDeliveryOutcome;
     use std::path::Path;
+
+    #[test]
+    fn retired_seed_sweeps_coalesce_while_a_walker_is_active() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(RETIRED_SEEDS_DIR);
+        std::fs::create_dir_all(root.join("startup")).unwrap();
+        let owner = Arc::new(RetiredSeedSweeper::default());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        let callback: Arc<dyn Fn(&Path) + Send + Sync> = {
+            let runs = runs.clone();
+            let active = active.clone();
+            Arc::new(move |path| {
+                assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
+                let run = runs.fetch_add(1, Ordering::SeqCst);
+                sweep_retired_memory_seeds(path);
+                started_tx.send(run).unwrap();
+                if run == 0 {
+                    release_rx.lock().unwrap().recv().unwrap();
+                }
+                assert_eq!(active.fetch_sub(1, Ordering::SeqCst), 1);
+            })
+        };
+        owner.request_with(root.clone(), callback.clone());
+        assert_eq!(started_rx.recv().unwrap(), 0);
+        std::fs::create_dir_all(root.join("reload")).unwrap();
+        for _ in 0..8 {
+            owner.request_with(root.clone(), callback.clone());
+        }
+        release_tx.send(()).unwrap();
+        assert_eq!(started_rx.recv().unwrap(), 1);
+        assert!(!root.join("reload").exists());
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
 
     fn setup(root: &Path) -> (ProjectMemoryLaunchConfig, std::path::PathBuf) {
         let memory = ProjectMemoryLaunchConfig {

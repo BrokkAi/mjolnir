@@ -114,7 +114,21 @@ pub fn install_memory_seed(
         vec![
             "sh".into(),
             "-c".into(),
-            "umask 077; rm -rf -- \"$1\"; mkdir -p -- \"$1\"; exec tar -xf - -C \"$1\"".into(),
+            r#"set -e
+umask 077
+case "$1" in
+    */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
+    *) parent=. ;;
+esac
+mkdir -p -- "$parent"
+tmp=$(mktemp -d "${parent}/.memory-seed-stage.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tar -xf - -C "$tmp"
+rm -rf -- "$1"
+mv -- "$tmp" "$1"
+trap - EXIT HUP INT TERM"#
+                .into(),
             "mj-memory-seed".into(),
             destination.to_string_lossy().into_owned(),
         ],
@@ -123,4 +137,156 @@ pub fn install_memory_seed(
     let output = executor.execute_with_stdin(&command, &mut bytes.as_slice())?;
     targets::checked_command_output(&command, output)?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+
+    enum Transfer {
+        Paused {
+            reached: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        },
+        Truncated,
+    }
+
+    struct LocalTransfer(Transfer);
+
+    impl CommandExecutor for LocalTransfer {
+        fn execute(&self, command: &CommandSpec) -> Result<targets::CommandOutput> {
+            targets::ProcessExecutor.execute(command)
+        }
+
+        fn execute_without_deadline(
+            &self,
+            command: &CommandSpec,
+        ) -> Result<targets::CommandOutput> {
+            self.execute(command)
+        }
+
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            input: &mut (dyn Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            self.execute_with_stdin(command, input)
+        }
+
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+
+        fn pause_deadline(&self) -> targets::DeadlinePause {
+            targets::DeadlinePause::none()
+        }
+
+        fn execute_with_stdin(
+            &self,
+            command: &CommandSpec,
+            input: &mut (dyn Read + Send),
+        ) -> Result<targets::CommandOutput> {
+            match &self.0 {
+                Transfer::Truncated => {
+                    let mut bytes = Vec::new();
+                    input.read_to_end(&mut bytes)?;
+                    bytes.truncate(128 * 1024);
+                    targets::ProcessExecutor.execute_with_stdin(command, &mut bytes.as_slice())
+                }
+                Transfer::Paused { reached, release } => {
+                    struct PausedRead<'a> {
+                        input: &'a mut (dyn Read + Send),
+                        reached: &'a mpsc::Sender<()>,
+                        release: &'a Mutex<mpsc::Receiver<()>>,
+                        sent: usize,
+                        paused: bool,
+                    }
+                    impl Read for PausedRead<'_> {
+                        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                            if self.sent >= 128 * 1024 && !self.paused {
+                                self.paused = true;
+                                self.reached.send(()).unwrap();
+                                self.release.lock().unwrap().recv().unwrap();
+                            }
+                            let read = self.input.read(buf)?;
+                            self.sent += read;
+                            Ok(read)
+                        }
+                    }
+                    targets::ProcessExecutor.execute_with_stdin(
+                        command,
+                        &mut PausedRead {
+                            input,
+                            reached,
+                            release,
+                            sent: 0,
+                            paused: false,
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seed_transfer_publishes_only_after_extraction_and_cleans_corrupt_tar() {
+        let temp = tempfile::tempdir().unwrap();
+        let seed = temp.path().join("source");
+        let parent = temp.path().join("profile/projects/replica");
+        let destination = parent.join(".hel-memory-seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(seed.join("note.md"), vec![b'x'; 512 * 1024]).unwrap();
+        std::fs::write(destination.join("old.md"), "old").unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: temp.path().join("session-1").to_string_lossy().into_owned(),
+        };
+        let (reached, waiting) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let executor = LocalTransfer(Transfer::Paused {
+            reached,
+            release: Mutex::new(released),
+        });
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| {
+                install_memory_seed(&executor, &locator, "session-1", &seed, &destination)
+            });
+            if waiting.recv_timeout(Duration::from_secs(10)).is_err() {
+                let _ = release.send(());
+                panic!("seed transfer did not reach its gate: {:?}", work.join());
+            }
+            assert_eq!(
+                std::fs::read_to_string(destination.join("old.md")).unwrap(),
+                "old"
+            );
+            assert!(!destination.join("note.md").exists());
+            release.send(()).unwrap();
+            work.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            std::fs::read(destination.join("note.md")).unwrap().len(),
+            512 * 1024
+        );
+        assert!(!destination.join("old.md").exists());
+        let error = install_memory_seed(
+            &LocalTransfer(Transfer::Truncated),
+            &locator,
+            "session-1",
+            &seed,
+            &destination,
+        );
+        assert!(error.is_err());
+        assert_eq!(
+            std::fs::read(destination.join("note.md")).unwrap().len(),
+            512 * 1024
+        );
+        assert!(std::fs::read_dir(&parent).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".memory-seed-stage.")
+        }));
+    }
 }

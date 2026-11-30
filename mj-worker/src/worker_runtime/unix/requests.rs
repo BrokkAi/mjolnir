@@ -443,109 +443,107 @@ pub(super) async fn project_memory_response(
     tools: mj_core::activity::ToolsInFlight,
     cancel: CancellationToken,
 ) -> Option<RelayResponseEnvelope> {
-    let body = match endpoint.config.as_ref() {
-        None => RelayResponseBody::Error {
-            error: RelayProtocolError {
-                code: RelayErrorCode::InvalidState,
-                message: "this session has no project memory endpoint".into(),
-                retryable: false,
-                detail: None,
-            },
-        },
-        Some(memory) => {
-            let memory = memory.clone();
-            let request = envelope.request.clone();
-            let request_id = envelope.request_id.clone();
-            let protocol_version = envelope.protocol_version;
-            let mut connection_transfer = std::mem::take(transfer);
-            let mutates_memory = matches!(
-                &request,
-                RelayRequest::InstallProjectMemorySnapshot { .. }
-                    | RelayRequest::ReplaceProjectMemoryTree { .. }
-                    | RelayRequest::ProjectMemoryTransfer {
-                        action: mj_core::relay::ProjectMemoryTransferAction::CommitUpload { .. }
+    let body = {
+        let request = envelope.request.clone();
+        let request_id = envelope.request_id.clone();
+        let protocol_version = envelope.protocol_version;
+        let mut connection_transfer = std::mem::take(transfer);
+        let mutates_memory = matches!(
+            &request,
+            RelayRequest::InstallProjectMemorySnapshot { .. }
+                | RelayRequest::ReplaceProjectMemoryTree { .. }
+                | RelayRequest::ProjectMemoryTransfer {
+                    action: mj_core::relay::ProjectMemoryTransferAction::CommitUpload { .. }
+                }
+                | RelayRequest::ProjectMemoryTransfer {
+                    action: mj_core::relay::ProjectMemoryTransferAction::BeginTurnSnapshot { .. }
+                }
+        );
+        #[cfg(test)]
+        endpoint.io_requested.notify_one();
+        #[cfg(test)]
+        let io_block = endpoint.io_block.clone();
+        let config = endpoint.config.clone();
+        let io_span = tracing::info_span!("project_memory_io", %session_id, operation = request.method_name());
+        let result =
+            run_serialized_project_memory_io(&endpoint.io, &cancel, mutates_memory, move || {
+                #[cfg(test)]
+                if let Some(block) = io_block {
+                    block.started.notify_one();
+                    block
+                        .release
+                        .lock()
+                        .expect("test I/O gate poisoned")
+                        .recv()
+                        .context("test I/O gate closed")??;
+                    assert!(!block.panic_after_release, "controlled read panic");
+                }
+                let memory = config.read().expect("project memory config lock").clone();
+                let Some(memory) = memory else {
+                    return Ok((None, connection_transfer));
+                };
+                let result = match &request {
+                    RelayRequest::ProjectMemoryTransfer { action } => {
+                        apply_project_memory_transfer_request(
+                            &memory,
+                            &mut connection_transfer,
+                            action,
+                            &request_id,
+                            protocol_version,
+                            &tools,
+                        )
                     }
-                    | RelayRequest::ProjectMemoryTransfer {
-                        action: mj_core::relay::ProjectMemoryTransferAction::BeginTurnSnapshot { .. }
-                    }
-            );
-            #[cfg(test)]
-            endpoint.io_requested.notify_one();
-            #[cfg(test)]
-            let io_block = endpoint.io_block.clone();
-            let io_span = tracing::info_span!("project_memory_io", %session_id, project_key = %memory.project_key, operation = request.method_name());
-            let result = run_serialized_project_memory_io(
-                &endpoint.io,
-                &cancel,
-                mutates_memory,
-                move || {
-                    #[cfg(test)]
-                    if let Some(block) = io_block {
-                        block.started.notify_one();
-                        block
-                            .release
-                            .lock()
-                            .expect("test I/O gate poisoned")
-                            .recv()
-                            .context("test I/O gate closed")??;
-                        assert!(!block.panic_after_release, "controlled read panic");
-                    }
-                    let result = match &request {
-                        RelayRequest::ProjectMemoryTransfer { action } => {
-                            apply_project_memory_transfer_request(
-                                &memory,
-                                &mut connection_transfer,
-                                action,
-                                &request_id,
-                                protocol_version,
-                                &tools,
-                            )
-                        }
-                        _ => apply_project_memory_request(&memory, &request),
-                    };
-                    if let Err(error) = &result {
-                        tracing::warn!(
-                            error = format!("{error:#}"),
-                            "project-memory request failed"
-                        );
-                    }
-                    Ok((result, connection_transfer))
-                },
-            )
+                    _ => apply_project_memory_request(&memory, &request),
+                };
+                if let Err(error) = &result {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "project-memory request failed"
+                    );
+                }
+                Ok((Some(result), connection_transfer))
+            })
             .instrument(io_span)
             .await?;
-            match result {
-                Ok(Ok((result, connection_transfer))) => {
-                    *transfer = connection_transfer;
-                    match result {
-                        Ok(payload) => RelayResponseBody::Ok { payload },
-                        Err(error) => RelayResponseBody::Error {
-                            error: RelayProtocolError {
-                                code: RelayErrorCode::InvalidRequest,
-                                message: format!("{error:#}"),
-                                retryable: false,
-                                detail: None,
-                            },
+        match result {
+            Ok(Ok((result, connection_transfer))) => {
+                *transfer = connection_transfer;
+                match result {
+                    Some(Ok(payload)) => RelayResponseBody::Ok { payload },
+                    Some(Err(error)) => RelayResponseBody::Error {
+                        error: RelayProtocolError {
+                            code: RelayErrorCode::InvalidRequest,
+                            message: format!("{error:#}"),
+                            retryable: false,
+                            detail: None,
                         },
-                    }
+                    },
+                    None => RelayResponseBody::Error {
+                        error: RelayProtocolError {
+                            code: RelayErrorCode::InvalidState,
+                            message: "this session has no project memory endpoint".into(),
+                            retryable: false,
+                            detail: None,
+                        },
+                    },
                 }
-                Ok(Err(error)) => RelayResponseBody::Error {
-                    error: RelayProtocolError {
-                        code: RelayErrorCode::Internal,
-                        message: format!("{error:#}"),
-                        retryable: true,
-                        detail: None,
-                    },
-                },
-                Err(error) => RelayResponseBody::Error {
-                    error: RelayProtocolError {
-                        code: RelayErrorCode::Internal,
-                        message: format!("project memory task stopped: {error}"),
-                        retryable: true,
-                        detail: None,
-                    },
-                },
             }
+            Ok(Err(error)) => RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::Internal,
+                    message: format!("{error:#}"),
+                    retryable: true,
+                    detail: None,
+                },
+            },
+            Err(error) => RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::Internal,
+                    message: format!("project memory task stopped: {error}"),
+                    retryable: true,
+                    detail: None,
+                },
+            },
         }
     };
     Some(RelayResponseEnvelope {

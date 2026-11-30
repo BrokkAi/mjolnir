@@ -63,6 +63,7 @@ impl HarnessStartup {
 #[derive(Default)]
 pub(super) struct TaskMonitors {
     pub(super) claude_mcp: Option<super::super::claude_mcp::ClaudeMcpController>,
+    pub(super) project_memory: ProjectMemoryEndpoint,
     kimi: Option<KimiTaskMonitor>,
     antigravity: Option<AntigravityTaskMonitor>,
 }
@@ -83,11 +84,13 @@ impl TaskMonitors {
                 kimi: Some(KimiTaskMonitor::new(home())),
                 antigravity: None,
                 claude_mcp: None,
+                project_memory: ProjectMemoryEndpoint::default(),
             },
             HarnessKind::Antigravity => Self {
                 kimi: None,
                 antigravity: Some(AntigravityTaskMonitor::new(home())),
                 claude_mcp: None,
+                project_memory: ProjectMemoryEndpoint::default(),
             },
             _ => Self::default(),
         }
@@ -1116,12 +1119,13 @@ pub(super) async fn apply_harness_reload_transition(
                     &pending.operation_id,
                     &pending.expected_store_id,
                 )?;
-            let apply_root = root.clone();
-            mj_core::runtime::spawn_blocking(move || {
-                super::super::reload_commit::sync_pending_reload_dir(&apply_root)?;
-                super::super::reload_commit::apply_committed_reload(&apply_root, &pending)
-            })
-            .await??;
+            apply_reload_with_project_memory(
+                task_monitors.project_memory.clone(),
+                root.clone(),
+                pending,
+                launch_config.project_memory.clone(),
+            )
+            .await?;
         } else {
             publish_git_setup(&root, git_setup)?;
         }
@@ -1218,9 +1222,36 @@ pub(super) async fn apply_harness_reload_transition(
         login_identity.observe_file(None);
     }
     let claude_mcp = task_monitors.claude_mcp.take();
+    let project_memory = task_monitors.project_memory.clone();
     *task_monitors = TaskMonitors::new(harness, &credentials);
     task_monitors.claude_mcp = claude_mcp;
+    task_monitors.project_memory = project_memory;
     Ok(runtime)
+}
+
+async fn apply_reload_with_project_memory(
+    memory: ProjectMemoryEndpoint,
+    root: PathBuf,
+    pending: mj_core::worker_launch::PendingInPlaceReload,
+    next_memory: Option<super::super::ProjectMemoryLaunchConfig>,
+) -> Result<()> {
+    #[cfg(test)]
+    memory.reload_io_requested.notify_one();
+    let permit = memory
+        .io
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("project memory I/O semaphore is never closed");
+    mj_core::runtime::spawn_blocking(move || {
+        let _permit = permit;
+        super::super::reload_commit::sync_pending_reload_dir(&root)?;
+        super::super::reload_commit::apply_committed_reload(&root, &pending)?;
+        *memory.config.write().expect("project memory config lock") = next_memory;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
 }
 
 fn record_runtime_event_with_startup(
@@ -2823,6 +2854,81 @@ mod staged_reload_tests {
         ]
         .map(|name| std::fs::read(root.join(name)).unwrap())
         .into()
+    }
+
+    #[tokio::test]
+    async fn reload_and_memory_requests_share_the_replica_permit() {
+        use mj_core::relay::ProjectMemoryTransferAction;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (_relay, mut launch, store) = setup(root);
+        let memory = crate::worker_runtime::ProjectMemoryLaunchConfig {
+            project_key: "test".into(),
+            root: root.join("home/projects/replica/memory"),
+            baseline_root: root.join("home/projects/replica/.hel-memory-baseline"),
+            repository_roots: Default::default(),
+            mcp_delivery: Default::default(),
+            history_socket: None,
+        };
+        std::fs::create_dir_all(&memory.root).unwrap();
+        std::fs::write(memory.root.join("note.md"), "retained").unwrap();
+        launch.project_memory = Some(memory.clone());
+        stage(root, &launch, &store);
+        let pending = mj_core::worker_launch::PendingInPlaceReload {
+            operation_id: "move".into(),
+            expected_store_id: store,
+            candidate_id: "candidate".into(),
+            git_setup_name: None,
+        };
+        super::super::super::reload_commit::commit_pending_reload(root, &pending).unwrap();
+        // Queue reload first, then a relay request while the baseline is absent.
+        // The request must resolve its endpoint only after reload publishes it.
+        let endpoint = ProjectMemoryEndpoint::new(None);
+        let held = endpoint.io.clone().acquire_owned().await.unwrap();
+        let reload_requested = endpoint.reload_io_requested.notified();
+        let reload = mj_core::runtime::spawn(apply_reload_with_project_memory(
+            endpoint.clone(),
+            root.to_owned(),
+            pending,
+            Some(memory.clone()),
+        ));
+        reload_requested.await;
+        let request_endpoint = endpoint.clone();
+        let requested = endpoint.io_requested.notified();
+        let response = mj_core::runtime::spawn(async move {
+            requests::project_memory_response(
+                request(RelayRequest::ProjectMemoryTransfer {
+                    action: ProjectMemoryTransferAction::BeginTurnSnapshot {
+                        absorbed: None,
+                        head_version: mj_core::project_memory::ProjectMemorySnapshot::default()
+                            .version(),
+                    },
+                }),
+                &request_endpoint,
+                &mut Default::default(),
+                "session-1",
+                Default::default(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+        });
+        requested.await;
+        assert!(!memory.baseline_root.exists());
+        assert!(!reload.is_finished());
+        assert!(!response.is_finished());
+        drop(held);
+        reload.await.unwrap().unwrap();
+        let response = response.await.unwrap();
+        assert!(
+            matches!(response.body, RelayResponseBody::Ok { .. }),
+            "{response:?}"
+        );
+        assert!(memory.baseline_root.join("note.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(memory.root.join("note.md")).unwrap(),
+            "retained"
+        );
     }
 
     #[test]

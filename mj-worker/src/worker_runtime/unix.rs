@@ -1347,10 +1347,12 @@ async fn restart_harness_in_place_response(
 
 #[derive(Clone)]
 pub(super) struct ProjectMemoryEndpoint {
-    config: Option<super::ProjectMemoryLaunchConfig>,
+    config: Arc<std::sync::RwLock<Option<super::ProjectMemoryLaunchConfig>>>,
     pub(super) io: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     pub(super) io_requested: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    pub(super) reload_io_requested: Arc<tokio::sync::Notify>,
     #[cfg(test)]
     pub(super) io_disconnected: Arc<tokio::sync::Notify>,
     #[cfg(test)]
@@ -1680,10 +1682,12 @@ mod history_tests {
 impl ProjectMemoryEndpoint {
     pub(super) fn new(config: Option<super::ProjectMemoryLaunchConfig>) -> Self {
         Self {
-            config,
+            config: Arc::new(std::sync::RwLock::new(config)),
             io: Arc::new(tokio::sync::Semaphore::new(1)),
             #[cfg(test)]
             io_requested: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(test)]
+            reload_io_requested: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
             io_disconnected: Arc::new(tokio::sync::Notify::new()),
             #[cfg(test)]
@@ -2145,7 +2149,8 @@ pub async fn run_daemon_owned(
     let subagent_role = config.subagent_mcp_role();
     let has_subagent_tools = subagent_role.is_some();
     let (antigravity_refresh_tx, antigravity_refresh_rx) = mpsc::channel(16);
-    let task_monitors = TaskMonitors::new(config.harness, &credentials);
+    let mut task_monitors = TaskMonitors::new(config.harness, &credentials);
+    task_monitors.project_memory = project_memory.clone();
     let shared_credentials = SharedCredentials::new(credentials);
     let mut client_task = mj_core::runtime::spawn(accept_worker_clients(
         listener,
@@ -4377,7 +4382,9 @@ pub(super) async fn serve_client_with_shared_credentials(
                         Ok(RelayResponsePayload::HistoryRequestCompleted)
                     }
                     RelayRequest::HistoryQuery { query } => {
-                        if project_memory.config.as_ref().is_none_or(|config| config.history_socket.is_none()) {
+                        let unavailable = project_memory.config.read().expect("project memory config lock")
+                            .as_ref().is_none_or(|config| config.history_socket.is_none());
+                        if unavailable {
                             Err(anyhow::anyhow!("history tools are unavailable in this worker; resume with a current controller"))
                         } else {
                             tokio::select! {
