@@ -212,6 +212,8 @@ pub struct SubagentFinishedReport {
     pub pending_messages: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_deliveries: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered_event_keys: Vec<String>,
     pub output: Option<String>,
     pub report_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,7 +658,19 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
                         delivery["request_id"].as_str().unwrap_or("(unknown)"),
                         delivery["error"].as_str().unwrap_or("delivery failed")
                     ));
+                } else if let Some(status) = delivery["status"].as_str() {
+                    let key = delivery["event_key"]
+                        .as_str()
+                        .or_else(|| delivery["request_id"].as_str())
+                        .unwrap_or("(unknown)");
+                    let path = delivery["delivery_path"]
+                        .as_str()
+                        .map_or(String::new(), |path| format!(" via {path}"));
+                    lines.push(format!("Message {key}: {status}{path}"));
                 }
+            }
+            for key in &report.unanswered_event_keys {
+                lines.push(format!("Message {key} got no response; the child may not have acted on it. Resend your message if needed."));
             }
             // What Mjolnir saw comes before what the child says: the parent
             // reads the claim against the observation.

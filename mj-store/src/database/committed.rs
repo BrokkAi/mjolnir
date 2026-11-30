@@ -1077,6 +1077,9 @@ mod tests {
     fn startup_groups_and_subagent_reports_are_published_per_session() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("controller.sqlite");
+        for id in ["first", "second"] {
+            save_session_to(&path, &super::super::tests::session(id, "project")).unwrap();
+        }
         let owner = start_database_writer_at(&path, false).unwrap();
         let before = owner.writer.committed_state().unwrap();
         assert!(before.startup_groups.is_empty() && before.subagent_reports.is_empty());

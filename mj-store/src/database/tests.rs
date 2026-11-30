@@ -2923,6 +2923,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         },
     };
     let first = MaterializedSessionMutation {
+        mailbox_deliveries: Vec::new(),
         clear_turn_outcome: false,
         clear_mailbox: false,
         native_agent: None,
@@ -10125,428 +10126,877 @@ fn materialized_foreground_tool_settles_after_actor_reload() {
 // Hard-won: #1705: an unanswered mailbox wake replaced the child's earlier report.
 #[test]
 fn unanswered_wake_reads_prior_turn_and_all_message_keys_from_the_store() {
-    let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("store.sqlite3");
-    save_session_to(&database, &session("session-1", "project-1")).unwrap();
-    let turn = |id: &str, accepted, start, end, reason: &str| MaterializedTurnOutcome {
-        work_facts: None,
-        answered_through: None,
-        diagnostic: None,
-        usage: None,
+    use mj_core::storage::ProjectedMailboxStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let conn = open(&path).unwrap();
+    let make_turn = |id: &str, ordinal: u64, reason: &str| MaterializedTurnOutcome {
         command_id: id.into(),
-        accepted_ordinal: Some(accepted),
-        turn_start_position: Some(start),
-        completed_ordinal: end,
-        completed_at_ms: end as i64,
+        accepted_ordinal: Some(ordinal - 1),
+        turn_start_position: Some(ordinal - 1),
+        completed_ordinal: ordinal,
+        completed_at_ms: ordinal as i64,
         outcome: TurnOutcomeKind::Completed {
             stop_reason: reason.into(),
         },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
     };
-    let prior = turn("subagent-input-original", 1, 1, 3, "EndTurn");
-    let wake = turn(
-        "mailbox-wake-12345678",
-        4,
-        5,
-        6,
-        mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
-    );
-    let agent = TranscriptItem {
-        stable_id: "agent:2".into(),
-        position: 2,
-        latest_content_event_ordinal: Some(2),
-        created_at_ms: 2,
-        last_changed_at_ms: 2,
-        body: TranscriptBody::Agent {
-            chunks: vec![serde_json::json!({"content":{"type":"text","text":"earlier report"}})],
-            streaming: false,
-        },
-    };
-    let messages = ["parent-1", "parent-2"]
-        .into_iter()
-        .map(|key| {
-            TranscriptMutation::Upsert(TranscriptItem {
-                stable_id: format!("message:{key}"),
-                position: 4,
-                latest_content_event_ordinal: None,
-                created_at_ms: 4,
-                last_changed_at_ms: 4,
-                body: TranscriptBody::Message {
-                    event: Box::new(mj_core::mailbox::MailboxEvent {
-                        key: key.into(),
-                        source: "parent".into(),
-                        wake: true,
-                        created_at_ms: 4,
-                        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
-                            text: "please continue".into(),
-                        },
-                    }),
-                },
-            })
-        })
-        .collect();
-    let mutations = [
-        MaterializedSessionMutation::default(),
-        MaterializedSessionMutation {
-            transcript: vec![TranscriptMutation::Upsert(agent)],
-            ..Default::default()
-        },
-        MaterializedSessionMutation {
-            last_turn_outcome: Some(prior.clone()),
-            ..Default::default()
-        },
-        MaterializedSessionMutation {
-            transcript: messages,
-            ..Default::default()
-        },
-        MaterializedSessionMutation::default(),
-        MaterializedSessionMutation {
-            last_turn_outcome: Some(wake.clone()),
-            ..Default::default()
-        },
-    ];
-    for (index, mutation) in mutations.iter().enumerate() {
-        let ordinal = index as u64 + 1;
-        let previous = if ordinal == 1 {
-            RELAY_EVENT_GENESIS_DIGEST.to_owned()
-        } else {
-            event_digest(ordinal - 1)
-        };
-        apply_projection_event_to(
-            &database,
-            "session-1",
-            ordinal,
-            &previous,
-            &event_digest(ordinal),
-            mutation,
+    for turn in [
+        make_turn("original", 3, "EndTurn"),
+        make_turn(
+            "mailbox-wake-12345678",
+            6,
+            mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            params![
+                "session-1",
+                turn.command_id,
+                turn.completed_ordinal,
+                turn.turn_start_position,
+                serialize_turn_outcome(&turn).unwrap()
+            ],
         )
         .unwrap();
     }
-    let found = load_unanswered_wake_report_from(&database, "session-1", &wake, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(found.turn.unwrap().command_id, prior.command_id);
+    let agent = TranscriptBody::Agent {
+        chunks: vec![serde_json::json!({"content":{"type":"text","text":"earlier report"}})],
+        streaming: false,
+    };
+    conn.execute("INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',?1)",[serde_json::to_string(&agent).unwrap()]).unwrap();
+    for key in ["parent-1", "parent-2"] {
+        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',?1,1,'wake','mailbox-wake-12345678',1)",[key]).unwrap();
+    }
+    let report = load_child_report_view(&conn, "session-1").unwrap().unwrap();
+    assert_eq!(report.command_id, "original");
+    assert_eq!(report.final_message.as_deref(), Some("earlier report"));
+    let deliveries = load_projected_mailbox_deliveries(&conn, "session-1").unwrap();
     assert_eq!(
-        found
-            .messages
+        deliveries
             .iter()
-            .map(|m| m.key.as_str())
+            .filter(|d| d.status == ProjectedMailboxStatus::Unanswered)
+            .map(|d| d.event_key.as_str())
             .collect::<Vec<_>>(),
         ["parent-1", "parent-2"]
     );
-    let ordinary = turn(
-        "subagent-input-new",
-        7,
-        8,
-        9,
-        mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
-    );
-    assert!(
-        load_unanswered_wake_report_from(&database, "session-1", &ordinary, None)
-            .unwrap()
-            .is_none()
-    );
-    let later_wake = turn(
-        "mailbox-wake-later-12345",
-        10,
-        11,
-        12,
-        mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
-    );
-    for ordinal in 7..=12 {
-        let mutation = match ordinal {
-            8 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "user:8".into(),
-                    position: 8,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 8,
-                    last_changed_at_ms: 8,
-                    body: TranscriptBody::User {
-                        content: vec![serde_json::json!({"type":"text","text":"new assignment"})],
-                    },
-                })],
-                ..Default::default()
-            },
-            9 => MaterializedSessionMutation {
-                last_turn_outcome: Some(ordinary.clone()),
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "agent:9".into(),
-                    position: 9,
-                    latest_content_event_ordinal: Some(9),
-                    created_at_ms: 9,
-                    last_changed_at_ms: 9,
-                    body: TranscriptBody::Agent {
-                        chunks: vec![
-                            serde_json::json!({"content":{"type":"text","text":"specific failure"}}),
-                        ],
-                        streaming: false,
-                    },
-                })],
-                ..Default::default()
-            },
-            10 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "message:parent-3".into(),
-                    position: 10,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 10,
-                    last_changed_at_ms: 10,
-                    body: TranscriptBody::Message {
-                        event: Box::new(mj_core::mailbox::MailboxEvent {
-                            key: "parent-3".into(),
-                            source: "session_message".into(),
-                            wake: true,
-                            created_at_ms: 10,
-                            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
-                                from: mj_core::mailbox::Sender::Session {
-                                    id: "peer-id".into(),
-                                    title: "Peer".into(),
-                                },
-                                text: "third".into(),
-                            },
-                        }),
-                    },
-                })],
-                ..Default::default()
-            },
-            11 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "wake-marker:11".into(),
-                    position: 11,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 11,
-                    last_changed_at_ms: 11,
-                    body: TranscriptBody::System {
-                        text: "Agent continued on its own".into(),
-                    },
-                })],
-                ..Default::default()
-            },
-            12 => MaterializedSessionMutation {
-                last_turn_outcome: Some(later_wake.clone()),
-                ..Default::default()
-            },
-            _ => MaterializedSessionMutation::default(),
-        };
-        apply_projection_event_to(
-            &database,
-            "session-1",
-            ordinal,
-            &event_digest(ordinal - 1),
-            &event_digest(ordinal),
-            &mutation,
-        )
-        .unwrap();
-    }
-    let found = load_unanswered_wake_report_from(&database, "session-1", &later_wake, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        found.turn.as_ref().unwrap().command_id,
-        ordinary.command_id,
-        "an ordinary failed input remains the real turn"
-    );
-    assert_eq!(found.failure_message.as_deref(), Some("specific failure"));
-    assert_eq!(
-        mj_core::subagent::failed_turn(
-            found.turn.as_ref().unwrap(),
-            found.failure_message.as_deref()
-        )
-        .unwrap()
-        .1,
-        "specific failure"
-    );
-    let next_wake = turn(
-        "mailbox-wake-next-12345",
-        13,
-        14,
-        15,
-        mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
-    );
-    for ordinal in 13..=15 {
-        let mutation = match ordinal {
-            13 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "message:parent-4".into(),
-                    position: 13,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 13,
-                    last_changed_at_ms: 13,
-                    body: TranscriptBody::Message {
-                        event: Box::new(mj_core::mailbox::MailboxEvent {
-                            key: "parent-4".into(),
-                            source: "parent".into(),
-                            wake: true,
-                            created_at_ms: 13,
-                            body: mj_core::mailbox::MailboxEventBody::ParentMessage {
-                                text: "fourth".into(),
-                            },
-                        }),
-                    },
-                })],
-                ..Default::default()
-            },
-            15 => MaterializedSessionMutation {
-                last_turn_outcome: Some(next_wake.clone()),
-                ..Default::default()
-            },
-            _ => MaterializedSessionMutation::default(),
-        };
-        apply_projection_event_to(
-            &database,
-            "session-1",
-            ordinal,
-            &event_digest(ordinal - 1),
-            &event_digest(ordinal),
-            &mutation,
-        )
-        .unwrap();
-    }
-    let found = load_unanswered_wake_report_from(&database, "session-1", &next_wake, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(found.turn.unwrap().command_id, ordinary.command_id);
-    assert_eq!(
-        found
-            .messages
-            .iter()
-            .map(|m| m.key.as_str())
-            .collect::<Vec<_>>(),
-        ["parent-3", "parent-4"]
-    );
-    assert!(!found.messages[0].from_parent);
-    assert!(found.messages[1].from_parent);
-    assert!(found.messages[0].sender.contains("Peer"));
-    assert_eq!(found.messages[1].sender, "Message from parent");
-    let handback = mj_core::subagent::SubagentHandback {
-        command_id: later_wake.command_id.clone(),
-        message: "wake handback".into(),
-        recorded_at_ms: 12,
-    };
-    let found =
-        load_unanswered_wake_report_from(&database, "session-1", &next_wake, Some(&handback))
-            .unwrap()
-            .unwrap();
-    assert_eq!(found.turn.unwrap().command_id, later_wake.command_id);
-    assert_eq!(
-        found
-            .messages
-            .iter()
-            .map(|m| m.key.as_str())
-            .collect::<Vec<_>>(),
-        ["parent-4"]
-    );
+}
 
-    let mut failed_wake = turn("mailbox-wake-failed-12345", 16, 17, 18, "error");
-    failed_wake.diagnostic = Some(mj_core::diagnostic::TurnDiagnostic {
-        message: "provider unavailable".into(),
-        code: Some("provider_error".into()),
-        http_status: Some(503),
-        reset_at: None,
-        retry_after_seconds: None,
-        login_fingerprint: None,
+#[test]
+fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let keys: Vec<String> = (0..600).map(|i| format!("key-{i}")).collect();
+    let mut facts: Vec<Delivery> = keys
+        .iter()
+        .map(|key| Delivery::Accepted {
+            event_key: key.clone(),
+            sender_session_id: Some("sender".into()),
+            from_parent: false,
+            ordinal: 1,
+        })
+        .collect();
+    facts.push(Delivery::ClaimedByCommand {
+        event_keys: keys.clone(),
+        carrier_command_id: "old-wake".into(),
+        path: Path::Wake,
+        ordinal: 1,
     });
-    let final_wake = turn(
-        "mailbox-wake-final-12345",
-        19,
-        20,
-        21,
-        mj_core::acp::PROMPT_UNANSWERED_STOP_REASON,
+    let mutation = MaterializedSessionMutation {
+        mailbox_deliveries: facts,
+        ..Default::default()
+    };
+    let aborted = apply_projection_page_to(&path, "session-1", |page| {
+        page.apply(1, RELAY_EVENT_GENESIS_DIGEST, &event_digest(1), &mutation)?;
+        page.apply(
+            3,
+            &event_digest(1),
+            &event_digest(3),
+            &MaterializedSessionMutation::default(),
+        )
+    });
+    assert!(aborted.is_err());
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM mailbox_delivery_state", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
     );
-    for ordinal in 16..=21 {
-        let mutation = match ordinal {
-            17 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "wake-marker:17".into(),
-                    position: 17,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 17,
-                    last_changed_at_ms: 17,
-                    body: TranscriptBody::System {
-                        text: "Agent continued on its own".into(),
-                    },
-                })],
-                ..Default::default()
-            },
-            18 => MaterializedSessionMutation {
-                last_turn_outcome: Some(failed_wake.clone()),
-                ..Default::default()
-            },
-            19 => MaterializedSessionMutation {
-                transcript: vec![TranscriptMutation::Upsert(TranscriptItem {
-                    stable_id: "message:parent-5".into(),
-                    position: 19,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 19,
-                    last_changed_at_ms: 19,
-                    body: TranscriptBody::Message {
-                        event: Box::new(mj_core::mailbox::MailboxEvent {
-                            key: "parent-5".into(),
-                            source: "parent".into(),
-                            wake: true,
-                            created_at_ms: 19,
-                            body: mj_core::mailbox::MailboxEventBody::ParentMessage {
-                                text: "fifth".into(),
-                            },
-                        }),
-                    },
-                })],
-                ..Default::default()
-            },
-            21 => MaterializedSessionMutation {
-                last_turn_outcome: Some(final_wake.clone()),
-                ..Default::default()
-            },
-            _ => MaterializedSessionMutation::default(),
-        };
+    drop(conn);
+    let apply = || {
         apply_projection_event_to(
-            &database,
+            &path,
             "session-1",
-            ordinal,
-            &event_digest(ordinal - 1),
-            &event_digest(ordinal),
+            1,
+            RELAY_EVENT_GENESIS_DIGEST,
+            &event_digest(1),
             &mutation,
+        )
+    };
+    assert_eq!(apply().unwrap(), ProjectionApplyOutcome::Applied);
+    assert_eq!(apply().unwrap(), ProjectionApplyOutcome::AlreadyApplied);
+    let conn = open(&path).unwrap();
+    for i in 0..70 {
+        let event = mj_core::mailbox::MailboxEvent {
+            key: format!("outbox-{i}"),
+            source: "parent".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                text: "message".into(),
+            },
+        };
+        conn.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES (?1,'session-1',?2,1,'now',?3)", params![event.key,serde_json::to_string(&event).unwrap(), if i % 2 == 0 {Some("now")} else {None}]).unwrap();
+    }
+    let deliveries = load_projected_mailbox_deliveries(&conn, "session-1").unwrap();
+    assert_eq!(deliveries.len(), 670);
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|d| d.status == Status::Sent)
+            .count(),
+        600
+    );
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|d| d.status == Status::Unknown)
+            .count(),
+        35
+    );
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|d| d.status == Status::Queued)
+            .count(),
+        35
+    );
+    // A create retry resets the projection frontier but retains its lineage.
+    conn.execute("UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=?2 WHERE session_id=?1", params!["session-1", RELAY_EVENT_GENESIS_DIGEST]).unwrap();
+    drop(conn);
+    let redelivery = MaterializedSessionMutation {
+        mailbox_deliveries: vec![Delivery::ClaimedByCommand {
+            event_keys: vec![keys[0].clone()],
+            carrier_command_id: "new-wake".into(),
+            path: Path::Wake,
+            ordinal: 1,
+        }],
+        ..Default::default()
+    };
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &redelivery,
+    )
+    .unwrap();
+    let conn = open(&path).unwrap();
+    let deliveries = load_projected_mailbox_deliveries(&conn, "session-1").unwrap();
+    let replaced = deliveries.iter().find(|d| d.event_key == keys[0]).unwrap();
+    assert_eq!(replaced.carrier_command_id.as_deref(), Some("new-wake"));
+    assert_eq!(replaced.sender_session_id.as_deref(), Some("sender"));
+    assert_eq!(deliveries.len(), 670);
+}
+
+#[test]
+fn mailbox_delivery_state_turn_handbacks_and_report_order() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    let (_, child) = subagent_pair(&path);
+    let wake = "mailbox-wake-12345678";
+    let turn = |id: &str, ordinal: u64, outcome| MaterializedTurnOutcome {
+        command_id: id.into(),
+        accepted_ordinal: Some(ordinal - 1),
+        turn_start_position: Some(ordinal - 1),
+        completed_ordinal: ordinal,
+        completed_at_ms: ordinal as i64,
+        outcome,
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let conn = open(&path).unwrap();
+    let completed = |reason: &str| TurnOutcomeKind::Completed {
+        stop_reason: reason.into(),
+    };
+    for t in [
+        turn("initial-prompt", 2, completed("EndTurn")),
+        turn(
+            wake,
+            4,
+            completed(mj_core::acp::PROMPT_UNANSWERED_STOP_REASON),
+        ),
+        turn("newer-prompt", 6, completed("EndTurn")),
+    ] {
+        conn.execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            params![
+                child.id,
+                t.command_id,
+                t.completed_ordinal,
+                t.turn_start_position,
+                serialize_turn_outcome(&t).unwrap()
+            ],
         )
         .unwrap();
     }
-    let found = load_unanswered_wake_report_from(&database, "session-1", &final_wake, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        found
-            .messages
-            .iter()
-            .map(|m| m.key.as_str())
-            .collect::<Vec<_>>(),
-        ["parent-5"]
-    );
-    assert_eq!(
-        found.turn.as_ref().unwrap().command_id,
-        failed_wake.command_id
-    );
-    assert_eq!(
-        mj_core::subagent::failed_turn(
-            found.turn.as_ref().unwrap(),
-            found.failure_message.as_deref()
-        )
-        .unwrap()
-        .1,
-        "provider unavailable"
-    );
-    let connection = Connection::open(&database).unwrap();
-    connection
-        .execute(
-            "DELETE FROM materialized_transcript_items WHERE session_id=?1 AND position IN (8, 9)",
-            ["session-1"],
-        )
-        .unwrap();
-    drop(connection);
-    let found = load_unanswered_wake_report_from(&database, "session-1", &later_wake, None)
-        .unwrap()
-        .unwrap();
-    assert_eq!(found.turn.unwrap().command_id, ordinary.command_id);
+    drop(conn);
+    let delivery = MaterializedSessionMutation {
+        mailbox_deliveries: vec![Delivery::ClaimedByCommand {
+            event_keys: vec!["wake-key".into()],
+            carrier_command_id: wake.into(),
+            path: Path::Wake,
+            ordinal: 1,
+        }],
+        ..Default::default()
+    };
+    apply_projection_event_to(
+        &path,
+        &child.id,
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &delivery,
+    )
+    .unwrap();
+    let report =
+        |command_id: &str, message: &str, recorded_at_ms| mj_core::subagent::SubagentHandback {
+            command_id: command_id.into(),
+            message: message.into(),
+            recorded_at_ms,
+        };
     assert!(
-        found.failure_message.is_none(),
-        "a missing span has no known explanation"
+        record_subagent_handback_to(&path, &child.id, &report("newer-prompt", "new", 1)).unwrap()
     );
+    assert!(record_subagent_handback_to(&path, &child.id, &report(wake, "old", 99)).unwrap());
+    assert!(
+        !record_subagent_handback_to(&path, &child.id, &report(wake, "duplicate", 100)).unwrap()
+    );
+    assert_eq!(
+        load_subagent_report_from(&path, &child.id)
+            .unwrap()
+            .handback
+            .unwrap()
+            .message,
+        "new"
+    );
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        load_projected_mailbox_deliveries(&conn, &child.id).unwrap()[0].status,
+        Status::Acknowledged
+    );
+    assert_eq!(
+        load_child_report_view(&conn, &child.id)
+            .unwrap()
+            .unwrap()
+            .final_message
+            .as_deref(),
+        Some("new")
+    );
+}
+
+#[test]
+fn child_report_view_skips_unanswered_and_interrupted_wakes_but_keeps_ordinary_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let conn = open(&path).unwrap();
+    let turn = |id: &str, ordinal: u64, outcome| MaterializedTurnOutcome {
+        command_id: id.into(),
+        accepted_ordinal: Some(ordinal - 1),
+        turn_start_position: Some(ordinal - 1),
+        completed_ordinal: ordinal,
+        completed_at_ms: ordinal as i64,
+        outcome,
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let complete = |stop_reason: &str| TurnOutcomeKind::Completed {
+        stop_reason: stop_reason.into(),
+    };
+    let put = |turn: MaterializedTurnOutcome| {
+        conn.execute(
+            "INSERT OR REPLACE INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            params![
+                "session-1",
+                turn.command_id,
+                turn.completed_ordinal,
+                turn.turn_start_position,
+                serialize_turn_outcome(&turn).unwrap()
+            ],
+        )
+        .unwrap();
+    };
+    put(turn("ordinary-prompt", 2, complete("EndTurn")));
+    put(turn(
+        "mailbox-wake-12345678",
+        4,
+        complete(mj_core::acp::PROMPT_UNANSWERED_STOP_REASON),
+    ));
+    put(turn(
+        "mailbox-wake-87654321",
+        6,
+        TurnOutcomeKind::Interrupted {
+            message: "worker restarted".into(),
+            reason: None,
+        },
+    ));
+    assert_eq!(
+        load_child_report_view(&conn, "session-1")
+            .unwrap()
+            .unwrap()
+            .command_id,
+        "ordinary-prompt"
+    );
+    conn.execute("INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES ('session-1','mailbox-wake-12345678','legacy answer',1)",[]).unwrap();
+    let legacy = load_child_report_view(&conn, "session-1").unwrap().unwrap();
+    assert_eq!(legacy.command_id, "mailbox-wake-12345678");
+    assert_eq!(legacy.final_message.as_deref(), Some("legacy answer"));
+    put(turn(
+        "ordinary-failure",
+        8,
+        TurnOutcomeKind::Rejected {
+            message: "error".into(),
+            reason: None,
+        },
+    ));
+    let failure = load_child_report_view(&conn, "session-1").unwrap().unwrap();
+    assert_eq!(failure.command_id, "ordinary-failure");
+    assert_eq!(failure.final_message, None);
+    put(turn("thought-only", 10, complete("EndTurn")));
+    let thought = TranscriptBody::Thought {
+        chunks: vec![serde_json::json!({"content":{"type":"text","text":"thinking"}})],
+        streaming: false,
+    };
+    conn.execute("INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','thought',10,10,10,'thought',?1)", [serde_json::to_string(&thought).unwrap()]).unwrap();
+    let thought_only = load_child_report_view(&conn, "session-1").unwrap().unwrap();
+    assert_eq!(thought_only.command_id, "thought-only");
+    assert_eq!(thought_only.final_message, None);
+}
+
+#[test]
+fn session_handback_turn_order_includes_unprojected_current_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    for (case, older_first, complete_newer) in [
+        ("ahead", true, false),
+        ("late-unprojected", false, false),
+        ("late-completed", false, true),
+    ] {
+        let path = dir.path().join(format!("{case}.sqlite3"));
+        let (_, child) = subagent_pair(&path);
+        let conn = open(&path).unwrap();
+        let insert = |id: &str, ordinal: u64| {
+            let turn = MaterializedTurnOutcome {
+                command_id: id.into(),
+                accepted_ordinal: Some(ordinal - 1),
+                turn_start_position: Some(ordinal - 1),
+                completed_ordinal: ordinal,
+                completed_at_ms: ordinal as i64,
+                outcome: TurnOutcomeKind::Completed {
+                    stop_reason: "EndTurn".into(),
+                },
+                answered_through: None,
+                diagnostic: None,
+                usage: None,
+                work_facts: None,
+            };
+            conn.execute(
+                "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    child.id,
+                    id,
+                    ordinal,
+                    ordinal - 1,
+                    serialize_turn_outcome(&turn).unwrap()
+                ],
+            )
+            .unwrap();
+        };
+        insert("older-turn", 2);
+        if complete_newer {
+            insert("newer-turn", 4);
+        }
+        drop(conn);
+        let handback = |command_id: &str, message: &str| mj_core::subagent::SubagentHandback {
+            command_id: command_id.into(),
+            message: message.into(),
+            recorded_at_ms: 1,
+        };
+        if older_first {
+            assert!(
+                record_subagent_handback_to(&path, &child.id, &handback("older-turn", "old"))
+                    .unwrap()
+            );
+        }
+        assert!(
+            record_subagent_handback_to(&path, &child.id, &handback("newer-turn", "new")).unwrap()
+        );
+        if !older_first {
+            assert!(
+                record_subagent_handback_to(&path, &child.id, &handback("older-turn", "old"))
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            load_subagent_report_from(&path, &child.id)
+                .unwrap()
+                .handback
+                .unwrap()
+                .message,
+            "new",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn mailbox_delivery_state_derives_turn_outcomes_and_explicit_acknowledgements() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let conn = open(&path).unwrap();
+    for (id, ordinal, outcome) in [
+        (
+            "empty",
+            2,
+            TurnOutcomeKind::Completed {
+                stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+            },
+        ),
+        (
+            "success",
+            4,
+            TurnOutcomeKind::Completed {
+                stop_reason: "EndTurn".into(),
+            },
+        ),
+        (
+            "failure",
+            6,
+            TurnOutcomeKind::Rejected {
+                message: "provider failed".into(),
+                reason: None,
+            },
+        ),
+        (
+            "interrupted",
+            8,
+            TurnOutcomeKind::Interrupted {
+                message: "worker lost".into(),
+                reason: None,
+            },
+        ),
+    ] {
+        let turn = MaterializedTurnOutcome {
+            command_id: id.into(),
+            accepted_ordinal: Some(ordinal - 1),
+            turn_start_position: Some(ordinal - 1),
+            completed_ordinal: ordinal,
+            completed_at_ms: ordinal as i64,
+            outcome,
+            answered_through: None,
+            diagnostic: None,
+            usage: None,
+            work_facts: None,
+        };
+        conn.execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            params![
+                "session-1",
+                id,
+                ordinal,
+                ordinal - 1,
+                serialize_turn_outcome(&turn).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let mut facts = vec![
+        Delivery::Accepted {
+            event_key: "accepted".into(),
+            sender_session_id: None,
+            from_parent: true,
+            ordinal: 1,
+        },
+        Delivery::ExplicitlyAcknowledged {
+            event_keys: vec!["hook".into()],
+            path: Path::ToolHook,
+            ordinal: 1,
+        },
+        Delivery::ExplicitlyAcknowledged {
+            event_keys: vec!["toolhook".into()],
+            path: Path::ToolHook,
+            ordinal: 1,
+        },
+        Delivery::ExplicitlyAcknowledged {
+            event_keys: vec!["steering".into()],
+            path: Path::Steering,
+            ordinal: 1,
+        },
+    ];
+    facts.extend(
+        ["empty", "success", "failure", "interrupted", "inflight"]
+            .into_iter()
+            .map(|id| Delivery::ClaimedByCommand {
+                event_keys: vec![id.into()],
+                carrier_command_id: id.into(),
+                path: Path::Prompt,
+                ordinal: 1,
+            }),
+    );
+    facts.push(Delivery::ClaimedByCommand {
+        event_keys: vec!["hook".into()],
+        carrier_command_id: "inflight".into(),
+        path: Path::Wake,
+        ordinal: 1,
+    });
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &MaterializedSessionMutation {
+            mailbox_deliveries: facts,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let conn = open(&path).unwrap();
+    let by_key: BTreeMap<_, _> = load_projected_mailbox_deliveries(&conn, "session-1")
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.event_key.clone(), d))
+        .collect();
+    for (key, status) in [
+        ("accepted", Status::Accepted),
+        ("empty", Status::Unanswered),
+        ("success", Status::Acknowledged),
+        ("failure", Status::Failed),
+        ("interrupted", Status::Unknown),
+        ("inflight", Status::Sent),
+        ("hook", Status::Acknowledged),
+        ("toolhook", Status::Acknowledged),
+        ("steering", Status::Acknowledged),
+    ] {
+        assert_eq!(by_key[key].status, status, "{key}");
+    }
+    assert_eq!(by_key["hook"].delivery_path, Some(Path::Wake));
+    assert_eq!(by_key["toolhook"].delivery_path, Some(Path::ToolHook));
+    assert_eq!(by_key["steering"].delivery_path, Some(Path::Steering));
+    assert_eq!(by_key["failure"].reason.as_deref(), Some("provider failed"));
+}
+
+#[test]
+fn mailbox_delivery_state_survives_checkpoint_projection_replacement() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let wake = "mailbox-wake-12345678";
+    let mutation = MaterializedSessionMutation {
+        mailbox_deliveries: vec![
+            Delivery::Accepted {
+                event_key: "key".into(),
+                sender_session_id: None,
+                from_parent: true,
+                ordinal: 1,
+            },
+            Delivery::ClaimedByCommand {
+                event_keys: vec!["key".into()],
+                carrier_command_id: wake.into(),
+                path: Path::Wake,
+                ordinal: 1,
+            },
+        ],
+        queued_prompts: Some(vec![MaterializedQueuedPrompt {
+            command_id: wake.into(),
+            kind: QueuedCommandKind::Prompt,
+            content: Vec::new(),
+            queued_at_ms: 1,
+            accepted_ordinal: Some(1),
+        }]),
+        ..Default::default()
+    };
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &mutation,
+    )
+    .unwrap();
+    let snapshot = load_materialized_session_from(&path, "session-1")
+        .unwrap()
+        .unwrap();
+    let canonical =
+        mj_transcript::projection::canonical_session_from_materialized(&snapshot).unwrap();
+    let archive_bytes = serde_json::to_vec(&canonical).unwrap();
+    let restored_archive = serde_json::from_slice(&archive_bytes).unwrap();
+    let restored = mj_transcript::projection::materialized_session_from_canonical(
+        "session-1",
+        &restored_archive,
+    )
+    .unwrap();
+    assert_eq!(restored.queued_prompts[0].command_id, wake);
+    save_materialized_session_to(&path, &restored).unwrap();
+    let conn = open(&path).unwrap();
+    let delivery = load_projected_mailbox_deliveries(&conn, "session-1")
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(delivery.carrier_command_id.as_deref(), Some(wake));
+    assert_eq!(delivery.status, Status::Sent);
+}
+
+#[test]
+fn session_handback_preserves_pre_168_answer_when_latest_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    let (_, child) = subagent_pair(&path);
+    let conn = open(&path).unwrap();
+    conn.execute("INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,'mailbox-wake-12345678','legacy',1)",[&child.id]).unwrap();
+    drop(conn);
+    let next = mj_core::subagent::SubagentHandback {
+        command_id: "next-turn".into(),
+        message: "new".into(),
+        recorded_at_ms: 2,
+    };
+    assert!(record_subagent_handback_to(&path, &child.id, &next).unwrap());
+    let conn = open(&path).unwrap();
+    let preserved: String = conn.query_row("SELECT message FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id='mailbox-wake-12345678'",[&child.id],|row| row.get(0)).unwrap();
+    assert_eq!(preserved, "legacy");
+    drop(conn);
+    let duplicate = mj_core::subagent::SubagentHandback {
+        command_id: "mailbox-wake-12345678".into(),
+        message: "duplicate".into(),
+        recorded_at_ms: 3,
+    };
+    assert!(!record_subagent_handback_to(&path, &child.id, &duplicate).unwrap());
+}
+
+#[test]
+fn child_report_view_uses_seeded_latest_turn_without_usage_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let mut projection = load_materialized_session_from(&path, "session-1")
+        .unwrap()
+        .unwrap();
+    projection.last_turn_outcome = Some(MaterializedTurnOutcome {
+        command_id: "ordinary-turn".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(1),
+        completed_ordinal: 2,
+        completed_at_ms: 2,
+        outcome: TurnOutcomeKind::Rejected {
+            message: "failed".into(),
+            reason: None,
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    });
+    projection.applied_event_ordinal = 2;
+    projection.applied_event_digest = event_digest(2);
+    save_materialized_session_to(&path, &projection).unwrap();
+    let view = child_report_view_from(&path, "session-1").unwrap().unwrap();
+    assert_eq!(view.command_id, "ordinary-turn");
+    assert!(matches!(view.outcome, TurnOutcomeKind::Rejected { .. }));
+}
+
+#[test]
+fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+        ProjectedMailboxStatus as Status,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let root = "mailbox-wake-12345678";
+    let continuation = mj_core::continuation::restart_continuation_id(root);
+    let turn = |id: &str, ordinal: u64, outcome| MaterializedTurnOutcome {
+        command_id: id.into(),
+        accepted_ordinal: Some(ordinal - 1),
+        turn_start_position: Some(ordinal - 1),
+        completed_ordinal: ordinal,
+        completed_at_ms: ordinal as i64,
+        outcome,
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let conn = open(&path).unwrap();
+    for entry in [
+        turn(
+            "ordinary-prompt",
+            2,
+            TurnOutcomeKind::Completed {
+                stop_reason: "EndTurn".into(),
+            },
+        ),
+        turn(
+            root,
+            4,
+            TurnOutcomeKind::Interrupted {
+                message: "worker restarted".into(),
+                reason: Some(mj_core::event_outcome::OutcomeReason::WorkerRestarted),
+            },
+        ),
+        turn(
+            &continuation,
+            6,
+            TurnOutcomeKind::Completed {
+                stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+            },
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            params![
+                "session-1",
+                entry.command_id,
+                entry.completed_ordinal,
+                entry.turn_start_position,
+                serialize_turn_outcome(&entry).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let mutation = MaterializedSessionMutation {
+        mailbox_deliveries: vec![Delivery::ClaimedByCommand {
+            event_keys: vec!["key".into()],
+            carrier_command_id: root.into(),
+            path: Path::Wake,
+            ordinal: 1,
+        }],
+        ..Default::default()
+    };
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        RELAY_EVENT_GENESIS_DIGEST,
+        &event_digest(1),
+        &mutation,
+    )
+    .unwrap();
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        load_projected_mailbox_deliveries(&conn, "session-1").unwrap()[0].status,
+        Status::Unknown
+    );
+    assert_eq!(
+        load_child_report_view(&conn, "session-1")
+            .unwrap()
+            .unwrap()
+            .command_id,
+        "ordinary-prompt"
+    );
+}
+
+#[test]
+fn mailbox_delivery_state_projects_worker_origin_wake_without_outbox() {
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody, Sender};
+    use mj_core::relay::{RelayCommand, RelayEvent, RelayObservation, relay_event_digest};
+    use mj_core::storage::{ProjectedMailboxPath, ProjectedMailboxStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let projection = MaterializedSession::empty("session-1");
+    let wake = "mailbox-wake-12345678";
+    let message = MailboxEvent {
+        key: "worker-origin".into(),
+        source: "session_message".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: MailboxEventBody::SessionMessage {
+            from: Sender::Session {
+                id: "peer-id".into(),
+                title: "peer".into(),
+            },
+            text: "not stored in the sidecar".into(),
+        },
+    };
+    let mut event = RelayEvent {
+        format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
+        ordinal: 1,
+        previous_digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+        digest: String::new(),
+        recorded_at_ms: 1,
+        command_id: None,
+        observation: RelayObservation::CommandQueued {
+            command_id: wake.into(),
+            command: RelayCommand::MailboxWake {
+                events: vec![message],
+            },
+            created_at_ms: 1,
+            insert_at_front: false,
+        },
+    };
+    event.digest = relay_event_digest(&event).unwrap();
+    let mutation = mj_transcript::projection::project_relay_event(&projection, &event)
+        .unwrap()
+        .mutation;
+    apply_projection_event_to(
+        &path,
+        "session-1",
+        1,
+        &event.previous_digest,
+        &event.digest,
+        &mutation,
+    )
+    .unwrap();
+    let conn = open(&path).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM mailbox_outbox WHERE target_session_id='session-1'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let delivery = load_projected_mailbox_deliveries(&conn, "session-1")
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(delivery.event_key, "worker-origin");
+    assert_eq!(delivery.sender_session_id.as_deref(), Some("peer-id"));
+    assert!(!delivery.from_parent);
+    assert_eq!(delivery.delivery_path, Some(ProjectedMailboxPath::Wake));
+    assert_eq!(delivery.status, ProjectedMailboxStatus::Sent);
 }

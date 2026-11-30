@@ -335,7 +335,9 @@ mod tests {
                     SELECT 'draft',workspace_id,'retry','terminal','now','unsent'
                     FROM session_contexts WHERE session_id='retry';
                  INSERT INTO session_turn_usage VALUES ('retry','usage',2,1,'{}');
-                 INSERT INTO session_provider_cost VALUES ('retry','{}');",
+                 INSERT INTO session_provider_cost VALUES ('retry','{}');
+                 INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,accepted_ordinal,claimed_ordinal,updated_at_ms)
+                    VALUES ('retry','mail','sender',0,'wake','old-wake',40,41,7);",
             )?;
             Ok(())
         }).unwrap();
@@ -365,6 +367,7 @@ mod tests {
             ("worker_restart_intents", 0),
             ("startup_steps", 1),
             ("mailbox_outbox", 1),
+            ("mailbox_delivery_state", 1),
             ("detached_drafts", 1),
             ("session_turn_usage", 1),
             ("session_provider_cost", 1),
@@ -376,6 +379,28 @@ mod tests {
                 .unwrap();
             assert_eq!(count, expected, "{table}");
         }
+        drop(connection);
+        let claim = MaterializedSessionMutation {
+            mailbox_deliveries: vec![MaterializedMailboxDeliveryEvent::ClaimedByCommand {
+                event_keys: vec!["mail".into()],
+                carrier_command_id: "new-wake".into(),
+                path: ProjectedMailboxPath::Wake,
+                ordinal: 1,
+            }],
+            ..Default::default()
+        };
+        apply_projection_event(
+            "retry",
+            1,
+            mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+            &super::super::test_fixtures::event_digest(1),
+            &claim,
+        )
+        .unwrap();
+        let connection = open_reader(&database_path()).unwrap();
+        let carrier: String = connection.query_row("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id='retry' AND event_key='mail'", [], |row| row.get(0)).unwrap();
+        assert_eq!(carrier, "new-wake");
+        drop(connection);
         let reset = load_session_record("retry").unwrap().unwrap();
         assert_eq!(reset.state, SessionState::Provisioning);
         assert_eq!(reset.acp_session_title, None);

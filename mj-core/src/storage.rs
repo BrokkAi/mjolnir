@@ -196,11 +196,54 @@ pub enum TranscriptMutation {
     Remove { stable_id: String },
 }
 
+/// Mailbox delivery facts derived from the relay journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectedMailboxPath {
+    Wake,
+    Prompt,
+    ToolHook,
+    Steering,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectedMailboxStatus {
+    Queued,
+    Accepted,
+    Sent,
+    Acknowledged,
+    Unanswered,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaterializedMailboxDeliveryEvent {
+    Accepted {
+        event_key: String,
+        sender_session_id: Option<String>,
+        from_parent: bool,
+        ordinal: u64,
+    },
+    ClaimedByCommand {
+        event_keys: Vec<String>,
+        carrier_command_id: String,
+        path: ProjectedMailboxPath,
+        ordinal: u64,
+    },
+    ExplicitlyAcknowledged {
+        event_keys: Vec<String>,
+        path: ProjectedMailboxPath,
+        ordinal: u64,
+    },
+}
+
 /// Changes derived from one relay event. `None` leaves a scalar untouched;
 /// the nested option on `session_title` permits explicitly clearing it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MaterializedSessionMutation {
     pub native_agent: Option<crate::relay::RelayEvent>,
+    pub mailbox_deliveries: Vec<MaterializedMailboxDeliveryEvent>,
     /// Relay receipt time for this event. Persistence and the actor cache both
     /// take a monotonic maximum so removing detail rows cannot move activity
     /// backwards.

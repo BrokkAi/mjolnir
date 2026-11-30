@@ -1,140 +1,5 @@
 use super::*;
 
-/// The earlier report and message identities for an unanswered mailbox wake.
-pub struct UnansweredWakeReport {
-    pub turn: Option<MaterializedTurnOutcome>,
-    pub messages: Vec<UnansweredMailboxMessage>,
-    pub failure_message: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnansweredMailboxMessage {
-    pub key: String,
-    pub sender: String,
-    pub from_parent: bool,
-}
-
-/// A wake answered by the harness or by its handback tool. The store keeps
-/// only the newest handback, so one replaced by a later handback is unknown
-/// here and an otherwise empty wake remains unanswered (see #1717).
-pub fn wake_answered(
-    turn: &MaterializedTurnOutcome,
-    handback: Option<&mj_core::subagent::SubagentHandback>,
-) -> bool {
-    !matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason }
-        if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON)
-        || handback.is_some_and(|handback| handback.answers(&turn.command_id))
-}
-
-/// Resolve an unanswered wake from existing turn and transcript records.
-/// Missing turn spans or message projections are unknown, not empty history.
-pub fn load_unanswered_wake_report(
-    session_id: &str,
-    wake: &MaterializedTurnOutcome,
-    handback: Option<&mj_core::subagent::SubagentHandback>,
-) -> Result<Option<UnansweredWakeReport>> {
-    load_unanswered_wake_report_from(&database_path(), session_id, wake, handback)
-}
-
-pub(super) fn load_unanswered_wake_report_from(
-    path: &Path,
-    session_id: &str,
-    wake: &MaterializedTurnOutcome,
-    handback: Option<&mj_core::subagent::SubagentHandback>,
-) -> Result<Option<UnansweredWakeReport>> {
-    if !mj_core::continuation::carries_mailbox_wake(&wake.command_id)
-        || wake_answered(wake, handback)
-    {
-        return Ok(None);
-    }
-    let Some(accepted) = wake.accepted_ordinal else {
-        return Ok(None);
-    };
-    let mut reader = open_reader(path)?;
-    let tx = reader.transaction()?;
-    let mut messages = tx.prepare(
-        "SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
-    )?;
-    let mut keys_for = |ordinal| -> Result<Vec<UnansweredMailboxMessage>> {
-        Ok(messages
-            .query_map(params![session_id, ordinal], |row| row.get::<_, String>(0))?
-            .map(|row| -> Result<_> {
-                let body: mj_core::transcript::TranscriptBody = serde_json::from_str(&row?)?;
-                Ok(match body {
-                    mj_core::transcript::TranscriptBody::Message { event } => {
-                        let from_parent = event.is_parent_message();
-                        let sender = if from_parent {
-                            "Message from parent".to_owned()
-                        } else {
-                            mj_core::mailbox::describe_mailbox_event(&event)
-                                .header
-                                .trim_end_matches(':')
-                                .to_owned()
-                        };
-                        Some(UnansweredMailboxMessage {
-                            from_parent,
-                            key: event.key,
-                            sender,
-                        })
-                    }
-                    _ => None,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect())
-    };
-    let mut key_batches = vec![keys_for(accepted)?];
-    let mut turns = tx.prepare("SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC")?;
-    let rows = turns.query_map(params![session_id, wake.completed_ordinal], |row| {
-        row.get::<_, String>(0)
-    })?;
-    for row in rows {
-        let turn = deserialize_turn_outcome(&row?)?;
-        if mj_core::continuation::carries_mailbox_wake(&turn.command_id)
-            && !wake_answered(&turn, handback)
-        {
-            if let Some(ordinal) = turn.accepted_ordinal {
-                key_batches.push(keys_for(ordinal)?);
-            }
-            continue;
-        }
-        let failure_message = turn
-            .turn_start_position
-            .map(|start| {
-                last_materialized_agent_message_within(
-                    &tx,
-                    session_id,
-                    start,
-                    turn.completed_ordinal,
-                )
-            })
-            .transpose()?
-            .flatten();
-        return Ok(Some(UnansweredWakeReport {
-            turn: Some(turn),
-            messages: ordered_messages(key_batches),
-            failure_message,
-        }));
-    }
-    Ok(Some(UnansweredWakeReport {
-        turn: None,
-        messages: ordered_messages(key_batches),
-        failure_message: None,
-    }))
-}
-
-fn ordered_messages(batches: Vec<Vec<UnansweredMailboxMessage>>) -> Vec<UnansweredMailboxMessage> {
-    let mut seen = std::collections::BTreeSet::new();
-    batches
-        .into_iter()
-        .rev()
-        .flatten()
-        .filter(|message| seen.insert(message.key.clone()))
-        .collect()
-}
-
 /// Load a session's whole projection, transcript and all.
 ///
 /// Crate-private on purpose. The cost of this call is everything that has ever
@@ -2706,6 +2571,39 @@ impl ProjectionPage<'_> {
             );
         }
 
+        for delivery in &mutation.mailbox_deliveries {
+            use mj_core::storage::MaterializedMailboxDeliveryEvent as Delivery;
+            let now = mutation.last_activity_at_ms.unwrap_or(0);
+            match delivery {
+                Delivery::Accepted {
+                    event_key,
+                    sender_session_id,
+                    from_parent,
+                    ordinal,
+                } => {
+                    self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(excluded.sender_session_id,mailbox_delivery_state.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms", params![session_id,event_key,sender_session_id,from_parent,ordinal,now])?;
+                }
+                Delivery::ClaimedByCommand {
+                    event_keys,
+                    carrier_command_id,
+                    path,
+                    ordinal,
+                } => {
+                    for key in event_keys {
+                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),carrier_command_id,ordinal,now])?;
+                    }
+                }
+                Delivery::ExplicitlyAcknowledged {
+                    event_keys,
+                    path,
+                    ordinal,
+                } => {
+                    for key in event_keys {
+                        self.transaction.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms", params![session_id,key,mailbox_path(*path),ordinal,now])?;
+                    }
+                }
+            }
+        }
         if let Some(event) = &mutation.native_agent {
             native_agents::apply_native_agent_event(&self.transaction, session_id, event)?;
         }
@@ -3322,4 +3220,341 @@ mod tool_detail_tests {
             matches!(lookup(), Some(ToolCallDetailResult::Unavailable { summary: Some(body), reason }) if body == *summary && reason.contains(".mjtd"))
         );
     }
+}
+
+fn mailbox_path(path: mj_core::storage::ProjectedMailboxPath) -> &'static str {
+    use mj_core::storage::ProjectedMailboxPath::*;
+    match path {
+        Wake => "wake",
+        Prompt => "prompt",
+        ToolHook => "tool_hook",
+        Steering => "steering",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedMailboxDelivery {
+    pub event_key: String,
+    pub sender_session_id: Option<String>,
+    pub from_parent: bool,
+    pub delivery_path: Option<mj_core::storage::ProjectedMailboxPath>,
+    pub status: mj_core::storage::ProjectedMailboxStatus,
+    pub carrier_command_id: Option<String>,
+    pub accepted_ordinal: Option<u64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildReportView {
+    pub turn: MaterializedTurnOutcome,
+    pub command_id: String,
+    pub outcome: mj_core::state::TurnOutcomeKind,
+    pub turn_start_position: u64,
+    pub completed_ordinal: u64,
+    pub final_message: Option<String>,
+    pub handback: Option<mj_core::subagent::SubagentHandback>,
+}
+
+fn projected_turns(conn: &Connection, session_id: &str) -> Result<Vec<MaterializedTurnOutcome>> {
+    let mut statement = conn.prepare(
+        "SELECT body FROM session_turn_usage WHERE session_id=?1 ORDER BY completed_ordinal DESC",
+    )?;
+    let mut turns = statement
+        .query_map([session_id], |row| row.get::<_, String>(0))?
+        .map(|row| deserialize_turn_outcome(&row?))
+        .collect::<Result<Vec<_>>>()?;
+    // A restored or seeded projection may contain its latest turn without a
+    // usage row. Its own latest turn precedes retained historical usage.
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(latest) = latest {
+        let latest = deserialize_turn_outcome(&latest)?;
+        turns.retain(|turn| turn.command_id != latest.command_id);
+        turns.insert(0, latest);
+    }
+    Ok(turns)
+}
+
+fn turn_handbacks(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<BTreeMap<String, mj_core::subagent::SubagentHandback>> {
+    let mut statement = conn.prepare("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1")?;
+    let mut reports: BTreeMap<String, mj_core::subagent::SubagentHandback> = statement
+        .query_map([session_id], |row| {
+            let command_id: String = row.get(0)?;
+            Ok((
+                command_id.clone(),
+                mj_core::subagent::SubagentHandback {
+                    command_id,
+                    message: row.get(1)?,
+                    recorded_at_ms: row.get(2)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let old: Option<(String, String, i64)> = conn.query_row("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL", [session_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?;
+    if let Some((command_id, message, recorded_at_ms)) = old {
+        reports
+            .entry(mj_core::continuation::carried_command(&command_id).to_owned())
+            .or_insert(mj_core::subagent::SubagentHandback {
+                command_id,
+                message,
+                recorded_at_ms,
+            });
+    }
+    Ok(reports)
+}
+
+/// Read the delivery facts and their current turn outcomes in one store snapshot.
+pub fn load_projected_mailbox_deliveries(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<ProjectedMailboxDelivery>> {
+    use mj_core::event_outcome::TurnResultKind;
+    use mj_core::storage::{ProjectedMailboxPath as Path, ProjectedMailboxStatus as Status};
+    let turns = projected_turns(conn, session_id)?;
+    let reports = turn_handbacks(conn, session_id)?;
+    let active: Option<String> = conn
+        .query_row(
+            "SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let active = active
+        .as_deref()
+        .map(serde_json::from_str::<MaterializedTurn>)
+        .transpose()?;
+    let queued = read_materialized_queued_command_ids(conn, session_id)?;
+    let mut statement = conn.prepare("SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key")?;
+    let rows = statement.query_map([session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, bool>(5)?,
+            row.get::<_, Option<u64>>(6)?,
+        ))
+    })?;
+    let mut deliveries = BTreeMap::new();
+    for row in rows {
+        let (event_key, sender_session_id, from_parent, path, carrier, ack, accepted_ordinal) =
+            row?;
+        let delivery_path = match path.as_deref() {
+            None => None,
+            Some("wake") => Some(Path::Wake),
+            Some("prompt") => Some(Path::Prompt),
+            Some("tool_hook") => Some(Path::ToolHook),
+            Some("steering") => Some(Path::Steering),
+            Some(other) => bail!("unknown mailbox delivery path {other}"),
+        };
+        let mut reason = None;
+        let status = if ack {
+            Status::Acknowledged
+        } else if let Some(root) = carrier.as_deref() {
+            if reports.contains_key(root) {
+                Status::Acknowledged
+            } else if active.as_ref().is_some_and(|turn| {
+                mj_core::continuation::carried_command(&turn.command_id) == root
+            }) || queued
+                .iter()
+                .any(|id| mj_core::continuation::carried_command(id) == root)
+            {
+                Status::Sent
+            } else if let Some((index, turn)) = turns
+                .iter()
+                .enumerate()
+                .find(|(_, turn)| mj_core::continuation::carried_command(&turn.command_id) == root)
+            {
+                if matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason } if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON)
+                {
+                    // An empty recovery cannot say what the interrupted attempt saw.
+                    let interrupted =
+                        mj_core::continuation::is_restart_continuation(&turn.command_id)
+                            && turns.iter().skip(index + 1).any(|earlier| {
+                                mj_core::continuation::carried_command(&earlier.command_id) == root
+                                    && matches!(
+                                        earlier.result().kind,
+                                        TurnResultKind::Interrupted | TurnResultKind::Cancelled
+                                    )
+                            });
+                    if interrupted {
+                        Status::Unknown
+                    } else {
+                        Status::Unanswered
+                    }
+                } else {
+                    let result = turn.result();
+                    match result.kind {
+                        TurnResultKind::Completed => Status::Acknowledged,
+                        TurnResultKind::Failed | TurnResultKind::Rejected => {
+                            reason = result.message;
+                            Status::Failed
+                        }
+                        TurnResultKind::Cancelled
+                        | TurnResultKind::Interrupted
+                        | TurnResultKind::InputRequired => Status::Unknown,
+                    }
+                }
+            } else {
+                Status::Sent
+            }
+        } else {
+            Status::Accepted
+        };
+        deliveries.insert(
+            event_key.clone(),
+            ProjectedMailboxDelivery {
+                event_key,
+                sender_session_id,
+                from_parent,
+                delivery_path,
+                status,
+                carrier_command_id: carrier,
+                accepted_ordinal,
+                reason,
+            },
+        );
+    }
+    let mut outbox = conn.prepare("SELECT event_key,event_json,accepted_at IS NOT NULL,failure,accepted_ordinal FROM mailbox_outbox WHERE target_session_id=?1 ORDER BY event_key")?;
+    let rows = outbox.query_map([session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<u64>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (event_key, json, accepted, failure, accepted_ordinal) = row?;
+        if deliveries.contains_key(&event_key) {
+            continue;
+        }
+        let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&json)?;
+        let sender_session_id = match &event.body {
+            mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session { id, .. },
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        };
+        let status = if failure.is_some() {
+            Status::Failed
+        } else if accepted {
+            Status::Unknown
+        } else {
+            Status::Queued
+        };
+        deliveries.insert(
+            event_key.clone(),
+            ProjectedMailboxDelivery {
+                event_key,
+                sender_session_id,
+                from_parent: event.is_parent_message(),
+                delivery_path: None,
+                status,
+                carrier_command_id: None,
+                accepted_ordinal,
+                reason: failure,
+            },
+        );
+    }
+    Ok(deliveries.into_values().collect())
+}
+
+pub fn projected_mailbox_deliveries(session_id: &str) -> Result<Vec<ProjectedMailboxDelivery>> {
+    projected_mailbox_deliveries_from(&database_path(), session_id)
+}
+
+pub fn projected_mailbox_deliveries_from(
+    path: &Path,
+    session_id: &str,
+) -> Result<Vec<ProjectedMailboxDelivery>> {
+    let mut reader = open_reader(path)?;
+    let tx = reader.transaction()?;
+    load_projected_mailbox_deliveries(&tx, session_id)
+}
+
+/// Select the latest substantive child turn, including pre-sidecar wakes.
+pub fn load_child_report_view(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<ChildReportView>> {
+    use mj_core::event_outcome::TurnResultKind;
+    let reports = turn_handbacks(conn, session_id)?;
+    for turn in projected_turns(conn, session_id)? {
+        let root = mj_core::continuation::carried_command(&turn.command_id);
+        let handback = reports.get(root).cloned();
+        let start = turn
+            .turn_start_position
+            .or(turn.accepted_ordinal)
+            .unwrap_or(turn.completed_ordinal);
+        if mj_core::continuation::carries_mailbox_wake(&turn.command_id) && handback.is_none() {
+            if matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason } if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON)
+            {
+                continue;
+            }
+            if matches!(
+                turn.outcome.result().kind,
+                TurnResultKind::Interrupted | TurnResultKind::Cancelled
+            ) {
+                let output: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>?2 AND position<=?3 AND item_kind IN ('agent','thought','tool'))", params![session_id,start,turn.completed_ordinal], |row| row.get(0))?;
+                if !output {
+                    continue;
+                }
+            }
+        }
+        let final_message = match &handback {
+            Some(handback) => Some(handback.message.clone()),
+            None => last_materialized_agent_message_within(
+                conn,
+                session_id,
+                start,
+                turn.completed_ordinal,
+            )?,
+        };
+        return Ok(Some(ChildReportView {
+            turn: turn.clone(),
+            command_id: turn.command_id,
+            outcome: turn.outcome,
+            turn_start_position: start,
+            completed_ordinal: turn.completed_ordinal,
+            final_message,
+            handback,
+        }));
+    }
+    Ok(None)
+}
+
+pub fn child_report_view(session_id: &str) -> Result<Option<ChildReportView>> {
+    child_report_view_from(&database_path(), session_id)
+}
+
+pub fn child_report_view_from(path: &Path, session_id: &str) -> Result<Option<ChildReportView>> {
+    let mut reader = open_reader(path)?;
+    let tx = reader.transaction()?;
+    load_child_report_view(&tx, session_id)
+}
+
+/// Read a report and mailbox outcomes from the same SQLite snapshot.
+pub fn child_report_and_mailbox_deliveries(
+    session_id: &str,
+) -> Result<(Option<ChildReportView>, Vec<ProjectedMailboxDelivery>)> {
+    let mut reader = open_reader(&database_path())?;
+    let tx = reader.transaction()?;
+    Ok((
+        load_child_report_view(&tx, session_id)?,
+        load_projected_mailbox_deliveries(&tx, session_id)?,
+    ))
 }

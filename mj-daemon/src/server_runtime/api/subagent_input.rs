@@ -592,11 +592,22 @@ impl ApiBackend {
             .map(InputProgress::from_snapshot)
             .unwrap_or_default();
         let parent = parent.to_owned();
-        let messages = blocking("read sub-agent mailbox delivery status", move || {
-            mj_controller::database::subagent_mailbox_messages(&parent)
+        let (messages, projected) = blocking("read sub-agent mailbox delivery status", move || {
+            let messages = mj_controller::database::subagent_mailbox_messages(&parent)?;
+            let children = mj_controller::database::list_subagent_ids(&parent)?;
+            let projected = children
+                .into_iter()
+                .map(|child| {
+                    Ok((
+                        child.clone(),
+                        mj_controller::database::projected_mailbox_deliveries(&child)?,
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            Ok((messages, projected))
         })
         .await?;
-        progress.add_mailbox_messages(messages);
+        progress.add_mailbox_messages(messages, projected);
         Ok(progress)
     }
 
@@ -647,24 +658,11 @@ impl ApiBackend {
             return Ok(SubagentInputDelivery::Turn { ordinal });
         }
 
-        // This is the single routing decision for send_message. Reuse the
-        // published protocol fact and compatibility check used by the outbox.
-        let deliver_via_mailbox =
-            match self.sessions.parent_message_route(child.to_owned()).await? {
-                // Fresh children use this daemon's mailbox-capable worker build.
-                // WorkerInstall::for_target (image_worker.rs) and
-                // worker_binary_prerequisite_with_verifier (binary_source.rs)
-                // enforce that identity, including explicit binary overrides.
-                mj_client::session::ParentMessageRoute::Starting => true,
-                mj_client::session::ParentMessageRoute::Published(protocol) => protocol
-                    .is_some_and(|protocol| {
-                        mj_controller::mailbox_outbox::trusted_parent_message_protocol_error(Some(
-                            protocol,
-                        ))
-                        .is_none()
-                    }),
-                mj_client::session::ParentMessageRoute::Unmanaged => false,
-            };
+        // A known mailbox-capable worker can accept the durable outbox now.
+        // When the worker is absent, wait for readiness before deciding
+        // whether the resumed worker needs the legacy prompt route.
+        let route = self.sessions.parent_message_route(child.to_owned()).await?;
+        let deliver_via_mailbox = parent_message_uses_mailbox(route);
         if deliver_via_mailbox {
             self.enqueue_parent_message(child, message, request, &event_key)
                 .await?;
@@ -775,6 +773,25 @@ impl ApiBackend {
             if let Some(ordinal) = prompt_acceptance(child, &command_id).await? {
                 return Ok(SubagentInputDelivery::Turn { ordinal });
             }
+            let route = self.sessions.parent_message_route(child.to_owned()).await?;
+            if parent_message_uses_mailbox(route) {
+                drop(_submission);
+                match self
+                    .enqueue_parent_message(child, message, request, &event_key)
+                    .await
+                {
+                    Err(error)
+                        if mj_core::refusal::Refusal::of(&error).is_some_and(|refusal| {
+                            refusal.code() == Some(mj_controller::upgrade::HANDOFF_REFUSAL_CODE)
+                        }) =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        continue;
+                    }
+                    result => result?,
+                }
+                return Ok(SubagentInputDelivery::Mailbox);
+            }
             ensure!(
                 !self.exports.close_is_requested(child),
                 "child session is closing; queued message was not delivered"
@@ -874,6 +891,20 @@ impl ApiBackend {
             .into());
         }
         Ok(())
+    }
+}
+
+fn parent_message_uses_mailbox(route: mj_client::session::ParentMessageRoute) -> bool {
+    match route {
+        // Launch registration owns a worker built for this daemon.
+        mj_client::session::ParentMessageRoute::Starting => true,
+        mj_client::session::ParentMessageRoute::Published(protocol) => {
+            protocol.is_some_and(|protocol| {
+                mj_controller::mailbox_outbox::trusted_parent_message_protocol_error(Some(protocol))
+                    .is_none()
+            })
+        }
+        mj_client::session::ParentMessageRoute::Unmanaged => false,
     }
 }
 
@@ -1070,10 +1101,14 @@ impl InputProgress {
                     }
                 });
             value["via"] = via.clone().into();
-            // The outbox owns mailbox acceptance and failure. Its row
-            // supplies the pending or final delivery state.
-            if via == "mailbox" && value["status"] == "queued" {
-                continue;
+            // A historical completion cannot prove semantic mailbox delivery.
+            if via == "mailbox" {
+                if value.get("event_key").is_none() {
+                    value["event_key"] = format!("subagent-message-{}", result.request_id).into();
+                }
+                if value["status"] != "failed" {
+                    value["status"] = "unknown".into();
+                }
             }
             progress.deliveries.entry(child).or_default().push(value);
         }
@@ -1084,76 +1119,64 @@ impl InputProgress {
     fn add_mailbox_messages(
         &mut self,
         messages: Vec<mj_controller::database::SubagentMailboxMessage>,
+        projected: BTreeMap<String, Vec<mj_controller::database::ProjectedMailboxDelivery>>,
     ) {
-        let mut accepted = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+        let mut timestamps = BTreeMap::new();
         for row in messages {
-            let Some(request_id) = row.event_key.strip_prefix("subagent-message-") else {
-                continue;
-            };
-            let Ok(event) = serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&row.event_json)
-            else {
-                continue;
-            };
-            if event.key != row.event_key || event.source != "parent" {
-                continue;
+            if let Ok(event) =
+                serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&row.event_json)
+            {
+                timestamps.insert((row.target_session_id, row.event_key), event.created_at_ms);
             }
-            if let Some(error) = row.failure {
-                if let Some(pending) = self.pending.get_mut(&row.target_session_id) {
-                    pending.retain(|pending_id| pending_id != request_id);
+        }
+        for (child, deliveries) in projected {
+            for delivery in deliveries
+                .into_iter()
+                .filter(|delivery| delivery.from_parent || delivery.sender_session_id.is_some())
+            {
+                let key = &delivery.event_key;
+                let request_id = key.strip_prefix("subagent-message-").unwrap_or(key);
+                self.remove_delivery(&child, request_id);
+                let status =
+                    serde_json::to_value(delivery.status).expect("mailbox status serializes");
+                let mut value = serde_json::json!({"request_id": request_id, "event_key": key, "created_at_ms": timestamps.get(&(child.clone(),key.clone())).copied().unwrap_or(0), "status":status, "via":"mailbox"});
+                if let Some(path) = delivery.delivery_path {
+                    value["delivery_path"] = match path {
+                        mj_core::storage::ProjectedMailboxPath::Wake => "wake",
+                        mj_core::storage::ProjectedMailboxPath::Prompt => "prompt",
+                        mj_core::storage::ProjectedMailboxPath::ToolHook => "tool_hook",
+                        mj_core::storage::ProjectedMailboxPath::Steering => "steering",
+                    }
+                    .into();
                 }
-                self.remove_delivery(&row.target_session_id, request_id);
+                if let Some(command) = delivery.carrier_command_id {
+                    value["command_id"] = command.into();
+                }
+                if let Some(ordinal) = delivery.accepted_ordinal {
+                    value["accepted_ordinal"] = ordinal.into();
+                }
+                if let Some(reason) = delivery.reason {
+                    value["error"] = reason.into();
+                }
+                if delivery.status == mj_core::storage::ProjectedMailboxStatus::Queued {
+                    self.pending
+                        .entry(child.clone())
+                        .or_default()
+                        .push(request_id.to_owned());
+                } else if let Some(pending) = self.pending.get_mut(&child) {
+                    pending.retain(|id| id != request_id);
+                }
                 self.deliveries
-                    .entry(row.target_session_id)
+                    .entry(child.clone())
                     .or_default()
-                    .push(serde_json::json!({
-                        "request_id":request_id,
-                        "created_at_ms":event.created_at_ms,
-                        "status":"failed",
-                        "via":"mailbox",
-                        "error":error
-                    }));
-                continue;
+                    .push(value);
             }
-            if row.accepted {
-                accepted
-                    .entry(row.target_session_id.clone())
-                    .or_default()
-                    .insert(request_id.to_owned());
-                self.remove_delivery(&row.target_session_id, request_id);
-            } else {
-                self.pending
-                    .entry(row.target_session_id.clone())
-                    .or_default()
-                    .push(request_id.to_owned());
-                continue;
-            }
-            let mut delivery = serde_json::json!({
-                "request_id":request_id,
-                "created_at_ms":event.created_at_ms,
-                "status":"delivered",
-                "via":"mailbox"
-            });
-            if let Some(command_id) = row.accepted_command_id {
-                delivery["command_id"] = command_id.into();
-            }
-            if let Some(ordinal) = row.accepted_ordinal {
-                delivery["accepted_ordinal"] = ordinal.into();
-            }
-            self.deliveries
-                .entry(row.target_session_id)
-                .or_default()
-                .push(delivery);
         }
         for pending in self.pending.values_mut() {
             pending.sort();
             pending.dedup();
         }
-        self.pending.retain(|child, pending| {
-            if let Some(delivered) = accepted.get(child) {
-                pending.retain(|request_id| !delivered.contains(request_id));
-            }
-            !pending.is_empty()
-        });
+        self.pending.retain(|_, pending| !pending.is_empty());
         self.sort_deliveries();
     }
 
@@ -1218,7 +1241,14 @@ impl InputProgress {
             .get(child)
             .into_iter()
             .flatten()
-            .filter(|delivery| delivery["status"] == "failed")
+            .filter(|delivery| {
+                delivery["status"] == "failed"
+                    && !(delivery["via"] == "mailbox"
+                        && delivery
+                            .get("delivery_path")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some())
+            })
             .map(|delivery| FailedDelivery {
                 request_id: delivery["request_id"].as_str().unwrap_or_default(),
                 error: delivery["error"].as_str().unwrap_or("delivery failed"),
@@ -1275,6 +1305,72 @@ mod tests {
             progress.status("child", Some(&record), ("completed".into(), None, true)),
             ("running".into(), None, false),
             "a child that can take the queued message is about to run"
+        );
+    }
+    #[test]
+    fn mailbox_projection_reports_each_status_and_path_without_stale_delivery() {
+        use mj_core::storage::{ProjectedMailboxPath as Path, ProjectedMailboxStatus as Status};
+        let mut progress = InputProgress::default();
+        progress.deliveries.insert(
+            "child".into(),
+            vec![serde_json::json!({"request_id":"unknown","status":"delivered","via":"mailbox"})],
+        );
+        let make = |key: &str, status, path| mj_controller::database::ProjectedMailboxDelivery {
+            event_key: format!("subagent-message-{key}"),
+            sender_session_id: None,
+            from_parent: true,
+            delivery_path: path,
+            status,
+            carrier_command_id: None,
+            accepted_ordinal: None,
+            reason: (status == Status::Failed).then(|| "transport failed".into()),
+        };
+        let deliveries = vec![
+            make("queued", Status::Queued, None),
+            make("accepted", Status::Accepted, None),
+            make("sent", Status::Sent, Some(Path::Wake)),
+            make("ack", Status::Acknowledged, Some(Path::ToolHook)),
+            make("steering", Status::Acknowledged, Some(Path::Steering)),
+            make("unanswered", Status::Unanswered, Some(Path::Prompt)),
+            make("failed", Status::Failed, None),
+            make("carrier-failed", Status::Failed, Some(Path::Wake)),
+            make("unknown", Status::Unknown, None),
+        ];
+        progress.add_mailbox_messages(Vec::new(), BTreeMap::from([("child".into(), deliveries)]));
+        let mut value = serde_json::json!({});
+        progress.annotate("child", &mut value);
+        let values = value["message_deliveries"].as_array().unwrap();
+        for (request, status) in [
+            ("queued", "queued"),
+            ("accepted", "accepted"),
+            ("sent", "sent"),
+            ("ack", "acknowledged"),
+            ("steering", "acknowledged"),
+            ("unanswered", "unanswered"),
+            ("failed", "failed"),
+            ("unknown", "unknown"),
+        ] {
+            let item = values.iter().find(|v| v["request_id"] == request).unwrap();
+            assert_eq!(item["status"], status);
+            assert_eq!(item["event_key"], format!("subagent-message-{request}"));
+        }
+        assert_eq!(
+            values.iter().find(|v| v["request_id"] == "ack").unwrap()["delivery_path"],
+            "tool_hook"
+        );
+        assert_eq!(
+            values
+                .iter()
+                .find(|v| v["request_id"] == "steering")
+                .unwrap()["delivery_path"],
+            "steering"
+        );
+        assert_eq!(
+            progress
+                .failed_deliveries("child")
+                .map(|d| d.request_id)
+                .collect::<Vec<_>>(),
+            ["failed"]
         );
     }
 }

@@ -771,6 +771,7 @@ pub(super) fn record_subagent_handback_to(
 ) -> Result<bool> {
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root = mj_core::continuation::carried_command(&handback.command_id);
     let recorded_for: Option<String> = tx
         .query_row(
             "SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id = ?1",
@@ -779,28 +780,78 @@ pub(super) fn record_subagent_handback_to(
         )
         .optional()?
         .flatten();
-    // The first report for a turn wins, including when a restart continuation
-    // of that turn reports again under its own command ID.
-    if recorded_for
-        .is_some_and(|recorded| mj_core::subagent::report_answers(&recorded, &handback.command_id))
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id=?2)",
+        params![child_session_id, root], |row| row.get(0),
+    )?;
+    if exists
+        || recorded_for
+            .as_deref()
+            .is_some_and(|id| mj_core::continuation::carried_command(id) == root)
     {
         return Ok(false);
     }
-    tx.execute(
-        "INSERT INTO subagent_handbacks(
-             child_session_id, handback_command_id, handback_message, handback_recorded_at_ms
-         ) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(child_session_id) DO UPDATE SET
-             handback_command_id = excluded.handback_command_id,
-             handback_message = excluded.handback_message,
-             handback_recorded_at_ms = excluded.handback_recorded_at_ms",
-        params![
-            child_session_id,
-            handback.command_id,
-            handback.message,
-            handback.recorded_at_ms
-        ],
-    )?;
+    tx.execute("INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)",
+        params![child_session_id, root, handback.message, handback.recorded_at_ms])?;
+    // The active turn is newer than all completed turns. Otherwise compare
+    // completed turn order, never the arrival time of a handback.
+    let active: Option<String> = tx
+        .query_row(
+            "SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1",
+            [child_session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let active_root = active
+        .as_deref()
+        .map(serde_json::from_str::<MaterializedTurn>)
+        .transpose()?
+        .map(|turn| mj_core::continuation::carried_command(&turn.command_id).to_owned());
+    let mut turns = tx.prepare("SELECT command_id, completed_ordinal FROM session_turn_usage WHERE session_id=?1 ORDER BY completed_ordinal DESC")?;
+    let ordered = turns
+        .query_map([child_session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rank = |id: &str| {
+        ordered
+            .iter()
+            .find(|(command, _)| mj_core::continuation::carried_command(command) == id)
+            .map(|(_, ordinal)| *ordinal)
+    };
+    let update_latest = match recorded_for.as_deref() {
+        None => true,
+        Some(old) => {
+            let old = mj_core::continuation::carried_command(old);
+            if active_root.as_deref() == Some(root) {
+                true
+            } else if active_root.as_deref() == Some(old) {
+                false
+            } else {
+                match (rank(root), rank(old)) {
+                    (Some(new), Some(old)) => new >= old,
+                    (None, Some(_)) => true,
+                    (Some(_), None) => false,
+                    (None, None) => true,
+                }
+            }
+        }
+    };
+    if update_latest {
+        // Preserve a pre-168 latest report before its only copy is replaced.
+        if let Some(old) = recorded_for.as_deref() {
+            tx.execute("INSERT OR IGNORE INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) SELECT child_session_id,?2,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL", params![child_session_id, mj_core::continuation::carried_command(old)])?;
+        }
+        tx.execute(
+            "INSERT INTO subagent_handbacks(child_session_id, handback_command_id, handback_message, handback_recorded_at_ms)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(child_session_id) DO UPDATE SET
+             handback_command_id=excluded.handback_command_id, handback_message=excluded.handback_message,
+             handback_recorded_at_ms=excluded.handback_recorded_at_ms",
+            params![child_session_id, handback.command_id, handback.message, handback.recorded_at_ms],
+        )?;
+    }
+    drop(turns);
     tx.commit()?;
     Ok(true)
 }

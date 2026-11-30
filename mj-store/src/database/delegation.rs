@@ -261,6 +261,18 @@ fn failures_listed_in_reports(
     Ok(Some(listed.into_iter().flatten().collect()))
 }
 
+/// Keys already named in durable finish reports for this parent and child.
+fn unanswered_keys_listed_in_reports(
+    connection: &Connection,
+    parent: &str,
+    child: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut statement = connection.prepare("SELECT DISTINCT keys.value FROM mailbox_outbox AS report, json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys WHERE report.target_session_id=?1 AND report.event_key LIKE 'subagent-finished-%' AND json_extract(report.event_json, '$.body.report.child_session_id')=?2")?;
+    Ok(statement
+        .query_map(params![parent, child], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// The children among `candidates` (a child, its stored report marker and its
 /// finish now) whose finish a report before #1459 already told. This read only
 /// spares the writer a transaction; [`enqueue_subagent_reports`] asks the same
@@ -379,7 +391,7 @@ pub fn enqueue_subagent_reports(
             )?
             .inserted();
         }
-        for (identity, report) in reports {
+        for (identity, mut report) in reports {
             let child_id = &report.child_session_id;
             let stored: String = transaction.query_row(
                 "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2",
@@ -409,6 +421,17 @@ pub fn enqueue_subagent_reports(
             if already_enqueued {
                 continue;
             }
+            let previously_advised =
+                unanswered_keys_listed_in_reports(&transaction, &parent, child_id)?;
+            report
+                .unanswered_event_keys
+                .retain(|key| !previously_advised.contains(key));
+            report.message_deliveries.retain(|delivery| {
+                delivery["status"] != "unanswered"
+                    || delivery["event_key"]
+                        .as_str()
+                        .is_none_or(|key| !previously_advised.contains(key))
+            });
             let event = mj_core::mailbox::MailboxEvent {
                 key: key.clone(),
                 source: "mjolnir".into(),
@@ -766,6 +789,7 @@ mod tests {
         save_subagent_session(&child, &relation).unwrap();
         let report: mj_core::mailbox::SubagentFinishedReport = serde_json::from_value(serde_json::json!({
             "child_session_id":"child", "task_name":"audit", "state":"completed", "finished":true,
+            "unanswered_event_keys":["A","B"],
             "output":"the report", "report_dir":"/reports/child"
         })).unwrap();
         let identity: mj_core::subagent::SubagentFinishIdentity = serde_json::from_value(serde_json::json!({
@@ -818,6 +842,11 @@ mod tests {
         })).unwrap();
         let mut newer_report = report.clone();
         newer_report.output = Some("new report".into());
+        newer_report.unanswered_event_keys = vec!["A".into(), "B".into(), "C".into()];
+        newer_report.message_deliveries = ["A", "B", "C"]
+            .iter()
+            .map(|key| serde_json::json!({"event_key":key,"status":"unanswered"}))
+            .collect();
         enqueue_subagent_reports(
             "parent".into(),
             vec![(newer.clone(), newer_report)],
@@ -827,7 +856,26 @@ mod tests {
         let mut stale = report;
         stale.parked = Some(true);
         enqueue_subagent_reports("parent".into(), vec![(identity, stale)], Vec::new()).unwrap();
-        assert_eq!(pending_mailbox_events(10).unwrap().len(), 2);
+        let rows = pending_mailbox_events(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        let mut advised = rows
+            .iter()
+            .map(|row| {
+                let event: mj_core::mailbox::MailboxEvent =
+                    serde_json::from_str(&row.event_json).unwrap();
+                let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body
+                else {
+                    panic!("wrong report")
+                };
+                if report.unanswered_event_keys == ["C"] {
+                    assert_eq!(report.message_deliveries.len(), 1);
+                    assert_eq!(report.message_deliveries[0]["event_key"], "C");
+                }
+                report.unanswered_event_keys
+            })
+            .collect::<Vec<_>>();
+        advised.sort();
+        assert_eq!(advised, vec![vec!["A", "B"], vec!["C"]]);
         assert_eq!(
             load_subagent("child").unwrap().unwrap().reported_finish,
             Some(newer)

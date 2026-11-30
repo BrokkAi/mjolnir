@@ -1482,6 +1482,16 @@ fn a_post_tool_batch_steer_has_the_same_turn_projection_as_acp_steering() {
         },
     );
     let mutation = project_relay_event(&session, &delivery).unwrap().mutation;
+    assert_eq!(
+        mutation.mailbox_deliveries,
+        vec![
+            mj_core::storage::MaterializedMailboxDeliveryEvent::ExplicitlyAcknowledged {
+                event_keys: vec![],
+                path: mj_core::storage::ProjectedMailboxPath::Steering,
+                ordinal: delivery.ordinal
+            }
+        ]
+    );
     assert!(matches!(
         mutation.api_events.first(),
         Some(mj_core::storage::ApiEventData::TurnStarted { turn })
@@ -4599,4 +4609,97 @@ fn clearing_context_settles_autonomous_tools_after_the_clear_notice() {
         ToolCallStatus::Failed
     );
     assert_eq!(session.execution, MaterializedExecutionState::Idle);
+}
+
+#[test]
+fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
+    use mj_core::mailbox::{MailboxDeliveryPath, MailboxEvent, MailboxEventBody, Sender};
+    use mj_core::storage::{
+        MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+    };
+    let session = MaterializedSession::empty("mailbox");
+    let message = MailboxEvent {
+        key: "key".into(),
+        source: "peer".into(),
+        wake: true,
+        created_at_ms: 1,
+        body: MailboxEventBody::SessionMessage {
+            from: Sender::Session {
+                id: "sender".into(),
+                title: "peer".into(),
+            },
+            text: "secret".into(),
+        },
+    };
+    let project = |observation| {
+        project_relay_event(&session, &event(&session, observation))
+            .unwrap()
+            .mutation
+            .mailbox_deliveries
+    };
+    let accepted = Delivery::Accepted {
+        event_key: "key".into(),
+        sender_session_id: Some("sender".into()),
+        from_parent: false,
+        ordinal: 1,
+    };
+    assert_eq!(
+        project(RelayObservation::CommandQueued {
+            command_id: "delivery".into(),
+            command: RelayCommand::DeliverMailboxEvent {
+                event: message.clone()
+            },
+            created_at_ms: 1,
+            insert_at_front: false
+        }),
+        vec![accepted.clone()]
+    );
+    assert_eq!(
+        project(RelayObservation::CommandQueued {
+            command_id: "auto-continue-restart-1-mailbox-wake-12345678".into(),
+            command: RelayCommand::MailboxWake {
+                events: vec![message]
+            },
+            created_at_ms: 1,
+            insert_at_front: false
+        }),
+        vec![
+            accepted,
+            Delivery::ClaimedByCommand {
+                event_keys: vec!["key".into()],
+                carrier_command_id: "mailbox-wake-12345678".into(),
+                path: Path::Wake,
+                ordinal: 1
+            }
+        ]
+    );
+    let delivered = |path, prompt_command_id| RelayObservation::MailboxEventsDelivered {
+        event_keys: vec!["key".into()],
+        path,
+        prompt_command_id,
+        hook_event: None,
+        events: vec![],
+        lease_id: None,
+        steering: None,
+    };
+    assert_eq!(
+        project(delivered(
+            MailboxDeliveryPath::Prompt,
+            Some("auto-continue-restart-1-prompt-id".into())
+        )),
+        vec![Delivery::ClaimedByCommand {
+            event_keys: vec!["key".into()],
+            carrier_command_id: "prompt-id".into(),
+            path: Path::Prompt,
+            ordinal: 1
+        }]
+    );
+    assert_eq!(
+        project(delivered(MailboxDeliveryPath::ToolHook, None)),
+        vec![Delivery::ExplicitlyAcknowledged {
+            event_keys: vec!["key".into()],
+            path: Path::ToolHook,
+            ordinal: 1
+        }]
+    );
 }

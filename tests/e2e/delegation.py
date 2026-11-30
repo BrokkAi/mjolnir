@@ -446,9 +446,31 @@ def main():
             '            marker.write(text + "\\n")',
         )
         if args.unanswered_wake_only:
+            # Hold the first prompt at the ACP boundary so the first mailbox
+            # event races startup deterministically, before the harness sees it.
+            script = script.replace(
+                '        report_execution("running")\n',
+                '        if "Return a short fixture report." in text:\n'
+                '            pending = os.path.join(os.environ["CODEX_HOME"], "fixture-startup-pending")\n'
+                '            ready = os.path.join(os.environ["CODEX_HOME"], "fixture-startup-release")\n'
+                '            open(pending, "w").close()\n'
+                '            deadline = time.monotonic() + 120\n'
+                '            while not os.path.exists(ready):\n'
+                '                if time.monotonic() >= deadline:\n'
+                '                    raise RuntimeError("fixture startup release was not supplied")\n'
+                '                time.sleep(0.05)\n'
+                '        report_execution("running")\n',
+                1,
+            )
+        if args.unanswered_wake_only:
             script = script.replace(
                 '            marker.write(text + "\\n")',
                 '            marker.write(text + "\\n")\n'
+                '        if "[handback reminder]" in text:\n'
+                '            say("updated report for output-bearing wake fixture")\n'
+                '            report_execution("idle")\n'
+                '            send({"jsonrpc":"2.0", "id":ident, "result":{"stopReason":"end_turn"}})\n'
+                '            continue\n'
                 '        if "Message from your parent agent:" in text and "unanswered wake fixture" in text:\n'
                 '            report_execution("idle")\n'
                 '            send({"jsonrpc":"2.0", "id":ident, "result":{"stopReason":"end_turn"}})\n'
@@ -1015,47 +1037,121 @@ def main():
                 "task_name": "unanswered-wake-child", "task_type": "straightforward",
                 "instructions": prompt,
             })["child_session_id"]
-            wait_prompt(child, prompt)
-            requests = []
-            for suffix in ("one", "two"):
-                text = f"unanswered wake fixture {suffix}"
-                requests.append(tool(parent, "send_message", {
-                    "child_session_id": child, "message": text,
-                })["request_id"])
-                wait_mailbox_acceptance(child, text)
-            release(child, prompt)
             deadline = time.monotonic() + WAIT_SECONDS
-            report = None
+            pending = None
             while time.monotonic() < deadline:
+                pending = next((p for p in lab.runtime_root.rglob("fixture-startup-pending") if child in p.parts), None)
+                if pending:
+                    break
+                time.sleep(0.05)
+            assert pending, "child did not reach the startup prompt gate"
+            first = tool(parent, "send_message", {
+                "child_session_id": child, "message": "unanswered wake fixture one",
+            })
+            assert first["status"] in ("queued", "accepted") and first["via"] == "mailbox", first
+            wait_mailbox_acceptance(child, "unanswered wake fixture one")
+            pending.with_name("fixture-startup-release").touch()
+            wait_prompt(child, prompt)
+            second = tool(parent, "send_message", {
+                "child_session_id": child, "message": "unanswered wake fixture two",
+            })
+            assert second["status"] in ("queued", "accepted") and second["via"] == "mailbox", second
+            wait_mailbox_acceptance(child, "unanswered wake fixture two")
+            keys = [first["event_key"], second["event_key"]]
+            assert len(set(keys)) == 2, keys
+            release(child, prompt)
+
+            def finish_reports():
                 with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
                     rows = database.execute(
-                        "SELECT event_json FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%'",
+                        "SELECT event_key,event_json FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%'",
                         (parent,),
                     ).fetchall()
-                for (raw,) in rows:
-                    candidate = json.loads(raw)["body"]["report"]
-                    if candidate["child_session_id"] == child and (candidate.get("failure") or {}).get("kind") == "mailbox_unanswered":
-                        report = candidate
-                        break
-                if report:
-                    break
-                time.sleep(0.1)
-            assert report, f"no unanswered wake notice: {rows}"
+                return [(key, json.loads(raw)["body"]["report"]) for key, raw in rows
+                        if json.loads(raw)["body"]["report"]["child_session_id"] == child]
+
+            def wait_advice(expected):
+                deadline = time.monotonic() + WAIT_SECONDS
+                while time.monotonic() < deadline:
+                    reports = finish_reports()
+                    for key, candidate in reports:
+                        if set(candidate.get("unanswered_event_keys", [])) == set(expected):
+                            return key, candidate
+                    time.sleep(0.1)
+                raise RuntimeError(f"no finish advice for {expected}: {reports}")
+
+            def wait_unanswered(expected):
+                deadline = time.monotonic() + WAIT_SECONDS
+                while time.monotonic() < deadline:
+                    listed = tool(parent, "list_agents")
+                    entry = next(agent for agent in listed["agents"] if agent["child_session_id"] == child)
+                    found = {d.get("event_key") for d in entry.get("message_deliveries", []) if d["status"] == "unanswered"}
+                    if set(expected) <= found and entry["state"] == "completed":
+                        return entry
+                    time.sleep(0.1)
+                raise RuntimeError(f"unanswered keys missing from list_agents: {entry}")
+
+            report_key, report = wait_advice(keys)
             assert report["state"] == "completed", report
             assert "reliability reply:" in report["output"], report
-            warning = report["failure"]["summary"]
-            assert all(request in warning for request in requests), report
-            assert "may not have acted" in warning, report
-            cli("daemon", "restart")
-            listed = tool(parent, "list_agents")
-            entry = next(agent for agent in listed["agents"] if agent["child_session_id"] == child)
+            entry = wait_unanswered(keys)
             assert entry["state"] == "completed", entry
             with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
-                rows = database.execute(
-                    "SELECT event_json FROM mailbox_outbox WHERE target_session_id=? AND event_key LIKE 'subagent-finished-%'",
-                    (parent,),
+                claims = database.execute(
+                    "SELECT event_key,carrier_command_id,delivery_path FROM mailbox_delivery_state WHERE session_id=? AND event_key IN (?,?)",
+                    (child, *keys),
                 ).fetchall()
-            assert any(json.loads(raw)["body"]["report"] == report for (raw,) in rows), rows
+            assert len(claims) == 2 and len({row[1] for row in claims}) == 1, claims
+            assert all(row[2] == "wake" for row in claims), claims
+            cli("daemon", "restart")
+            entry = wait_unanswered(keys)
+            assert entry["state"] == "completed", entry
+            assert sum(key == report_key for key, _ in finish_reports()) == 1
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                delivered = database.execute(
+                    "SELECT json_extract(body_json,'$.event.key'),count(*) FROM materialized_transcript_items WHERE session_id=? AND item_kind='message' AND json_extract(body_json,'$.event.key') IN (?,?) GROUP BY 1",
+                    (child, *keys),
+                ).fetchall()
+            assert dict(delivered) == {key: 1 for key in keys}, delivered
+
+            third = tool(parent, "send_message", {
+                "child_session_id": child, "message": "unanswered wake fixture resend",
+            })
+            assert third["status"] in ("queued", "accepted") and third["via"] == "mailbox", third
+            third_key = third["event_key"]
+            assert third_key not in keys, third
+            wait_mailbox_acceptance(child, "unanswered wake fixture resend")
+            _, later = wait_advice([third_key])
+            assert later["state"] == "completed" and later["output"] == report["output"], later
+            assert not any(d.get("event_key") in keys and d.get("status") == "unanswered"
+                           for d in later.get("message_deliveries", [])), later
+            entry = wait_unanswered(keys + [third_key])
+            assert entry["state"] == "completed", entry
+            reports = finish_reports()
+            assert sum(key == report_key for key, _ in reports) == 1
+            for key in keys + [third_key]:
+                assert sum(key in candidate.get("unanswered_event_keys", []) for _, candidate in reports) == 1, reports
+
+            # A wake with real output is acknowledged and becomes the report.
+            fourth_text = "output-bearing wake fixture"
+            fourth = tool(parent, "send_message", {"child_session_id": child, "message": fourth_text})
+            assert fourth["status"] in ("queued", "accepted"), fourth
+            fourth_key = fourth["event_key"]
+            wait_mailbox_acceptance(child, fourth_text)
+            deadline = time.monotonic() + WAIT_SECONDS
+            while time.monotonic() < deadline:
+                listed = tool(parent, "list_agents")
+                entry = next(agent for agent in listed["agents"] if agent["child_session_id"] == child)
+                deliveries = entry.get("message_deliveries", [])
+                observed = next((d for d in deliveries if d.get("event_key") == fourth_key), None)
+                reports = finish_reports()
+                updated = next((r for _, r in reports if fourth_text in (r.get("output") or "")), None)
+                if observed and observed["status"] == "acknowledged" and updated:
+                    break
+                time.sleep(0.1)
+            assert observed and observed["status"] == "acknowledged", (observed, entry)
+            assert updated and updated["state"] == "completed", reports
+            print(json.dumps({"result":"passed", "instance":args.instance, "unanswered_keys":keys + [third_key], "acknowledged_key":fourth_key, "artifacts":str(lab.root)}), flush=True)
             return
 
         # Hard-won: #1664: a removed worktree made parked-child wakes look retryable.
@@ -1641,11 +1737,7 @@ def main():
                     and report.get("finished") is True
                     for report in reports
                 ), reports
-                assert all(
-                    (report.get("failure") or {}).get("kind")
-                    != "mailbox_unanswered"
-                    for report in reports
-                ), reports
+                assert all(not report.get("unanswered_event_keys") for report in reports), reports
                 assert finish_reports(child)[-1]["accepted_at"] is not None, reports
                 with sqlite3.connect(
                     f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True
@@ -2020,9 +2112,10 @@ def main():
             {"child_session_id": child, "message": "after daemon replacement"},
         )
         assert message["via"] == "mailbox", message
-        assert message["status"] == "queued", (
+        assert message["status"] in ("queued", "accepted"), (
             "a child message is queued without cancelling its turn"
         )
+        assert message["event_key"] == "subagent-message-" + message["request_id"], message
         assert message["mailbox_delivery"] == "tool_boundary", message
         assert "note" not in message, message
         active_before_hook = worker_status(child)["active_prompt"]
@@ -2042,7 +2135,8 @@ def main():
             deliveries = listed["agents"][0].get("message_deliveries", [])
             if any(
                 delivery["request_id"] == message["request_id"]
-                and delivery["status"] == "delivered"
+                and delivery["status"] == "acknowledged"
+                and delivery["delivery_path"] == "tool_hook"
                 for delivery in deliveries
             ):
                 break
@@ -2378,7 +2472,7 @@ def main():
                         raise RuntimeError(leak)
             else:
                 lab.cleanup_owned()
-        if quota_only:
+        if quota_only or args.unanswered_wake_only:
             assert not (leak := lab.leak_report()), leak
 
 

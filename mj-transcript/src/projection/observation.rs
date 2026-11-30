@@ -1,4 +1,28 @@
 use super::*;
+use mj_core::storage::{
+    MaterializedMailboxDeliveryEvent as Delivery, ProjectedMailboxPath as Path,
+};
+
+fn accept_mailbox_event(
+    mutation: &mut MaterializedSessionMutation,
+    event: &mj_core::mailbox::MailboxEvent,
+    ordinal: u64,
+) {
+    use mj_core::mailbox::{MailboxEventBody, Sender};
+    let sender_session_id = match &event.body {
+        MailboxEventBody::SessionMessage {
+            from: Sender::Session { id, .. },
+            ..
+        } => Some(id.clone()),
+        _ => None,
+    };
+    mutation.mailbox_deliveries.push(Delivery::Accepted {
+        event_key: event.key.clone(),
+        sender_session_id,
+        from_parent: event.is_parent_message(),
+        ordinal,
+    });
+}
 
 /// Sessions projected before delivery rows existed keep one accumulated row
 /// under `system:mailbox:external-events`. Delivery rows use this prefix and
@@ -250,6 +274,18 @@ pub(super) fn project_observation(
                     );
                 }
                 if let RelayCommand::MailboxWake { events } = command {
+                    for mailbox_event in events {
+                        accept_mailbox_event(mutation, mailbox_event, event.ordinal);
+                    }
+                    mutation
+                        .mailbox_deliveries
+                        .push(Delivery::ClaimedByCommand {
+                            event_keys: events.iter().map(|e| e.key.clone()).collect(),
+                            carrier_command_id: mj_core::continuation::carried_command(command_id)
+                                .to_owned(),
+                            path: Path::Wake,
+                            ordinal: event.ordinal,
+                        });
                     delivered_messages(index, event, events, mutation);
                     delivered_external_events(index, event, events, mutation);
                 }
@@ -309,7 +345,9 @@ pub(super) fn project_observation(
             // A queued event is not yet something the agent has seen. It
             // appears in the transcript when a wake, prompt, or tool hook
             // delivers it, next to the work it caused.
-            RelayCommand::DeliverMailboxEvent { .. } => {}
+            RelayCommand::DeliverMailboxEvent {
+                event: mailbox_event,
+            } => accept_mailbox_event(mutation, mailbox_event, event.ordinal),
             RelayCommand::RemoveQueuedPrompt { .. } | RelayCommand::ClearQueuedPrompts => {}
             RelayCommand::Close { .. } => {
                 close_streams(index, mutation, event.recorded_at_ms);
@@ -1012,8 +1050,42 @@ pub(super) fn project_observation(
             }
         }
         RelayObservation::MailboxEventsDelivered {
-            events, steering, ..
+            events,
+            event_keys,
+            path,
+            prompt_command_id,
+            steering,
+            ..
         } => {
+            match path {
+                mj_core::mailbox::MailboxDeliveryPath::Prompt => {
+                    if let Some(command_id) = prompt_command_id {
+                        mutation
+                            .mailbox_deliveries
+                            .push(Delivery::ClaimedByCommand {
+                                event_keys: event_keys.clone(),
+                                carrier_command_id: mj_core::continuation::carried_command(
+                                    command_id,
+                                )
+                                .to_owned(),
+                                path: Path::Prompt,
+                                ordinal: event.ordinal,
+                            });
+                    }
+                }
+                mj_core::mailbox::MailboxDeliveryPath::ToolHook => mutation
+                    .mailbox_deliveries
+                    .push(Delivery::ExplicitlyAcknowledged {
+                        event_keys: event_keys.clone(),
+                        path: if steering.is_some() {
+                            Path::Steering
+                        } else {
+                            Path::ToolHook
+                        },
+                        ordinal: event.ordinal,
+                    }),
+                mj_core::mailbox::MailboxDeliveryPath::Wake => {}
+            }
             delivered_messages(index, event, events, mutation);
             delivered_external_events(index, event, events, mutation);
             if let Some(steering) = steering {
