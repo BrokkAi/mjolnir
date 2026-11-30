@@ -1177,6 +1177,130 @@ fn minimized_sessions_dashboard(projects: usize, per_project: usize) -> Dashboar
     dashboard
 }
 
+// Hard-won: #1707: a clipped Sessions row still drew pin/menu controls and accepted clicks.
+#[test]
+fn sessions_rows_and_actions_skip_a_project_row_that_does_not_fit() {
+    let mut dashboard = minimized_sessions_dashboard(1, 1);
+    let first_session = dashboard.state.sessions.get_mut("session-00").unwrap();
+    first_session.title = "First clipped".into();
+    first_session.acp_session_title = None;
+    dashboard.focus_sessions();
+    dashboard.select_active_session("session-00");
+
+    // A compact session takes two lines; its project heading makes the first
+    // row three lines tall, while this frame leaves only two rows to display.
+    let mut terminal = Terminal::new(TestBackend::new(50, 5)).unwrap();
+    let render = |frame: &mut ratatui::Frame<'_>, dashboard: &DashboardState| {
+        let layout = crate::render::SessionsLayout::new(dashboard, frame.area().width - 2);
+        crate::render::render_sessions(frame, frame.area(), dashboard, &layout)
+    };
+    let mut result = None;
+    terminal
+        .draw(|frame| {
+            result = Some(render(frame, &dashboard));
+        })
+        .unwrap();
+    let first = result.expect("Sessions render result");
+    assert!(first.session_row_areas.is_empty());
+    assert!(first.project_heading_areas.is_empty());
+    let lines = buffer_lines(terminal.backend().buffer());
+    assert!(!lines.join("\n").contains("First clipped"), "{lines:?}");
+    assert!(!lines.join("\n").contains("No sessions yet"), "{lines:?}");
+
+    dashboard.session_row_areas = first.session_row_areas;
+    dashboard.project_heading_areas = first.project_heading_areas;
+    dashboard.begin_surface_frame();
+    terminal
+        .draw(|frame| crate::surface_controls::render_session_row_actions(frame, &dashboard))
+        .unwrap();
+    dashboard.end_surface_frame();
+    let first_index = dashboard
+        .ordered_sessions()
+        .iter()
+        .position(|session| session.id == "session-00")
+        .unwrap();
+    let form = dashboard.surface_form.borrow();
+    assert!(
+        form.control_area(crate::surface_controls::SurfaceControl::Session(
+            first_index
+        ))
+        .is_none()
+    );
+    assert!(
+        form.control_area(crate::surface_controls::SurfaceControl::SessionPin(
+            first_index
+        ))
+        .is_none()
+    );
+    drop(form);
+    assert_eq!(
+        dashboard.handle_mouse(mouse_at(MouseEventKind::Down(MouseButton::Right), (2, 3),)),
+        DashboardAction::None
+    );
+    assert!(dashboard.pane_menu.is_none());
+
+    // A final row whose content exactly fills the viewport is included even
+    // though its project separator spills below the viewport.
+    let mut spaced_dashboard = minimized_sessions_dashboard(2, 1);
+    let first_session = spaced_dashboard
+        .state
+        .sessions
+        .get_mut("session-00")
+        .unwrap();
+    first_session.title = "First fitting".into();
+    first_session.acp_session_title = None;
+    let second_session = spaced_dashboard
+        .state
+        .sessions
+        .get_mut("session-01")
+        .unwrap();
+    second_session.title = "Next project".into();
+    second_session.acp_session_title = None;
+    spaced_dashboard.focus_sessions();
+    spaced_dashboard.select_active_session("session-00");
+    let mut terminal = Terminal::new(TestBackend::new(50, 6)).unwrap();
+    let mut result = None;
+    terminal
+        .draw(|frame| {
+            result = Some(render(frame, &spaced_dashboard));
+        })
+        .unwrap();
+    let with_spacing = result.expect("Sessions render result");
+    let first_index = spaced_dashboard
+        .ordered_sessions()
+        .iter()
+        .position(|session| session.id == "session-00")
+        .unwrap();
+    assert_eq!(with_spacing.session_row_areas.len(), 1);
+    assert_eq!(with_spacing.session_row_areas[0].0, first_index);
+    assert_eq!(with_spacing.session_row_areas[0].1.height, 2);
+    assert_eq!(with_spacing.project_heading_areas.len(), 1);
+    let lines = buffer_lines(terminal.backend().buffer());
+    assert!(lines.join("\n").contains("First fitting"), "{lines:?}");
+    assert!(!lines.join("\n").contains("Next project"), "{lines:?}");
+
+    spaced_dashboard.session_row_areas = with_spacing.session_row_areas;
+    spaced_dashboard.project_heading_areas = with_spacing.project_heading_areas;
+    spaced_dashboard.begin_surface_frame();
+    terminal
+        .draw(|frame| crate::surface_controls::render_session_row_actions(frame, &spaced_dashboard))
+        .unwrap();
+    spaced_dashboard.end_surface_frame();
+    let form = spaced_dashboard.surface_form.borrow();
+    assert!(
+        form.control_area(crate::surface_controls::SurfaceControl::Session(
+            first_index
+        ))
+        .is_some()
+    );
+    assert!(
+        form.control_area(crate::surface_controls::SurfaceControl::SessionPin(
+            first_index
+        ))
+        .is_some()
+    );
+}
+
 /// The content rows of the Sessions pane (inside its border) for a
 /// minimized list at the given terminal size.
 fn minimized_content_rows(dashboard: &mut DashboardState, width: u16, height: u16) -> Vec<String> {
@@ -3704,47 +3828,59 @@ fn sessions_wheel_scroll_keeps_click_areas_on_the_rows_drawn() {
     }
 }
 
-// Hard-won: review of the wheel change: with a pane shorter than the last
-// session row the wheel scrolled past every session and drew an empty list.
+// A row taller than the short viewport stays hidden as the wheel reaches the end.
 #[test]
-fn sessions_wheel_stops_at_the_last_session_in_a_short_pane() {
+fn sessions_wheel_does_not_draw_rows_that_do_not_fit_in_a_short_pane() {
     let (mut dashboard, parent) = dashboard_with_subagents(&["worker-a", "worker-b"]);
     dashboard.open_subagent_workspace(parent);
     dashboard.clear_sessions_filter();
     dashboard.select_active_session("worker-a");
     dashboard.focus = Focus::Sessions;
-    // Room for the borders, the action row and two lines of a row.
+    // The pane has room for two lines, shorter than an expanded child row.
     let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
     for _ in 0..10 {
         dashboard.scroll_sessions_view(1);
+        let mut rendered = None;
         terminal
             .draw(|frame| {
                 let layout = crate::render::SessionsLayout::new(&dashboard, frame.area().width - 2);
-                crate::render::render_sessions(frame, frame.area(), &dashboard, &layout);
+                rendered = Some(crate::render::render_sessions(
+                    frame,
+                    frame.area(),
+                    &dashboard,
+                    &layout,
+                ));
             })
             .unwrap();
+        assert!(rendered.unwrap().session_row_areas.is_empty());
     }
     let rows = terminal.backend().to_string();
-    assert!(rows.contains("worker-b"), "{rows}");
+    assert!(!rows.contains("worker-a"), "{rows}");
+    assert!(!rows.contains("worker-b"), "{rows}");
     assert!(!rows.contains("No sessions"), "{rows}");
 
-    // With the last session selected and taller than the pane, the wheel
-    // must not hand the table a selection it would scroll past.
+    // Explicit selection of the last child remains hidden too; it cannot
+    // produce a partial row or a hit area below the available viewport.
     dashboard.select_active_session("worker-b");
     for delta in [-1, 1, 1, -1] {
         dashboard.scroll_sessions_view(delta);
+        let mut rendered = None;
         terminal
             .draw(|frame| {
                 let layout = crate::render::SessionsLayout::new(&dashboard, frame.area().width - 2);
-                crate::render::render_sessions(frame, frame.area(), &dashboard, &layout);
+                rendered = Some(crate::render::render_sessions(
+                    frame,
+                    frame.area(),
+                    &dashboard,
+                    &layout,
+                ));
             })
             .unwrap();
+        assert!(rendered.unwrap().session_row_areas.is_empty());
         let rows = terminal.backend().to_string();
         assert!(!rows.contains("No sessions"), "{rows}");
-        assert!(
-            rows.contains("worker-a") || rows.contains("worker-b"),
-            "{rows}"
-        );
+        assert!(!rows.contains("worker-a"), "{rows}");
+        assert!(!rows.contains("worker-b"), "{rows}");
     }
 }
 

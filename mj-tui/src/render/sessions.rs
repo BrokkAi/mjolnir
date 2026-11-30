@@ -1331,6 +1331,31 @@ fn offset_showing_selected(
     offset
 }
 
+/// The end of the longest contiguous set of complete session rows that fits
+/// in the viewport. Heights include each table row's bottom margin.
+fn visible_session_rows_end(
+    layout: &SessionsLayout,
+    minimized: bool,
+    offset: usize,
+    viewport: usize,
+) -> usize {
+    let heights = layout.heights(minimized);
+    let mut end = offset;
+    let mut used = 0usize;
+    while end < heights.len() {
+        let remaining = viewport.saturating_sub(used);
+        let content_height = usize::from(layout.presentation(end, minimized).height());
+        let row_fits = content_height <= remaining;
+        if !row_fits {
+            break;
+        }
+        // The next row must also account for the separator beneath this one.
+        used += heights[end];
+        end += 1;
+    }
+    end
+}
+
 /// The pane name the title carries when there is room for it beside a label.
 const FULL_TITLE_PREFIX: &str = " Sessions · ";
 
@@ -1686,12 +1711,7 @@ pub(crate) fn render_sessions(
             offset = offset_showing_selected(offset, selected, content, row_heights, viewport);
         }
     }
-    let mut end = offset;
-    let mut used = 0usize;
-    while end < row_heights.len() && used < viewport {
-        used += row_heights[end];
-        end += 1;
-    }
+    let end = visible_session_rows_end(layout, minimized, offset, viewport);
     let options = if minimized {
         SessionRowsRenderOptions::MINIMIZED
     } else {
@@ -1712,7 +1732,7 @@ pub(crate) fn render_sessions(
             .and_then(|selected| selected.checked_sub(offset)),
     );
     frame.render_stateful_widget(table, rows_area, &mut state);
-    if drawn.is_empty() && rows_area.height > 0 {
+    if drawn.is_empty() && row_heights.is_empty() && rows_area.height > 0 {
         let lines = if dashboard.sessions_text.is_pending() {
             vec![Line::raw("Searching conversations…")]
         } else if dashboard.sessions_filter.is_some() {
@@ -1735,14 +1755,9 @@ pub(crate) fn render_sessions(
     dashboard.sessions_scroll.set(offset);
 
     let mut row_y = rows_area.y;
-    let mut visible = 0;
     let mut session_row_areas = Vec::new();
     let mut project_heading_areas = Vec::new();
     for row in &drawn {
-        if row_y >= rows_area.bottom() {
-            break;
-        }
-        visible += 1;
         let heading_rows = u16::from(row.heading.is_some());
         if let Some(key) = row.heading.clone() {
             project_heading_areas.push((key, Rect::new(rows_area.x, row_y, rows_area.width, 1)));
@@ -1752,17 +1767,12 @@ pub(crate) fn render_sessions(
             let height = row.content_height().saturating_sub(heading_rows);
             session_row_areas.push((
                 index,
-                Rect::new(
-                    rows_area.x,
-                    session_y,
-                    rows_area.width,
-                    height.min(rows_area.bottom().saturating_sub(session_y)),
-                ),
+                Rect::new(rows_area.x, session_y, rows_area.width, height),
             ));
         }
         row_y = row_y.saturating_add(row.content_height().saturating_add(row.spacing));
     }
-    render_session_scrollbar(frame, area, row_heights.len(), offset, visible);
+    render_session_scrollbar(frame, area, row_heights.len(), offset, drawn.len());
 
     SessionRowsRendered {
         session_row_areas,
