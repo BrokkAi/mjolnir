@@ -132,10 +132,10 @@ clean_upstream_merge_push() {
   else
     return 1
   fi
-  # The reviewed point is a clean review or a chosen baseline, never an override.
-  # It must lead into the first parent and not yet be part of upstream history.
+  # A reviewed or overridden point must lead into the first parent and not yet
+  # be part of upstream history.
   cm_bases=$(git for-each-ref --merged="$cm_parent1" --no-merged="$cm_parent2" \
-    --format='%(objectname)' refs/mj/reviewed/) || return 1
+    --format='%(objectname)' refs/mj/reviewed/ refs/mj/overridden/) || return 1
   [ -n "$cm_bases" ] || return 1
   # shellcheck disable=SC2086
   set -- $cm_bases
@@ -167,7 +167,7 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
     if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
       if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2"; then
-        echo "mj: $local_ref cleanly merges reviewed work with upstream history; review is not required." >&2
+        echo "mj: $local_ref cleanly merges reviewed or overridden work with upstream history; review is not required." >&2
         continue
       fi
       if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2"; then
@@ -890,7 +890,7 @@ mod tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status, 0, "{stderr}");
         assert!(
-            stderr.contains("cleanly merges reviewed work with upstream history"),
+            stderr.contains("cleanly merges reviewed or overridden work with upstream history"),
             "{stderr}"
         );
     }
@@ -1000,18 +1000,63 @@ mod tests {
     }
 
     #[test]
-    fn hook_clean_merge_exemption_needs_a_reviewed_baseline_not_an_override() {
+    fn hook_clean_merge_exemption_allows_overridden_work_without_set_baseline() {
         let temp = repository();
         let root = temp.path().join("checkout");
         install_pre_push_hook(&SystemGit, &root).unwrap();
-        let head = commit(&root, "overridden feature");
+        commit_file(&root, "feature.txt", b"overridden feature\n");
+        commit_file(&root, "tracked.txt", b"local\n");
+        let head = git(&root, &["rev-parse", "HEAD"]);
         let tree = git(&root, &["rev-parse", "HEAD^{tree}"]);
         record_overridden_tree(&SystemGit, &root, &tree, &head).unwrap();
         publish_upstream(temp.path(), "upstream.txt", b"upstream\n");
         merge_upstream(&root);
-        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/feature"]));
-        crate::capture::record_review_base(&SystemGit, &root, &tree, &head).unwrap();
         accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
+
+        // An extra edit on the overridden merge is still new work.
+        git(&root, &["reset", "-q", "--hard", &head]);
+        git(
+            &root,
+            &["merge", "-q", "--no-commit", "--no-ff", "origin/main"],
+        );
+        fs::write(root.join("extra.txt"), "extra\n").unwrap();
+        git(&root, &["add", "extra.txt"]);
+        git(&root, &["commit", "-qm", "merge with another change"]);
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/extra"]));
+
+        // Two incomparable reviewed and overridden points do not choose a base.
+        git(&root, &["reset", "-q", "--hard", &head]);
+        let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let first = git(&root, &["rev-list", "--max-parents=0", "HEAD"]);
+        git(&root, &["checkout", "-q", "-b", "right", &first]);
+        commit_file(&root, "right.txt", b"reviewed right\n");
+        reviewed(&root);
+        git(&root, &["checkout", "-q", &branch]);
+        git(&root, &["merge", "-q", "--no-edit", "right"]);
+        publish_upstream(temp.path(), "later.txt", b"later\n");
+        merge_upstream(&root);
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/ambiguous"]));
+
+        // A conflict resolved by hand is still new work.
+        git(&root, &["reset", "-q", "--hard", &head]);
+        publish_upstream(temp.path(), "tracked.txt", b"upstream side\n");
+        let conflicted = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: ["merge", "-q", "--no-edit", "origin/main"]
+                        .map(Into::into)
+                        .to_vec(),
+                    stdin: Vec::new(),
+                    env: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_ne!(conflicted.status, 0);
+        fs::write(root.join("tracked.txt"), "resolved\n").unwrap();
+        git(&root, &["add", "tracked.txt"]);
+        git(&root, &["commit", "-qm", "resolve the conflict"]);
+        rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/resolved"]));
     }
 
     #[test]
