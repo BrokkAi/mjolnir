@@ -572,7 +572,31 @@ enum ActiveProjectMemoryTransfer {
         kind: mj_core::relay::ProjectMemoryUploadKind,
         total_bytes: u64,
         bytes: Vec<u8>,
+        /// Replica the upload was started against. Commit and append refuse
+        /// to apply buffered bytes after an in-place reload swaps the endpoint.
+        replica: ProjectMemoryReplicaIdentity,
     },
+}
+
+/// Identity of the project-memory replica an upload is bound to.
+///
+/// Other launch fields (history socket, MCP delivery, repository roots) can
+/// change without making a buffered snapshot belong to a different tree.
+#[derive(Clone, PartialEq, Eq)]
+struct ProjectMemoryReplicaIdentity {
+    project_key: String,
+    root: std::path::PathBuf,
+    baseline_root: std::path::PathBuf,
+}
+
+impl ProjectMemoryReplicaIdentity {
+    fn from_config(memory: &crate::worker_runtime::ProjectMemoryLaunchConfig) -> Self {
+        Self {
+            project_key: memory.project_key.clone(),
+            root: memory.root.clone(),
+            baseline_root: memory.baseline_root.clone(),
+        }
+    }
 }
 
 impl ConnectionProjectMemoryTransfer {
@@ -583,6 +607,18 @@ impl ConnectionProjectMemoryTransfer {
             .context("project-memory transfer ID space exhausted for this connection")?;
         self.next_transfer_id = id;
         Ok(id)
+    }
+}
+
+fn upload_replica_changed(
+    active: &ActiveProjectMemoryTransfer,
+    memory: &crate::worker_runtime::ProjectMemoryLaunchConfig,
+) -> bool {
+    match active {
+        ActiveProjectMemoryTransfer::Upload { replica, .. } => {
+            replica != &ProjectMemoryReplicaIdentity::from_config(memory)
+        }
+        ActiveProjectMemoryTransfer::Download { .. } | ActiveProjectMemoryTransfer::None => false,
     }
 }
 
@@ -717,6 +753,7 @@ fn apply_project_memory_transfer_request(
                 kind: kind.clone(),
                 total_bytes: *total_bytes,
                 bytes: Vec::new(),
+                replica: ProjectMemoryReplicaIdentity::from_config(memory),
             };
             Ok(RelayResponsePayload::ProjectMemoryTransfer {
                 result: ResultKind::UploadStarted { transfer_id },
@@ -727,6 +764,12 @@ fn apply_project_memory_transfer_request(
             offset,
             chunk,
         } => {
+            if upload_replica_changed(&transfer.active, memory) {
+                transfer.active = ActiveProjectMemoryTransfer::None;
+                anyhow::bail!(
+                    "project-memory replica changed after upload started; restart the transfer"
+                );
+            }
             let ActiveProjectMemoryTransfer::Upload {
                 transfer_id: active_id,
                 total_bytes,
@@ -772,16 +815,23 @@ fn apply_project_memory_transfer_request(
                 kind,
                 total_bytes,
                 bytes,
+                replica,
             } = std::mem::take(&mut transfer.active)
             else {
                 anyhow::bail!("this connection has no project-memory upload transfer")
             };
+            if replica != ProjectMemoryReplicaIdentity::from_config(memory) {
+                anyhow::bail!(
+                    "project-memory replica changed after upload started; restart the transfer"
+                );
+            }
             if *transfer_id != active_id {
                 transfer.active = ActiveProjectMemoryTransfer::Upload {
                     transfer_id: active_id,
                     kind,
                     total_bytes,
                     bytes,
+                    replica,
                 };
                 anyhow::bail!("project-memory upload transfer ID does not match this connection");
             }
@@ -791,6 +841,7 @@ fn apply_project_memory_transfer_request(
                     kind,
                     total_bytes,
                     bytes,
+                    replica,
                 };
                 anyhow::bail!("project-memory upload is incomplete");
             }
@@ -1192,6 +1243,130 @@ mod tests {
             std::fs::read_to_string(memory.root.join("note.md")).unwrap(),
             "incoming"
         );
+    }
+
+    // Hard-won: an InstallSnapshot upload started before an in-place reload
+    // must not commit onto the replacement replica or its baseline.
+    #[test]
+    fn install_snapshot_upload_refuses_commit_after_replica_reload() {
+        use base64::Engine as _;
+        use mj_core::relay::{
+            ProjectMemoryTransferAction as Action, ProjectMemoryUploadKind as UploadKind,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut memory = crate::worker_runtime::ProjectMemoryLaunchConfig {
+            project_key: "test".into(),
+            root: temp.path().join("old-replica"),
+            baseline_root: temp.path().join("old-baseline"),
+            repository_roots: Default::default(),
+            mcp_delivery: Default::default(),
+            history_socket: None,
+        };
+        let old_replica = mj_core::project_memory::ProjectMemoryStore::new(&memory.root);
+        let old_baseline = mj_core::project_memory::ProjectMemoryStore::new(&memory.baseline_root);
+        let old_tree = mj_core::project_memory::ProjectMemorySnapshot {
+            files: std::collections::BTreeMap::from([("/MEMORY.md".into(), "old replica".into())]),
+        };
+        old_replica.install_snapshot(&old_tree).unwrap();
+        old_baseline.install_snapshot(&old_tree).unwrap();
+
+        let replacement = mj_core::project_memory::ProjectMemorySnapshot {
+            files: std::collections::BTreeMap::from([(
+                "/MEMORY.md".into(),
+                "must not land".into(),
+            )]),
+        };
+        let bytes = serde_json::to_vec(
+            &mj_core::relay::ProjectMemoryWireTree::encode(
+                replacement,
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let tools = mj_core::activity::ToolsInFlight::default();
+        let mut transfer = ConnectionProjectMemoryTransfer::default();
+        let started = apply_project_memory_transfer_request(
+            &memory,
+            &mut transfer,
+            &Action::BeginUpload {
+                kind: UploadKind::InstallSnapshot,
+                total_bytes: u64::try_from(bytes.len()).unwrap(),
+            },
+            "begin",
+            mj_core::relay::RELAY_PROTOCOL_VERSION,
+            &tools,
+        )
+        .unwrap();
+        let RelayResponsePayload::ProjectMemoryTransfer {
+            result: mj_core::relay::ProjectMemoryTransferResult::UploadStarted { transfer_id },
+        } = started
+        else {
+            panic!("upload did not start: {started:?}");
+        };
+        apply_project_memory_transfer_request(
+            &memory,
+            &mut transfer,
+            &Action::AppendUpload {
+                transfer_id,
+                offset: 0,
+                chunk: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            },
+            "append",
+            mj_core::relay::RELAY_PROTOCOL_VERSION,
+            &tools,
+        )
+        .unwrap();
+
+        let new_root = temp.path().join("new-replica");
+        let new_baseline_root = temp.path().join("new-baseline");
+        let new_tree = mj_core::project_memory::ProjectMemorySnapshot {
+            files: std::collections::BTreeMap::from([("/MEMORY.md".into(), "new replica".into())]),
+        };
+        let new_baseline_tree = mj_core::project_memory::ProjectMemorySnapshot {
+            files: std::collections::BTreeMap::from([("/MEMORY.md".into(), "new baseline".into())]),
+        };
+        mj_core::project_memory::ProjectMemoryStore::new(&new_root)
+            .install_snapshot(&new_tree)
+            .unwrap();
+        mj_core::project_memory::ProjectMemoryStore::new(&new_baseline_root)
+            .install_snapshot(&new_baseline_tree)
+            .unwrap();
+        memory.root = new_root;
+        memory.baseline_root = new_baseline_root;
+        memory.project_key = "reloaded".into();
+
+        let error = apply_project_memory_transfer_request(
+            &memory,
+            &mut transfer,
+            &Action::CommitUpload { transfer_id },
+            "commit",
+            mj_core::relay::RELAY_PROTOCOL_VERSION,
+            &tools,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("project-memory replica changed after upload started"),
+            "{error:#}"
+        );
+        assert!(matches!(transfer.active, ActiveProjectMemoryTransfer::None));
+        assert_eq!(
+            mj_core::project_memory::ProjectMemoryStore::new(&memory.root)
+                .snapshot()
+                .unwrap(),
+            new_tree
+        );
+        assert_eq!(
+            mj_core::project_memory::ProjectMemoryStore::new(&memory.baseline_root)
+                .snapshot()
+                .unwrap(),
+            new_baseline_tree
+        );
+        assert_eq!(old_replica.snapshot().unwrap(), old_tree);
+        assert_eq!(old_baseline.snapshot().unwrap(), old_tree);
     }
 
     fn codex_login(refreshed: &str) -> Vec<u8> {
