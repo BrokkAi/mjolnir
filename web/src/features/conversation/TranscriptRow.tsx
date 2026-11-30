@@ -244,6 +244,7 @@ function SystemDisclosure({ disclosure, recordedAtMs, onBeforeExpand }: {
   onBeforeExpand: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const summaryLines = disclosure.summary.length > 0 ? disclosure.summary : ['Details'];
   return (
     <div className="overflow-hidden rounded-lg border border-line/60 bg-surface/60 [overflow-anchor:none]">
       <button
@@ -253,13 +254,20 @@ function SystemDisclosure({ disclosure, recordedAtMs, onBeforeExpand }: {
           if (!open) onBeforeExpand();
           setOpen(!open);
         }}
-        className="flex min-h-9 w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-fg"
+        className="flex min-h-9 w-full items-start gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted hover:text-fg"
       >
-        <span className={`min-w-0 flex-1 font-medium text-fg ${open ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>
-          {open ? disclosure.summary.join('\n') : (disclosure.summary[0] ?? 'Details')}
+        <span className="min-w-0 flex-1 font-medium text-fg">
+          {summaryLines.map((line, index) => (
+            <span
+              key={index}
+              className={`block ${open ? 'whitespace-pre-wrap break-words' : 'truncate'}`}
+            >
+              {line}
+            </span>
+          ))}
         </span>
         <Clock ms={recordedAtMs} />
-        <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown aria-hidden className={`mt-0.5 size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && disclosure.body.length > 0 && (
         <pre className="overflow-x-auto whitespace-pre border-t border-line/60 px-3 py-2 font-mono text-[12px] text-fg [overflow-anchor:none]">
@@ -276,8 +284,12 @@ function SystemRow({ entry, onBeforeExpand, rowRef }: {
   rowRef?: Ref<HTMLDivElement>;
 }) {
   if (entry.disclosures && entry.disclosures.length > 0) {
+    const heading = entry.lines[0] && entry.lines[0] !== 'Mailbox events:' ? entry.lines[0] : null;
     return (
       <article ref={rowRef} className="space-y-1">
+        {heading && (
+          <p className="px-1 text-[11px] font-medium text-muted">{heading}</p>
+        )}
         {entry.disclosures.map((disclosure, index) => (
           <SystemDisclosure key={index} disclosure={disclosure} recordedAtMs={entry.recorded_at_ms} onBeforeExpand={onBeforeExpand} />
         ))}

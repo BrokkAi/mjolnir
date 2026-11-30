@@ -67,13 +67,13 @@ describe('TranscriptRow', () => {
     expect(onBeforeExpand).toHaveBeenCalledTimes(1);
   });
 
-  it('shows system disclosures instead of raw lines and expands each independently', () => {
+  it('shows mailbox event disclosures instead of raw lines and expands each independently', () => {
     const onBeforeExpand = vi.fn();
     const recordedAt = 1700000000000;
     const system = entry(1, {
-      role: 'system', tone: 'error', recorded_at_ms: recordedAt, lines: ['raw mailbox events'],
+      role: 'system', tone: 'system', recorded_at_ms: recordedAt, lines: ['Mailbox events:', '  - Mailbox event', '    private body'],
       disclosures: [
-        { summary: ['Mailbox event', 'second summary line'], body: ['private body'] },
+        { summary: ['Mailbox event'], body: ['private body'] },
         { summary: ['Another event'], body: ['another body'] },
       ],
     });
@@ -81,17 +81,44 @@ describe('TranscriptRow', () => {
     const button = screen.getByRole('button', { name: /Mailbox event/ });
     expect(button).toHaveAttribute('aria-expanded', 'false');
     expect(button).toHaveTextContent(formatClock(recordedAt)!);
-    expect(screen.queryByText('raw mailbox events')).not.toBeInTheDocument();
-    expect(screen.queryByText('second summary line')).not.toBeInTheDocument();
+    expect(screen.queryByText('Mailbox events:')).not.toBeInTheDocument();
     expect(screen.queryByText('private body')).not.toBeInTheDocument();
     fireEvent.click(button);
     expect(onBeforeExpand).toHaveBeenCalledTimes(1);
-    expect(button).toHaveTextContent('second summary line');
     expect(screen.getByText('private body')).toBeInTheDocument();
     expect(screen.queryByText('another body')).not.toBeInTheDocument();
     fireEvent.click(button);
     expect(onBeforeExpand).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('private body')).not.toBeInTheDocument();
+  });
+
+  it('keeps review override warning and all summary lines visible when collapsed', () => {
+    const onBeforeExpand = vi.fn();
+    const system = entry(1, {
+      role: 'system',
+      tone: 'system',
+      lines: [
+        'Before-push review override requested by the agent. The agent declined to fix these findings:',
+        '- Finding: [P2] First finding',
+        '- Finding: [P3] Second finding',
+      ],
+      disclosures: [
+        {
+          summary: ['- [P2] First finding', '- [P3] Second finding'],
+          body: ['Before-push review override requested by the agent.', 'Reason: outside scope.'],
+        },
+      ],
+    });
+    render(<TranscriptRow entry={system} sessionId="s1" isStreaming={false} onBeforeExpand={onBeforeExpand} />);
+    expect(screen.getByText(/Before-push review override requested/)).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: /First finding/ });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(button).toHaveTextContent('- [P2] First finding');
+    expect(button).toHaveTextContent('- [P3] Second finding');
+    expect(screen.queryByText(/Reason: outside scope/)).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(onBeforeExpand).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Reason: outside scope/)).toBeInTheDocument();
   });
 
   it('keeps plain system entries inline', () => {
