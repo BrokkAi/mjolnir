@@ -21,8 +21,13 @@ use mj_core::targets::HostCapacityRow;
 use mj_core::workspace::{ConversationLayout, PaneSize, PaneSizes};
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
+pub(in crate::server::api) type RecordedCancelMoves =
+    Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
 #[derive(Default)]
-pub(in crate::server::api) struct ProfileBackend;
+pub(in crate::server::api) struct ProfileBackend {
+    pub(in crate::server::api) cancel_moves: RecordedCancelMoves,
+}
 
 #[allow(unused_variables)]
 impl TerminalOperations for ProfileBackend {
@@ -179,6 +184,17 @@ impl TerminalOperations for ProfileBackend {
         session_id: String,
     ) -> BoxFuture<'static, AnyResult<()>> {
         unimplemented!()
+    }
+    fn terminal_cancel_move(
+        self: Arc<Self>,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> BoxFuture<'static, AnyResult<()>> {
+        self.cancel_moves
+            .lock()
+            .unwrap()
+            .push((session_id, operation_id));
+        Box::pin(async { Ok(()) })
     }
 }
 

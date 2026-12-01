@@ -25,7 +25,6 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type Theme } from '../../stores/useUiStore';
 import { GitIdentityCard } from './GitIdentityCard';
 import { PushBanner } from '../push/PushBanner';
-import { GEMINI_SUBAGENT_TOS_WARNING, GeminiSubagentWarningModal } from './geminiSubagentGuard';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type SettingsViewProps = { path: string[] };
@@ -115,7 +114,7 @@ function pageAdd(page: SettingsPage): SettingsAddView | null {
   return { label: record.label, named: record.named === true };
 }
 
-type EditOutcome = 'accepted' | 'refused' | 'reverted' | 'failed';
+type EditOutcome = 'accepted' | 'refused' | 'failed';
 
 function TextControl({
   row,
@@ -157,10 +156,6 @@ function TextControl({
     void onSet(value).then(outcome => {
       inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
       if (inFlightCountRef.current === 0) queuedValueRef.current = null;
-      if (outcome === 'reverted' && valueRef.current === value) {
-        valueRef.current = row.value;
-        setValue(row.value);
-      }
       if (hidden && outcome === 'accepted' && valueRef.current === value) {
         valueRef.current = '';
         setValue('');
@@ -442,7 +437,6 @@ export default function SettingsView({ path }: SettingsViewProps) {
   const [busy, setBusy] = useState(false);
   const [loadNonce, setLoadNonce] = useState(0);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [warningModal, setWarningModal] = useState<string | null>(null);
   const fieldErrorsRef = useRef<Record<string, string>>({});
   const [resetFields, setResetFields] = useState(0);
   const [subagentOptions, setSubagentOptions] = useState<JsonValue>(null);
@@ -605,18 +599,16 @@ export default function SettingsView({ path }: SettingsViewProps) {
         if (JSON.stringify(pageRef.current?.path ?? []) !== editPageKey || pathKeyRef.current !== editPageKey) return;
         const result = await editSettings(draftRef.current, editPage, edit);
         if (!valid()) return;
-        const geminiWarning = result.error === GEMINI_SUBAGENT_TOS_WARNING;
-        if (geminiWarning) setWarningModal(GEMINI_SUBAGENT_TOS_WARNING);
         draftRef.current = result.draft;
         setDocument(current => current ? { ...current, draft: result.draft } : current);
         applyOptions(result.draft);
         if (edit.kind === 'set' || edit.kind === 'toggle') {
           const key = JSON.stringify(edit.path);
           const next = { ...fieldErrorsRef.current };
-          if (result.error && !geminiWarning) next[key] = result.error; else delete next[key];
+          if (result.error) next[key] = result.error; else delete next[key];
           fieldErrorsRef.current = next;
           setFieldErrors(next);
-        } else if (result.error && !geminiWarning) setError(result.error);
+        } else if (result.error) setError(result.error);
         if (!result.error && edit.kind === 'remove') {
           const prefix = /^\d+$/.test(edit.path.at(-1) ?? '') ? edit.path.slice(0, -1) : edit.path;
           const next = Object.fromEntries(Object.entries(fieldErrorsRef.current).filter(([key]) => {
@@ -631,7 +623,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
           applyPage(result.page);
           if (JSON.stringify(result.page.path) !== editPageKey) navigate({ name: 'settings', path: result.page.path });
         }
-        outcome = geminiWarning ? 'reverted' : result.error ? 'refused' : 'accepted';
+        outcome = result.error ? 'refused' : 'accepted';
       } catch (failure) {
         if (valid()) {
           const message = describe(failure);
@@ -946,7 +938,6 @@ export default function SettingsView({ path }: SettingsViewProps) {
           </div>
         </footer>
       )}
-      <GeminiSubagentWarningModal message={warningModal} onClose={() => setWarningModal(null)} />
     </section>
   );
 }

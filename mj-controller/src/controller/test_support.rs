@@ -605,12 +605,13 @@ pub async fn seed_dead_worker_move_hold(
         .await?
         .store_id
         .ok_or_else(|| anyhow::anyhow!("missing relay store"))?;
-    operation.in_place_expected_store_id = Some(store_id.clone());
+    operation.in_place_state.fence_dispatch(store_id.clone());
     crate::database::save_move_operation(operation)?;
-    operation.in_place_held_command_ids = relay
+    let held = relay
         .client
         .hold_in_place_move_dispatch(&operation.operation_id, &store_id)
         .await?;
+    operation.in_place_state.record_held_command_ids(held);
     crate::database::save_move_operation(operation)?;
     drop(relay);
     // This fixture deliberately simulates an abrupt worker death.

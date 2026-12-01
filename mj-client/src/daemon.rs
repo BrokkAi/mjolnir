@@ -2182,6 +2182,17 @@ impl DaemonClient {
         self.http().await?.cancel_lifecycle(session_id).await
     }
 
+    pub async fn cancel_move(
+        &mut self,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> Result<()> {
+        self.http()
+            .await?
+            .cancel_move(session_id, operation_id)
+            .await
+    }
+
     pub async fn stop(&mut self) -> Result<()> {
         match self.request(DaemonAction::Stop).await? {
             DaemonReply::Done => Ok(()),

@@ -255,6 +255,8 @@ impl RuntimeState {
                             if let Some(mut operation) =
                                 mj_controller::database::load_move_operation(&session_id)?
                                 && !operation.queue_admission_started
+                                && !operation.awaits_worker_reload()
+                                && !operation.is_resolved()
                             {
                                 operation.phase = mj_core::state::MovePhase::Cancelled;
                                 operation.queue_admission_finished = true;

@@ -308,7 +308,9 @@ Keep file and path handling independent of the operating system. Use `Path` and
 `PathBuf`; normalize path text only at protocol or rendering boundaries. In
 generated shell commands that must work under both GNU and BSD `chmod`, put `--`
 before the mode (`chmod -R -- go-rwx "$path"`), because macOS `chmod` treats
-`--` after the mode as a filename.
+`--` after the mode as a filename. Do not use plain `mkdir "$lock"` as a shell
+lock (uutils `mkdir` exits 0 on `EEXIST` under concurrency); use an `O_EXCL`
+create (`set -C; : > "$lock"`) instead.
 
 Do not silently discard errors from spawned threads, tasks, or Rayon work.
 Propagate or report failures with useful context.
@@ -341,6 +343,13 @@ files second; a surviving writer recreates whatever was deleted under it.
 When testing code that streams through pipes or bounded buffers, drive it
 with more than 64KB of data so buffer-boundary deadlocks and truncation
 actually show up; toy-sized fixtures prove nothing about this class of bug.
+
+Shell tool calls run inside `bash -c '<cmd>'`, so `pgrep -f` and `pkill -f`
+match the wrapper itself (causing infinite waits or self-kills), and `$!` after
+`setsid nohup ... &` can capture the wrapper PID rather than the detached
+process. Wait or kill by the real PID (from `ps -eo pid,args` excluding
+`bash -c`) or a `[x]` bracket pattern, and run kill and restart in separate
+shell calls.
 
 Unit tests are colocated in module-level `#[cfg(test)]` blocks. `mj-cli/tests/` holds the PTY termination test, and `tests/e2e/` holds the shell/expect harness.
 
@@ -535,7 +544,11 @@ defects to investigate rather than load noise. Keep the `-p` package selection
 consistent across focused and final runs to avoid rebuilding different feature
 graphs (`mj-worker/`'s Cargo package is `brokk-mj-worker-runtime`). Use `TZ=UTC`
 for `mj-chat` golden tests, and run all `golden` tests for dashboard layout
-changes. When a change alters a shared projection or wire type, also run each
+changes. Regenerate `*-macos.txt` platform goldens (`assert_platform_golden`) on
+a Mac with `TZ=UTC MJ_UPDATE_GOLDEN=1 cargo test -p <crate> --lib` instead of
+hand-editing them; text replacement misses layout shifts such as `Ctrl-V` vs
+`Cmd-V` (`#1383`), and `mj-chat` macOS goldens should match their Linux
+counterparts after `s/Ctrl-V/Cmd-V/g`. When a change alters a shared projection or wire type, also run each
 changed crate's `--lib` suite, `cargo fmt --all --check`, and (from
 `tests/e2e/web`) the web unit (`node --test *.unit.test.mjs`) plus
 deterministic browser (`npx playwright test --project deterministic`) suites. When a test fails, fix

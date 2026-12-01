@@ -15,6 +15,7 @@ use mj_core::transcript::TranscriptItem;
 use mj_import::utility_llm::{GuardianUtilityOutcome, review_guardian_with_utility};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{future::Future, pin::Pin};
 use tokio::task::JoinError;
 
@@ -44,8 +45,23 @@ pub trait GuardianStage1: Send + Sync {
 // the projection watermark has not changed (mj-worker relay/requests.rs).
 const ACK_GC_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Identifies one fresh relay connection in this process. A session actor
+/// publishes it with its view so the daemon can tell a genuine reconnect from
+/// a returned or re-synced connection.
+static NEXT_CONNECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn next_connection_generation() -> u64 {
+    NEXT_CONNECTION_GENERATION
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
+        .max(1)
+}
+
 pub struct StandaloneSession {
     pub(super) last_ack_sent: Option<Instant>,
+    /// Strictly increasing per fresh connection; see
+    /// [`NEXT_CONNECTION_GENERATION`].
+    connection_generation: u64,
     pub client: RelayClient,
     pub materialized: MaterializedSession,
     pub window: mj_core::state::ProjectionWindow,
@@ -75,6 +91,12 @@ pub(super) enum ConnectionActivity {
 }
 
 impl StandaloneSession {
+    /// The identity of this fresh connection. Every view published for it
+    /// carries the same value until a new connection replaces it.
+    pub fn connection_generation(&self) -> u64 {
+        self.connection_generation
+    }
+
     pub async fn cpu_usage(&mut self) -> Result<Option<mj_core::cpu_usage::SessionCpuUsage>> {
         self.client.cpu_usage().await
     }
@@ -110,6 +132,7 @@ impl StandaloneSession {
         let (materialized, window) = load_projection(&target.session_id).await?;
         let mut connection = Self {
             last_ack_sent: None,
+            connection_generation: next_connection_generation(),
             client,
             materialized,
             window,

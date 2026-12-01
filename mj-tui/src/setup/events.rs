@@ -310,17 +310,6 @@ impl DashboardState {
         mut dialog: SetupDialog,
     ) -> DashboardAction {
         use SetupControl::*;
-        if dialog.warning_modal.is_some() {
-            if matches!(&event,
-                Event::Key(key) if key.kind != KeyEventKind::Release && matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char(' ')))
-                || matches!(&event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left))
-            {
-                dialog.warning_modal = None;
-            }
-            self.last_event_consumed.set(true);
-            self.mode = Mode::Setup(dialog);
-            return DashboardAction::None;
-        }
         if dialog.saving {
             self.mode = Mode::Setup(dialog);
             return DashboardAction::None;
@@ -678,14 +667,9 @@ impl DashboardState {
                     && let SettingKind::Choices(values) = control.kind
                     && let Some(value) = values.get(index)
                 {
-                    dialog.notice = None;
-                    if let Err(err) = dialog.apply_value(&control.path, None, Some(value.clone())) {
-                        if err == mj_client::settings::edit::GEMINI_SUBAGENT_TOS_WARNING {
-                            dialog.warning_modal = Some(err);
-                        } else {
-                            dialog.notice = Some(err);
-                        }
-                    }
+                    dialog.notice = dialog
+                        .apply_value(&control.path, None, Some(value.clone()))
+                        .err();
                 }
             }
             Some(Interaction::ComboBoxDismiss(Row(_))) => {}
@@ -868,9 +852,6 @@ impl DashboardState {
 }
 
 fn sync_subagent_discovery_notice(dialog: &mut SetupDialog, unreachable: Option<String>) {
-    if dialog.warning_modal.is_some() {
-        return;
-    }
     if !dialog.path.first().is_some_and(|p| p == "subagents") {
         return;
     }

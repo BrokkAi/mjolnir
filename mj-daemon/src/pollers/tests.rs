@@ -3572,6 +3572,7 @@ async fn a_remote_handle_exists_exactly_while_the_daemon_publishes_its_view() {
         attention: Default::default(),
         snapshot: None,
         connected: true,
+        connection_generation: 1,
         error: None,
     };
 

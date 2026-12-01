@@ -391,10 +391,13 @@ struct DaemonStopArgs {
 #[command(group(
     ArgGroup::new("destination")
         .args(["target", "profile", "cpus"])
-        .required(true)
         .multiple(true)
 ))]
 struct MoveArgs {
+    /// Cancel a dormant Move whose lifecycle is no longer running. A Move that
+    /// already released dispatch finishes rather than cancelling.
+    #[arg(long, conflicts_with = "destination")]
+    cancel: bool,
     /// Destination delegation policy: native, mjolnir, or none (no
     /// delegation tools). Omit to retain the session's policy,
     /// or the recorded policy when retrying a sealed Move.
@@ -1434,6 +1437,31 @@ async fn run_command(
 /// CLI connection does not cancel the daemon operation; only an explicit
 /// Ctrl-C does.
 async fn move_session(args: MoveArgs) -> Result<()> {
+    if args.cancel {
+        let mut daemon = daemon::connect_or_start()
+            .await
+            .context("connect to move daemon")?;
+        daemon.cancel_move(args.session.clone(), None).await?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "session_id": args.session,
+                    "outcome": "cancel-requested",
+                }))?
+            );
+        } else {
+            println!(
+                "Move cancellation requested for {}. If its dispatch release was already committed, the Move is finishing rather than cancelling.",
+                args.session
+            );
+        }
+        return Ok(());
+    }
+    anyhow::ensure!(
+        args.target.is_some() || args.profile.is_some() || args.cpus.is_some(),
+        "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move"
+    );
     let subagents = api_commands::subagent_policy(
         args.subagents.as_deref(),
         args.subagent_straightforward.as_deref(),
@@ -2122,6 +2150,19 @@ fn print_move_human(outcome: &mj_core::state::MoveOutcome) {
         "unchanged" => println!(
             "{} is already on {destination}; unchanged. (operation {})",
             outcome.session_id, outcome.operation_id
+        ),
+        "interrupted" if outcome.error.is_some() || outcome.recovery.is_some() => println!(
+            "Move interrupted for {} (operation {}){}{}",
+            outcome.session_id,
+            outcome.operation_id,
+            outcome
+                .error
+                .as_deref()
+                .map_or(String::new(), |error| format!(": {error}")),
+            outcome
+                .recovery
+                .as_deref()
+                .map_or(String::new(), |recovery| format!(" Recovery: {recovery}")),
         ),
         "interrupted" => println!(
             "Move for {} will continue after daemon upgrade. (operation {})",

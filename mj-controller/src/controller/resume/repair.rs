@@ -1,5 +1,6 @@
 //! Resume never restores an archive over a retained environment.
 use super::*;
+use crate::controller::move_session::InPlaceMoveReconciliation;
 use crate::controller::worker_binary::{WorkerInstall, prepare_managed_harness_for_upgrade};
 use crate::controller::worker_restart::{InstalledWorkerRestart, WorkerRestartMessages};
 use mj_core::targets::SshTrafficClass;
@@ -130,46 +131,181 @@ fn mismatched_checkpoint_message(
     )
 }
 
-/// Reconcile a retained worker's dispatch fence before publishing it as ready.
-pub(in crate::controller) async fn release_settled_in_place_hold(
+/// Release a dispatch hold that no fenced Move owns, after a Move or a
+/// settled failure left it behind. A hold whose record is missing or settled
+/// is dropped; a started hold no Move names stays for its real owner.
+async fn release_orphaned_in_place_hold(
     session_id: &str,
     relay: &mut crate::session_manager::StandaloneSession,
-) -> Result<mj_core::state::ManagedSessionSnapshot> {
+) -> Result<bool> {
     use crate::session_manager::move_ownership::{
         OrphanedInPlaceMoveHoldAction, classify_orphaned_in_place_move_hold,
     };
-    let mut snapshot = relay.sync().await?;
-    if relay.protocol_version() >= mj_core::relay::RELAY_IN_PLACE_MOVE_PROTOCOL
-        && let (Some(hold), Some(store_id)) = (
-            snapshot.operational.in_place_move_hold.as_ref(),
-            snapshot.operational.store_id.as_deref(),
-        )
-    {
-        let current_move = crate::database::load_move_operation(session_id)?;
-        match classify_orphaned_in_place_move_hold(hold, current_move.as_ref()) {
-            OrphanedInPlaceMoveHoldAction::Release {
-                operation_id,
-                expected_harness_restarted,
-            } => {
-                relay
-                    .release_in_place_move_dispatch_checked(
-                        &operation_id,
-                        store_id,
-                        expected_harness_restarted,
-                    )
-                    .await
-                    .context("release settled in-place Move dispatch hold during repair")?;
-                snapshot = relay.sync().await?;
-            }
-            OrphanedInPlaceMoveHoldAction::KeepUnsettled { operation_id } => {
-                tracing::warn!(session_id, operation_id, reload_phase = ?hold.reload_phase,
-                    harness_restarted = hold.harness_restarted,
-                    "keeping an in-place Move dispatch hold whose reload took effect; no active Move can settle it");
-            }
-            OrphanedInPlaceMoveHoldAction::OwnedByActiveMove => {}
-        }
+    let snapshot = relay.sync().await?;
+    let (Some(hold), Some(store_id)) = (
+        snapshot.operational.in_place_move_hold.as_ref(),
+        snapshot.operational.store_id.as_deref(),
+    ) else {
+        return Ok(false);
+    };
+    if relay.protocol_version() < mj_core::relay::RELAY_IN_PLACE_MOVE_PROTOCOL {
+        return Ok(false);
     }
-    Ok(snapshot)
+    let current_move = crate::database::load_move_operation(session_id)?;
+    match classify_orphaned_in_place_move_hold(hold, current_move.as_ref()) {
+        OrphanedInPlaceMoveHoldAction::Release {
+            operation_id,
+            expected_harness_restarted,
+        } => {
+            relay
+                .release_in_place_move_dispatch_checked(
+                    &operation_id,
+                    store_id,
+                    expected_harness_restarted,
+                )
+                .await
+                .context("release settled in-place Move dispatch hold during repair")?;
+            Ok(true)
+        }
+        OrphanedInPlaceMoveHoldAction::KeepUnsettled { operation_id } => {
+            tracing::warn!(session_id, operation_id, reload_phase = ?hold.reload_phase,
+                harness_restarted = hold.harness_restarted,
+                "keeping an in-place Move dispatch hold whose reload took effect; no active Move can settle it");
+            Ok(false)
+        }
+        OrphanedInPlaceMoveHoldAction::OwnedByActiveMove => Ok(false),
+    }
+}
+
+/// Reopen the worker's sub-agent queue after a Move left it closed. An older
+/// worker started without the queue answers `InvalidRequest`; there is no gate
+/// to reopen, so that answer is success.
+async fn reopen_subagent_admission_for_repair(
+    relay: &mut crate::session_manager::StandaloneSession,
+) -> Result<()> {
+    match relay.set_subagent_admission(true).await {
+        Err(error)
+            if error
+                .downcast_ref::<crate::worker_client::RelayRejected>()
+                .is_some_and(|rejected| {
+                    rejected.0.code == mj_core::relay::RelayErrorCode::InvalidRequest
+                }) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+impl Controller {
+    /// Whether this repaired relay exposes the sub-agent request queue and can
+    /// reopen it.
+    fn repair_can_reopen_subagent_admission(
+        &self,
+        session_id: &str,
+        relay: &crate::session_manager::StandaloneSession,
+    ) -> bool {
+        self.source_has_request_queue(session_id)
+            && !relay.snapshot().operational.checkpoint_only
+            && (mj_core::relay::RelayRequest::SetSubagentAdmission { open: true })
+                .supported_at(relay.protocol_version())
+    }
+
+    /// Reconcile one in-place Move against a retained worker before publishing
+    /// it as ready. Resume is the person's explicit repair, so it settles what
+    /// the Move left behind instead of leaving a fence no lifecycle owns.
+    pub(in crate::controller) async fn reconcile_in_place_move_for_repair(
+        &mut self,
+        session_id: &str,
+        relay: &mut crate::session_manager::StandaloneSession,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<mj_core::state::ManagedSessionSnapshot> {
+        use mj_core::state::MovePhase;
+        // A missing Move row still owns cleanup: an orphaned hold can outlive
+        // its record, and Resume must not publish a session whose queue is
+        // blocked by one.
+        let mut operation = crate::database::load_move_operation(session_id)?;
+        match operation.as_mut() {
+            Some(operation)
+                if operation.in_place && operation.phase == MovePhase::DispatchReleased =>
+            {
+                // The worker already applied the destination; the release is
+                // idempotent and a mismatched store settles rather than refuses.
+                self.finish_in_place_dispatch_released_on_relay(operation, relay)
+                    .await?;
+            }
+            Some(operation) if operation.awaits_worker_reload() => {
+                // The retained worker still names this Move's hold. Settle a
+                // committed reload, a started one, or a recreated store.
+                match Box::pin(self.reconcile_in_place_move_on_relay(
+                    operation,
+                    relay,
+                    executor,
+                    MovePhase::Cancelled,
+                ))
+                .await?
+                {
+                    InPlaceMoveReconciliation::Resolved { .. } => {}
+                    // The destination is settled in Error; report it so repair
+                    // never publishes a failed harness as ready.
+                    InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
+                    InPlaceMoveReconciliation::NeedsRepair(reason) => {
+                        return Err(reason.into());
+                    }
+                }
+            }
+            Some(operation)
+                if operation.in_place
+                    && !operation.is_resolved()
+                    && (operation.is_active() || operation.cancellation_requested) =>
+            {
+                // An unfenced active row was cancelled while its source still
+                // ran. Its hold, if any, belongs to unrelated worker state, so
+                // the row is settled without a release when the source never
+                // switched.
+                let can_cancel = !operation.in_place_state.destination_committed()
+                    && matches!(
+                        self.committed_in_place_launch(operation, executor),
+                        Ok(None)
+                    );
+                if can_cancel {
+                    crate::database::clear_pending_retired_login(
+                        session_id,
+                        &operation.operation_id,
+                    )?;
+                    operation.in_place_state.abort_fence();
+                    operation.phase = MovePhase::Cancelled;
+                    operation.queue_admission_finished = true;
+                    operation.updated_at = now();
+                    operation.error = Some(
+                        "in-place Move was cancelled before switching to the destination profile"
+                            .into(),
+                    );
+                    self.save_in_place_move_outcome(operation)?;
+                } else if release_orphaned_in_place_hold(session_id, relay).await? {
+                    tracing::info!(
+                        session_id,
+                        "released a settled in-place Move dispatch hold during repair"
+                    );
+                }
+                if self.repair_can_reopen_subagent_admission(session_id, relay) {
+                    reopen_subagent_admission_for_repair(relay).await?;
+                }
+            }
+            _ => {
+                if release_orphaned_in_place_hold(session_id, relay).await? {
+                    tracing::info!(
+                        session_id,
+                        "released a settled in-place Move dispatch hold during repair"
+                    );
+                }
+                if self.repair_can_reopen_subagent_admission(session_id, relay) {
+                    reopen_subagent_admission_for_repair(relay).await?;
+                }
+            }
+        }
+        relay.sync().await
+    }
 }
 
 impl Controller {
@@ -190,6 +326,53 @@ impl Controller {
             "Resuming in the existing environment; current files and sub-agents are kept.",
         );
         let result = async {
+            // A reload that committed before its harness failed names the
+            // destination profile. Settle it, or apply the committed
+            // destination, before staging a replacement worker from the
+            // profile files, which would otherwise start the old source
+            // account. Reading disk state must not fail silently here: an
+            // unknown committed destination must never be overwritten with
+            // source credentials.
+            if let Some(mut operation) = crate::database::load_move_operation(session_id)?
+                && operation.awaits_worker_reload()
+            {
+                if let Some(failure) = self.committed_in_place_failure(&operation, executor)? {
+                    self.settle_in_place_reload_failure(&mut operation, failure)?;
+                } else if !operation.in_place_state.destination_committed()
+                    && let Some(launch) =
+                        self.committed_in_place_launch(&operation, executor)?
+                {
+                    // The destination harness started before its worker died.
+                    // Its launch is the durable record that the switch
+                    // committed; apply it before touching the source files.
+                    self.apply_in_place_destination(&operation)?;
+                    self.state
+                        .sessions
+                        .get_mut(session_id)
+                        .context("Move session missing")?
+                        .staged_aws_profile =
+                        launch.environment.get("AWS_PROFILE").cloned();
+                    crate::database::save_resumed_session(
+                        &self.state.sessions[session_id],
+                        None,
+                    )?;
+                    if self.move_native_continuity(&operation)? {
+                        // Same-harness repair resumes the destination directly.
+                        // Record the commit durably so a crash or a recreated
+                        // journal cannot regress to the source.
+                        operation.in_place_state.mark_handoff_complete();
+                    } else {
+                        // A cross-harness prompt handoff is still owed on the
+                        // restarted relay. Persist that the destination
+                        // committed before worker files (including
+                        // launch.json) are replaced, so a crash or recreated
+                        // journal cannot lose the handoff.
+                        operation.in_place_state.mark_destination_committed();
+                    }
+                    operation.updated_at = now();
+                    crate::database::save_move_operation(&operation)?;
+                }
+            }
             // Preparation and journal replay can resume from this retained
             // placement after daemon handoff; they must not hold admission.
             executor.begin_resumable_work()?;
@@ -305,7 +488,9 @@ impl Controller {
                 .await?
             };
             executor.end_resumable_work("resume repair publication")?;
-            let snapshot = release_settled_in_place_hold(session_id, &mut relay).await?;
+            let snapshot = self
+                .reconcile_in_place_move_for_repair(session_id, &mut relay, executor)
+                .await?;
             self.mark_worker_connected(
                 session_id,
                 relay.snapshot().operational.native_session_id.clone(),
@@ -320,6 +505,17 @@ impl Controller {
         }
         .await;
         if let Err(error) = &result {
+            // A harness that failed after its reload committed is a settled
+            // destination failure, not an unreachable target: keep its exact
+            // failure instead of the generic retry wrapper.
+            let settled_reload_failure = crate::database::load_move_operation(session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|operation| {
+                    operation.in_place
+                        && operation.phase == mj_core::state::MovePhase::Failed
+                        && !operation.in_place_state.is_fenced()
+                });
             let record = self
                 .state
                 .sessions
@@ -332,6 +528,8 @@ impl Controller {
                 // has. Keep the whole operator instruction, not the generic
                 // retry wrapper that promises a retry would work.
                 super::super::worker_binary::failure_line(error)
+            } else if settled_reload_failure {
+                format!("{error:#}")
             } else {
                 format!(
                     "Resume repair failed: {error:#}. The environment was kept. Retry Resume when the target is reachable."

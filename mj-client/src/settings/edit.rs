@@ -6,23 +6,6 @@ use super::page::is_collection;
 use super::schema;
 use serde_json::{Value, json};
 
-// Temporary Google TOS guard; keep this easy to revert.
-pub const GEMINI_SUBAGENT_TOS_WARNING: &str =
-    "Using Gemini models as subagents outside Antigravity is against Google's Terms of Service";
-
-pub fn is_disallowed_gemini_subagent_edit(path: &[String], value: &Value) -> bool {
-    path.len() == 4
-        && path[0] == "subagents"
-        && matches!(path[1].as_str(), "straightforward" | "subtle" | "oracle")
-        && path[3] == "model"
-        && value.as_str().is_some_and(|model| {
-            let trimmed = model.trim();
-            let unqualified = trimmed.split_once('/').map_or(trimmed, |(_, rest)| rest);
-            mj_core::model_catalog::model_provider(unqualified)
-                == Some(mj_core::config::QuotaProvider::Google)
-        })
-}
-
 fn clear_review_legacy(draft: &mut Value) {
     if let Some(review) = draft.get_mut("review").and_then(Value::as_object_mut) {
         review.remove("trigger");
@@ -146,9 +129,6 @@ pub fn apply_value(
     } else {
         value
     };
-    if is_disallowed_gemini_subagent_edit(path, &value) {
-        return Err(GEMINI_SUBAGENT_TOS_WARNING.to_owned());
-    }
     if path == ["interface", "prefix"] {
         let mut keys = serde_json::from_value::<mj_core::config::KeysConfig>(draft["keys"].clone())
             .map_err(|error| error.to_string())?;
@@ -514,38 +494,6 @@ mod models_tests {
     use crate::settings::draft;
     use mj_core::config::{Config, HarnessProfile};
     use serde_json::json;
-
-    #[test]
-    fn gemini_subagent_edits_leave_draft_unchanged_except_primary() {
-        for task in ["straightforward", "subtle", "oracle", "primary"] {
-            for model in [
-                "gemini-4-neon",
-                "Gemini 4 Neon",
-                "google/gemini-2.5-pro",
-                "argon-4",
-            ] {
-                for choice in [false, true] {
-                    let mut draft =
-                        json!({"subagents": {task: [{"model": "old", "effort": null}]}});
-                    let original = draft.clone();
-                    let path = ["subagents", task, "0", "model"].map(str::to_owned);
-                    let input = if choice {
-                        SettingInput::Choice(json!(model))
-                    } else {
-                        SettingInput::Text(model.into())
-                    };
-                    let result = apply_value(&mut draft, &path, input);
-                    if task == "primary" {
-                        assert!(result.is_ok());
-                        assert_eq!(draft["subagents"][task][0]["model"], model);
-                    } else {
-                        assert_eq!(result.unwrap_err(), GEMINI_SUBAGENT_TOS_WARNING);
-                        assert_eq!(draft, original);
-                    }
-                }
-            }
-        }
-    }
 
     /// The generic list page edits a profile's `models` allow-list as a list
     /// of strings, and an untouched empty list stays out of the saved file.

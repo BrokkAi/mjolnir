@@ -56,6 +56,15 @@ pub struct RestartSessionRequest {
     pub acknowledge_container_recreation: bool,
 }
 
+/// Names the exact Move a move-scoped cancel may stop. The daemon refuses a
+/// stale operation id instead of cancelling whatever owns the session now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelMoveRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveSourcesRequest {
     pub cleanup_operation_id: Option<String>,
@@ -300,6 +309,29 @@ impl HttpDaemonClient {
     pub async fn cancel_lifecycle(&self, session_id: String) -> Result<()> {
         self.post_empty_no_content(&session_path(&session_id, "/lifecycle/cancel")?)
             .await
+    }
+
+    /// Cancel only a Move. A dedicated endpoint makes an older daemon fail
+    /// visibly with 404 instead of ignoring the scope and cancelling whatever
+    /// unrelated lifecycle happens to be running.
+    pub async fn cancel_move(
+        &self,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> Result<()> {
+        let path = session_path(&session_id, "/move/cancel")?;
+        match operation_id {
+            Some(operation_id) => {
+                self.post_json_no_content(
+                    &path,
+                    &CancelMoveRequest {
+                        operation_id: Some(operation_id),
+                    },
+                )
+                .await
+            }
+            None => self.post_empty_no_content(&path).await,
+        }
     }
 
     pub async fn transcription_available(&self, preferred_profile: String) -> Result<bool> {

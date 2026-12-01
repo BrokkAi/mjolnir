@@ -37,6 +37,11 @@ pub struct ManagedSessionView {
     pub attention: mj_core::attention::SessionAttention,
     pub snapshot: Option<ManagedSessionSnapshot>,
     pub connected: bool,
+    /// Identifies the fresh relay connection this view describes, or `0` when
+    /// there is none. A returned or re-synced lease keeps the value its
+    /// connection was created with, so a reader can tell a real reconnect
+    /// from a routine update.
+    pub connection_generation: u64,
     pub error: Option<ViewError>,
 }
 

@@ -340,15 +340,7 @@ impl SetupDialog {
         };
         let result = self.apply_value(path, Some(field.input.clone()), None);
         if let Some(field) = self.fields.get_mut(path) {
-            if let Err(err) = &result
-                && err == mj_client::settings::edit::GEMINI_SUBAGENT_TOS_WARNING
-            {
-                field.input.set_value(field.applied.clone());
-                field.error = None;
-                self.warning_modal = Some(err.clone());
-            } else {
-                field.error = result.clone().err();
-            }
+            field.error = result.clone().err();
         }
         if result.is_err() {
             self.form.get_mut().reveal_focused();

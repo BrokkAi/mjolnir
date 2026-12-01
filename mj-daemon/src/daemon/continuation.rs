@@ -393,6 +393,9 @@ struct Environment {
     quota: quota::Resolver,
     start_quota_move: quota::StartMove,
     child_switch_runtime: Option<Arc<RuntimeState>>,
+    /// Drives controller reconciliation of fenced in-place Moves on fresh
+    /// worker connections. Tests without a daemon runtime leave it `None`.
+    move_recovery: Option<Arc<RuntimeState>>,
     profile: ProfileLookup,
 }
 type ProfileLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -527,6 +530,7 @@ pub(super) fn spawn(
             })
         },
         child_switch_runtime: Some(state.clone()),
+        move_recovery: Some(state.clone()),
         start_quota_move: {
             let state = state.clone();
             Arc::new(move |request, reason, continuation, admission| {
@@ -629,6 +633,37 @@ fn spawn_with_gate(
                     let id = update.session_id;
                     let view = update.view;
                     latest.insert(id.clone(), view.clone());
+                    // A fenced in-place Move has no daemon-side owner while
+                    // its lifecycle is gone. A fresh worker connection is the
+                    // point where a recreated store or a settled reload can be
+                    // reconciled by the Move controller.
+                    if view.connected
+                        && view.connection_generation != 0
+                        && let Some(recovery) = &environment.move_recovery
+                        && recovery
+                            .has_fenced_in_place_move(&id, view.connection_generation)
+                    {
+                        let state = recovery.clone();
+                        let session_id = id.clone();
+                        let generation = view.connection_generation;
+                        mj_core::runtime::spawn(async move {
+                            if let Err(error) = state
+                                .maybe_recover_fenced_in_place_move(
+                                    &session_id,
+                                    Some(generation),
+                                    false,
+                                    None,
+                                )
+                                .await
+                            {
+                                tracing::debug!(
+                                    %session_id,
+                                    %error,
+                                    "in-place Move recovery was not admitted"
+                                );
+                            }
+                        });
+                    }
                     if let Some(snapshot) = view.snapshot.as_ref().filter(|s| unified(s) && s.operational.assessment_context.is_none())
                         && view.connected && seed_after.get(&id).is_none_or(|at| *at <= std::time::Instant::now())
                         && let Ok(seed_work) = gate.enter_unless_draining("seed Jev authorization") {

@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 168;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 169;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4003,6 +4003,23 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
         "#)?;
         transaction.commit()?;
     }
+    // Revision 169 is breaking: session_moves.operation_json may include
+    // `in_place_destination_committed` when a cross-harness in-place Move
+    // commits on disk before transcript handoff completes. Older daemons
+    // reject that field via `deny_unknown_fields` and would skip the
+    // unresolved Move and lose dispatch-fence ownership.
+    // O(1): only compatibility metadata changes; no Move rows are scanned.
+    if version < 169 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "UPDATE schema_compatibility SET minimum_compatible_version = 169 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (169, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=169;",
+        )?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6202,16 +6219,51 @@ mod reader_tests {
     }
 
     #[test]
+    fn revision_169_in_place_destination_committed_round_trips_and_refuses_revision_168() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("169.sqlite3");
+        let session = super::super::tests::session("cross-harness", "project");
+        save_session_to(&path, &session).unwrap();
+        stamp_schema_version(&path, 168);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(state.ensure_supported_by(168).is_err());
+
+        let mut operation = super::super::session_move::tests::operation(&session);
+        operation.in_place = true;
+        operation.in_place_state.fence_dispatch("store-1".into());
+        operation.in_place_state.mark_destination_committed();
+        let encoded = serde_json::to_string(&operation).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_moves(session_id, operation_id, operation_json) VALUES (?1, ?2, ?3)",
+                params![session.id, operation.operation_id, encoded],
+            )
+            .unwrap();
+        let stored: String = connection
+            .query_row(
+                "SELECT operation_json FROM session_moves WHERE session_id=?1",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let decoded: mj_core::state::MoveOperation = serde_json::from_str(&stored).unwrap();
+        assert_eq!(decoded, operation);
+    }
+
+    #[test]
     fn migration_168_preserves_sessions_and_refuses_revision_167() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("168.sqlite3");
         save_session_to(&path, &super::super::tests::session("kept", "project")).unwrap();
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
+        connection.execute_batch("DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, 168);
-        assert_eq!(state.minimum_compatible, Some(168));
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(state.ensure_supported_by(167).is_err());
         assert_eq!(
             connection
@@ -6282,7 +6334,10 @@ mod reader_tests {
         }
         assert_eq!(c.execute("INSERT INTO github_watch_subscriptions VALUES ('a','b',3,'missing','participant','2026')",[]).unwrap(),0);
         assert_eq!(c.execute("INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,NULL,1,2)",[]).unwrap(),0);
-        assert_eq!(read_schema_state(&c).unwrap().minimum_compatible, Some(168));
+        assert_eq!(
+            read_schema_state(&c).unwrap().minimum_compatible,
+            Some(MINIMUM_COMPATIBLE_VERSION)
+        );
     }
 
     #[test]

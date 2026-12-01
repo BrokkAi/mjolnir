@@ -419,7 +419,7 @@ fn quota_move_preserves_idle_active_goal_at_both_admission_gates() {
         assert!(moved.in_place);
         assert!(moved.transfer_route.is_none());
         assert!(moved.restore_artifact().is_none());
-        assert!(moved.in_place_harness_restarted);
+        assert!(moved.in_place_state.handoff_complete());
         let live_relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
         let live_state = live_relay.operational_state();
         assert!(live_state.in_place_move_hold.is_none());
@@ -513,7 +513,7 @@ fn retrying_an_interrupted_in_place_move_resumes_the_same_operation() {
             .unwrap()
             .unwrap();
         assert_eq!(interrupted.operation_id, first_id);
-        assert!(interrupted.in_place_expected_store_id.is_some());
+        assert!(interrupted.in_place_state.is_fenced());
         if std::env::var("MJ_MOVE_RETRY_PHASE").unwrap() == "failed" {
             // A Move that failed while the worker still holds its reload.
             let mut failed = interrupted;
@@ -564,7 +564,7 @@ fn retrying_an_interrupted_in_place_move_resumes_the_same_operation() {
             .unwrap()
             .unwrap();
         assert_eq!(settled.operation_id, first_id);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         assert_eq!(
             mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
                 .unwrap()
@@ -625,11 +625,12 @@ fn recovery_settles_a_started_reload_on_a_worker_older_than_staged_reload() {
         .to_string(),
     )
     .unwrap();
-    operation.in_place_expected_store_id =
-        DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
-            .unwrap()
-            .operational_state()
-            .store_id;
+    let store_id = DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        .unwrap()
+        .operational_state()
+        .store_id
+        .unwrap();
+    operation.in_place_state.fence_dispatch(store_id);
     mj_controller::database::save_move_operation(&operation).unwrap();
     let executor = recording_executor();
     let admission = mj_controller::controller::test_support::session_admission(LATCH_RELAY_SESSION);
@@ -662,7 +663,7 @@ fn recovery_settles_a_started_reload_on_a_worker_older_than_staged_reload() {
     let settled = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
         .unwrap()
         .unwrap();
-    assert!(settled.in_place_expected_store_id.is_none());
+    assert!(!settled.in_place_state.is_fenced());
     assert!(
         DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
             .unwrap()
@@ -732,14 +733,15 @@ fn reconnect_releases_a_started_hold_only_after_its_move_settled_the_record() {
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.operation_id = "move-overwritten".into();
         operation.phase = MovePhase::Failed;
-        operation.in_place_harness_restarted = true;
-        operation.in_place_expected_store_id = (mode == "failed-unsettled").then(|| {
-            DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        operation.in_place_state.mark_handoff_complete();
+        if mode == "failed-unsettled" {
+            let store_id = DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
                 .unwrap()
                 .operational_state()
                 .store_id
-                .unwrap()
-        });
+                .unwrap();
+            operation.in_place_state.fence_dispatch(store_id);
+        }
         mj_controller::database::save_move_operation(&operation).unwrap();
     } else {
         // No Move record names the hold.
@@ -1170,7 +1172,7 @@ fn in_place_move_keeps_dispatch_hold_when_cleanup_restart_state_disagrees() {
     let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
     // An inconsistent retry believes the harness restarted, while the worker
     // still holds pre-commit. Cleanup must preserve the hold and store fence.
-    operation.in_place_harness_restarted = true;
+    operation.in_place_state.mark_handoff_complete();
     operation.quota_stop_reason = Some("weekly quota exhausted".into());
     operation.queue = ResumeQueueDisposition::Start;
 
@@ -1198,7 +1200,7 @@ fn in_place_move_keeps_dispatch_hold_when_cleanup_restart_state_disagrees() {
                 format!("{error:#}").contains("quota Move has no saved continuation action"),
                 "{error:#}"
             );
-            assert!(operation.in_place_expected_store_id.is_some());
+            assert!(operation.in_place_state.is_fenced());
             let outcome = fixture
                 .controller
                 .finish_move_result(&mut operation, Err(error), &recording_executor())
@@ -1227,7 +1229,7 @@ fn in_place_move_recovery_at_dispatch_released_only_releases() {
     let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
     operation.quota_stop_reason = Some("weekly quota exhausted".into());
     operation.quota_continuation = Some(mj_core::state::QuotaMoveContinuation::Prompt);
-    operation.in_place_harness_restarted = true;
+    operation.in_place_state.mark_handoff_complete();
     operation.queue = ResumeQueueDisposition::Start;
     let mut relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
     let store_id = relay.operational_state().store_id.unwrap();
@@ -1245,7 +1247,7 @@ fn in_place_move_recovery_at_dispatch_released_only_releases() {
     );
     assert!(relay.operational_state().in_place_move_hold.is_some());
     drop(relay);
-    operation.in_place_expected_store_id = Some(store_id);
+    operation.in_place_state.fence_dispatch(store_id);
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1368,7 +1370,7 @@ fn in_place_move_checks_active_work_before_staging_and_cancels_when_acknowledged
             )
             .unwrap();
             assert_eq!(ownership["profile_id"], IN_PLACE_SOURCE_PROFILE);
-            assert!(operation.in_place_expected_store_id.is_none());
+            assert!(!operation.in_place_state.is_fenced());
 
             // Confirming interruption cancels the active turn before staging destination.
             operation.acknowledge_interruption = true;
@@ -1389,7 +1391,7 @@ fn in_place_move_checks_active_work_before_staging_and_cancels_when_acknowledged
             channels.shutdown.shutdown().await.unwrap();
         });
     assert_eq!(operation.phase, MovePhase::Completed);
-    assert!(operation.in_place_harness_restarted);
+    assert!(operation.in_place_state.handoff_complete());
     let settings: serde_json::Value = serde_json::from_slice(
         &fs::read(fixture.worker_root.join("profile/settings.json")).unwrap(),
     )
@@ -1459,7 +1461,7 @@ fn in_place_move_preserves_source_profile_files_when_worker_refuses_restart() {
             .unwrap();
             assert_eq!(ownership["profile_id"], IN_PLACE_SOURCE_PROFILE);
             assert!(
-                operation.in_place_expected_store_id.is_none(),
+                !operation.in_place_state.is_fenced(),
                 "clearing the store fence re-admits credential sync after a pre-commit refusal"
             );
 
@@ -1476,7 +1478,9 @@ fn in_place_move_preserves_source_profile_files_when_worker_refuses_restart() {
                 .operational_state()
                 .store_id
                 .expect("store_id");
-            operation.in_place_expected_store_id = Some(live_store_id.clone());
+            operation
+                .in_place_state
+                .fence_dispatch(live_store_id.clone());
             let retry_err = fixture
                 .controller
                 .execute_move(
@@ -1504,7 +1508,7 @@ fn in_place_move_preserves_source_profile_files_when_worker_refuses_restart() {
                 "a refused candidate must leave the live source profile alone"
             );
             assert!(
-                operation.in_place_expected_store_id.is_none(),
+                !operation.in_place_state.is_fenced(),
                 "pre-commit refusal must clear the credential fence"
             );
 

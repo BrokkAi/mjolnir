@@ -12,6 +12,8 @@ mod record_index;
 mod restart;
 mod session_lifecycle;
 mod session_move;
+pub(crate) use session_move::CancelLifecycleOutcome;
+use session_move::FencedMoveRecoveryState;
 pub(crate) mod verdicts;
 pub use mj_client::daemon::*;
 use mj_controller::controller::move_session::{
@@ -308,6 +310,9 @@ pub struct RuntimeState {
             std::result::Result<Arc<mj_controller::database::CommittedState>, Arc<str>>,
         >,
     >,
+    /// Automatic recovery attempts for fenced in-place Moves, keyed by
+    /// session. See `maybe_recover_fenced_in_place_move`.
+    fenced_move_recovery: Mutex<BTreeMap<String, FencedMoveRecoveryState>>,
     workspace_closes: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     login_terminals: Mutex<BTreeMap<String, terminal_streams::LoginInput>>,
     /// Resume ownership can precede its durable workspace assignment.

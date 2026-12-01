@@ -1867,6 +1867,7 @@ async fn daemon_records_definitive_missing_workspaces_without_an_attached_surfac
         attention: Default::default(),
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::Unreachable(
             "relay proxy disconnected during hello".into(),
         )),
@@ -4903,6 +4904,7 @@ pub(super) fn ready_startup_view() -> ManagedSessionView {
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
@@ -5464,6 +5466,7 @@ async fn recovered_container_replacement_keeps_commit_authority_after_failure() 
         attention: Default::default(),
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::TargetMissing(
             "retained source was renamed".into(),
         )),
@@ -9019,10 +9022,8 @@ esac
             skip_keep_paths: Vec::new(),
             granted_keys: Vec::new(),
             granted_ec2_rules: Vec::new(),
-            in_place_expected_store_id: None,
             in_place_continuation_command_id: None,
-            in_place_held_command_ids: Vec::new(),
-            in_place_harness_restarted: false,
+            in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
             deferred_environment_changes: Vec::new(),
             source_snapshot: None,
             source_checkpoint_only: false,
@@ -10719,7 +10720,11 @@ async fn repeated_error_close_preserves_error_and_resume_repairs() {
     raw.execute_batch("CREATE TRIGGER forbid_error_to_closing BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='closing' BEGIN SELECT RAISE(ABORT, 'error state changed to closing'); END;").unwrap();
     for in_place in [false, true] {
         operation.in_place = in_place;
-        operation.in_place_harness_restarted = in_place;
+        operation.in_place_state = if in_place {
+            mj_core::state::InPlaceMoveState::SettledOnDestination
+        } else {
+            mj_core::state::InPlaceMoveState::Unfenced
+        };
         mj_controller::database::save_move_operation(&operation).unwrap();
         for _ in 0..2 {
             let error = state
@@ -10750,7 +10755,7 @@ async fn repeated_error_close_preserves_error_and_resume_repairs() {
         }
     }
     operation.in_place = false;
-    operation.in_place_harness_restarted = false;
+    operation.in_place_state = mj_core::state::InPlaceMoveState::Unfenced;
     mj_controller::database::save_move_operation(&operation).unwrap();
     raw.execute_batch("DROP TRIGGER forbid_error_to_closing")
         .unwrap();
@@ -13018,7 +13023,7 @@ async fn fenced_dead_worker_in_place_move_close() {
         .unwrap()
         .unwrap();
     assert!(!pending.is_resolved());
-    assert!(pending.in_place_expected_store_id.is_some());
+    assert!(pending.in_place_state.is_fenced());
     let saved = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
         .unwrap()
         .unwrap();
@@ -13667,10 +13672,8 @@ async fn retry_admission_reserves_only_the_matching_move_destination() {
         skip_keep_paths: Vec::new(),
         granted_keys: Vec::new(),
         granted_ec2_rules: Vec::new(),
-        in_place_expected_store_id: None,
         in_place_continuation_command_id: None,
-        in_place_held_command_ids: Vec::new(),
-        in_place_harness_restarted: false,
+        in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
         deferred_environment_changes: Vec::new(),
         source_snapshot: None,
         source_checkpoint_only: false,
@@ -15222,10 +15225,8 @@ pub(super) fn retained_startup_test_move(
         skip_keep_paths: Vec::new(),
         granted_keys: Vec::new(),
         granted_ec2_rules: Vec::new(),
-        in_place_expected_store_id: None,
         in_place_continuation_command_id: None,
-        in_place_held_command_ids: Vec::new(),
-        in_place_harness_restarted: false,
+        in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
         deferred_environment_changes: Vec::new(),
         source_snapshot: None,
         source_checkpoint_only: false,

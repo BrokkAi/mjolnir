@@ -112,6 +112,10 @@ pub fn serve_latch_relay() {
                     | mj_core::relay::RelayRequest::DiscardHeldMoveCommands { .. }
                     | mj_core::relay::RelayRequest::SubmitFront { .. }
                     | mj_core::relay::RelayRequest::ReleaseInPlaceMoveDispatch { .. }
+                    | mj_core::relay::RelayRequest::Submit {
+                        command: mj_core::relay::RelayCommand::InstallPromptContext { .. },
+                        ..
+                    }
             )
         {
             use std::io::Write as _;
@@ -120,7 +124,14 @@ pub fn serve_latch_relay() {
                 .append(true)
                 .open(Path::new(&root).join("in-place-move-requests.log"))
                 .unwrap();
-            writeln!(log, "{}", request.request.method_name()).unwrap();
+            let name = match &request.request {
+                mj_core::relay::RelayRequest::Submit {
+                    command: mj_core::relay::RelayCommand::InstallPromptContext { .. },
+                    ..
+                } => "install_prompt_context",
+                other => other.method_name(),
+            };
+            writeln!(log, "{name}").unwrap();
         }
         let payload = match &request.request {
             mj_core::relay::RelayRequest::Hello { supported, .. } => {
@@ -490,6 +501,58 @@ pub fn serve_latch_relay() {
                 request_id: request.request_id.clone(),
                 protocol_version: request.protocol_version,
                 body: mj_core::relay::RelayResponseBody::Ok { payload },
+            }
+        } else if matches!(
+            &request.request,
+            mj_core::relay::RelayRequest::HoldInPlaceMoveDispatch { .. }
+        ) && (Path::new(&root).join("lose-in-place-hold-reply").exists()
+            || Path::new(&root).join("internal-in-place-hold").exists()
+            || Path::new(&root).join("reject-in-place-hold").exists())
+        {
+            // Fault injection for the dispatch-hold reply. `reject` refuses
+            // before committing; the other two commit the hold in the worker
+            // journal and then either lose the reply with the transport or
+            // report `Internal` after the commit, as a failed snapshot
+            // persist does.
+            let protocol_version = max_protocol
+                .map(|limit| limit.min(mj_core::relay::RELAY_PROTOCOL_VERSION))
+                .unwrap_or(request.protocol_version);
+            let reject = Path::new(&root).join("reject-in-place-hold");
+            if reject.exists() {
+                std::fs::remove_file(&reject).unwrap();
+                mj_core::relay::RelayResponseEnvelope {
+                    request_id: request.request_id,
+                    protocol_version,
+                    body: mj_core::relay::RelayResponseBody::Error {
+                        error: mj_core::relay::relay_protocol_error(
+                            mj_core::relay::RelayErrorCode::InvalidState,
+                            "dispatch is already held by another operation",
+                            false,
+                            None,
+                        ),
+                    },
+                }
+            } else {
+                let mut response = relay.handle(request);
+                assert!(
+                    matches!(response.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+                    "the fault injection must commit the hold first: {response:?}"
+                );
+                let lost = Path::new(&root).join("lose-in-place-hold-reply");
+                if lost.exists() {
+                    std::fs::remove_file(&lost).unwrap();
+                    std::process::exit(0);
+                }
+                std::fs::remove_file(Path::new(&root).join("internal-in-place-hold")).unwrap();
+                response.body = mj_core::relay::RelayResponseBody::Error {
+                    error: mj_core::relay::relay_protocol_error(
+                        mj_core::relay::RelayErrorCode::Internal,
+                        "persist relay snapshot failed after commit",
+                        true,
+                        None,
+                    ),
+                };
+                response
             }
         } else if let mj_core::relay::RelayRequest::RestartHarnessInPlace {
             candidate_id,
