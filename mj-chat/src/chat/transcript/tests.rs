@@ -1212,7 +1212,7 @@ fn a_collapsed_tool_label_starts_at_the_command_name() {
         transcript_text(&mut chat, 80),
         [
             "✓ Tool · done",
-            "│ sed, ./build.sh, ls",
+            "│ sed, build.sh, ls",
             "",
             "❯ You",
             "│ continue",
