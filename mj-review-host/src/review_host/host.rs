@@ -94,6 +94,7 @@ impl TurnReviewHost {
                 startup_failure: None,
                 deferred_handbacks: Vec::new(),
                 deferred_admissions: Vec::new(),
+                review_open: BTreeMap::new(),
             },
             receiver,
         ));
@@ -116,6 +117,10 @@ impl TurnReviewHost {
                 .snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.operational.relay_protocol_version),
+            worker_review_open: view
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.operational.review_open),
             session_id: session_id.to_owned(),
             snapshot: view
                 .snapshot

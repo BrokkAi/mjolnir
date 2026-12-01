@@ -303,6 +303,7 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
         None,
         None,
         None,
+        None,
     ));
     wait_state(&relay, |state| state.native_session_is_ready()).await;
     assert!(matches!(
@@ -886,6 +887,7 @@ impl ReloadFixture {
             None,
             None,
             None,
+            None,
         ));
         let fixture = Self {
             relay,
@@ -1316,6 +1318,7 @@ async fn antigravity_reserve_idle_socket_refreshes_hookless_tasks_and_fails_clos
         None,
         None,
         Some(refresh_rx),
+        None,
     ));
     let (server, client) = UnixStream::pair().unwrap();
     let (fatal, _errors) = mpsc::channel(1);
@@ -1564,6 +1567,7 @@ async fn antigravity_blocked_scan_keeps_coordinator_events_responsive_and_coales
         None,
         None,
         None,
+        None,
     ));
     event_tx.send(RuntimeEvent::SessionUpdate { update: serde_json::json!({
         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Scan is blocked"}
@@ -1745,4 +1749,70 @@ async fn antigravity_reserve_idle_rejects_invalid_envelopes_before_scanning() {
     }
     drop(client);
     connection.await.unwrap().unwrap();
+}
+
+/// The Antigravity settlement runs beside the ordinary event recorder, so the
+/// dispatcher itself must take the reportability decision: a stale finish
+/// left in the relay would later be delivered for an unrelated event.
+#[tokio::test]
+async fn a_settled_antigravity_turn_takes_its_reportable_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let relay = antigravity_relay(&temp.path().join("relay"));
+    let _monitor = attach_monitor(temp.path(), &relay).await;
+    {
+        let mut state = relay.lock().unwrap();
+        pre_invocation(&mut state, Some(NATIVE));
+        state
+            .record_session_update(
+                serde_json::from_value(serde_json::json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Validation finished."},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        stop(&mut state, Some(NATIVE), Some(true), "END_TURN");
+        assert!(state.has_pending_antigravity_turn_settle());
+    }
+    let (_events, mut queued) = mpsc::channel(1);
+    let (_shell_events, shell_events_rx) = mpsc::channel(1);
+    drop(shell_events_rx);
+    let mut shells = crate::user_shell::UserShellRegistry::new(
+        temp.path().to_owned(),
+        BTreeMap::new(),
+        _shell_events,
+    );
+    // No monitor: the refresh is not what this test exercises, and it would
+    // reconcile the pending stop away before the settlement decision.
+    let mut monitors = TaskMonitors::default();
+    let mut configuration = SessionConfiguration::Ready;
+    settle_antigravity_turn(
+        &relay,
+        &mut BTreeMap::new(),
+        &mut queued,
+        &mut configuration,
+        &mut shells,
+        &mut monitors,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        relay
+            .lock()
+            .unwrap()
+            .take_reportable_local_finish()
+            .is_none(),
+        "the settlement must consume the finish, not leave it stale"
+    );
+    assert!(
+        relay
+            .lock()
+            .unwrap()
+            .operational_state()
+            .harness_turn
+            .is_none()
+    );
 }

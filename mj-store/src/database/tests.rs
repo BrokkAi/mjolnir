@@ -11248,3 +11248,57 @@ fn mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution() {
         assert_eq!(peer.accepted_ordinal, Some(7));
     }
 }
+
+/// A locally delivered finish moves only the marker: the report already
+/// reached the parent through the colocated mailbox, so no outbox row is
+/// written, and a marker for a later turn is never moved backwards.
+#[test]
+fn a_locally_reported_finish_moves_only_the_reported_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("local-finish.sqlite3");
+    let (parent, child) = subagent_pair(&path);
+    let identity = |ordinal: u64| mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: ordinal.saturating_sub(1),
+        completed_ordinal: ordinal,
+        state: "completed".into(),
+    };
+    assert!(
+        record_locally_reported_finish_to(&path, &child.id, &identity(9)).unwrap(),
+        "the first local finish is stored"
+    );
+    assert_eq!(
+        load_subagent_with(&open(&path).unwrap(), &child.id)
+            .unwrap()
+            .unwrap()
+            .reported_finish,
+        Some(identity(9))
+    );
+    assert!(
+        !record_locally_reported_finish_to(&path, &child.id, &identity(9)).unwrap(),
+        "the same finish is not stored twice"
+    );
+    assert!(
+        !record_locally_reported_finish_to(&path, &child.id, &identity(7)).unwrap(),
+        "an older finish never moves the marker back"
+    );
+    assert!(
+        record_locally_reported_finish_to(&path, &child.id, &identity(11)).unwrap(),
+        "a later finish moves the marker forward"
+    );
+    assert_eq!(
+        load_subagent_with(&open(&path).unwrap(), &child.id)
+            .unwrap()
+            .unwrap()
+            .reported_finish,
+        Some(identity(11))
+    );
+    let outbox: i64 = open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM mailbox_outbox WHERE target_session_id=?1",
+            [&parent.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(outbox, 0, "a local finish writes no duplicate outbox row");
+}

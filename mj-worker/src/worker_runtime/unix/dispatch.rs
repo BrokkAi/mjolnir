@@ -2,6 +2,14 @@ use super::*;
 use std::collections::BTreeMap;
 use tracing::instrument::WithSubscriber;
 
+/// What recording one runtime event decided: whether the worker must stop,
+/// and the turn (if any) that may report itself to a colocated parent.
+#[derive(Debug, Default)]
+pub(crate) struct RecordedRuntimeEvent {
+    stopped: bool,
+    reportable: Option<crate::relay::ReportableLocalFinish>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionConfiguration {
     Opening,
@@ -117,6 +125,7 @@ pub(super) async fn run_relay_coordinator_with_shells(
     capture: Option<crate::work_facts::WorkObserver>,
     startup: HarnessStartup,
     antigravity_refresh: Option<mpsc::Receiver<oneshot::Sender<Option<u64>>>>,
+    subagents: Option<crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<()> {
     let verdict = crate::acp::verdict_client::VerdictClient::resolve(None).await;
     run_relay_coordinator(
@@ -130,6 +139,7 @@ pub(super) async fn run_relay_coordinator_with_shells(
         capture,
         Some(startup),
         antigravity_refresh,
+        subagents,
     )
     .await
 }
@@ -162,6 +172,7 @@ pub(crate) async fn run_relay_coordinator_with_verdict(
         capture,
         None,
         None,
+        None,
     )
     .await
 }
@@ -178,6 +189,7 @@ fn run_relay_coordinator(
     capture: Option<crate::work_facts::WorkObserver>,
     mut startup: Option<HarnessStartup>,
     mut antigravity_refresh: Option<mpsc::Receiver<oneshot::Sender<Option<u64>>>>,
+    subagents: Option<crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> impl std::future::Future<Output = Result<()>> + Send {
     // Capturing a turn's work facts makes this future large. Keep its state
     // on the heap rather than embedding it in every startup/capture wrapper;
@@ -288,6 +300,7 @@ fn run_relay_coordinator(
                     &mut task_monitors,
                     capturing.as_mut(),
                     startup.as_mut(),
+                    subagents.as_ref(),
                 ))
                 .await?
                 {
@@ -424,6 +437,7 @@ fn run_relay_coordinator(
                         if record_queued_runtime_events(
                             &relay, &mut in_flight, &mut events, &mut session_configuration,
                             &mut user_shells, &mut task_monitors, queued, capturing.as_mut(), startup.as_mut(),
+                            subagents.as_ref(),
                         ).await? {
                             verdict_tasks.shutdown().await;
                             return Ok(());
@@ -489,6 +503,7 @@ fn run_relay_coordinator(
                             queued,
                             capturing.as_mut(),
                             startup.as_mut(),
+                            subagents.as_ref(),
                         ).await? {
                             verdict_tasks.shutdown().await;
                             return Ok(());
@@ -527,6 +542,7 @@ fn run_relay_coordinator(
                         &mut task_monitors,
                         capturing.as_mut(),
                         startup.as_mut(),
+                        subagents.as_ref(),
                     ).await? {
                         verdict_tasks.shutdown().await;
                         return Ok(());
@@ -594,6 +610,7 @@ fn run_relay_coordinator(
                     if record_events_in_order(
                         &relay, &mut in_flight, deferred, &mut events, &mut session_configuration,
                         &mut user_shells, &mut task_monitors, capturing.as_mut(), startup.as_mut(),
+                        subagents.as_ref(),
                     ).await? {
                         verdict_tasks.shutdown().await;
                         return Ok(());
@@ -832,6 +849,7 @@ async fn settle_antigravity_turn(
     task_monitors: &mut TaskMonitors,
     mut capture: Option<&mut Capture<'_>>,
     mut startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     let queued = events.len();
     if record_queued_runtime_events(
@@ -844,6 +862,7 @@ async fn settle_antigravity_turn(
         queued,
         capture.as_deref_mut(),
         startup.as_deref_mut(),
+        subagents,
     )
     .await?
     {
@@ -865,13 +884,23 @@ async fn settle_antigravity_turn(
         Some(capture) => Some(capture_while_open(capture, relay, events, &mut deferred).await),
         None => None,
     };
-    {
+    let reportable = {
         let mut relay = relay.lock().expect("relay state lock poisoned");
         relay.offer_settle_facts(facts);
         let settled = relay.settle_pending_antigravity_harness_turn();
         relay.offer_settle_facts(None);
         settled?;
-    }
+        // This settlement does not pass through `record_runtime_event_with_facts`,
+        // so take its reportability here under the same lock and deliver it.
+        relay.take_reportable_local_finish()
+    };
+    deliver_local_finish(
+        subagents,
+        &RecordedRuntimeEvent {
+            stopped: false,
+            reportable,
+        },
+    );
     record_events_in_order(
         relay,
         in_flight,
@@ -882,6 +911,7 @@ async fn settle_antigravity_turn(
         task_monitors,
         capture,
         startup,
+        subagents,
     )
     .await
 }
@@ -899,6 +929,7 @@ async fn record_one_runtime_event(
     task_monitors: &mut TaskMonitors,
     capture: Option<&mut Capture<'_>>,
     startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     record_events_in_order(
         relay,
@@ -910,6 +941,7 @@ async fn record_one_runtime_event(
         task_monitors,
         capture,
         startup,
+        subagents,
     )
     .await
 }
@@ -929,6 +961,7 @@ async fn record_events_in_order(
     task_monitors: &mut TaskMonitors,
     mut capture: Option<&mut Capture<'_>>,
     mut startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     while let Some(event) = queue.pop_front() {
         let mut deferred = std::collections::VecDeque::new();
@@ -944,6 +977,7 @@ async fn record_events_in_order(
             task_monitors,
             capture.as_deref_mut(),
             startup.as_deref_mut(),
+            subagents,
         ))
         .await?;
         if stopped {
@@ -966,6 +1000,7 @@ async fn observe_and_record(
     task_monitors: &mut TaskMonitors,
     capture: Option<&mut Capture<'_>>,
     mut startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     // One rule for "a managed child's turn ended": a prompt of ours finishing,
     // or the harness ending a turn it started on its own.
@@ -995,7 +1030,7 @@ async fn observe_and_record(
         _ => None,
     };
     track_user_shell_completion(user_shells, &event);
-    let stopped = record_runtime_event_with_startup(
+    let recorded = record_runtime_event_with_startup(
         relay,
         in_flight,
         event,
@@ -1004,14 +1039,14 @@ async fn observe_and_record(
         startup.as_deref_mut(),
     );
     if let Some((transition, applied)) = reload {
-        let result = match stopped {
-            Ok(stopped) => apply_harness_reload_transition(relay, task_monitors, transition)
+        let result = match recorded {
+            Ok(recorded) => apply_harness_reload_transition(relay, task_monitors, transition)
                 .await
-                .map(|runtime| (stopped, runtime)),
+                .map(|runtime| (recorded, runtime)),
             Err(error) => Err(error),
         };
         return match result {
-            Ok((stopped, runtime)) => {
+            Ok((recorded, runtime)) => {
                 if runtime.is_some() {
                     *session_configuration = SessionConfiguration::OpeningReload;
                     // Overlay and configurators belong to preparation; only the
@@ -1021,7 +1056,8 @@ async fn observe_and_record(
                     }
                 }
                 let _ = applied.send(Ok(runtime));
-                Ok(stopped)
+                deliver_local_finish(subagents, &recorded);
+                Ok(recorded.stopped)
             }
             Err(error) => {
                 let resolution = reload_failure_resolution(relay, format!("{error:#}"))?;
@@ -1038,7 +1074,22 @@ async fn observe_and_record(
             }
         };
     }
-    stopped
+    let recorded = recorded?;
+    deliver_local_finish(subagents, &recorded);
+    Ok(recorded.stopped)
+}
+
+/// Hand off a completed turn's local report without blocking the coordinator.
+fn deliver_local_finish(
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
+    recorded: &RecordedRuntimeEvent,
+) {
+    if recorded.stopped {
+        return;
+    }
+    if let (Some(endpoint), Some(reportable)) = (subagents, &recorded.reportable) {
+        endpoint.spawn_local_finish(reportable.clone());
+    }
 }
 
 fn startup_failure(message: String) -> anyhow::Error {
@@ -1261,7 +1312,7 @@ fn record_runtime_event_with_startup(
     session_configuration: &mut SessionConfiguration,
     work_facts: Option<mj_core::work_facts::WorkFacts>,
     startup: Option<&mut HarnessStartup>,
-) -> Result<bool> {
+) -> Result<RecordedRuntimeEvent> {
     let restarting = matches!(
         event,
         RuntimeEvent::HarnessRestarting { .. } | RuntimeEvent::ContextClearing { .. }
@@ -1319,7 +1370,7 @@ fn record_runtime_event_with_startup(
         }
         _ => None,
     };
-    let stopped = record_runtime_event_with_facts(relay, in_flight, event, work_facts)?;
+    let recorded = record_runtime_event_with_facts(relay, in_flight, event, work_facts)?;
     if let Some(failure) = failure {
         // The worker exits before the runtime's Stopped is recorded. Clear
         // any question the bridge asked while opening, as Stopped would, so
@@ -1354,7 +1405,7 @@ fn record_runtime_event_with_startup(
                     .native_session_is_ready(),
         );
     }
-    Ok(stopped)
+    Ok(recorded)
 }
 
 /// Record the complete batch already emitted by the ACP runtime before
@@ -1372,6 +1423,7 @@ async fn record_runtime_event_batch(
     task_monitors: &mut TaskMonitors,
     mut capture: Option<&mut Capture<'_>>,
     mut startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     if record_one_runtime_event(
         relay,
@@ -1383,6 +1435,7 @@ async fn record_runtime_event_batch(
         task_monitors,
         capture.as_deref_mut(),
         startup.as_deref_mut(),
+        subagents,
     )
     .await?
     {
@@ -1399,6 +1452,7 @@ async fn record_runtime_event_batch(
         queued,
         capture,
         startup,
+        subagents,
     )
     .await
 }
@@ -1414,6 +1468,7 @@ async fn record_queued_runtime_events(
     maximum: usize,
     mut capture: Option<&mut Capture<'_>>,
     mut startup: Option<&mut HarnessStartup>,
+    subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
     for recorded in 0..maximum {
         match events.try_recv() {
@@ -1428,6 +1483,7 @@ async fn record_queued_runtime_events(
                     task_monitors,
                     capture.as_deref_mut(),
                     startup.as_deref_mut(),
+                    subagents,
                 )
                 .await?
                 {
@@ -1466,7 +1522,7 @@ pub(crate) fn record_runtime_event(
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
 ) -> Result<bool> {
-    record_runtime_event_with_facts(relay, in_flight, event, None)
+    record_runtime_event_with_facts(relay, in_flight, event, None).map(|recorded| recorded.stopped)
 }
 
 /// Record one runtime event. `work_facts` is what the worker observed of its
@@ -1476,7 +1532,7 @@ pub(crate) fn record_runtime_event_with_facts(
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
     work_facts: Option<mj_core::work_facts::WorkFacts>,
-) -> Result<bool> {
+) -> Result<RecordedRuntimeEvent> {
     let stopped = matches!(event, RuntimeEvent::Stopped);
     let mut relay = relay.lock().expect("relay state lock poisoned");
     // A prompt's facts ride in its own outcome below; for any other event they
@@ -1859,7 +1915,10 @@ pub(crate) fn record_runtime_event_with_facts(
     }
     // An event that settled nothing leaves the observation unused.
     relay.offer_settle_facts(None);
-    Ok(stopped)
+    Ok(RecordedRuntimeEvent {
+        stopped,
+        reportable: relay.take_reportable_local_finish(),
+    })
 }
 
 pub(crate) fn interrupt_in_flight(
@@ -2552,6 +2611,7 @@ mod startup_tests {
                 None,
                 Some(startup),
                 None,
+                None,
             ));
             match arrival {
                 Arrival::AdvancesThenStalls => {
@@ -3137,6 +3197,7 @@ mod staged_reload_tests {
                 &mut TaskMonitors::default(),
                 None,
                 Some(&mut startup),
+                None,
             )
             .await
             .unwrap();

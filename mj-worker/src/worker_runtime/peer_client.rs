@@ -90,6 +90,11 @@ pub(crate) struct PreparedPeerSend {
 }
 
 impl LocalPeer {
+    /// This worker's immutable launch identity.
+    pub(crate) fn info(&self) -> &WorkerPeerInfo {
+        &self.peer
+    }
+
     /// Resolve the parent worker this session may message directly.
     pub(crate) fn resolve_parent(&self) -> Option<PeerTarget> {
         let parent = self.peer.parent_session_id.as_deref()?;

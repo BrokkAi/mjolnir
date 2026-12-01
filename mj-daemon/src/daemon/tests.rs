@@ -20032,3 +20032,56 @@ async fn first_worker_target_publication_excludes_an_owned_interrupted_create() 
     RuntimeState::wait_lifecycle_result(result).await.unwrap();
     writer.shutdown().unwrap();
 }
+
+/// The `RequestReview` barrier: a protocol-101 worker is told a review is open
+/// before the request that opened it is completed, so a concurrent handback
+/// cannot settle locally against a review the worker has not seen yet.
+#[tokio::test]
+async fn request_review_publishes_review_open_before_completing() {
+    let mut manager = TestRemoteManager::new().await;
+    manager
+        .publisher
+        .publish("session-1".to_owned(), ready_startup_view())
+        .await
+        .unwrap();
+    let state = test_runtime_state_with_manager(&manager);
+    // The submit waits for this test to answer it, so it runs beside the read.
+    let publishing = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move { state.confirm_review_open_for("session-1").await }
+    });
+    let request = tokio::time::timeout(Duration::from_secs(5), manager.requests.recv())
+        .await
+        .expect("the review-open command reaches the worker")
+        .expect("the manager is still running");
+    match request {
+        RemoteSessionRequest::Submit {
+            command: RelayCommand::SetReviewOpen { open },
+            reply,
+            ..
+        } => {
+            assert!(open, "opening a review publishes open");
+            reply.send(Ok(1)).unwrap();
+        }
+        other => panic!("expected SetReviewOpen, got {}", other.session_id()),
+    }
+
+    // A worker that already says a review is open needs no second command.
+    let mut view = ready_startup_view();
+    view.snapshot.as_mut().unwrap().operational.review_open = true;
+    manager
+        .publisher
+        .publish("session-1".to_owned(), view)
+        .await
+        .unwrap();
+    publishing.await.unwrap();
+    // The published view says a review is already open, so this call returns
+    // without submitting anything.
+    state.confirm_review_open_for("session-1").await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), manager.requests.recv())
+            .await
+            .is_err(),
+        "an already-open review is not published twice"
+    );
+}

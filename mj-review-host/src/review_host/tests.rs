@@ -62,6 +62,16 @@ struct FakeManager {
     /// Refusals the next captures answer with, in order, the way a lease
     /// the recovery copy holds refuses a reviewer action.
     capture_refusals: std::collections::VecDeque<String>,
+    /// Every `SetReviewOpen` the host published, in order. The fake answers
+    /// them like any other submit, so tests that assert an exact next request
+    /// are not disturbed by review-open bookkeeping.
+    review_open_submits: Vec<bool>,
+    /// The requested `review_open` values, including attempts that failed, in
+    /// submission order.
+    review_open_attempts: Vec<bool>,
+    /// How many of the next `SetReviewOpen` submissions fail as if the worker
+    /// could not be reached.
+    review_open_failures: usize,
     _shutdown: mj_session_runtime::session_manager::SessionManagerShutdown,
     _targets: tokio::sync::watch::Sender<Vec<RelaySessionTarget>>,
 }
@@ -86,6 +96,9 @@ impl FakeManager {
             requests: channels.requests,
             publisher: channels.publisher,
             capture_refusals: std::collections::VecDeque::new(),
+            review_open_submits: Vec::new(),
+            review_open_attempts: Vec::new(),
+            review_open_failures: 0,
             _shutdown: channels.shutdown,
             _targets: channels.targets,
         };
@@ -116,11 +129,35 @@ impl FakeManager {
     }
 
     /// The next request the host makes, or a failure if it makes none.
+    ///
+    /// `SetReviewOpen` publications are answered here and recorded, because
+    /// they are bookkeeping beside the review work a test asserts on.
     async fn next(&mut self) -> RemoteSessionRequest {
-        tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
-            .await
-            .expect("the host makes a request")
-            .expect("the manager is still running")
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+                .await
+                .expect("the host makes a request")
+                .expect("the manager is still running");
+            match request {
+                RemoteSessionRequest::Submit {
+                    command: RelayCommand::SetReviewOpen { open },
+                    reply,
+                    ..
+                } => {
+                    self.review_open_attempts.push(open);
+                    if self.review_open_failures > 0 {
+                        self.review_open_failures -= 1;
+                        let _ = reply.send(Err(mj_client::session::SubmitFailure::from(
+                            "worker unreachable",
+                        )));
+                    } else {
+                        self.review_open_submits.push(open);
+                        let _ = reply.send(Ok(1));
+                    }
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Answers reviewer actions until one matches `wanted`, which is then
@@ -172,6 +209,39 @@ impl FakeManager {
                     let _ = reply.send(Ok(1));
                 }
                 other => panic!("unexpected request {}", other.session_id()),
+            }
+        }
+    }
+
+    /// The next `SetReviewOpen` submission, left unanswered so a test can see
+    /// what the host does while it is in flight.
+    async fn next_review_open_held(
+        &mut self,
+    ) -> (
+        bool,
+        oneshot::Sender<std::result::Result<u64, mj_client::session::SubmitFailure>>,
+    ) {
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+                .await
+                .expect("the host makes a request")
+                .expect("the manager is still running");
+            match request {
+                RemoteSessionRequest::Submit {
+                    command: RelayCommand::SetReviewOpen { open },
+                    reply,
+                    ..
+                } => {
+                    self.review_open_attempts.push(open);
+                    return (open, reply);
+                }
+                RemoteSessionRequest::Reviewer { action, reply, .. } => {
+                    let _ = reply.send(answer_for(&action));
+                }
+                RemoteSessionRequest::Submit { reply, .. } => {
+                    let _ = reply.send(Ok(1));
+                }
+                _ => {}
             }
         }
     }
@@ -2404,6 +2474,7 @@ fn observe_question(host: &TurnReviewHost, child: &str, message: &str) {
     host.events
         .send(HostEvent::View {
             protocol: None,
+            worker_review_open: None,
             session_id: child.into(),
             snapshot: Some(Box::new(snapshot)),
         })
@@ -3660,11 +3731,25 @@ async fn the_end_of_a_turn_arms_no_review() {
             host.observe(&session, &view_of(&session, execution, prompt_driven));
         }
     }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(300), manager.requests.recv())
-            .await
-            .is_err()
-    );
+    // Publishing `review_open` is bookkeeping beside a review; nothing the
+    // host does here may start one.
+    let armed = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match manager.requests.recv().await {
+                Some(RemoteSessionRequest::Submit {
+                    command: RelayCommand::SetReviewOpen { .. },
+                    reply,
+                    ..
+                }) => {
+                    let _ = reply.send(Ok(1));
+                }
+                Some(other) => return other,
+                None => std::future::pending().await,
+            }
+        }
+    })
+    .await;
+    assert!(armed.is_err(), "a view must not arm a review");
     assert!(host.view(&session).is_none());
     host.shutdown().await.unwrap();
 }
@@ -6658,5 +6743,265 @@ async fn a_verdict_for_one_root_leaves_the_findings_of_the_other_roots_of_an_old
     assert_eq!(state.push_findings.len(), 1);
     assert!(!state.push_findings[0].covers(std::path::Path::new("/workspace/a")));
     assert!(state.push_findings[0].covers(std::path::Path::new("/workspace/b")));
+    host.shutdown().await.unwrap();
+}
+
+/// Drain whatever the host asks for while `ready` says the expected
+/// publications have not all arrived yet.
+async fn drain_until(
+    manager: &mut FakeManager,
+    deadline: Duration,
+    mut ready: impl FnMut(&FakeManager) -> bool,
+) {
+    let started = std::time::Instant::now();
+    while !ready(manager) {
+        assert!(
+            started.elapsed() < deadline,
+            "review-open publications did not arrive: {:?}",
+            manager.review_open_submits
+        );
+        let request =
+            tokio::time::timeout(Duration::from_millis(50), manager.requests.recv()).await;
+        match request {
+            Ok(Some(RemoteSessionRequest::Reviewer { action, reply, .. })) => {
+                let _ = reply.send(answer_for(&action));
+            }
+            Ok(Some(RemoteSessionRequest::Submit {
+                command: RelayCommand::SetReviewOpen { open },
+                reply,
+                ..
+            })) => {
+                manager.review_open_attempts.push(open);
+                if manager.review_open_failures > 0 {
+                    manager.review_open_failures -= 1;
+                    let _ = reply.send(Err(mj_client::session::SubmitFailure::from(
+                        "worker unreachable",
+                    )));
+                } else {
+                    manager.review_open_submits.push(open);
+                    let _ = reply.send(Ok(1));
+                }
+            }
+            Ok(Some(RemoteSessionRequest::Submit { reply, .. })) => {
+                let _ = reply.send(Ok(1));
+            }
+            Ok(Some(_)) | Ok(None) | Err(_) => {}
+        }
+    }
+}
+
+/// A protocol-101 worker is told to open a review and told to close it, so a
+/// local handback can decide from its own journal whether a review is open.
+#[tokio::test]
+async fn review_open_is_published_to_a_protocol_101_worker_on_open_and_close() {
+    let session = session_id("reviewopen-publish");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    let published = view_of(
+        &session,
+        mj_core::state::MaterializedExecutionState::Idle,
+        false,
+    );
+    host.observe(&session, &published);
+
+    let starting = host.clone();
+    let session_for_start = session.clone();
+    mj_core::runtime::spawn(async move {
+        let _ = starting.start(&session_for_start).await;
+    });
+    drain_until(&mut manager, Duration::from_secs(5), |manager| {
+        manager.review_open_submits.contains(&true)
+    })
+    .await;
+    // The review is being prepared now; cancel it once its capture is in
+    // flight so the preparation actually ends and the host closes the work.
+    manager
+        .next_reviewer(|_, action| matches!(action, ReviewerAction::CaptureDelta { .. }))
+        .await;
+    // The preparation may have failed on its own before the cancel lands; the
+    // host reaching "no open work" is what matters.
+    let _ = host.resolve(&session, Resolution::Cancelled).await;
+    drain_until(&mut manager, Duration::from_secs(5), |manager| {
+        manager.review_open_submits.contains(&false)
+    })
+    .await;
+    assert_eq!(
+        manager.review_open_submits.first(),
+        Some(&true),
+        "a review that opened is published before its close"
+    );
+    host.shutdown().await.unwrap();
+}
+
+/// A worker that predates `SetReviewOpen` is never sent it: it cannot apply
+/// the command, and its handbacks settle through the daemon.
+#[tokio::test]
+async fn review_open_is_never_published_to_an_older_worker() {
+    let session = session_id("reviewopen-old");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    let mut published = view_of(
+        &session,
+        mj_core::state::MaterializedExecutionState::Idle,
+        false,
+    );
+    published
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .operational
+        .relay_protocol_version = Some(100);
+    host.observe(&session, &published);
+
+    let starting = host.clone();
+    let session_for_start = session.clone();
+    mj_core::runtime::spawn(async move {
+        let _ = starting.start(&session_for_start).await;
+    });
+    // Answer a few requests so a publication would have had every chance to
+    // surface; none may.
+    for _ in 0..3 {
+        if let Ok(Some(request)) =
+            tokio::time::timeout(Duration::from_millis(100), manager.requests.recv()).await
+        {
+            match request {
+                RemoteSessionRequest::Reviewer { action, reply, .. } => {
+                    let _ = reply.send(answer_for(&action));
+                }
+                RemoteSessionRequest::Submit { reply, .. } => {
+                    let _ = reply.send(Ok(1));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        manager.review_open_submits.is_empty(),
+        "an older worker must not be sent SetReviewOpen"
+    );
+    host.shutdown().await.unwrap();
+}
+
+/// A publication that fails never spins: the next attempt waits for a view
+/// that shows the worker still disagrees.
+#[tokio::test]
+async fn a_failed_review_open_publish_waits_for_a_view() {
+    let session = session_id("reviewopen-fail");
+    let mut manager = FakeManager::new(&session).await;
+    manager.review_open_failures = 1;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    let starting = host.clone();
+    let session_for_start = session.clone();
+    mj_core::runtime::spawn(async move {
+        let _ = starting.start(&session_for_start).await;
+    });
+    drain_until(&mut manager, Duration::from_secs(5), |manager| {
+        !manager.review_open_attempts.is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        manager.review_open_attempts.len(),
+        1,
+        "a failed publication must not retry until a view arrives: {:?}",
+        manager.review_open_attempts
+    );
+    // A view where the worker still disagrees clears the failure and retries.
+    // The desired value may have changed while the review work wrapped up, so
+    // offer both worker values; exactly one differs from it.
+    for open in [true, false] {
+        let mut published = view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        );
+        published.snapshot.as_mut().unwrap().operational.review_open = open;
+        host.observe(&session, &published);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if manager.review_open_attempts.len() >= 2 {
+            break;
+        }
+    }
+    drain_until(&mut manager, Duration::from_secs(5), |manager| {
+        manager.review_open_attempts.len() >= 2
+    })
+    .await;
+    assert_eq!(
+        manager.review_open_attempts.len(),
+        2,
+        "the view retries exactly once"
+    );
+    host.shutdown().await.unwrap();
+}
+
+/// At most one `SetReviewOpen` is in flight per session; a desired-value flip
+/// waits for the current RPC so the worker never receives them out of order.
+#[tokio::test]
+async fn review_open_publications_never_overlap() {
+    let session = session_id("reviewopen-fifo");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    let starting = host.clone();
+    let session_for_start = session.clone();
+    mj_core::runtime::spawn(async move {
+        let _ = starting.start(&session_for_start).await;
+    });
+    let (first_open, first_reply) = manager.next_review_open_held().await;
+    assert!(first_open, "opening the review publishes open first");
+
+    // End the review while the open publication is still unanswered.
+    let _ = host.resolve(&session, Resolution::Cancelled).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(host.has_open_review(&session).await, Ok(false)) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the review work ends");
+    let mut published = view_of(
+        &session,
+        mj_core::state::MaterializedExecutionState::Idle,
+        false,
+    );
+    published.snapshot.as_mut().unwrap().operational.review_open = true;
+    host.observe(&session, &published);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        manager.review_open_attempts.len(),
+        1,
+        "no second publication may start while the first is in flight: {:?}",
+        manager.review_open_attempts
+    );
+
+    first_reply.send(Ok(1)).unwrap();
+    let (second_open, second_reply) = manager.next_review_open_held().await;
+    assert!(
+        !second_open,
+        "the close is published after the open completes"
+    );
+    second_reply.send(Ok(1)).unwrap();
     host.shutdown().await.unwrap();
 }

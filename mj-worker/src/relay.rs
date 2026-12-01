@@ -36,6 +36,8 @@ mod in_place_move_tests;
 mod journal;
 mod native_history;
 mod replay;
+mod reporting;
+pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
 #[cfg(unix)]
 mod reviewer_admission;
@@ -192,6 +194,77 @@ struct PendingNativeResume {
     goal: Option<mj_core::goal::GoalSnapshot>,
 }
 
+/// A turn the worker may report to its colocated parent without the daemon.
+///
+/// Computed and taken under the relay lock, so either Turn A is reported
+/// before Turn B can be dispatched, or it is not reported at all.
+#[derive(Debug, Clone)]
+pub(crate) struct ReportableLocalFinish {
+    pub start_position: u64,
+    pub completed_ordinal: u64,
+    /// The relay command whose turn this was: the outer prompt when a steer
+    /// moved the turn to a queued prompt.
+    pub command_id: String,
+    pub handback_message: Option<String>,
+    pub last_assistant_message: Option<String>,
+    pub work_facts: mj_core::work_facts::WorkFacts,
+}
+
+/// The running turn's report span and its last assistant message segment.
+///
+/// Mirrors `mj-transcript`'s projection: a turn starts at the prompt's
+/// `CommandStarted` ordinal (or the steer event that moved it, or the
+/// autonomous harness turn), and an assistant message segment ends where the
+/// projection closes the agent stream.
+#[derive(Debug, Default)]
+struct LocalTurnReport {
+    /// Start ordinal of the turn the current reply belongs to.
+    start_position: Option<u64>,
+    /// The relay command whose completion ends the turn.
+    command_id: Option<String>,
+    /// The prompt a steer moved the turn to. Its root differs from the outer
+    /// prompt's, and a handback may name either.
+    steered_command_id: Option<String>,
+    /// Non-empty assistant text since the last stream-closing event.
+    segment: String,
+    /// The last closed non-empty assistant segment in this turn.
+    last_segment: String,
+}
+
+impl LocalTurnReport {
+    fn reset_at(&mut self, start_position: u64, command_id: String) {
+        *self = Self {
+            start_position: Some(start_position),
+            command_id: Some(command_id),
+            ..Self::default()
+        };
+    }
+
+    fn close_segment(&mut self) {
+        if !self.segment.trim().is_empty() {
+            self.last_segment = std::mem::take(&mut self.segment);
+        } else {
+            self.segment.clear();
+        }
+    }
+
+    fn last_message(&self) -> Option<String> {
+        let text = if self.segment.trim().is_empty() {
+            &self.last_segment
+        } else {
+            &self.segment
+        };
+        (!text.trim().is_empty()).then(|| text.clone())
+    }
+}
+
+/// Whether `command_id` ends the tracked turn, directly or as the steer that
+/// moved it.
+fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
+    turn.command_id.as_deref() == Some(command_id)
+        || turn.steered_command_id.as_deref() == Some(command_id)
+}
+
 /// The relay behind its lock. Every change to the relay takes this lock
 /// through [`Self::lock`], so each such release is counted as a possible
 /// change: a connection waiting for one (see
@@ -338,6 +411,16 @@ pub struct DurableRelay {
     /// permits a `PostToolUse` delivery.
     mailbox_delivery_mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
     snapshot: RelaySnapshot,
+    /// The running turn's report span and last assistant message segment.
+    /// Process-local: a restart reconstructs what it can from `hot_events`,
+    /// and defers a turn whose start is no longer retained.
+    local_turn: LocalTurnReport,
+    /// Whether this worker's child was given the `handback` tool. Set from the
+    /// accepted launch; a child without it reports its last message instead.
+    handback_tool: bool,
+    /// The reportability decision computed by the latest completion
+    /// transition, taken by the dispatcher under the same relay lock.
+    pending_local_finish: Option<ReportableLocalFinish>,
     /// Canonical, non-overlapping slices of the durable journal. Event bodies
     /// stay on disk; only enough metadata to locate a requested ordinal is
     /// retained in memory.
@@ -1204,6 +1287,9 @@ impl DurableRelay {
                 .unwrap_or_default(),
             mailbox_delivery_mode: None,
             snapshot,
+            local_turn: LocalTurnReport::default(),
+            handback_tool: false,
+            pending_local_finish: None,
             journal_spans,
             hot_events,
             replay_cursors: VecDeque::new(),
@@ -1451,6 +1537,7 @@ impl DurableRelay {
         relay.recover_nonterminal_commands()?;
         relay.ensure_initial_commands_succeeded()?;
         relay.promote_next_queued_command()?;
+        relay.rebuild_local_turn();
         if !checkpoint_only {
             // No locator task survives a worker process. Record the final
             // no-result observation for any request interrupted by the restart.
@@ -2432,31 +2519,41 @@ impl DurableRelay {
     fn settle_harness_turn(&mut self, origin: Option<String>, stop_reason: &str) -> Result<()> {
         let settled_ordinal = self.snapshot.harness_turn.map(|turn| turn.first_ordinal);
         let work_facts = self.pending_settle_facts.take().map(Box::new);
-        self.append_relay_event(
+        let autonomous = self
+            .snapshot
+            .autonomous_harness_turn()
+            .filter(|_| self.snapshot.active_prompt.is_none())
+            .map(|turn| mj_core::relay::SettledHarnessTurn {
+                start_ordinal: turn.first_ordinal,
+                // claude-agent-acp 0.99.0 / Claude Code 2.1.308 (2026-11-06)
+                // forwards SDK results, including error-shaped interrupted cycles.
+                // Its interrupt has no yield deadline: a result can arrive after
+                // stop_unanswered. The snapshot's recorded stop owns the
+                // cancellation reason.
+                stop_reason: if self
+                    .snapshot
+                    .cancelling_harness_turn
+                    .is_some_and(|stop| stop.first_ordinal == turn.first_ordinal)
+                {
+                    "cancelled".into()
+                } else {
+                    stop_reason.into()
+                },
+                work_facts,
+            });
+        // The reportability decision needs the turn's own reason and facts
+        // after the event applies; the event consumes them.
+        let settled_report = autonomous.as_ref().map(|turn| {
+            (
+                turn.start_ordinal,
+                turn.stop_reason.clone(),
+                turn.work_facts.as_deref().cloned(),
+            )
+        });
+        let ordinal = self.append_relay_event(
             None,
             RelayObservation::HarnessTurnSettled {
-                autonomous: self
-                    .snapshot
-                    .autonomous_harness_turn()
-                    .filter(|_| self.snapshot.active_prompt.is_none())
-                    .map(|turn| mj_core::relay::SettledHarnessTurn {
-                        start_ordinal: turn.first_ordinal,
-                        // claude-agent-acp 0.99.0 / Claude Code 2.1.308 (2026-11-06)
-                        // forwards SDK results, including error-shaped interrupted cycles.
-                        // Its interrupt has no yield deadline: a result can arrive after
-                        // stop_unanswered. The snapshot's recorded stop owns the
-                        // cancellation reason.
-                        stop_reason: if self
-                            .snapshot
-                            .cancelling_harness_turn
-                            .is_some_and(|stop| stop.first_ordinal == turn.first_ordinal)
-                        {
-                            "cancelled".into()
-                        } else {
-                            stop_reason.into()
-                        },
-                        work_facts,
-                    }),
+                autonomous,
                 origin,
                 // The projection cannot see `active_prompt`, so the event has
                 // to carry whether a prompt of ours is still running.
@@ -2474,7 +2571,16 @@ impl DurableRelay {
                 *ordinal = None;
             }
         }
-        self.persist_activity_transition()
+        self.persist_activity_transition()?;
+        // Strictly after any promotion the append performed: an autonomous
+        // turn is reportable only when nothing newer took over the session.
+        self.pending_local_finish = match settled_report {
+            Some((start_ordinal, stop_reason, work_facts)) => {
+                self.autonomous_local_finish(start_ordinal, &stop_reason, work_facts, ordinal)
+            }
+            None => None,
+        };
+        Ok(())
     }
 
     /// Whether agent output arriving now belongs to no turn: no prompt runs,
@@ -3186,6 +3292,8 @@ mod continuation_tests;
 
 #[cfg(test)]
 mod handback_tests;
+#[cfg(test)]
+mod reporting_tests;
 
 /// Seed once at the legacy persisted-format boundary, never during publication.
 fn seed_legacy_open_request(snapshot: &mut RelaySnapshot) {

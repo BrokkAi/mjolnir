@@ -4,6 +4,14 @@ impl HostState {
     /// Returns true once shutdown has drained persistence and the host loop may
     /// stop.
     pub async fn handle(&mut self, event: HostEvent) -> bool {
+        let stopped = Box::pin(self.dispatch(event)).await;
+        // Every handling path can open, close, prepare or cancel a review.
+        // Reconciling here catches all of them, including recovery settling.
+        self.sync_all_review_open();
+        stopped
+    }
+
+    async fn dispatch(&mut self, event: HostEvent) -> bool {
         if let Some(reason) = &self.startup_failure {
             // A group restored before recovery failed still runs: its events,
             // and questions about whether it is open, are answered as usual.
@@ -79,7 +87,56 @@ impl HostState {
                 session_id,
                 snapshot,
                 protocol,
-            } => self.observe(session_id, snapshot, protocol).await,
+                worker_review_open,
+            } => {
+                if let Some(sync) = self.review_open.get_mut(&session_id) {
+                    sync.protocol = protocol;
+                    sync.worker_open = worker_review_open;
+                    // A fresh view is the retry trigger after a failed
+                    // publication.
+                    sync.failed_desired = None;
+                } else {
+                    self.review_open.insert(
+                        session_id.clone(),
+                        ReviewOpenSync {
+                            protocol,
+                            worker_open: worker_review_open,
+                            in_flight: None,
+                            failed_desired: None,
+                        },
+                    );
+                }
+                self.observe(session_id, snapshot, protocol).await
+            }
+            HostEvent::ReviewOpenPublished {
+                session_id,
+                desired,
+                result,
+            } => {
+                if let Some(sync) = self.review_open.get_mut(&session_id) {
+                    if sync.in_flight == Some(desired) {
+                        sync.in_flight = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            sync.worker_open = Some(desired);
+                            sync.failed_desired = None;
+                        }
+                        Err(ref error) => {
+                            sync.failed_desired = Some(desired);
+                            tracing::debug!(
+                                session_id = %session_id,
+                                open = desired,
+                                %error,
+                                "could not publish review-open; retrying on the next view"
+                            );
+                        }
+                    }
+                }
+                // `handle` reconciles after this event: a success sends any
+                // newer desired value in order, and a failure is not retried
+                // until a view reports the worker still disagrees.
+            }
             HostEvent::Retain { live } => self.retain_sessions(&live),
             HostEvent::StartPush {
                 session_id,

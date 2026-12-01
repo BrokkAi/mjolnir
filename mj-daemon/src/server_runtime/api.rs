@@ -604,7 +604,8 @@ impl ExportRuntime for RuntimeState {
         paths: Vec<String>,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async move {
-            self.review_host()
+            let accepted = self
+                .review_host()
                 .begin_push(
                     &session_id,
                     if paths.is_empty() {
@@ -616,7 +617,12 @@ impl ExportRuntime for RuntimeState {
                     },
                 )
                 .await
-                .map_err(|error| anyhow!("request_review refused: {}", error.0))
+                .map_err(|error| anyhow!("request_review refused: {}", error.0))?;
+            // The review is open in the host now. Publish that fact on the
+            // worker's own journal before the caller can hand back: a local
+            // handback must never settle against a review that is already open.
+            self.confirm_review_open_for(&session_id).await;
+            Ok(accepted)
         })
     }
 
@@ -2375,6 +2381,14 @@ impl ApiBackend {
             } else {
                 None
             };
+            // The child's worker records a local handback before the daemon
+            // sees it. Store it before anything judges the child's report.
+            let operational = view
+                .as_ref()
+                .and_then(|view| view.snapshot.as_ref())
+                .map(|snapshot| (*snapshot.operational).clone());
+            crate::daemon::delegation::sync_child_handbacks_from_view(id, operational.as_ref())
+                .await?;
             observations.push(ChildObservation {
                 record,
                 parking,
@@ -3004,6 +3018,63 @@ impl ApiBackend {
                 }
                 keep
             });
+        }
+        // A child's worker may already have delivered a completed turn's
+        // report straight to a colocated parent. Suppress the daemon's own
+        // notice only for a clean completed finish with no unanswered mailbox
+        // events, and only when the worker's durable receipt covers exactly
+        // this identity. Anything else (a failed turn, an unanswered wake)
+        // must still reach the parent as the daemon's correction.
+        if !ready.is_empty() {
+            let mut suppressed = Vec::new();
+            for child in &ready {
+                let Some(identity) = child.identity.as_ref() else {
+                    continue;
+                };
+                if child.state != "completed" || !child.progress.unanswered_event_keys.is_empty() {
+                    continue;
+                }
+                let mj_core::subagent::SubagentFinishIdentity::Turn {
+                    completed_ordinal, ..
+                } = identity
+                else {
+                    continue;
+                };
+                let id = child.relation.child_session_id.clone();
+                let Some(handle) = self.session_handle(id.clone()).await? else {
+                    continue;
+                };
+                let Some(operational) = handle
+                    .view()
+                    .snapshot
+                    .map(|snapshot| (*snapshot.operational).clone())
+                else {
+                    continue;
+                };
+                crate::daemon::delegation::sync_child_handbacks_from_view(&id, Some(&operational))
+                    .await?;
+                if operational.locally_reported_finishes.iter().any(|receipt| {
+                    receipt.completed_ordinal == *completed_ordinal && &receipt.identity == identity
+                }) {
+                    suppressed.push((id, identity.clone()));
+                }
+            }
+            if !suppressed.is_empty() {
+                let rows = suppressed.clone();
+                blocking("record locally reported child finishes", move || {
+                    for (id, identity) in rows {
+                        mj_controller::database::record_locally_reported_finish(&id, &identity)?;
+                    }
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await?;
+                let suppressed: std::collections::BTreeSet<String> =
+                    suppressed.into_iter().map(|(id, _)| id).collect();
+                ready.retain(|child| !suppressed.contains(&child.relation.child_session_id));
+                for id in suppressed {
+                    reconciled.children.insert(id, ChildDisposition::Reported);
+                }
+            }
         }
         // Told failures stay listed until they leave the delivery window, so
         // the store, not this snapshot, says which are news.

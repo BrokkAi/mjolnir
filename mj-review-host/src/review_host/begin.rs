@@ -1,6 +1,83 @@
 use super::*;
 
 impl HostState {
+    /// Whether this session's worker should consider a review open.
+    ///
+    /// This is the host's own `has_open_work` view plus startup: until the
+    /// interrupted-review sweep ends, a worker must not settle a handback
+    /// locally, because a review may exist that has not been restored yet.
+    pub fn desired_review_open(&self, session_id: &str) -> bool {
+        !self.startup_ready || self.startup_failure.is_some() || self.has_open_work(session_id)
+    }
+
+    /// Publishes the desired value for every session whose worker reports a
+    /// different one. Cheap when nothing differs.
+    pub fn sync_all_review_open(&mut self) {
+        let sessions: Vec<String> = self.review_open.keys().cloned().collect();
+        for session_id in sessions {
+            self.sync_review_open(&session_id);
+        }
+    }
+
+    /// Publishes `review_open` to one protocol-101 worker when the worker's
+    /// last view disagrees with what the host wants.
+    ///
+    /// A submission that never arrives is retried by the next view that still
+    /// disagrees; nothing here blocks the host's task, and a disconnected
+    /// worker is never an error.
+    pub fn sync_review_open(&mut self, session_id: &str) {
+        let desired = self.desired_review_open(session_id);
+        let Some(sync) = self.review_open.get_mut(session_id) else {
+            return;
+        };
+        if sync
+            .protocol
+            .is_none_or(|protocol| protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)
+        {
+            return;
+        }
+        if sync.worker_open == Some(desired)
+            || sync.in_flight.is_some()
+            || sync.failed_desired == Some(desired)
+        {
+            return;
+        }
+        sync.in_flight = Some(desired);
+        let control = self.control.clone();
+        let events = self.events.clone();
+        let session_id = session_id.to_owned();
+        mj_core::runtime::spawn(async move {
+            let result = publish_review_open(control, &session_id, desired).await;
+            let _ = events.send(HostEvent::ReviewOpenPublished {
+                session_id,
+                desired,
+                result,
+            });
+        });
+    }
+}
+
+/// Submits and confirms one `SetReviewOpen` on the session's own relay
+/// connection.
+async fn publish_review_open(
+    control: SessionManagerControl,
+    session_id: &str,
+    open: bool,
+) -> Result<(), String> {
+    let handle = control
+        .find_session(session_id)
+        .await
+        .map_err(|error| format!("{error:#}"))?
+        .ok_or_else(|| "the session has no live worker".to_owned())?;
+    let command_id = new_command_id("review-open").map_err(|error| format!("{error:#}"))?;
+    handle
+        .submit(command_id, RelayCommand::SetReviewOpen { open })
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("{error:#}"))
+}
+
+impl HostState {
     /// Records one session's view for reviewer-child questions and recovery.
     pub async fn observe(
         &mut self,
