@@ -175,6 +175,7 @@ fn a_disconnected_view_without_a_snapshot_stops_stale_animation() {
             attention: Default::default(),
             snapshot: None,
             connected: false,
+            connection_generation: 0,
             error: None,
         }),
     );
@@ -411,6 +412,7 @@ fn managed_view(session: MaterializedSession) -> ManagedSessionView {
             .into(),
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
@@ -600,6 +602,7 @@ fn a_transient_error_before_the_first_snapshot_keeps_the_loading_row() {
         attention: Default::default(),
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::Unreachable("database is busy".into())),
     };
 
