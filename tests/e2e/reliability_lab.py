@@ -986,6 +986,27 @@ pull_policy = "never"
     ) -> object:
         return daemon_request(self.data, action, request_id, timeout)
 
+    def terminal_request(
+        self, path: str, body: object, *, timeout: float = 5 * TIMEOUT_SCALE
+    ) -> object:
+        endpoint = json.loads((self.data / "api-endpoint.json").read_text())
+        request = urllib.request.Request(
+            f"http://{endpoint['address']}{path}",
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={
+                "Authorization": "Bearer " + endpoint["token"],
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = response.read()
+                return json.loads(payload) if payload else None
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            raise ScenarioFailure(f"terminal request {path} failed ({error.code}): {detail}") from error
+
     def request(
         self, method: str, path: str, body: object | None = None, *, timeout: float = 5 * TIMEOUT_SCALE
     ) -> tuple[int, object | None]:
@@ -1487,6 +1508,30 @@ pull_policy = "never"
             == "running",
             "active prompt before Stop",
         )
+
+        def acp_messages() -> list[dict[str, object]]:
+            log = self.runtime_root / "fake-acp.log"
+            if not log.exists():
+                return []
+            # The fixture appends one JSON line at a time; ignore a line still
+            # being written when this reader observes it.
+            return [json.loads(line) for line in log.read_text().splitlines(keepends=True)
+                    if line.endswith("\n")]
+
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            if any(
+                item.get("method") == "session/prompt"
+                and any(block.get("text") == prompt for block in item.get("params", {}).get("prompt", []))
+                for item in acp_messages()
+            ):
+                break
+            time.sleep(0.05)
+        else:
+            raise ScenarioFailure("fake harness did not receive the active prompt")
+        cancellations_before_stop = sum(
+            item.get("method") == "session/cancel" for item in acp_messages()
+        )
         self.record_action("active-prompt", session_id=session_id, text=prompt)
 
         started = time.monotonic()
@@ -1518,18 +1563,13 @@ pull_policy = "never"
             )
         self.record_action("active-stop", session_id=session_id, elapsed_seconds=elapsed)
 
-        marker = "active turn cancellation settled before checkpoint barrier"
         deadline = time.monotonic() + 5 * TIMEOUT_SCALE
         while time.monotonic() < deadline:
-            logs = self.data / "logs"
-            text = "\n".join(
-                path.read_text(errors="replace") for path in logs.glob("*.log")
-            )
-            if marker in text:
+            if sum(item.get("method") == "session/cancel" for item in acp_messages()) > cancellations_before_stop:
                 break
             time.sleep(0.05)
         else:
-            raise ScenarioFailure("controller log did not record active-turn preemption")
+            raise ScenarioFailure("fake harness did not receive active-turn cancellation")
 
         status, _ = self.request(
             "POST",

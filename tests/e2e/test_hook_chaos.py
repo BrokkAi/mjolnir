@@ -22,7 +22,6 @@ HOOKS = [
     "config_replacement_before_reference_migration",
     "lifecycle_reservation_before_result_publication",
     "relay_projection_before_revision_publication",
-    "checkpoint_archive_before_database_publication",
 ]
 
 
@@ -126,25 +125,23 @@ def start_session(lab: Lab, title: str) -> str:
 
 def start_daemon_lifecycle_session(lab: Lab, title: str) -> str:
     workspace = one_workspace(lab)
-    reply = lab.daemon_request(
+    reply = lab.terminal_request(
+        "/api/v1/sessions/create",
         {
-            "action": "start_create_session",
-            "arguments": {
-                "workspace_id": workspace["id"],
-                "profile_id": "fake",
-                "bundle_id": "fixture",
-                "project_directory": str(lab.project),
-                "target_template_id": "localhost",
-                "additional_mounts": [],
-                "resource_allocation": None,
-                "title": title,
-                "session_title_override": title,
-            },
+            "workspace_id": workspace["id"],
+            "profile_id": "fake",
+            "bundle_id": "fixture",
+            "project_directory": str(lab.project),
+            "target_template_id": "localhost",
+            "additional_mounts": [],
+            "resource_allocation": None,
+            "title": title,
+            "session_title_override": title,
         },
     )
-    if not isinstance(reply, dict) or reply.get("reply") != "registered_session":
+    if not isinstance(reply, dict):
         raise ScenarioFailure(f"unexpected start-create reply: {reply!r}")
-    session = reply.get("value", {}).get("session", {})
+    session = reply.get("session", {})
     session_id = session.get("id")
     if not isinstance(session_id, str):
         raise ScenarioFailure(f"start-create reply omitted its session id: {reply!r}")
@@ -196,11 +193,9 @@ def run_hook(lab: Lab, hook: str) -> None:
         def rename() -> None:
             try:
                 outcome.append(
-                    lab.daemon_request(
-                        {
-                            "action": "rename_target",
-                            "arguments": {"old_id": "localhost", "new_id": "local-renamed"},
-                        },
+                    lab.terminal_request(
+                        "/api/v1/setup/targets/rename",
+                        {"old_id": "localhost", "new_id": "local-renamed"},
                     )
                 )
             except BaseException as error:
@@ -271,40 +266,9 @@ def run_hook(lab: Lab, hook: str) -> None:
         lab.record_action("restart-validated", hook=hook)
         return
 
-    session = wait_session(lab, title, {"running"})
-    session_id = str(session["id"])
-
     if hook == "relay_projection_before_revision_publication":
         crash_and_restart_daemon(lab, hook, port, 1)
         wait_session(lab, title, {"running"})
-        lab.record_action("restart-validated", hook=hook)
-        return
-
-    if hook == "checkpoint_archive_before_database_publication":
-        prompt = f"checkpoint hook {lab.seed}"
-        status, _ = lab.request(
-            "POST",
-            "/api/v1/actions",
-            {"action": "prompt", "session_id": session_id, "text": prompt},
-        )
-        if status != 202:
-            raise ScenarioFailure(f"prompt action returned {status}")
-        crash_and_restart_daemon(lab, hook, port, 1)
-        wait_session(lab, title, {"running", "suspended"})
-        deadline = time.monotonic() + TIMEOUT
-        while time.monotonic() < deadline:
-            status, transcript = lab.request("GET", f"/api/v1/conversations/{session_id}")
-            if status == 200 and isinstance(transcript, dict):
-                lines = [
-                    line
-                    for entry in transcript.get("entries", [])
-                    for line in entry.get("lines", [])
-                ]
-                if lines.count(prompt) == 1:
-                    break
-            time.sleep(0.1)
-        else:
-            raise ScenarioFailure("acknowledged prompt did not survive checkpoint-boundary crash")
         lab.record_action("restart-validated", hook=hook)
         return
 

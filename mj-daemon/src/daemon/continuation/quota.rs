@@ -242,7 +242,12 @@ pub(super) async fn prepare(
                 .committed()
                 .and_then(|committed| committed.subagent_reports.get(id))
                 .and_then(|report| report.handback.as_ref())
-                .is_some_and(|handback| handback.answers(turn.key)),
+                .is_some_and(|handback| handback.answers(turn.key))
+                || snapshot
+                    .operational
+                    .recorded_handbacks
+                    .iter()
+                    .any(|handback| handback.answers(turn.key)),
         )
     };
     {
@@ -790,6 +795,23 @@ pub(super) async fn schedule(
             reason,
             mut fallback,
         } => {
+            if let Some(handle) = env.control.find_session(id).await? {
+                let current = handle.view();
+                if current.connected
+                    && current.snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot
+                            .operational
+                            .recorded_handbacks
+                            .iter()
+                            .any(|handback| handback.answers(&fallback.completed_command_id))
+                    })
+                {
+                    drop(reservation);
+                    fallback.reset_at_ms = None;
+                    fallback.retry_at_ms = None;
+                    return wait(env, id, &current, Some(fallback)).await.map(Some);
+                }
+            }
             let continuation = if view
                 .snapshot
                 .as_ref()
@@ -959,21 +981,28 @@ mod tests {
     // Hard-won: default models were omitted from accepted overrides, silently preventing quota Move.
     #[tokio::test]
     async fn quota_for_an_owned_child_selects_the_in_place_move() {
-        quota_child_move(true, true).await;
+        quota_child_move(true, true, false).await;
     }
 
     #[tokio::test]
     async fn quota_for_a_borrowed_child_selects_the_in_place_move() {
-        quota_child_move(false, true).await;
+        quota_child_move(false, true, false).await;
     }
 
     #[tokio::test]
     async fn quota_move_reports_an_unknown_model() {
-        quota_child_move(true, false).await;
+        quota_child_move(true, false, false).await;
     }
 
-    async fn quota_child_move(owned: bool, has_model: bool) {
-        let name = if !has_model {
+    #[tokio::test]
+    async fn worker_handback_blocks_child_quota_move_before_store_sync() {
+        quota_child_move(false, true, true).await;
+    }
+
+    async fn quota_child_move(owned: bool, has_model: bool, handed_back: bool) {
+        let name = if handed_back {
+            "worker_handback_blocks_child_quota_move_before_store_sync"
+        } else if !has_model {
             "quota_move_reports_an_unknown_model"
         } else if owned {
             "quota_for_an_owned_child_selects_the_in_place_move"
@@ -1071,6 +1100,16 @@ mod tests {
             .operational
             .native_session_id = Some("native-owner".into());
         let snapshot = view.snapshot.as_mut().unwrap();
+        if handed_back {
+            snapshot
+                .operational
+                .recorded_handbacks
+                .push(mj_core::subagent::SubagentHandback {
+                    command_id: "request".into(),
+                    message: "Finished".into(),
+                    recorded_at_ms: mj_core::clock::epoch_millis(),
+                });
+        }
         snapshot.operational.config.clear();
         snapshot
             .operational
@@ -1099,6 +1138,13 @@ mod tests {
             login_fingerprint: None,
         });
         let plan = prepare(&state, "owner-session", &view).await.unwrap();
+        if handed_back {
+            assert!(
+                matches!(&plan, Plan::Wait(fallback) if fallback.retry_at_ms.is_none()),
+                "{plan:?}"
+            );
+            return;
+        }
         if !has_model {
             assert!(
                 matches!(&plan, Plan::Wait(fallback) if fallback.notice.contains("Automatic Move was skipped because the session's current model is unknown.")),

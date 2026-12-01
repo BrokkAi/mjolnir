@@ -2565,6 +2565,16 @@ impl ApiBackend {
                         .answer
                         .as_ref()
                         .is_some_and(|turn| turn.command_id == recovery.completed_command_id)
+                    && !match &progress.report_view {
+                        ChildReportSelection::Selected(Some(view)) => {
+                            view.handback.is_some()
+                                && view.turn.command_id == recovery.completed_command_id
+                        }
+                        ChildReportSelection::Unloaded => {
+                            matches!(progress.report, ReportState::Delivered(_))
+                        }
+                        ChildReportSelection::Selected(None) => false,
+                    }
                 {
                     progress.state = ChildState::Failed {
                         state: "failed",
@@ -2631,14 +2641,17 @@ impl ApiBackend {
             ChildReportSelection::Unloaded => (
                 progress.answer.as_ref(),
                 progress.failure_message.as_deref(),
-                false,
+                matches!(progress.report, ReportState::Delivered(_)),
             ),
         };
         let Some(turn) = turn else {
             return Ok(ChildState::NoFailure);
         };
         if handback
-            && matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason } if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON)
+            && matches!(&turn.outcome, mj_core::state::TurnOutcomeKind::Completed { stop_reason }
+                if stop_reason == mj_core::acp::PROMPT_UNANSWERED_STOP_REASON
+                    || mj_core::state::classify_prompt_completion(stop_reason)
+                        == mj_core::state::PromptCompletion::QuotaLimit)
         {
             return Ok(ChildState::NoFailure);
         }

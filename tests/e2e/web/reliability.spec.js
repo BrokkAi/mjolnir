@@ -182,9 +182,14 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     // Config::with_local_targets also offers container candidates. Select the
     // bare host explicitly so this scenario exercises the directory flow.
     const fakeAccount = page.getByRole('button', { name: /^fake \(/ });
-    if (!(await fakeAccount.isVisible())) {
-      await page.getByRole('button', { name: /^Expand .* accounts$/ }).first().click();
-    }
+    const openaiAccounts = page.getByRole('button', { name: /^(Expand|Collapse) OpenAI accounts$/ });
+    // Provider groups load separately from the launch options and the preferred
+    // account can expand its group after the initial render. Check and expand
+    // atomically so that auto-expansion cannot race a Playwright click.
+    await expect(fakeAccount.or(openaiAccounts).first()).toBeVisible();
+    await openaiAccounts.evaluateAll(buttons => {
+      if (buttons[0]?.getAttribute('aria-expanded') === 'false') buttons[0].click();
+    });
     await fakeAccount.click();
     const localhostValue = await page.getByLabel('Target').evaluate(select => {
       const option = [...select.options].find(candidate => /^localhost/.test(candidate.textContent));
@@ -207,7 +212,6 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     stage('session-requested');
 
     // The new session appears on the dashboard and opens its conversation.
-    const sessionCard = page.getByTestId('session-card-' + '').locator('..');
     const session = page.locator('article[data-testid^="session-card-"]').filter({ hasText: title });
     await expect(session).toBeVisible();
     stage('session-running');
@@ -314,7 +318,8 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await expect(page).toHaveURL(/#notifications$/);
     await page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Sessions' }).click();
     await workspaceButtons.nth(1).click();
-    await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(escapeForRegExp(workspaceHash) + '$'));
+    await expect(session).toBeVisible();
 
     stage('settings');
     await openMenu(page);

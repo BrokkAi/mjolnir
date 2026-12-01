@@ -39,6 +39,75 @@ fn sample_session_record(state: SessionState, target: TargetLocator) -> SessionR
     record
 }
 
+// Hard-won: 5216fb54: a handed-back child was moved after its quota stop.
+#[test]
+fn quota_move_preflight_refuses_a_recorded_handback() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(
+        root.path(),
+        super::test_fixtures::MOVE_QUEUE_SESSION_ID,
+        "test",
+    )
+    .unwrap();
+    let mut operational = relay.operational_state();
+    operational.relay_protocol_version = Some(mj_core::relay::RELAY_PROTOCOL_VERSION);
+    operational.continuation.user_command_id = Some("request".into());
+    operational.continuation.completed_command_id = Some("request".into());
+    let mut assessment = mj_core::assessment::TurnAssessment::pending(
+        "request".into(),
+        17,
+        1,
+        mj_core::activity::verdict::CompletionEvidence::bounded("QuotaLimit", None),
+    );
+    assessment.status = mj_core::assessment::Status::Deferred;
+    assessment.action = Some(mj_core::assessment::Action::RecoverQuota);
+    operational.assessment = Some(std::sync::Arc::new(assessment));
+    assert!(super::quota_move_fingerprint("child", "base", &operational).is_ok());
+    operational
+        .recorded_handbacks
+        .push(mj_core::subagent::SubagentHandback {
+            command_id: "request".into(),
+            message: "Finished".into(),
+            recorded_at_ms: 2,
+        });
+    assert!(super::quota_move_fingerprint("child", "base", &operational).is_err());
+}
+
+// Hard-won: 5216fb54: a quota Move retry could not be associated with the child's completed turn.
+#[test]
+fn child_quota_move_continuation_carries_the_completed_turn_ordinal() {
+    let session = sample_session_record(SessionState::Running, sample_target("src"));
+    let mut operation = super::test_fixtures::source_recovery_operation(&session);
+    operation.quota_continuation = Some(mj_core::state::QuotaMoveContinuation::Prompt);
+    super::set_child_quota_move_command(
+        &mut operation,
+        true,
+        mj_core::state::QuotaMoveContinuation::Prompt,
+        Some(17),
+    )
+    .unwrap();
+    let (command, _) = super::quota_move_continuation_command(&operation).unwrap();
+    assert_eq!(
+        mj_core::continuation::GeneratedPrompt::QuotaRetry.retry_ordinal(&command),
+        Some(17)
+    );
+    let turn = mj_core::state::MaterializedTurnOutcome {
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        command_id: "request".into(),
+        accepted_ordinal: Some(4),
+        turn_start_position: Some(4),
+        completed_ordinal: 17,
+        completed_at_ms: 1,
+        outcome: mj_core::state::TurnOutcomeKind::Completed {
+            stop_reason: "QuotaLimit".into(),
+        },
+        work_facts: None,
+    };
+    assert!(turn.is_resubmitted_by(&command, true));
+}
+
 #[test]
 fn legacy_resuming_destination_running_crash_window_finishes_forward() {
     let dest_target = sample_target("dest");

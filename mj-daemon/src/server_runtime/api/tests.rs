@@ -10708,6 +10708,91 @@ fn substantive_turn_failure_sets_child_state_even_with_handback() {
     assert!(finished);
 }
 
+// Hard-won: 5216fb54: quota after a delivered handback hid the child's report.
+#[tokio::test]
+async fn handback_remains_authoritative_when_closing_turn_hits_quota() {
+    let (mut report, _) = projected_wake_fixture(true);
+    report.turn.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: "QuotaLimit".into(),
+    };
+    let turn = report.turn.clone();
+    let mut progress = ChildProgress::settled(ReportState::Delivered("wake report".into()));
+    progress.answer = Some(turn.clone());
+    progress.last_completed_ordinal = Some(turn.completed_ordinal);
+    progress.report_view = ChildReportSelection::Selected(Some(Box::new(report)));
+    let mut view = ready_view("model");
+    let snapshot = view.snapshot.as_mut().unwrap();
+    snapshot.materialized.last_turn_outcome = Some(turn.clone());
+    snapshot.operational.continuation.quota_recovery = Some(mj_core::continuation::QuotaRecovery {
+        user_command_id: turn.command_id.clone(),
+        completed_command_id: turn.command_id.clone(),
+        profile_id: "profile".into(),
+        reset_at_ms: None,
+        retry_at_ms: None,
+        notice: "quota exhausted".into(),
+        submitted: false,
+    });
+    let backend = ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: "child".into(),
+            accepted_ordinal: 1,
+            submitted: mpsc::unbounded_channel().0,
+            view: None,
+        })),
+        running_states(),
+        Arc::new(NoExports),
+    );
+    let mut record = mj_controller::controller::test_support::checkpoint_test_session("child");
+    record.state = SessionState::Running;
+    let summary = mj_core::state::MaterializedSessionSummary {
+        session_id: "child".into(),
+        applied_event_ordinal: turn.completed_ordinal,
+        last_activity_at_ms: None,
+        execution: MaterializedExecutionState::Idle,
+        session_title: None,
+        last_agent_message: None,
+        last_user_message: None,
+        last_agent_message_follows_last_user: false,
+        agent_message_latest_content_ordinals: Vec::new(),
+        interruption_event_ordinals: Vec::new(),
+    };
+    let mut children = vec![("child".into(), Some(summary.clone()), progress)];
+    backend
+        .resolve_child_states(
+            &mut children,
+            vec![ChildObservation {
+                record: Some(record.clone()),
+                parking: false,
+                active: false,
+                view: Some(view),
+            }],
+        )
+        .await
+        .unwrap();
+    let progress = &children[0].2;
+    assert_eq!(progress.state, ChildState::NoFailure);
+    let (state, output, finished) =
+        subagent_status(Some(&record), Some(&summary), None, None, false, progress);
+    assert_eq!(state, "completed");
+    assert_eq!(output.as_deref(), Some("wake report"));
+    assert!(finished);
+
+    let mut failed = progress.clone();
+    if let ChildReportSelection::Selected(Some(view)) = &mut failed.report_view {
+        view.turn.outcome = mj_core::state::TurnOutcomeKind::Rejected {
+            message: "provider failed".into(),
+            reason: None,
+        };
+    }
+    assert!(matches!(
+        backend
+            .child_state("child", &failed, None, true)
+            .await
+            .unwrap(),
+        ChildState::Failed { .. }
+    ));
+}
+
 #[test]
 fn no_substantive_report_does_not_reuse_the_wakes_output() {
     let mut progress = ChildProgress::settled(ReportState::Fallback);

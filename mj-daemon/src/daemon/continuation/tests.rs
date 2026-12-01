@@ -2896,6 +2896,104 @@ async fn quota_prepare_ignores_stale_profile_for_all_session_kinds() {
 }
 
 #[tokio::test]
+async fn late_worker_handback_settles_quota_without_starting_move() {
+    let mut remote = spawn_remote_session_manager().unwrap();
+    remote.targets.send_replace(vec![RelaySessionTarget {
+        session_id: "one".into(),
+        spec: CommandSpec::new("unused", std::iter::empty::<&str>()),
+        worker_recovery: None,
+        project_memory: None,
+    }]);
+    let environment = Environment {
+        child_switch_runtime: None,
+        session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
+        schedules: Default::default(),
+        log: None,
+        control: remote.control.clone(),
+        claim: Arc::new(|_| Claim::Allowed),
+        live: Arc::new(|| live_sessions(&["one"])),
+        review: Arc::new(|_, _| {}),
+        profile: Arc::new(|_| Some("test".into())),
+        quota: Arc::new(|_, _| unreachable!("test drives schedule")),
+        start_quota_move: Arc::new(|_, _, _, _| panic!("handback must prevent Move")),
+    };
+    let mut original = view("one", true);
+    quota_assessed(&mut original);
+    let mut current = original.clone();
+    current
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .operational
+        .recorded_handbacks
+        .push(mj_core::subagent::SubagentHandback {
+            command_id: "request".into(),
+            message: "Finished".into(),
+            recorded_at_ms: mj_core::clock::epoch_millis(),
+        });
+    remote
+        .publisher
+        .publish("one".into(), current)
+        .await
+        .unwrap();
+    environment
+        .control
+        .wait_for_session("one", Duration::from_secs(5))
+        .await
+        .unwrap();
+    let gate = Arc::new(mj_controller::upgrade::Gate::default());
+    let work = gate.enter_unless_draining("quota assessment").unwrap();
+    let task = mj_core::runtime::spawn({
+        let env = environment.clone();
+        let gate = gate.clone();
+        async move {
+            quota::schedule(
+                &env,
+                "one",
+                original.clone(),
+                quota::Plan::Move {
+                    request: Box::new(quota_move_request()),
+                    destination: "peer".into(),
+                    reservation: None,
+                    reason: "quota exhausted".into(),
+                    fallback: recovery_for(
+                        &original,
+                        Some(mj_core::clock::epoch_millis() + 3_600_000),
+                    ),
+                },
+                &gate,
+                Some(work),
+            )
+            .await
+        }
+    });
+    let RemoteSessionRequest::Submit { command, reply, .. } =
+        tokio::time::timeout(Duration::from_secs(3), remote.requests.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("expected quota settlement")
+    };
+    let RelayCommand::SetQuotaRecovery {
+        recovery: Some(recovery),
+        ..
+    } = command
+    else {
+        panic!("expected quota recovery")
+    };
+    assert!(recovery.retry_at_ms.is_none());
+    assert!(recovery.reset_at_ms.is_none());
+    reply.send(Ok(4)).unwrap();
+    let RemoteSessionRequest::Sync { reply, .. } = remote.requests.recv().await.unwrap() else {
+        panic!("expected settlement sync")
+    };
+    reply.send(Ok(())).unwrap();
+    task.await.unwrap().unwrap();
+    remote.shutdown.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_move_publishes_notice_on_disconnect_and_releases_refused_wait() {
     use futures::FutureExt;
     let mut remote = spawn_remote_session_manager().unwrap();

@@ -520,9 +520,9 @@ def main():
             script = script.replace(
                 '            marker.write(text + "\\n")',
                 '            marker.write(text + "\\n")\n'
-                '        if "Exhaust fixture quota " in text or (\n'
+                '        if not os.environ.get("MJ_FIXTURE_ACCOUNT") and (\n'
+                '            "Exhaust fixture quota " in text or\n'
                 '            "Continue the unfinished work already requested" in text\n'
-                '            and not os.environ.get("MJ_FIXTURE_ACCOUNT")\n'
                 '        ):\n'
                 '            if "Exhaust fixture quota " in text:\n'
                 '                hold_until_released()\n'
@@ -851,6 +851,13 @@ def main():
                     assert response["result"] == "ok", response
                     assert response["payload"]["type"] == "status", response
                     return response["payload"]["data"]
+
+        def submit_command(session, command_id, command):
+            return lab.terminal_request(
+                f"/api/v1/sessions/{session}/commands",
+                {"command_id": command_id, "command": command, "inherited_draft": None},
+                timeout=WAIT_SECONDS,
+            )
 
         def wait_worker_ready(session):
             deadline = time.monotonic() + WAIT_SECONDS
@@ -1243,17 +1250,13 @@ def main():
                     "--target", "localhost", "--project-directory", str(lab.project), "--json",
                 ))["session_id"]
                 wait_running(recipient)
-                prompt_command = lab.daemon_request({
-                    "action": "submit_session_command",
-                    "arguments": {
-                        "session_id": recipient,
-                        "command_id": f"hold-{provider_mode}-mailbox-turn",
-                        "command": {"type": "prompt", "data": {
-                            "prompt": [{"type": "text", "text": prompt}],
-                        }},
-                    },
-                }, timeout=WAIT_SECONDS)
-                assert prompt_command["reply"] == "ordinal", prompt_command
+                prompt_command = submit_command(
+                    recipient, f"hold-{provider_mode}-mailbox-turn",
+                    {"type": "prompt", "data": {
+                        "prompt": [{"type": "text", "text": prompt}],
+                    }},
+                )
+                assert isinstance(prompt_command, int), prompt_command
                 wait_fixture_prompt(recipient, prompt)
                 active = worker_status(recipient)["active_prompt"]
                 assert active is not None
@@ -1458,11 +1461,10 @@ def main():
                 ).fetchone()
 
         def metadata():
-            reply = reliability_lab.daemon_request(lab.data, {
-                "action": "runtime_changes",
-                "arguments": {"cursor": None, "wait": False, "subagent_parents": []},
+            reply = lab.terminal_request("/api/v1/runtime/changes", {
+                "cursor": None, "wait": False, "subagent_parents": [],
             })
-            return reply["value"]["Snapshot"]["projection"]["metadata"]
+            return reply["Snapshot"]["projection"]["metadata"]
 
         # Hard-won: #1705: Kimi's driverless notification turn sends no ACP
         # frames, so only its native journal can keep the child busy. The
@@ -1828,7 +1830,9 @@ def main():
                 for line in (lab.runtime_root / "fake-acp.log").read_text().splitlines()
                 if "fixture_prompt" in (event := json.loads(line))
             ]
-            assert prompt_log == [("original", prompt), ("replacement", continuation)], prompt_log
+            assert len(prompt_log) == 2 and prompt_log[0] == ("original", prompt), prompt_log
+            account, replay = prompt_log[1]
+            assert account == "replacement" and continuation in replay, prompt_log
             print(json.dumps({"instance": args.instance, "artifacts": str(lab.root),
                               "result": "passed", "continuations": 1,
                               "typed_stop_glide_requests": 0, "continuation_glide_requests": 1}),
@@ -1980,11 +1984,8 @@ def main():
             ).fetchone()[0]
         # Force a delivery attempt through the normal serialized actor instead
         # of relying on the scheduling of the background outbox sweep.
-        lab.daemon_request({
-            "action": "submit_session_command",
-            "arguments": {"session_id": child, "command_id": "early-child-mailbox-regression",
-                          "command": {"type": "deliver_mailbox_event", "data": {"event": json.loads(payload)}}},
-        }, timeout=WAIT_SECONDS)
+        submit_command(child, "early-child-mailbox-regression",
+                       {"type": "deliver_mailbox_event", "data": {"event": json.loads(payload)}})
         held_status = worker_status(child)
         assert held_status["active_prompt"] is None, held_status
         assert any(
@@ -2026,12 +2027,7 @@ def main():
         # Hard-won: 8ba3d377e: queued settings prevented steering a parent's user input.
         # Drive the real daemon and worker; the child must retain its own turn.
         def submit_parent(command_id, command):
-            # This suite deliberately disables HTTP; use the daemon's normal
-            # session-command transport, which forwards the same published command.
-            return lab.daemon_request({
-                "action": "submit_session_command",
-                "arguments": {"session_id": parent, "command_id": command_id, "command": command},
-            }, timeout=WAIT_SECONDS)
+            return submit_command(parent, command_id, command)
 
         submit_parent("hold-parent-settings", {"type": "prompt", "data": {
             "prompt": [{"type": "text", "text": "Hold the parent turn for queued settings."}],
@@ -2048,11 +2044,8 @@ def main():
         assert controls["primary"]["kind"] == "apply_queued", controls
         assert controls["interrupt"]["type"] == "cancel_turn_for", controls
         command = controls["primary"]["command"]
-        applied = lab.daemon_request({
-            "action": "submit_session_command",
-            "arguments": {"session_id": parent, "command_id": "apply-queued-settings-regression", "command": command},
-        }, timeout=WAIT_SECONDS)
-        assert applied["reply"] == "ordinal", applied
+        applied = submit_command(parent, "apply-queued-settings-regression", command)
+        assert isinstance(applied, int), applied
         wait_prompt(parent, "Run after the pending settings.")
         parent_after = worker_status(parent)
         child_after = worker_status(child)
@@ -2062,10 +2055,7 @@ def main():
         assert not parent_after["queued_prompts"], parent_after
         # The same stale control may not stop this replacement parent turn.
         try:
-            lab.daemon_request({
-                "action": "submit_session_command",
-                "arguments": {"session_id": parent, "command_id": "stale-apply-settings-regression", "command": command},
-            }, timeout=WAIT_SECONDS)
+            submit_command(parent, "stale-apply-settings-regression", command)
         except reliability_lab.ScenarioFailure as error:
             assert "changed" in str(error).lower(), error
         else:

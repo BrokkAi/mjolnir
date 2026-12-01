@@ -131,6 +131,147 @@ fn quota_resume(relay: &DurableRelay) -> RelayCommand {
     }
 }
 
+#[test]
+fn recorded_handback_refuses_child_quota_retries_but_allows_settlement() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    relay.snapshot.managed_subagent = true;
+    relay.recovers_child_quota = true;
+    submit_relay(&mut relay, "user-request", prompt("Implement"));
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_completed(
+            "user-request",
+            RelayCommandOutcome::Prompt {
+                work_facts: None,
+                stop_reason: "QuotaLimit".into(),
+                usage: None,
+                diagnostic: None,
+            },
+        )
+        .unwrap();
+    let due = quota_schedule(&mut relay, Some(epoch_millis() - 60_001));
+    submit_relay(&mut relay, "quota-schedule", due);
+    submit_relay(
+        &mut relay,
+        "record-handback",
+        RelayCommand::RecordLocalHandback {
+            handback: mj_core::subagent::SubagentHandback {
+                command_id: "user-request".into(),
+                message: "Finished".into(),
+                recorded_at_ms: epoch_millis(),
+            },
+        },
+    );
+    let ordinal = relay
+        .snapshot
+        .assessment
+        .as_ref()
+        .unwrap()
+        .completed_ordinal;
+    let retry_id = mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal);
+    assert!(
+        relay
+            .submit_command(&retry_id, prompt("Continue"))
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        relay
+            .submit_command("resume-quota", quota_resume(&relay))
+            .unwrap()
+            .is_err()
+    );
+    let timed = quota_schedule(&mut relay, Some(epoch_millis() - 60_001));
+    assert!(
+        relay
+            .submit_command("new-timed-quota", timed)
+            .unwrap()
+            .is_err()
+    );
+    let settlement = quota_schedule(&mut relay, None);
+    assert!(
+        relay
+            .submit_command("settle-quota", settlement)
+            .unwrap()
+            .is_ok()
+    );
+}
+
+// Hard-won: 5216fb54: quota Move retries lost their completed turn identity.
+#[test]
+fn child_quota_move_front_admission_handles_held_input_and_handback() {
+    for handed_back in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = open(root.path());
+        relay.snapshot.managed_subagent = true;
+        relay.recovers_child_quota = true;
+        submit_relay(&mut relay, "user-request", prompt("Implement"));
+        relay.claim_pending_commands(true).unwrap();
+        relay
+            .record_command_completed(
+                "user-request",
+                RelayCommandOutcome::Prompt {
+                    work_facts: None,
+                    stop_reason: "QuotaLimit".into(),
+                    usage: None,
+                    diagnostic: None,
+                },
+            )
+            .unwrap();
+        authorize(&mut relay, mj_core::assessment::Action::RecoverQuota);
+        let ordinal = relay
+            .snapshot
+            .assessment
+            .as_ref()
+            .unwrap()
+            .completed_ordinal;
+        let store = relay.snapshot.store_id.clone().unwrap();
+        assert!(
+            relay
+                .hold_in_place_move_dispatch("move", &store)
+                .unwrap()
+                .is_ok()
+        );
+        submit_relay(&mut relay, "parent-followup", prompt("Follow up"));
+        if handed_back {
+            submit_relay(
+                &mut relay,
+                "record-handback",
+                RelayCommand::RecordLocalHandback {
+                    handback: mj_core::subagent::SubagentHandback {
+                        command_id: "user-request".into(),
+                        message: "Finished".into(),
+                        recorded_at_ms: epoch_millis(),
+                    },
+                },
+            );
+        }
+        let stale = mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal + 1);
+        assert!(
+            relay
+                .submit_front_command("move", &store, &stale, prompt("Continue"))
+                .unwrap()
+                .is_err()
+        );
+        let retry = mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal);
+        assert_eq!(
+            relay
+                .submit_front_command("move", &store, &retry, prompt("Continue"))
+                .unwrap()
+                .is_ok(),
+            !handed_back
+        );
+        if !handed_back {
+            assert_eq!(relay.snapshot.queued_prompts[0].command_id, retry);
+            assert_eq!(
+                relay.snapshot.queued_prompts[1].command_id,
+                "parent-followup"
+            );
+        }
+    }
+}
+
 // Hard-won: 3c8973b87: a mailbox wake hit Kimi's quota with no recoverable request after restore.
 #[test]
 fn mailbox_quota_recovery_survives_missing_user_request_and_prior_cancellation() {

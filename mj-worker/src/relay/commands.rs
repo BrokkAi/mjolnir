@@ -1711,9 +1711,11 @@ impl DurableRelay {
             let continuation = &self.snapshot.continuation;
             if !self.snapshot.assessment.as_ref().is_some_and(|assessment| {
                 assessment.completed_ordinal == ordinal
-                    && continuation.user_command_id.as_ref().is_some_and(|user| {
-                        self.quota_recovery_admissible(user, &assessment.turn_id)
-                    })
+                    && !self.turn_handed_back(&assessment.turn_id)
+                    && ((insert_at_front && self.snapshot.in_place_move_hold.is_some())
+                        || continuation.user_command_id.as_ref().is_some_and(|user| {
+                            self.quota_recovery_admissible(user, &assessment.turn_id)
+                        }))
             }) {
                 return Ok(Err(relay_protocol_error(
                     RelayErrorCode::InvalidRequest,
@@ -1728,6 +1730,8 @@ impl DurableRelay {
                 && expected.digest == self.snapshot.latest_digest
                 && recovery.as_ref().is_none_or(|r| {
                     self.quota_recovery_admissible(&r.user_command_id, &r.completed_command_id)
+                        && (r.retry_at_ms.is_none()
+                            || !self.turn_handed_back(&r.completed_command_id))
                         && !r.submitted
                         && r.notice.len() <= 4096
                         && !r.profile_id.is_empty()
@@ -1760,6 +1764,7 @@ impl DurableRelay {
                     .as_ref()
                     .is_some_and(|r| {
                         !r.submitted
+                            && !self.turn_handed_back(&r.completed_command_id)
                             && r.retry_at_ms
                                 .is_some_and(|deadline| deadline <= epoch_millis())
                             && self.quota_recovery_admissible(
@@ -1790,6 +1795,7 @@ impl DurableRelay {
                     .as_ref()
                     .is_some_and(|r| {
                         !r.submitted
+                            && !self.turn_handed_back(completed_command_id)
                             && r.completed_command_id == *completed_command_id
                             && r.retry_at_ms
                                 .is_some_and(|deadline| deadline <= epoch_millis())
@@ -2784,6 +2790,13 @@ impl DurableRelay {
                     .map(|handled| (command_id.clone(), handled.accepted_ordinal))
             })
             .min_by_key(|(_, accepted)| *accepted)
+    }
+
+    fn turn_handed_back(&self, completed: &str) -> bool {
+        self.snapshot
+            .recorded_handbacks
+            .iter()
+            .any(|handback| handback.answers(completed))
     }
 
     /// Whether a quota recovery for this completion may be recorded. A turn,
