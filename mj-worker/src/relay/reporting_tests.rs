@@ -15,6 +15,21 @@ fn record_chunk(relay: &mut DurableRelay, text: &str) {
         .unwrap();
 }
 
+fn record_chunk_with_id(relay: &mut DurableRelay, text: &str, message_id: &str) {
+    relay
+        .record_session_update(
+            agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(
+                agent_client_protocol::v1::schema::ContentChunk::new(
+                    agent_client_protocol::v1::schema::ContentBlock::from(text),
+                )
+                .message_id(agent_client_protocol::v1::schema::MessageId::new(
+                    message_id,
+                )),
+            ),
+        )
+        .unwrap();
+}
+
 fn record_thought(relay: &mut DurableRelay, text: &str) {
     relay
         .record_session_update(
@@ -453,4 +468,60 @@ fn an_antigravity_settle_produces_one_takeable_finish() {
         "the finish is taken once, not left stale"
     );
     assert_parity(&relay, &finish);
+}
+
+/// ACP assigns each assistant message its own `message_id`. The transcript
+/// projection starts a new item for a new id, so a report must not join two
+/// messages that the parent will see as separate items.
+#[test]
+fn a_new_message_id_starts_a_new_reported_segment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    start_prompt(&mut relay, "prompt-turn", "do the work");
+    record_chunk_with_id(&mut relay, "first answer", "msg-1");
+    record_chunk_with_id(&mut relay, "second answer", "msg-2");
+    let finish = complete_prompt(&mut relay, "prompt-turn").expect("a clean turn reports locally");
+    assert_eq!(
+        finish.last_assistant_message.as_deref(),
+        Some("second answer"),
+        "only the message with the latest id is the turn's last assistant message"
+    );
+    assert_parity(&relay, &finish);
+}
+
+/// A worker reopened after an autonomous turn's start left the retained hot
+/// event window cannot prove the turn's span or message, so the daemon must
+/// judge the settlement.
+#[test]
+fn an_autonomous_settle_whose_start_was_evicted_is_not_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 1 })
+        .unwrap();
+    let start = relay
+        .snapshot
+        .autonomous_harness_turn()
+        .expect("the harness turn is open")
+        .first_ordinal;
+    for _ in 0..(mj_core::relay::RELAY_HOT_EVENT_CAPACITY + 1) {
+        record_chunk(&mut relay, "answer ");
+    }
+    assert!(
+        relay
+            .hot_events
+            .front()
+            .is_some_and(|event| event.ordinal > start),
+        "the turn's start must be outside the retained hot events"
+    );
+    relay.rebuild_local_turn();
+    assert_eq!(
+        relay.local_turn.start_position, None,
+        "replay never observed the evicted start"
+    );
+    relay.settle_harness_turn(None, "end_turn").unwrap();
+    assert!(
+        relay.take_reportable_local_finish().is_none(),
+        "the daemon owns a finish whose start this replay cannot prove"
+    );
 }

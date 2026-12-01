@@ -227,6 +227,10 @@ struct LocalTurnReport {
     steered_command_id: Option<String>,
     /// Non-empty assistant text since the last stream-closing event.
     segment: String,
+    /// The explicit ACP message id of the open segment, when it has one. A
+    /// chunk naming a different id starts a new segment, exactly as the
+    /// transcript projection starts a new item.
+    segment_message_id: Option<String>,
     /// The last closed non-empty assistant segment in this turn.
     last_segment: String,
 }
@@ -246,6 +250,7 @@ impl LocalTurnReport {
         } else {
             self.segment.clear();
         }
+        self.segment_message_id = None;
     }
 
     fn last_message(&self) -> Option<String> {
@@ -1691,6 +1696,13 @@ impl DurableRelay {
                     .as_ref()
                     .map(|turn| mj_core::continuation::harness_turn_id(turn.first_ordinal))
             })
+    }
+
+    /// The mailbox events still waiting for delivery. Test-only: production
+    /// reads delivery state through `operational_state`.
+    #[cfg(test)]
+    pub(crate) fn pending_mailbox_events(&self) -> &[mj_core::mailbox::MailboxEvent] {
+        &self.snapshot.pending_mailbox_events
     }
 
     pub fn operational_state(&self) -> RelayOperationalState {

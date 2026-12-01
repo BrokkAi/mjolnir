@@ -107,6 +107,18 @@ impl DurableRelay {
             RelayObservation::HarnessTurnSettled { .. } => self.local_turn.close_segment(),
             RelayObservation::SessionUpdate { update } => match update.as_ref() {
                 agent_client_protocol::v1::schema::SessionUpdate::AgentMessageChunk(chunk) => {
+                    // A chunk naming a different explicit ACP message id
+                    // starts a new transcript item, so the previous segment is
+                    // complete. A chunk without an id continues the open
+                    // segment.
+                    if let Some(id) = chunk.message_id.as_ref().map(ToString::to_string) {
+                        if !self.local_turn.segment.is_empty()
+                            && self.local_turn.segment_message_id.as_deref() != Some(id.as_str())
+                        {
+                            self.local_turn.close_segment();
+                        }
+                        self.local_turn.segment_message_id = Some(id);
+                    }
                     let text = mj_core::transcript::content_block_text(&chunk.content)
                         .map_or_else(String::new, |text| {
                             mj_core::transcript::sanitize_terminal_text(&text)
@@ -135,6 +147,7 @@ impl DurableRelay {
             return;
         }
         self.local_turn.segment.clear();
+        self.local_turn.segment_message_id = None;
         self.local_turn.last_segment.clear();
         self.local_turn.start_position = Some(ordinal);
         self.local_turn.steered_command_id = Some(queued_command_id.to_owned());
@@ -265,6 +278,16 @@ impl DurableRelay {
         completed_ordinal: u64,
     ) -> Option<ReportableLocalFinish> {
         let command_id = mj_core::continuation::harness_turn_id(start_ordinal);
+        // A replay after a worker restart only sees the retained hot events.
+        // When this turn's start fell outside that window, the tracker never
+        // observed it: the daemon owns the report, and a locally assembled one
+        // would carry a span and message this process cannot prove.
+        if self.local_turn.start_position != Some(start_ordinal)
+            || !local_turn_belongs_to(&self.local_turn, &command_id)
+        {
+            self.local_turn = LocalTurnReport::default();
+            return None;
+        }
         let finish = self.reportable_local_finish(
             start_ordinal,
             completed_ordinal,

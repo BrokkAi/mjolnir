@@ -550,13 +550,29 @@ pub fn enqueue_subagent_reports_with_locally_reported(
             };
             // A stale reconciliation may arrive after a newer finish. Its
             // event is already durable; neither replace its data nor move the
-            // latest marker back to that older finish.
+            // latest marker back to that older finish. A plain report also
+            // stays absent when an earlier correction already told this
+            // finish's unanswered messages: this reconciliation filtered
+            // those keys out as previously advised, so enqueueing the plain
+            // report would deliver the same finish twice.
+            let newer = relation
+                .reported_finish
+                .as_ref()
+                .and_then(mj_core::subagent::SubagentFinishIdentity::completed_ordinal)
+                .zip(identity.completed_ordinal())
+                .is_some_and(|(old, new)| old > new);
             let already_enqueued: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)",
-                [&key],
+                "SELECT EXISTS(SELECT 1 FROM mailbox_outbox
+                 WHERE event_key IN (?1, ?2))",
+                params![
+                    subagent_report_key(&parent, child_id, &identity),
+                    mj_core::subagent::subagent_unanswered_correction_key(
+                        &parent, child_id, &identity
+                    ),
+                ],
                 |row| row.get(0),
             )?;
-            if already_enqueued {
+            if newer || already_enqueued {
                 continue;
             }
             let event = mj_core::mailbox::MailboxEvent {

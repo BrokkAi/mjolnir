@@ -11389,6 +11389,136 @@ fn report_mail_follows_the_current_finish_not_an_older_correction() {
     assert_eq!(load_report_mail(&parent.id, &child.id).unwrap(), None);
 }
 
+/// A stale reconciliation of Turn 1 must not enqueue a second plain report or
+/// move `reported_finish` back after Turn 2 advanced it, even though Turn 1's
+/// unanswered keys were already advised by its correction row and are
+/// therefore filtered out here as previously told.
+#[test]
+fn a_stale_reconciliation_never_reinserts_a_finish_already_advised_by_its_correction() {
+    const CHILD_ENV: &str = "MJ_REPORT_MAIL_STALE_RECONCILE_TEST";
+    const NAME: &str =
+        "a_stale_reconciliation_never_reinserts_a_finish_already_advised_by_its_correction";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD_ENV, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    let mut parent = session("parent", "project");
+    parent.state = mj_core::state::SessionState::Running;
+    save_session(&parent).unwrap();
+    let mut child = session("child", "project");
+    child.state = mj_core::state::SessionState::Running;
+    save_subagent_session(&child, &test_subagent("parent", "child")).unwrap();
+    let identity = |ordinal: u64| mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: ordinal.saturating_sub(1),
+        completed_ordinal: ordinal,
+        state: "completed".into(),
+    };
+    let report = |unanswered: &[&str]| {
+        serde_json::from_value::<mj_core::mailbox::SubagentFinishedReport>(serde_json::json!({
+            "child_session_id": child.id,
+            "task_name": "probe",
+            "state": "completed",
+            "finished": true,
+            "output": "done",
+            "report_dir": null,
+            "unanswered_event_keys": unanswered,
+        }))
+        .unwrap()
+    };
+    // Turn 1 delivered locally but left a parent message unanswered, so its
+    // correction row names that message under the correction key.
+    let turn_one = identity(9);
+    let turn_one_correction =
+        mj_core::subagent::subagent_unanswered_correction_key(&parent.id, &child.id, &turn_one);
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.peer_delivery_possible.insert(child.id.clone());
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(turn_one.clone(), report(&["parent-mail-1"]))],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    assert!(
+        pending_mailbox_events(10)
+            .unwrap()
+            .iter()
+            .any(|row| row.event_key == turn_one_correction)
+    );
+
+    // Turn 2 advanced the stored marker with an accepted local finish.
+    let turn_two = identity(11);
+    let turn_two_key = mj_core::subagent::subagent_report_key(&parent.id, &child.id, &turn_two);
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.confirmed.insert(child.id.clone(), 99);
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(turn_two.clone(), report(&[]))],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    assert_eq!(stored_reported_finish(&child.id), Some(turn_two.clone()));
+
+    // The late Turn 1 reconciliation filters out the key its correction
+    // already advised, which would otherwise make it look like a plain,
+    // unenqueued report.
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.peer_delivery_possible.insert(child.id.clone());
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(turn_one.clone(), report(&["parent-mail-1"]))],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+
+    let turn_one_plain = mj_core::subagent::subagent_report_key(&parent.id, &child.id, &turn_one);
+    assert!(
+        !mailbox_event_exists(&turn_one_plain).unwrap(),
+        "a stale reconciliation must not insert a plain Turn 1 report"
+    );
+    assert!(
+        mailbox_event_exists(&turn_one_correction).unwrap(),
+        "Turn 1's correction row remains the only report for that finish"
+    );
+    assert_eq!(
+        stored_reported_finish(&child.id),
+        Some(turn_two),
+        "the stale reconciliation must not move the marker back"
+    );
+    assert_eq!(
+        load_report_mail(&parent.id, &child.id).unwrap(),
+        Some(ReportMail {
+            key: turn_two_key,
+            accepted_ordinal: Some(99),
+        }),
+        "the current finish's mail stays the accepted Turn 2 row"
+    );
+}
+
+fn stored_reported_finish(child: &str) -> Option<mj_core::subagent::SubagentFinishIdentity> {
+    let connection = open_reader(&database_path()).unwrap();
+    let stored: String = connection
+        .query_row(
+            "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",
+            [child],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str::<mj_core::subagent::SubagentRecord>(&stored)
+        .unwrap()
+        .reported_finish
+}
+
 /// Steady-state handback sweeps read first: a batch whose turns are already
 /// stored opens no write transaction, and a mixed batch inserts only the
 /// missing turns once, in one transaction.

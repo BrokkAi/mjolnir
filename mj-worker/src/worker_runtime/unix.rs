@@ -4305,7 +4305,7 @@ fn deliver_daemon_return_notice(
     }
 }
 
-fn daemon_queue_resumed(
+pub(super) fn daemon_queue_resumed(
     presence: &Option<Arc<super::daemon_presence::DaemonPresence>>,
     connection_id: Option<u64>,
     queue: bool,

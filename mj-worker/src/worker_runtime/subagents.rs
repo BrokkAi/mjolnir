@@ -4721,6 +4721,23 @@ enabled = false
         }
     }
 
+    fn spawn_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Spawn {
+                no_github_credentials: false,
+                task_name: "upgrade-probe".into(),
+                instructions: "do the work".into(),
+                task_type: mj_core::subagent::SubagentTaskType::default(),
+                working_directory: PathBuf::new(),
+                context: None,
+                files: Vec::new(),
+            },
+        }
+    }
+
     #[test]
     fn closed_mutation_admission_rejects_changes_but_keeps_observations_open() {
         let root = tempfile::tempdir().unwrap();
@@ -5312,6 +5329,192 @@ enabled = false
         assert!(directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
     }
 
+    /// A routine daemon upgrade takes up to 35 seconds and must stay
+    /// invisible at the worker: a daemon-only call admitted while the link is
+    /// down completes normally after the reconnect, and nothing arms a return
+    /// notice or journals a wake.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_keeps_a_thirty_second_upgrade_transparent_at_the_worker() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+        use crate::relay::{DurableRelay, RelayCell};
+
+        let directory = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(directory.path(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test")
+                .unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        let (served, read, _write) = start_call(&endpoint, spawn_request("upgrading")).await;
+        wait_queued(&endpoint, "upgrading").await;
+
+        // Opening SQLite plus recovery plus SSH connect takes 10–35 s.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !served.is_finished(),
+            "a 30 s routine restart must keep the caller waiting"
+        );
+
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let connection = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        endpoint.complete(done("upgrading")).unwrap();
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        assert_eq!(reply["acknowledgment_required"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["request_id"], "upgrading",
+            "the caller receives the real completion, not a refusal: {reply}"
+        );
+        assert!(
+            wake_events.try_recv().is_err(),
+            "a transparent upgrade must not journal a return wake"
+        );
+        assert!(!directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
+        let owner = relay.lock().unwrap();
+        assert!(owner.pending_mailbox_events().is_empty());
+    }
+
+    /// A controller connection that stays open but sends nothing (a half-open
+    /// SSH proxy) is detected at the grace boundary. The unclaimed call is
+    /// withdrawn, the next call refuses immediately, and reconnecting drains
+    /// both refused tools in one coalesced wake.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_withdraws_through_a_half_open_link_and_wakes_once_on_return() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                directory.path(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "test",
+            )
+            .unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        // The connection stays open; only heartbeats are missing.
+        let connection = presence.connect();
+        presence.queue_drained(connection.connection_id());
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        let (served, read, _write) = start_call(&endpoint, spawn_request("half-open")).await;
+        wait_queued(&endpoint, "half-open").await;
+
+        tokio::time::advance(Duration::from_secs(44)).await;
+        // No yield before this check: yielding lets the paused runtime jump to
+        // the only pending timer, which is the grace boundary itself.
+        assert!(
+            !served.is_finished(),
+            "44 s of silence is still inside the grace"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert_eq!(payload["tool"], "spawn_worker", "{payload}");
+        assert_eq!(payload["accepted"], false, "{payload}");
+        let notice_file = directory.path().join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.blocked_tools,
+            BTreeSet::from(["spawn_worker".to_owned()])
+        );
+
+        // A second daemon-only call is refused before it joins the queue, so
+        // it never waits out another grace period.
+        let (served, read, _write) = start_call(&endpoint, request("list-now")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert!(
+            !endpoint
+                .snapshot()
+                .0
+                .iter()
+                .any(|request| request.request_id == "list-now"),
+            "a refused call never joins the durable queue"
+        );
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert_eq!(payload["tool"], "list_agents", "{payload}");
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.blocked_tools,
+            BTreeSet::from(["list_agents".to_owned(), "spawn_worker".to_owned()]),
+            "both refused tools belong to one incident"
+        );
+
+        // One drain takes the whole incident and journals one wake.
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let reconnected = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(!notice_file.exists(), "the flushed incident is removed");
+        assert!(wake_events.try_recv().is_ok(), "the dispatcher was poked");
+        let returned = {
+            let owner = relay.lock().unwrap();
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(returned.len(), 1);
+        let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
+            panic!("the return wake is plain text");
+        };
+        assert!(
+            text.contains("spawn_worker") && text.contains("list_agents"),
+            "{text}"
+        );
+        assert!(text.contains("can now be retried"), "{text}");
+
+        // A second drain cannot journal the taken incident again.
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_err());
+        let owner = relay.lock().unwrap();
+        assert_eq!(
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .count(),
+            1
+        );
+    }
+
     /// A request behind a healthy connected daemon's busy lane is never
     /// withdrawn: the ordinary 110-second worker wait still applies.
     #[tokio::test(start_paused = true)]
@@ -5326,22 +5529,32 @@ enabled = false
         let queue = presence.connect();
         presence.queue_drained(queue.connection_id());
         let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
-        endpoint.presence = Some(presence);
+        endpoint.presence = Some(presence.clone());
         let (served, read, _write) = start_call(&endpoint, request("busy-lane")).await;
         wait_queued(&endpoint, "busy-lane").await;
 
-        tokio::time::advance(Duration::from_secs(60)).await;
-        assert!(
-            !served.is_finished(),
-            "a fresh connected link must keep today's wait for lane queueing"
-        );
-        assert!(
-            endpoint
-                .snapshot()
-                .0
-                .iter()
-                .any(|request| request.request_id == "busy-lane")
-        );
+        // The observer keeps refreshing its live connection while the
+        // daemon's busy lane holds the request. Five 15-second steps prove
+        // the 60-second mark is crossed, not merely approached.
+        for _ in 0..5 {
+            tokio::time::advance(Duration::from_secs(15)).await;
+            presence.queue_wait_seen(queue.connection_id());
+            presence.request_seen(queue.connection_id());
+            tokio::task::yield_now().await;
+            assert!(
+                !served.is_finished(),
+                "a fresh connected link must keep today's wait for lane queueing"
+            );
+            assert!(
+                endpoint
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|request| request.request_id == "busy-lane"),
+                "an unclaimed request behind a connected lane stays queued past 60 s"
+            );
+        }
+        assert!(!presence.is_queue_unavailable_now());
         endpoint.complete(done("busy-lane")).unwrap();
         let reply = read_reply(read).await;
         served.await.unwrap().unwrap();
@@ -5385,7 +5598,7 @@ enabled = false
     /// retires once the daemon acknowledges it.
     #[tokio::test(start_paused = true)]
     async fn daemon_presence_never_withdraws_a_claimed_request_and_retires_its_receipt() {
-        use super::super::daemon_presence::DaemonPresence;
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
 
         let directory = tempfile::tempdir().unwrap();
         let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
@@ -5404,11 +5617,20 @@ enabled = false
                 .contains("claimed"),
             "a claim is durable across a worker restart"
         );
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                directory.path(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "test",
+            )
+            .unwrap(),
+        ));
+        endpoint.relay = Some(relay.clone());
         let presence = Arc::new(DaemonPresence::open_with_grace(
             directory.path(),
             Duration::from_secs(45),
         ));
-        endpoint.presence = Some(presence);
+        endpoint.presence = Some(presence.clone());
         tokio::time::advance(Duration::from_secs(45)).await;
 
         let (served, read, _write) = start_call(&endpoint, request("claimed")).await;
@@ -5440,6 +5662,17 @@ enabled = false
                 .answered_without_ack
                 .contains("claimed")
         );
+        // The return notice says the outcome is unknown, not that the call is
+        // safe to blind-retry.
+        let notice_file = directory.path().join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert!(notice.blocked_tools.is_empty());
+        assert_eq!(
+            notice.unknown_outcome_tools,
+            BTreeSet::from(["list_agents".to_owned()])
+        );
+        assert!(notice.needs_subagent_queue);
 
         endpoint.complete(done("claimed")).unwrap();
         {
@@ -5455,6 +5688,42 @@ enabled = false
             !endpoint.result_path("claimed").exists(),
             "the receipt retires once both acknowledgements are present"
         );
+
+        // The returning daemon delivers exactly one coalesced wake and its
+        // file is removed only after that wake is journaled.
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let reconnected = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(!notice_file.exists());
+        assert!(wake_events.try_recv().is_ok());
+        {
+            let owner = relay.lock().unwrap();
+            let returned = owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .collect::<Vec<_>>();
+            assert_eq!(returned.len(), 1);
+            let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
+                panic!("the return wake is plain text");
+            };
+            assert!(text.contains("list_agents"), "{text}");
+            assert!(text.contains("outcome is unknown"), "{text}");
+        }
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_err());
     }
 
     mod peer_accelerator {
@@ -8435,5 +8704,651 @@ mod local_handback_receipt_tests {
             serde_json::from_str(reply["result"]["message"].as_str().unwrap()).unwrap();
         assert_eq!(payload["status"], "accepted", "{reply}");
         parent.shutdown();
+    }
+}
+
+/// Real-time integration tests for the colocated lifecycle. Every side here is
+/// the production implementation over real Unix sockets: two relay cells, two
+/// `SubagentEndpoint`s, two `control.sock` servers, and the staged
+/// `peer.json`/`ownership.json` identities. The daemon side is driven through
+/// its own protocol entry points, not a mock, so the test proves the pieces
+/// agree rather than that a stub was called.
+#[cfg(test)]
+mod colocated_lifecycle_tests {
+    use super::*;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::relay::{DurableRelay, RelayCell, RelayCommandOutcome};
+    use crate::worker_runtime::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+    use crate::worker_runtime::peer_client::test_support::{
+        CHILD_ID, INSTANCE, PARENT_ID, WorkerPair,
+    };
+    use crate::worker_runtime::peer_client::{PeerTarget, submit_peer_mailbox};
+    use crate::worker_runtime::unix::{ConnectionRuntime, serve_client_with_memory};
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+    use tokio::sync::mpsc;
+
+    fn done(id: &str) -> SubagentToolResult {
+        SubagentToolResult {
+            request_id: id.into(),
+            completed_at_ms: 2,
+            is_error: false,
+            message: "done".into(),
+        }
+    }
+
+    fn handback_request(id: &str, message: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: message.into(),
+            },
+        }
+    }
+
+    fn send_request(id: &str, target: &str, text: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::SendMessage {
+                child_session_id: target.into(),
+                message: text.into(),
+            },
+        }
+    }
+
+    fn request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::ListAgents,
+        }
+    }
+
+    fn spawn_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Spawn {
+                no_github_credentials: false,
+                task_name: "colocated-probe".into(),
+                instructions: "do the work".into(),
+                task_type: mj_core::subagent::SubagentTaskType::default(),
+                working_directory: PathBuf::new(),
+                context: None,
+                files: Vec::new(),
+            },
+        }
+    }
+
+    fn review_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::RequestReview { paths: Vec::new() },
+        }
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt("do the work"));
+        owner.claim_pending_commands(true).unwrap();
+        assert_eq!(owner.originating_command_id().as_deref(), Some(command_id));
+    }
+
+    fn finish_turn(
+        relay: &Arc<RelayCell>,
+        command_id: &str,
+    ) -> crate::relay::ReportableLocalFinish {
+        let mut owner = relay.lock().unwrap();
+        owner
+            .record_command_completed(
+                command_id,
+                RelayCommandOutcome::Prompt {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                    diagnostic: None,
+                    work_facts: None,
+                },
+            )
+            .unwrap();
+        owner
+            .take_reportable_local_finish()
+            .expect("a clean handback turn reports locally")
+    }
+
+    fn finished_reports(relay: &Arc<RelayCell>) -> Vec<mj_core::mailbox::SubagentFinishedReport> {
+        relay
+            .lock()
+            .unwrap()
+            .pending_mailbox_events()
+            .iter()
+            .filter_map(|event| match &event.body {
+                MailboxEventBody::SubagentFinished { report } => Some(report.as_ref().clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pending_key(relay: &Arc<RelayCell>, key: &str) -> bool {
+        relay
+            .lock()
+            .unwrap()
+            .pending_mailbox_events()
+            .iter()
+            .any(|event| event.key == key)
+    }
+
+    async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn start_call(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> (
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        (served, read, write)
+    }
+
+    async fn read_reply(read: tokio::net::unix::OwnedReadHalf) -> serde_json::Value {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    fn reply_payload(reply: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(
+            reply["result"]["message"]
+                .as_str()
+                .expect("the reply carries a message"),
+        )
+        .unwrap()
+    }
+
+    /// Serve one worker root's production `control.sock` protocol.
+    fn serve_root(
+        root: &Path,
+        relay: Arc<RelayCell>,
+        endpoint: SubagentEndpoint,
+        presence: Arc<DaemonPresence>,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        let listener = UnixListener::bind(root.join("control.sock")).unwrap();
+        mj_core::runtime::spawn(async move {
+            let (wake, wake_receiver) = mpsc::channel(8);
+            let (fatal, fatal_receiver) = mpsc::channel(8);
+            let _keep_alive = (wake_receiver, fatal_receiver);
+            loop {
+                let (stream, _) = listener.accept().await?;
+                let relay = relay.clone();
+                let endpoint = endpoint.clone();
+                let presence = presence.clone();
+                let wake = wake.clone();
+                let fatal = fatal.clone();
+                mj_core::runtime::spawn(async move {
+                    let runtime = ConnectionRuntime {
+                        subagents: Some(endpoint),
+                        presence: Some(presence),
+                        ..Default::default()
+                    };
+                    // A peer or daemon connection ending is not this test's
+                    // subject; the caller observes its effects directly.
+                    let _ = serve_client_with_memory(
+                        stream,
+                        relay,
+                        wake,
+                        Err("no credentials".into()),
+                        runtime,
+                        fatal,
+                    )
+                    .await;
+                });
+            }
+        })
+    }
+
+    fn child_target(pair: &WorkerPair) -> PeerTarget {
+        let peer: mj_core::worker_launch::WorkerPeerInfo = serde_json::from_slice(
+            &std::fs::read(
+                pair.child_root
+                    .join(mj_core::worker_launch::WORKER_PEER_FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        PeerTarget {
+            root: pair.child_root.clone(),
+            peer,
+            own_child: true,
+        }
+    }
+
+    /// Milestone 5 scenario 1: a parent and its own borrowed child keep
+    /// working while the daemon is absent, then catch up when it returns.
+    #[tokio::test]
+    async fn offline_colocated_lifecycle_reports_locally_and_recovers_on_daemon_return() {
+        let pair = WorkerPair::new(INSTANCE);
+        let parent_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.parent_root, PARENT_ID, "test").unwrap(),
+        ));
+        let child_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let parent_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let child_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.child_root,
+            Duration::from_millis(80),
+        ));
+        let mut parent = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        parent.relay = Some(parent_relay.clone());
+        parent.presence = Some(parent_presence.clone());
+        let mut child = SubagentEndpoint::open(&pair.child_root).unwrap();
+        child.relay = Some(child_relay.clone());
+        child.presence = Some(child_presence.clone());
+        child.subagent_kind = Some(SubagentKind::Worker);
+        child.handback_tool = true;
+        let parent_server = serve_root(
+            &pair.parent_root,
+            parent_relay.clone(),
+            parent.clone(),
+            parent_presence.clone(),
+        );
+        let child_server = serve_root(
+            &pair.child_root,
+            child_relay.clone(),
+            child.clone(),
+            child_presence.clone(),
+        );
+
+        // Turn 1: handback is handled locally, and the completed turn's
+        // SubagentFinished crosses the real parent control socket.
+        start_turn(&child_relay, "turn-1-prompt");
+        let (served, read, _write) =
+            start_call(&child, handback_request("report-1", "turn one done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let finish = finish_turn(&child_relay, "turn-1-prompt");
+        child.spawn_local_finish(finish);
+        wait_until("the parent receives Turn 1's finish", || {
+            finished_reports(&parent_relay).len() == 1
+        })
+        .await;
+        let reports = finished_reports(&parent_relay);
+        assert_eq!(reports[0].output.as_deref(), Some("turn one done"));
+        assert_eq!(reports[0].state, "completed");
+        wait_until("the child records the parent's acceptance ordinal", || {
+            child_relay
+                .lock()
+                .unwrap()
+                .locally_reported_finishes()
+                .iter()
+                .any(|receipt| receipt.parent_accepted_ordinal.is_some())
+        })
+        .await;
+
+        // Parent -> child message while no daemon drains either queue.
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-1", CHILD_ID, "keep going")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert!(
+            matches!(payload["status"].as_str(), Some("accepted" | "queued")),
+            "{payload}"
+        );
+        assert_eq!(payload["via"], "mailbox", "{payload}");
+        wait_until("the child receives the parent's message", || {
+            pending_key(&child_relay, "subagent-message-message-1")
+        })
+        .await;
+
+        // Turn 2: the child's next completed turn is reported locally too.
+        start_turn(&child_relay, "turn-2-prompt");
+        let (served, read, _write) =
+            start_call(&child, handback_request("report-2", "turn two done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let finish = finish_turn(&child_relay, "turn-2-prompt");
+        child.spawn_local_finish(finish);
+        wait_until("the parent receives Turn 2's finish", || {
+            finished_reports(&parent_relay).len() == 2
+        })
+        .await;
+        assert_eq!(
+            finished_reports(&parent_relay)
+                .iter()
+                .map(|report| report.output.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("turn one done"), Some("turn two done")]
+        );
+
+        // Daemon-only calls fail cleanly once the 80 ms grace expires, and
+        // leave no ghost requests behind.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        for (id, request, tool) in [
+            ("daemon-list", request("daemon-list"), "list_agents"),
+            (
+                "daemon-spawn",
+                spawn_request("daemon-spawn"),
+                "spawn_worker",
+            ),
+            (
+                "daemon-review",
+                review_request("daemon-review"),
+                "request_review",
+            ),
+        ] {
+            let (served, read, _write) = start_call(&parent, request).await;
+            let reply = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            let payload = reply_payload(&reply);
+            assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+            assert_eq!(payload["tool"], tool, "{payload}");
+            assert_eq!(payload["accepted"], false, "{payload}");
+            assert_eq!(payload["will_notify_on_return"], true, "{payload}");
+            assert!(
+                !parent
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|queued| queued.request_id == id),
+                "{tool} left a ghost request"
+            );
+        }
+        let mut history = super::super::history::HistoryEndpoint::default();
+        history.set_presence(parent_presence.clone());
+        let error = history
+            .query(mj_core::history::HistoryQuery::SearchHistory {
+                query: "needle".into(),
+                session_ids: None,
+                session_id: None,
+                role: None,
+                order: None,
+                limit: 20,
+                context_messages: 0,
+                max_chars: 16_000,
+                cursor: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<mj_core::history::HistoryDaemonUnavailable>()
+                .is_some(),
+            "{error:#}"
+        );
+        assert!(history.requests().is_empty(), "no ghost history query");
+
+        // Reconnecting drains both queues and journals exactly one wake that
+        // names every deferred tool; the notice file is removed with it.
+        let notice_file = pair.parent_root.join(DAEMON_RETURN_NOTICE_FILE);
+        assert!(notice_file.exists());
+        let (wake, mut wake_events) = mpsc::channel(1);
+        let connection = parent_presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(parent_presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &parent_relay,
+            &wake,
+        );
+        super::super::unix::daemon_queue_resumed(
+            &Some(parent_presence.clone()),
+            Some(connection.connection_id()),
+            false,
+            &parent_relay,
+            &wake,
+        );
+        assert!(!notice_file.exists());
+        assert!(wake_events.try_recv().is_ok());
+        let returned = {
+            let owner = parent_relay.lock().unwrap();
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(returned.len(), 1, "one coalesced wake");
+        let MailboxEventBody::PlainText { text } = &returned[0].body else {
+            panic!("the return wake is plain text");
+        };
+        for tool in [
+            "list_agents",
+            "spawn_worker",
+            "request_review",
+            "search_history",
+        ] {
+            assert!(text.contains(tool), "the wake names {tool}: {text}");
+        }
+
+        // A retried daemon-only call now reaches the daemon.
+        let (served, read, _write) = start_call(&parent, request("retry-list")).await;
+        wait_until("the retried call is queued", || {
+            parent
+                .snapshot()
+                .0
+                .iter()
+                .any(|queued| queued.request_id == "retry-list")
+        })
+        .await;
+        parent.complete(done("retry-list")).unwrap();
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["request_id"], "retry-list", "{reply}");
+
+        parent_server.abort();
+        child_server.abort();
+    }
+
+    /// Milestone 5 scenario 2: the daemon claimed a mutating call and then
+    /// vanished. The caller gets the unknown-outcome answer, the request stays
+    /// durable, and the returning daemon completes it with no leaked slot.
+    #[tokio::test]
+    async fn a_claimed_spawn_recovers_when_the_daemon_vanishes() {
+        let pair = WorkerPair::new(INSTANCE);
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.parent_root, PARENT_ID, "test").unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        endpoint.enqueue(spawn_request("claimed-spawn")).unwrap();
+        endpoint.claim_requests(&["claimed-spawn".into()]).unwrap();
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (served, read, _write) = start_call(&endpoint, spawn_request("claimed-spawn")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(
+            payload["status"], "daemon_unavailable_outcome_unknown",
+            "{payload}"
+        );
+        assert_eq!(payload["accepted"], true, "{payload}");
+        assert_eq!(payload["claimed"], true, "{payload}");
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(state.requests.contains_key("claimed-spawn"));
+            assert!(state.claimed_requests.contains("claimed-spawn"));
+            assert!(state.answered_without_ack.contains("claimed-spawn"));
+        }
+        let notice_file = pair.parent_root.join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.unknown_outcome_tools,
+            BTreeSet::from(["spawn_worker".to_owned()])
+        );
+
+        let (wake, mut wake_events) = mpsc::channel(1);
+        let connection = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_ok());
+        assert!(!notice_file.exists());
+
+        endpoint.complete(done("claimed-spawn")).unwrap();
+        endpoint
+            .acknowledge_replies(&["claimed-spawn".into()], false)
+            .unwrap();
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(state.requests.is_empty());
+            assert!(state.claimed_requests.is_empty());
+            assert!(state.answered_without_ack.is_empty());
+            assert!(state.caller_acknowledged.contains("claimed-spawn"));
+        }
+        assert!(
+            !endpoint.result_path("claimed-spawn").exists(),
+            "the receipt retires and leaves no leaked slot"
+        );
+    }
+
+    /// Milestone 5 scenario 3: a message the daemon queued for a parked child
+    /// must arrive before a peer message may overtake it, even across the two
+    /// routes.
+    #[tokio::test]
+    async fn a_peer_message_waits_for_the_daemon_queued_predecessor() {
+        let pair = WorkerPair::new(INSTANCE);
+        let child_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let child_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.child_root,
+            Duration::from_millis(80),
+        ));
+        let mut child = SubagentEndpoint::open(&pair.child_root).unwrap();
+        child.relay = Some(child_relay.clone());
+        child.presence = Some(child_presence.clone());
+        child.subagent_kind = Some(SubagentKind::Worker);
+        let child_server = serve_root(
+            &pair.child_root,
+            child_relay.clone(),
+            child.clone(),
+            child_presence,
+        );
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let mut parent = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        parent.presence = Some(presence.clone());
+
+        // The daemon queued message-1 for the parked child and the parent has
+        // not confirmed it: exactly what `unconfirmed_send_order` records.
+        {
+            let mut state = parent.state.lock().unwrap();
+            state.unconfirmed_send_order.insert(
+                CHILD_ID.to_owned(),
+                vec![("message-1".into(), "subagent-message-message-1".into())],
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-2", CHILD_ID, "second")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert!(
+            !pending_key(&child_relay, "subagent-message-message-2"),
+            "message-2 must not overtake message-1"
+        );
+
+        // The daemon's catch-up delivers message-1 over the same real socket.
+        let target = child_target(&pair);
+        let first = MailboxEvent {
+            key: "subagent-message-message-1".into(),
+            source: "mjolnir".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: MailboxEventBody::ParentMessage {
+                text: "first".into(),
+            },
+        };
+        assert!(matches!(
+            submit_peer_mailbox(&target, &first, &[]).await,
+            crate::worker_runtime::peer_client::PeerSubmitOutcome::Accepted { .. }
+        ));
+        wait_until("message-1 reaches the child", || {
+            pending_key(&child_relay, "subagent-message-message-1")
+        })
+        .await;
+
+        // The daemon confirmed its predecessor; a retry of the peer message
+        // now carries it and the target accepts both in order.
+        parent
+            .state
+            .lock()
+            .unwrap()
+            .unconfirmed_send_order
+            .remove(CHILD_ID);
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-2", CHILD_ID, "second")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(payload["status"], "accepted", "{payload}");
+        assert_eq!(payload["event_key"], "subagent-message-message-2");
+        let child = child_relay.lock().unwrap();
+        let keys = child
+            .pending_mailbox_events()
+            .iter()
+            .skip_while(|event| event.key != "subagent-message-message-1")
+            .map(|event| event.key.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            ["subagent-message-message-1", "subagent-message-message-2"],
+            "message-2 is accepted strictly after its predecessor"
+        );
+        drop(child);
+        child_server.abort();
     }
 }

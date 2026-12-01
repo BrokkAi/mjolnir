@@ -149,20 +149,57 @@ impl FakeManager {
                     command: RelayCommand::SetReviewOpen { open },
                     reply,
                     ..
-                } => {
-                    self.review_open_attempts.push(open);
-                    if self.review_open_failures > 0 {
-                        self.review_open_failures -= 1;
-                        let _ = reply.send(Err(mj_client::session::SubmitFailure::from(
-                            "worker unreachable",
-                        )));
-                    } else {
-                        self.review_open_submits.push(open);
-                        let _ = reply.send(Ok(1));
-                    }
-                }
+                } => self.answer_review_open(open, reply),
                 other => return other,
             }
+        }
+    }
+
+    /// The next request that is not a `SetReviewOpen` publication.
+    ///
+    /// Review-open bookkeeping can arrive between any two asserted requests;
+    /// `next()` answers it so tests need not care. Tests that wait for
+    /// silence, or for one specific request, must use this too rather than
+    /// reading the raw channel and mistaking bookkeeping for a failure.
+    async fn next_non_review_open(&mut self) -> Option<RemoteSessionRequest> {
+        loop {
+            let request = self.requests.recv().await?;
+            match request {
+                RemoteSessionRequest::Submit {
+                    command: RelayCommand::SetReviewOpen { open },
+                    reply,
+                    ..
+                } => self.answer_review_open(open, reply),
+                other => return Some(other),
+            }
+        }
+    }
+
+    /// [`Self::next_non_review_open`] within `wait`, for tests asserting that
+    /// no other request arrives.
+    async fn try_next(&mut self, wait: Duration) -> Option<RemoteSessionRequest> {
+        tokio::time::timeout(wait, self.next_non_review_open())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Answer one `SetReviewOpen` publication the way the worker would,
+    /// recording it for the explicit review-open tests.
+    fn answer_review_open(
+        &mut self,
+        open: bool,
+        reply: oneshot::Sender<std::result::Result<u64, mj_client::session::SubmitFailure>>,
+    ) {
+        self.review_open_attempts.push(open);
+        if self.review_open_failures > 0 {
+            self.review_open_failures -= 1;
+            let _ = reply.send(Err(mj_client::session::SubmitFailure::from(
+                "worker unreachable",
+            )));
+        } else {
+            self.review_open_submits.push(open);
+            let _ = reply.send(Ok(1));
         }
     }
 
@@ -3712,9 +3749,7 @@ async fn a_reviewer_child_starts_without_taking_its_parents_reviewer_lease() {
             .is_some()
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(100)).await.is_none(),
         "launching the child sends no reviewer command to its parent"
     );
     finish_child(&host, &environment, &session, &child, Some("No findings.")).await;
@@ -3772,23 +3807,8 @@ async fn the_end_of_a_turn_arms_no_review() {
     }
     // Publishing `review_open` is bookkeeping beside a review; nothing the
     // host does here may start one.
-    let armed = tokio::time::timeout(Duration::from_millis(300), async {
-        loop {
-            match manager.requests.recv().await {
-                Some(RemoteSessionRequest::Submit {
-                    command: RelayCommand::SetReviewOpen { .. },
-                    reply,
-                    ..
-                }) => {
-                    let _ = reply.send(Ok(1));
-                }
-                Some(other) => return other,
-                None => std::future::pending().await,
-            }
-        }
-    })
-    .await;
-    assert!(armed.is_err(), "a view must not arm a review");
+    let armed = manager.try_next(Duration::from_millis(300)).await;
+    assert!(armed.is_none(), "a view must not arm a review");
     assert!(host.view(&session).is_none());
     host.shutdown().await.unwrap();
 }
@@ -4209,7 +4229,7 @@ async fn empty_push_delta_records_clean_tree_without_a_reviewer() {
     assert_eq!(request.await.unwrap().unwrap()["accepted"], true);
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.view(&session).is_some() {
-            match manager.requests.recv().await.unwrap() {
+            match manager.next_non_review_open().await.unwrap() {
                 RemoteSessionRequest::Reviewer { action, reply, .. } => {
                     match &action {
                         ReviewerAction::RecordReviewed { trees } => assert_eq!(
@@ -4289,7 +4309,7 @@ async fn old_git_push_delta_records_warning_and_clean_tree_without_reviewer() {
     let mut notices = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.view(&session).is_some() || notices.len() < 2 {
-            match manager.requests.recv().await.unwrap() {
+            match manager.next_non_review_open().await.unwrap() {
                 RemoteSessionRequest::Reviewer { action, reply, .. } => {
                     match &action {
                         ReviewerAction::RecordReviewed { trees } => assert_eq!(
@@ -4407,25 +4427,39 @@ async fn push_review_delivers_each_verdict_without_holding_or_prompting_the_prim
         let mut recorded = false;
         tokio::time::timeout(Duration::from_secs(5), async {
             while host.view(&session).is_some() {
-                            tokio::select! {
+                // The view can disappear with no further request, so the loop
+                // must re-check it between requests; yield when none is ready.
+                tokio::select! {
                     _ = tokio::task::yield_now() => {},
-                    request = manager.requests.recv() => match request.unwrap() {
+                    request = manager.next_non_review_open() => match request.unwrap() {
                         RemoteSessionRequest::Reviewer { action, reply, .. } => {
                             match &action {
-                                ReviewerAction::RecordReviewed { trees } => { assert!(clean); assert_eq!(trees[&PathBuf::from("/workspace/app")], ("newtree".into(), "bbbbbbb456".into())); recorded = true; },
+                                ReviewerAction::RecordReviewed { trees } => {
+                                    assert!(clean);
+                                    assert_eq!(
+                                        trees[&PathBuf::from("/workspace/app")],
+                                        ("newtree".into(), "bbbbbbb456".into())
+                                    );
+                                    recorded = true;
+                                }
                                 _ => panic!("unexpected review operation {action:?}"),
                             }
                             reply.send(answer_for(&action)).unwrap();
-                        },
+                        }
                         RemoteSessionRequest::Submit { command, reply, .. } => {
-                            assert!(matches!(command, RelayCommand::RecordNotice { .. }), "findings must arrive through mailbox");
+                            assert!(
+                                matches!(command, RelayCommand::RecordNotice { .. }),
+                                "findings must arrive through mailbox"
+                            );
                             reply.send(Ok(1)).unwrap();
-                        },
+                        }
                         _ => panic!("unexpected primary operation"),
                     }
                 }
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         finished.await.unwrap().unwrap();
         assert_eq!(recorded, clean);
         let mailbox = environment.mailbox.lock().unwrap().clone();
@@ -4707,9 +4741,7 @@ async fn finish_override_worker_actions_with_failure(
     }
     reply.send(answer_for(&action)).unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "an override pins no review baseline"
     );
     notice
@@ -4739,9 +4771,7 @@ async fn push_override_rejects_empty_or_blank_entries_before_any_capture() {
         assert!(error.0.contains(expected), "{}", error.0);
     }
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "a refused request touches nothing"
     );
     assert_eq!(environment.state().declined_findings.len(), 1);
@@ -4799,9 +4829,7 @@ async fn push_override_rejects_missing_or_changed_findings_without_unlocking_a_t
         }
         assert!(request.await.unwrap().unwrap_err().0.contains(expected));
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-                .await
-                .is_err(),
+            manager.try_next(Duration::from_millis(50)).await.is_none(),
             "no audit or ref write follows refusal"
         );
         assert_eq!(environment.state().findings().is_some(), pending);
@@ -4848,9 +4876,7 @@ async fn push_override_audit_refusal_keeps_findings_and_never_records_a_ref() {
             .contains("journal unavailable")
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "no reviewed ref is recorded without audit"
     );
     assert!(environment.state().findings().is_some());
@@ -4949,9 +4975,7 @@ async fn push_override_keeps_reservation_and_drains_accepted_saves_on_shutdown()
     assert!(environment.state().findings().is_some());
     assert_eq!(environment.state().declined_findings.len(), 2);
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "shutdown does not continue from persistence into a worker ref update"
     );
 }
@@ -5223,11 +5247,7 @@ async fn set_review_baseline_moves_the_base_and_clears_the_declined_list() {
         state.findings().is_some(),
         "a pending findings verdict stays overridable"
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err()
-    );
+    assert!(manager.try_next(Duration::from_millis(50)).await.is_none());
     host.shutdown().await.unwrap();
 }
 
@@ -5365,9 +5385,7 @@ async fn set_review_baseline_refuses_an_old_worker_and_a_running_review() {
         error.0
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "a refused base move reaches no worker"
     );
     host.shutdown().await.unwrap();
@@ -5470,9 +5488,7 @@ async fn shutdown_cancels_unadmitted_push_override_without_marking_a_review_inte
     );
     assert!(environment.state().findings().is_some());
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), manager.requests.recv())
-            .await
-            .is_err(),
+        manager.try_next(Duration::from_millis(50)).await.is_none(),
         "shutdown did not submit an audit or ref"
     );
 }
@@ -6227,13 +6243,11 @@ async fn a_review_off_request_waits_for_background_work_before_reaching_the_work
     });
     // A copy that never ends: the request must be waiting on the hold, having
     // sent the worker nothing.
-    let request_to_worker = tokio::time::timeout(
-        super::reviewer::BACKGROUND_WORK_WAIT / 2,
-        manager.requests.recv(),
-    )
-    .await;
+    let request_to_worker = manager
+        .try_next(super::reviewer::BACKGROUND_WORK_WAIT / 2)
+        .await;
     assert!(
-        request_to_worker.is_err(),
+        request_to_worker.is_none(),
         "the worker was sent work under running background work"
     );
     assert_eq!(environment.background_holds(), 1);
