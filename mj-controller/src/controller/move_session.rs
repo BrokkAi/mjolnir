@@ -4382,14 +4382,20 @@ impl Controller {
                         ResumeQueueDisposition::Start => {
                             if operation.quota_stop_reason.is_some() {
                                 let (cmd_id, cmd) = quota_move_continuation_command(operation)?;
-                                conn.client
+                                if let Err(error) = conn.client
                                     .submit_front(
                                         &operation.operation_id,
                                         &expected_store_id,
                                         cmd_id,
                                         cmd,
                                     )
-                                    .await?;
+                                    .await
+                                {
+                                    if !is_superseded_child_quota_continuation(self.state.subagents.contains_key(&id), &error) {
+                                        return Err(error);
+                                    }
+                                    tracing::info!(session_id = %id, %error, "worker rejected superseded child quota continuation");
+                                }
                             }
                         }
                     }
@@ -4885,7 +4891,15 @@ impl Controller {
                 // The destination store is pinned above before any submission.
                 // Its durable ledger deduplicates this operation across retries,
                 // including a crash after acceptance but before our next save.
-                relay.submit_accepted(command_id, command).await?;
+                if let Err(error) = relay.submit_accepted(command_id, command).await {
+                    if !is_superseded_child_quota_continuation(
+                        self.state.subagents.contains_key(id),
+                        &error,
+                    ) {
+                        return Err(error);
+                    }
+                    tracing::info!(session_id = %id, %error, "worker rejected superseded child quota continuation");
+                }
             }
             for queued in queued_prompts {
                 ensure!(
@@ -5769,6 +5783,15 @@ fn quota_move_continuation_command(
         },
     };
     Ok((command_id, command))
+}
+
+fn is_superseded_child_quota_continuation(child: bool, error: &anyhow::Error) -> bool {
+    child
+        && error
+            .downcast_ref::<crate::worker_client::RelayRejected>()
+            .is_some_and(|rejection| {
+                rejection.0.code == mj_core::relay::RelayErrorCode::InvalidRequest
+            })
 }
 
 fn move_destination_has_parent_role(

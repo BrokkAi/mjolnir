@@ -1592,33 +1592,16 @@ pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Re
                     RelayCommand::RecordLocalHandback { handback },
                     RelayCommandOutcome::NoticeRecorded,
                 ) => {
-                    if let Some(assessment) = snapshot.assessment.as_ref()
-                        && handback.answers(&assessment.turn_id)
-                    {
-                        let move_retry = snapshot.in_place_move_hold.as_ref().map(|hold| {
-                            crate::continuation::GeneratedPrompt::QuotaRetry
-                                .command_id(&hold.operation_id)
-                        });
-                        let removed: Vec<_> = snapshot
-                            .queued_prompts
-                            .iter()
-                            .filter(|queued| {
-                                crate::continuation::GeneratedPrompt::QuotaRetry
-                                    .retry_ordinal(&queued.command_id)
-                                    == Some(assessment.completed_ordinal)
-                                    || move_retry.as_deref() == Some(queued.command_id.as_str())
-                            })
-                            .map(|queued| queued.command_id.clone())
-                            .collect();
-                        terminalize_removed_prompts(snapshot, &removed, event.ordinal)?;
-                    }
-                    if let Some(recovery) = snapshot.continuation.quota_recovery.as_mut()
-                        && recovery.retry_at_ms.is_some()
-                        && handback.answers(&recovery.completed_command_id)
-                    {
-                        recovery.reset_at_ms = None;
-                        recovery.retry_at_ms = None;
-                    }
+                    settle_handback_quota(snapshot, &handback);
+                }
+                (
+                    RelayCommand::RecordLocalHandback { handback },
+                    RelayCommandOutcome::QueueChanged {
+                        removed_command_ids,
+                    },
+                ) => {
+                    terminalize_removed_prompts(snapshot, removed_command_ids, event.ordinal)?;
+                    settle_handback_quota(snapshot, &handback);
                 }
                 (
                     RelayCommand::SetReviewOpen { .. }
@@ -2601,6 +2584,19 @@ fn terminalize_removed_prompts(
             .any(|command_id| command_id == &queued.command_id)
     });
     Ok(())
+}
+
+fn settle_handback_quota(
+    snapshot: &mut RelaySnapshot,
+    handback: &crate::subagent::SubagentHandback,
+) {
+    if let Some(recovery) = snapshot.continuation.quota_recovery.as_mut()
+        && recovery.retry_at_ms.is_some()
+        && handback.answers(&recovery.completed_command_id)
+    {
+        recovery.reset_at_ms = None;
+        recovery.retry_at_ms = None;
+    }
 }
 
 pub fn validate_relay_snapshot_frontiers(snapshot: &RelaySnapshot) -> Result<()> {

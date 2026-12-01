@@ -125,6 +125,37 @@ fn child_quota_move_continuation_carries_the_completed_turn_ordinal() {
     }
 }
 
+// Hard-won: 5216fb54: a late handback left a completed child Move failed.
+#[test]
+fn superseded_child_quota_rejection_does_not_swallow_other_failures() {
+    let rejected = |code| {
+        anyhow::Error::new(crate::worker_client::RelayRejected(
+            mj_core::relay::RelayProtocolError {
+                code,
+                message: "fixture refusal".into(),
+                retryable: false,
+                detail: None,
+            },
+        ))
+        .context("submit continuation")
+    };
+    let invalid = rejected(mj_core::relay::RelayErrorCode::InvalidRequest);
+    assert!(super::is_superseded_child_quota_continuation(
+        true, &invalid
+    ));
+    assert!(!super::is_superseded_child_quota_continuation(
+        false, &invalid
+    ));
+    assert!(!super::is_superseded_child_quota_continuation(
+        true,
+        &rejected(mj_core::relay::RelayErrorCode::InvalidState),
+    ));
+    assert!(!super::is_superseded_child_quota_continuation(
+        true,
+        &anyhow::anyhow!("transport disconnected"),
+    ));
+}
+
 #[test]
 fn legacy_resuming_destination_running_crash_window_finishes_forward() {
     let dest_target = sample_target("dest");

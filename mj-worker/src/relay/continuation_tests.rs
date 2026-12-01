@@ -361,6 +361,12 @@ fn handback_withdraws_an_admitted_held_quota_retry_and_replays() {
             },
         );
         let after = relay.snapshot.clone();
+        assert_eq!(
+            after.handled_commands["record-handback"].outcome,
+            Some(RelayCommandOutcome::QueueChanged {
+                removed_command_ids: vec![retry.clone()],
+            })
+        );
         assert_eq!(after.queued_prompts.len(), 1);
         assert_eq!(after.queued_prompts[0].command_id, "parent-followup");
         assert!(!after.dispatches.contains_key(&retry));
@@ -390,6 +396,111 @@ fn handback_withdraws_an_admitted_held_quota_retry_and_replays() {
                 .any(|command| command.command_id == "parent-followup")
         );
     }
+}
+
+// Hard-won: 5216fb54: a legacy handback replay removed its subsequently started retry.
+#[test]
+fn legacy_handback_notice_keeps_the_queued_retry_during_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    relay.snapshot.managed_subagent = true;
+    relay.recovers_child_quota = true;
+    submit_relay(&mut relay, "user-request", prompt("Implement"));
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_completed(
+            "user-request",
+            RelayCommandOutcome::Prompt {
+                work_facts: None,
+                stop_reason: "QuotaLimit".into(),
+                usage: None,
+                diagnostic: None,
+            },
+        )
+        .unwrap();
+    authorize(&mut relay, mj_core::assessment::Action::RecoverQuota);
+    let ordinal = relay
+        .snapshot
+        .assessment
+        .as_ref()
+        .unwrap()
+        .completed_ordinal;
+    let retry = mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal);
+    let store = relay.snapshot.store_id.clone().unwrap();
+    assert!(
+        relay
+            .hold_in_place_move_dispatch("move", &store)
+            .unwrap()
+            .is_ok()
+    );
+    assert!(
+        relay
+            .submit_front_command("move", &store, &retry, prompt("Continue"))
+            .unwrap()
+            .is_ok()
+    );
+    relay.persist_snapshot().unwrap();
+    let snapshot_path = root.path().join("relay-state.json");
+    let before = std::fs::read(&snapshot_path).unwrap();
+    let command = RelayCommand::RecordLocalHandback {
+        handback: mj_core::subagent::SubagentHandback {
+            command_id: "user-request".into(),
+            message: "Finished".into(),
+            recorded_at_ms: epoch_millis(),
+        },
+    };
+    relay
+        .append_relay_event(
+            Some("legacy-handback"),
+            RelayObservation::CommandQueued {
+                command_id: "legacy-handback".into(),
+                command: command.clone(),
+                created_at_ms: epoch_millis(),
+                insert_at_front: false,
+            },
+        )
+        .unwrap();
+    relay
+        .append_relay_event(
+            Some("legacy-handback"),
+            RelayObservation::CommandStarted {
+                command_id: "legacy-handback".into(),
+                started_at_ms: epoch_millis(),
+            },
+        )
+        .unwrap();
+    relay
+        .append_relay_event(
+            Some("legacy-handback"),
+            RelayObservation::CommandCompleted {
+                command_id: "legacy-handback".into(),
+                command: Some(command.kind()),
+                barrier_command_id: None,
+                outcome: RelayCommandOutcome::NoticeRecorded,
+            },
+        )
+        .unwrap();
+    relay
+        .append_relay_event(
+            Some(&retry),
+            RelayObservation::CommandStarted {
+                command_id: retry.clone(),
+                started_at_ms: epoch_millis(),
+            },
+        )
+        .unwrap();
+    drop(relay);
+    std::fs::write(snapshot_path, before).unwrap();
+    let replayed = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    assert_eq!(
+        replayed.snapshot.active_prompt.as_ref().unwrap().command_id,
+        retry
+    );
+    assert_eq!(
+        replayed.snapshot.dispatches[&retry].state,
+        RelayDispatchState::Pending
+    );
+    assert_eq!(replayed.snapshot.recorded_handbacks.len(), 1);
 }
 
 // Hard-won: 3c8973b87: a mailbox wake hit Kimi's quota with no recoverable request after restore.

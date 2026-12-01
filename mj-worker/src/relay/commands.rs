@@ -2113,6 +2113,29 @@ impl DurableRelay {
         }
 
         let removed_command_ids = match &command {
+            RelayCommand::RecordLocalHandback { handback } => {
+                if let Some(assessment) = self.snapshot.assessment.as_ref()
+                    && handback.answers(&assessment.turn_id)
+                {
+                    let move_retry = self.snapshot.in_place_move_hold.as_ref().map(|hold| {
+                        mj_core::continuation::GeneratedPrompt::QuotaRetry
+                            .command_id(&hold.operation_id)
+                    });
+                    self.snapshot
+                        .queued_prompts
+                        .iter()
+                        .filter(|queued| {
+                            mj_core::continuation::GeneratedPrompt::QuotaRetry
+                                .retry_ordinal(&queued.command_id)
+                                == Some(assessment.completed_ordinal)
+                                || move_retry.as_deref() == Some(queued.command_id.as_str())
+                        })
+                        .map(|queued| queued.command_id.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
             RelayCommand::RemoveQueuedPrompt { queued_command_id } => {
                 if self
                     .snapshot
@@ -2137,6 +2160,11 @@ impl DurableRelay {
             RelayCommand::CompleteCheckpoint { .. } => RelayCommandOutcome::CheckpointCompleted,
             RelayCommand::ReleaseCheckpoint { .. } => RelayCommandOutcome::CheckpointReleased,
             RelayCommand::AdvanceRecoveryFloor { .. } => RelayCommandOutcome::RecoveryFloorAdvanced,
+            RelayCommand::RecordLocalHandback { .. } if !removed_command_ids.is_empty() => {
+                RelayCommandOutcome::QueueChanged {
+                    removed_command_ids,
+                }
+            }
             RelayCommand::SetReviewOpen { .. }
             | RelayCommand::RecordLocalHandback { .. }
             | RelayCommand::RecordLocalFinish { .. }
