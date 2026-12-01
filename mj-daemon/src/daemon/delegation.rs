@@ -858,6 +858,16 @@ async fn complete_child(
     let Some(relation) = relation else {
         return Ok(ChildCompletion::Settled);
     };
+    // The worker may have recorded a handback without the daemon. Store it
+    // before the review decision and the reminder logic read the report.
+    let operational = state
+        .session_manager
+        .session(&child_id)
+        .await
+        .ok()
+        .and_then(|handle| handle.view().snapshot)
+        .map(|snapshot| (*snapshot.operational).clone());
+    sync_child_handbacks_from_view(&child_id, operational.as_ref()).await?;
     let outcome = observation
         .outcome
         .clone()
@@ -887,6 +897,34 @@ async fn complete_child(
         review_open,
     )
     .await
+}
+
+/// Persist the handbacks a child's worker recorded directly, before the
+/// daemon judges a finished turn.
+///
+/// A plain borrowed child records its `handback` in its own relay journal and
+/// only syncs through the daemon later. Judging the turn from SQLite first
+/// would send a bogus `HandbackReminder`, or report the following turn while
+/// an offline turn's handback was never stored. `record_subagent_handback`
+/// keys each report by its carried turn and never lets a newer turn overwrite
+/// an older one.
+pub(crate) async fn sync_child_handbacks_from_view(
+    child_id: &str,
+    operational: Option<&mj_core::relay::RelayOperationalState>,
+) -> Result<()> {
+    let handbacks = operational
+        .map(|operational| operational.recorded_handbacks.clone())
+        .unwrap_or_default();
+    if handbacks.is_empty() {
+        return Ok(());
+    }
+    let child = child_id.to_owned();
+    let synced = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::sync_subagent_handbacks(&child, &handbacks)
+    })
+    .await??;
+    tracing::trace!(child_session_id = %child_id, synced, "synced worker-recorded handbacks");
+    Ok(())
 }
 
 /// Whether `child_id`'s worker queue holds a handback the daemon has not

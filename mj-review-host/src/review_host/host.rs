@@ -94,6 +94,7 @@ impl TurnReviewHost {
                 startup_failure: None,
                 deferred_handbacks: Vec::new(),
                 deferred_admissions: Vec::new(),
+                review_open: BTreeMap::new(),
             },
             receiver,
         ));
@@ -116,6 +117,10 @@ impl TurnReviewHost {
                 .snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.operational.relay_protocol_version),
+            worker_review_open: view
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.operational.review_open),
             session_id: session_id.to_owned(),
             snapshot: view
                 .snapshot
@@ -188,6 +193,28 @@ impl TurnReviewHost {
         self.begin_push(session_id, ReviewScope::Workspace)
             .await
             .map(|_| ())
+    }
+
+    /// Waits until the session's worker has journaled that a review is open.
+    ///
+    /// The host is the one serialized publisher of `review_open`, so this
+    /// waits through any publication already in flight (including a stale
+    /// close) and resolves only after `SetReviewOpen { open: true }` commits.
+    /// A failed attempt also resolves the caller, so a disconnected worker
+    /// never blocks a `RequestReview`; the next view retries the publication.
+    pub async fn confirm_review_open(&self, session_id: &str) {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .events
+            .send(HostEvent::ConfirmReviewOpen {
+                session_id: session_id.to_owned(),
+                reply,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = answer.await;
     }
 
     /// Whether `session_id` has a review open. The host's own slots answer, so

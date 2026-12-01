@@ -11248,3 +11248,218 @@ fn mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution() {
         assert_eq!(peer.accepted_ordinal, Some(7));
     }
 }
+
+/// A correction belongs to the finish it names. A later clean local finish
+/// replaces the mail record with its own exact key, and a daemon-recorded
+/// finish with no mail record never falls back to an older correction.
+#[test]
+fn report_mail_follows_the_current_finish_not_an_older_correction() {
+    const CHILD_ENV: &str = "MJ_REPORT_MAIL_CURRENT_FINISH_TEST";
+    const NAME: &str = "report_mail_follows_the_current_finish_not_an_older_correction";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD_ENV, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    let mut parent = session("parent", "project");
+    parent.state = mj_core::state::SessionState::Running;
+    save_session(&parent).unwrap();
+    let mut child = session("child", "project");
+    child.state = mj_core::state::SessionState::Running;
+    save_subagent_session(&child, &test_subagent("parent", "child")).unwrap();
+    let identity = |ordinal: u64| mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: ordinal.saturating_sub(1),
+        completed_ordinal: ordinal,
+        state: "completed".into(),
+    };
+    let report = |unanswered: &[&str]| {
+        serde_json::from_value::<mj_core::mailbox::SubagentFinishedReport>(serde_json::json!({
+            "child_session_id": child.id,
+            "task_name": "probe",
+            "state": "completed",
+            "finished": true,
+            "output": "done",
+            "report_dir": null,
+            "unanswered_event_keys": unanswered,
+        }))
+        .unwrap()
+    };
+    // Turn 1 delivered locally but left a parent message unanswered: the
+    // db-owned report is a correction under its own key.
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.peer_delivery_possible.insert(child.id.clone());
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(identity(9), report(&["parent-mail-1"]))],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    let turn_one_key =
+        mj_core::subagent::subagent_unanswered_correction_key(&parent.id, &child.id, &identity(9));
+    assert_eq!(
+        load_report_mail(&parent.id, &child.id).unwrap(),
+        Some(ReportMail {
+            key: turn_one_key.clone(),
+            accepted_ordinal: None,
+        })
+    );
+
+    // Turn 2 is a clean local finish the parent already accepted at ordinal
+    // 99; the daemon records an already-accepted row and the exact mail.
+    let turn_two_key = mj_core::subagent::subagent_report_key(&parent.id, &child.id, &identity(11));
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.confirmed.insert(child.id.clone(), 99);
+    let mut clean = report(&[]);
+    clean.message_deliveries = vec![serde_json::json!({
+        "event_key": "parent-mail-1",
+        "status": "unanswered",
+    })];
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(identity(11), clean)],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    assert_eq!(
+        load_report_mail(&parent.id, &child.id).unwrap(),
+        Some(ReportMail {
+            key: turn_two_key.clone(),
+            accepted_ordinal: Some(99),
+        }),
+        "the current finish's mail wins over Turn 1's correction"
+    );
+    assert!(
+        pending_mailbox_events(10)
+            .unwrap()
+            .iter()
+            .all(|row| row.event_key != turn_two_key),
+        "an already-accepted local finish adds nothing pending"
+    );
+    let connection = open_reader(&database_path()).unwrap();
+    let (accepted_at, accepted_ordinal, event_json): (Option<String>, Option<i64>, String) =
+        connection
+            .query_row(
+                "SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1",
+                [&turn_two_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+    assert!(
+        accepted_at.is_some(),
+        "the local finish is recorded as already accepted"
+    );
+    assert_eq!(accepted_ordinal, Some(99));
+    let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&event_json).unwrap();
+    let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+        panic!("wrong report");
+    };
+    assert!(
+        report.message_deliveries.is_empty(),
+        "the local finish carried no delivery details"
+    );
+
+    // A daemon-recorded finish that never wrote an outbox row must not
+    // resolve to the old correction.
+    let child_id = child.id.clone();
+    let next_identity = identity(13);
+    submit_database_write("advance reported finish without mail", move |connection| {
+        let stored: String = connection.query_row(
+            "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",
+            [&child_id],
+            |row| row.get(0),
+        )?;
+        let mut relation: mj_core::subagent::SubagentRecord = serde_json::from_str(&stored)?;
+        relation.reported_finish = Some(next_identity);
+        connection.execute(
+            "UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+            rusqlite::params![child_id, serde_json::to_string(&relation)?],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(load_report_mail(&parent.id, &child.id).unwrap(), None);
+}
+
+/// Steady-state handback sweeps read first: a batch whose turns are already
+/// stored opens no write transaction, and a mixed batch inserts only the
+/// missing turns once, in one transaction.
+#[test]
+fn sync_subagent_handbacks_writes_only_missing_turns_and_reads_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sync-handbacks.sqlite3");
+    let (_, child) = subagent_pair(&path);
+    let handback = |command_id: &str, message: &str, recorded_at_ms: i64| {
+        mj_core::subagent::SubagentHandback {
+            command_id: command_id.into(),
+            message: message.into(),
+            recorded_at_ms,
+        }
+    };
+    let first = handback("turn-a", "a", 1);
+    let second = handback("turn-b", "b", 2);
+    // A restart continuation carries `turn-a`; it is not a new turn.
+    let duplicate = handback("auto-continue-restart-1-turn-a", "duplicate", 3);
+    let batch = vec![first.clone(), second.clone(), duplicate];
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &batch).unwrap(),
+        2,
+        "one row per carried turn"
+    );
+    let rows: Vec<(String, String)> = {
+        let connection = open_reader(&path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=?1 ORDER BY root_command_id")
+            .unwrap();
+        statement
+            .query_map([&child.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows,
+        [
+            ("turn-a".to_owned(), "a".to_owned()),
+            ("turn-b".to_owned(), "b".to_owned()),
+        ]
+    );
+
+    let data_version = |path: &std::path::Path| -> i64 {
+        open_reader(path)
+            .unwrap()
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = data_version(&path);
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &batch).unwrap(),
+        0,
+        "an identical repeat records nothing"
+    );
+    assert_eq!(
+        data_version(&path),
+        before,
+        "the steady-state repeat opens no write transaction"
+    );
+
+    // Only the new turn is written; an already-known turn in the same batch
+    // is skipped.
+    let third = handback("turn-c", "c", 4);
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &[first, third]).unwrap(),
+        1
+    );
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &[second]).unwrap(),
+        0
+    );
+}

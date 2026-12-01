@@ -14257,6 +14257,7 @@ fn submit_peer_mailbox_snapshot_migration_and_local_records_replay() {
             &format!("finish-{n}"),
             RelayCommand::RecordLocalFinish {
                 receipt: LocalFinishReceipt {
+                    parent_accepted_ordinal: None,
                     completed_ordinal: n as u64,
                     command_id: format!("turn-{n}"),
                     event_key: format!("key-{n}"),

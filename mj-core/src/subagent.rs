@@ -2265,6 +2265,28 @@ pub fn subagent_report_key(parent: &str, child: &str, identity: &SubagentFinishI
     )
 }
 
+/// Stable outbox identity for the correction that names a finish's unanswered
+/// messages when the child's worker may have delivered the plain finish itself.
+///
+/// The prefix stays under `subagent-finished-` so the report scans that find
+/// finish rows by that prefix also find corrections. Deriving the key solely
+/// from `(parent, child, identity)` keeps it distinct from
+/// [`subagent_report_key`] while allowing `load_report_mail` to look up the
+/// current finish's correction row without extra stored record state.
+pub fn subagent_unanswered_correction_key(
+    parent: &str,
+    child: &str,
+    identity: &SubagentFinishIdentity,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&("unanswered-correction", parent, child, identity))
+        .expect("finish identity serializes");
+    format!(
+        "subagent-finished-unanswered-{}",
+        crate::hex::lower_hex(Sha256::digest(bytes))
+    )
+}
+
 pub fn validate_handback_message(kind: SubagentKind, message: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !message.trim().is_empty(),
@@ -2289,6 +2311,11 @@ pub struct LocalFinishReceipt {
     pub command_id: String,
     pub event_key: String,
     pub identity: SubagentFinishIdentity,
+    /// The parent's mailbox acceptance ordinal for `event_key`, when the peer
+    /// delivery reported it. The daemon records it on the already-accepted
+    /// `mailbox_outbox` row for this finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_accepted_ordinal: Option<u64>,
 }
 
 pub struct CompletedWorkerReportInput<'a> {

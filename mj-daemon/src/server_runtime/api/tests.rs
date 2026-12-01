@@ -1133,6 +1133,27 @@ impl SessionControlBackend for FakeControl {
     }
 }
 
+/// A control that serves a different view for each session, for tests that
+/// observe both a parent and its child at once.
+struct MultiViewControl {
+    views: Arc<std::sync::Mutex<BTreeMap<String, ManagedSessionView>>>,
+}
+
+impl SessionControlBackend for MultiViewControl {
+    fn session(&self, session_id: String) -> BoxFuture<'_, Result<SessionHandle>> {
+        let view = self.views.lock().unwrap().get(&session_id).cloned();
+        Box::pin(async move {
+            let view = view.with_context(|| format!("unknown session {session_id}"))?;
+            Ok(SessionHandle::new(FakeSession {
+                session_id,
+                accepted_ordinal: 1,
+                submitted: mpsc::unbounded_channel().0,
+                view: Some(view),
+            }))
+        })
+    }
+}
+
 /// A running parent session, as the durable record the tool path reads it
 /// from. Only the fields the tool path uses carry meaning.
 struct ParentExports(SessionRecord);
@@ -10771,4 +10792,487 @@ fn cross_store_checkpoint_mailbox_key_without_sidecar_is_unknown() {
         "subagent-message-known"
     );
     assert_eq!(entry["message_deliveries"][0]["status"], "unknown");
+}
+
+/// A peer-accepted child-to-parent message is already delivered. During daemon
+/// recovery the parent's actor can be absent while its startup is still
+/// pending; queueing behind that startup would delay the message until the
+/// startup work finishes and could drop it with the recovering actor (#1553's
+/// queue owns only messages no peer has accepted).
+#[tokio::test]
+async fn peer_accepted_session_message_bypasses_the_startup_queue() {
+    if !isolated_parked_test("peer_accepted_session_message_bypasses_the_startup_queue") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut parent = parent_record("parent-1", "parent");
+    parent.state = SessionState::Provisioning;
+    parent.no_github_events = true;
+    mj_controller::database::save_session(&parent).unwrap();
+    mj_controller::database::enqueue_startup_deliveries(vec![
+        mj_controller::database::StartupDelivery {
+            session_id: "parent-1".into(),
+            command_id: "api-startup-parent-1-prompt".into(),
+            step_json: serde_json::to_string(&crate::daemon::StartupStep::ApiPrompt {
+                text: "boot".into(),
+            })
+            .unwrap(),
+            phase: "pending".into(),
+            group_id: Some("api-startup-parent-1".into()),
+            accepted_ordinal: None,
+            error: None,
+        },
+    ])
+    .unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (backend, _delivered) = message_backend_for_session(
+        "parent-1",
+        exports,
+        &[],
+        Arc::new(|| {}),
+        mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL,
+    );
+
+    let delivery = backend
+        .deliver_session_message(
+            "child-1".into(),
+            "parent-1".into(),
+            "the report".into(),
+            "peer-accepted-startup".into(),
+            7,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery.via, "mailbox", "{delivery:?}");
+    assert!(
+        startup_session_messages("parent-1").is_empty(),
+        "a peer-accepted message must bypass startup queueing"
+    );
+    let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|row| row.event_key == "session-message-peer-accepted-startup"),
+        "the message stays durable in the parent's mailbox"
+    );
+
+    // Control: without the peer's acceptance the same target queues behind
+    // its startup work, so the bypass above is not vacuous.
+    let control = backend
+        .deliver_session_message(
+            "child-1".into(),
+            "parent-1".into(),
+            "not delivered yet".into(),
+            "startup-control".into(),
+            8,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(control.via, "queued", "{control:?}");
+    assert_eq!(startup_session_messages("parent-1").len(), 1);
+}
+
+/// Builds a completed, delivered child so reconciliation sees `"completed"`.
+fn locally_reportable_child(child_id: &str, task: &str) -> mj_core::state::MaterializedSession {
+    store_parent_and_child(child_id);
+    let mut conversation = mj_core::state::MaterializedSession::empty(child_id);
+    conversation.execution = mj_core::state::MaterializedExecutionState::Idle;
+    conversation.applied_event_ordinal = 9;
+    conversation.applied_event_digest = format!("{:064x}", 9);
+    conversation.last_turn_outcome = Some(finished_turn(task));
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    mj_controller::database::record_subagent_handback(
+        child_id,
+        &mj_core::subagent::SubagentHandback {
+            command_id: task.into(),
+            message: "done".into(),
+            recorded_at_ms: 2,
+        },
+    )
+    .unwrap();
+    conversation
+}
+
+fn child_report_name(report: &ChildReport) -> &'static str {
+    match report {
+        ChildReport::Told => "told",
+        ChildReport::NotNews(_) => "not news",
+        ChildReport::NotFinished => "not finished",
+        ChildReport::Awaiting => "awaiting",
+    }
+}
+
+fn child_backend(
+    child_id: &str,
+    conversation: mj_core::state::MaterializedSession,
+    recorded_handbacks: Vec<mj_core::subagent::SubagentHandback>,
+    locally_reported_finishes: Vec<mj_core::subagent::LocalFinishReceipt>,
+) -> ApiBackend {
+    child_backend_with_protocol(
+        child_id,
+        conversation,
+        recorded_handbacks,
+        locally_reported_finishes,
+        Some(mj_core::relay::RELAY_PROTOCOL_VERSION),
+    )
+}
+
+fn child_backend_with_protocol(
+    child_id: &str,
+    conversation: mj_core::state::MaterializedSession,
+    recorded_handbacks: Vec<mj_core::subagent::SubagentHandback>,
+    locally_reported_finishes: Vec<mj_core::subagent::LocalFinishReceipt>,
+    protocol: Option<u32>,
+) -> ApiBackend {
+    let mut view = ready_view("m");
+    let snapshot = view.snapshot.as_mut().unwrap();
+    snapshot.materialized = conversation;
+    snapshot.operational.relay_protocol_version = protocol;
+    snapshot.operational.recorded_handbacks = recorded_handbacks;
+    snapshot.operational.locally_reported_finishes = locally_reported_finishes;
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    if child_id != "child-1" {
+        let mut child = parent_record(child_id, "helper");
+        child.state = SessionState::Running;
+        exports
+            .records
+            .lock()
+            .unwrap()
+            .insert(child_id.to_owned(), child);
+    }
+    ApiBackend::new(
+        SessionControl::new(FakeControl(FakeSession {
+            session_id: child_id.into(),
+            accepted_ordinal: 1,
+            submitted: mpsc::unbounded_channel().0,
+            view: Some(view),
+        })),
+        running_states(),
+        exports,
+    )
+}
+
+/// A finish the worker delivered locally is recorded as an already-accepted
+/// outbox row with its parent-side acceptance ordinal, so the parent-turn
+/// parking gate holds the child's live processes until the parent finishes
+/// the turn that received the report.
+#[tokio::test]
+async fn reconcile_records_local_finish_mail_and_holds_parking_until_parent_turn_ends() {
+    if !isolated_parked_test(
+        "reconcile_records_local_finish_mail_and_holds_parking_until_parent_turn_ends",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let conversation = locally_reportable_child("child-1", "task-1");
+    let identity = mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: 3,
+        completed_ordinal: 9,
+        state: "completed".into(),
+    };
+    let key = mj_core::subagent::subagent_report_key("parent-1", "child-1", &identity);
+    let mut child_view = ready_view("m");
+    {
+        let snapshot = child_view.snapshot.as_mut().unwrap();
+        snapshot.materialized = conversation;
+        snapshot.operational.locally_reported_finishes =
+            vec![mj_core::subagent::LocalFinishReceipt {
+                completed_ordinal: 9,
+                command_id: "task-1".into(),
+                event_key: key.clone(),
+                identity: identity.clone(),
+                parent_accepted_ordinal: Some(9),
+            }];
+    }
+    let mut parent_view = ready_view("m");
+    {
+        let snapshot = parent_view.snapshot.as_mut().unwrap();
+        snapshot.operational.latest_ordinal = 5;
+        snapshot.operational.undelivered_mailbox_event_keys = vec![key.clone()];
+        snapshot.materialized.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
+    }
+    let views = Arc::new(std::sync::Mutex::new(BTreeMap::from([
+        ("child-1".to_owned(), child_view),
+        ("parent-1".to_owned(), parent_view),
+    ])));
+    let backend = ApiBackend::new(
+        SessionControl::new(MultiViewControl {
+            views: views.clone(),
+        }),
+        running_states(),
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+    );
+    let report = backend
+        .reconcile_child_report("parent-1", "child-1", 9)
+        .await
+        .unwrap();
+    assert!(
+        matches!(report, ChildReport::Told),
+        "{}",
+        child_report_name(&report)
+    );
+    assert!(
+        mj_controller::database::pending_mailbox_events(10)
+            .unwrap()
+            .is_empty(),
+        "a locally delivered finish adds nothing pending"
+    );
+    assert_eq!(
+        mj_controller::database::load_report_mail("parent-1", "child-1").unwrap(),
+        Some(mj_controller::database::ReportMail {
+            key: key.clone(),
+            accepted_ordinal: Some(9),
+        })
+    );
+    let (accepted_at, accepted_ordinal, event_json): (Option<String>, Option<i64>, String) =
+        rusqlite::Connection::open(mj_controller::database::database_path())
+            .unwrap()
+            .query_row(
+                "SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1",
+                [&key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+    assert!(
+        accepted_at.is_some(),
+        "the local finish is already accepted"
+    );
+    assert_eq!(accepted_ordinal, Some(9));
+    let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&event_json).unwrap();
+    let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+        panic!("the accepted row is a SubagentFinished report");
+    };
+    assert!(
+        report.message_deliveries.is_empty(),
+        "the local finish claims no delivery details"
+    );
+    assert_eq!(report.output.as_deref(), Some("done"));
+
+    let liveness = mj_core::work_facts::WorkLiveness {
+        completed_ordinal: 9,
+        alive: 2,
+        checked_at_ms: 1,
+    };
+    assert!(
+        backend
+            .park_waits_for_parent_turn("parent-1", "child-1", 9, Some(&liveness))
+            .await
+            .unwrap(),
+        "the parent has not finished the turn that received the report"
+    );
+
+    {
+        let mut views = views.lock().unwrap();
+        let snapshot = views
+            .get_mut("parent-1")
+            .unwrap()
+            .snapshot
+            .as_mut()
+            .unwrap();
+        snapshot.operational.latest_ordinal = 9;
+        snapshot.operational.undelivered_mailbox_event_keys.clear();
+        snapshot.materialized.execution = MaterializedExecutionState::Idle;
+    }
+    assert!(
+        !backend
+            .park_waits_for_parent_turn("parent-1", "child-1", 9, Some(&liveness))
+            .await
+            .unwrap(),
+        "the parent finished the turn and read the report"
+    );
+}
+
+/// Handbacks a child's worker recorded directly are stored before the daemon
+/// judges its turn, so a daemon that was not running during the handback does
+/// not send a bogus reminder.
+#[tokio::test]
+async fn reconcile_syncs_worker_recorded_handbacks_before_judging() {
+    if !isolated_parked_test("reconcile_syncs_worker_recorded_handbacks_before_judging") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut conversation = mj_core::state::MaterializedSession::empty("child-1");
+    conversation.applied_event_ordinal = 9;
+    conversation.applied_event_digest = format!("{:064x}", 9);
+    conversation.last_turn_outcome = Some(finished_turn("task-1"));
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    assert!(
+        mj_controller::database::load_subagent_report("child-1")
+            .unwrap()
+            .handback
+            .is_none(),
+        "the daemon has not seen the worker's handback yet"
+    );
+
+    let backend = child_backend(
+        "child-1",
+        conversation,
+        vec![mj_core::subagent::SubagentHandback {
+            command_id: "task-1".into(),
+            message: "the worker's report".into(),
+            recorded_at_ms: 2,
+        }],
+        Vec::new(),
+    );
+    let report = backend
+        .reconcile_child_report("parent-1", "child-1", 9)
+        .await
+        .unwrap();
+    assert!(
+        matches!(report, ChildReport::Told),
+        "{}",
+        child_report_name(&report)
+    );
+    assert_eq!(
+        mj_controller::database::load_subagent_report("child-1")
+            .unwrap()
+            .handback
+            .unwrap()
+            .message,
+        "the worker's report",
+        "the worker's recorded handback is stored before the turn is judged"
+    );
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    let report = events
+        .iter()
+        .find_map(|row| {
+            serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&row.event_json)
+                .ok()
+                .and_then(|event| match event.body {
+                    mj_core::mailbox::MailboxEventBody::SubagentFinished { report } => {
+                        Some(*report)
+                    }
+                    _ => None,
+                })
+        })
+        .expect("the finished child reaches its parent");
+    assert_eq!(report.output.as_deref(), Some("the worker's report"));
+}
+
+/// A completed child with one parent wake it never answered, so the daemon
+/// sees a finished turn plus an unanswered message.
+fn locally_reportable_child_with_unanswered(child_id: &str) -> mj_core::state::MaterializedSession {
+    let conversation = locally_reportable_child(child_id, "task-1");
+    let mut wake = finished_turn("mailbox-wake-12345678");
+    wake.accepted_ordinal = Some(4);
+    wake.turn_start_position = Some(5);
+    wake.completed_ordinal = 6;
+    wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+    };
+    let connection = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![
+                child_id,
+                wake.command_id,
+                wake.completed_ordinal,
+                wake.turn_start_position,
+                serde_json::json!({"raw_outcome": wake}).to_string()
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms)
+             VALUES (?1,'parent-mail-1',1,'wake','mailbox-wake-12345678',1)",
+            [child_id],
+        )
+        .unwrap();
+    conversation
+}
+
+/// The parent can accept the plain peer report before the daemon observes the
+/// child's `LocalFinishReceipt`. An unanswered-message correction must not
+/// reuse the plain report key in that window, and a worker that cannot be a
+/// peer still uses the standard key.
+#[tokio::test]
+async fn reconcile_uses_a_correction_key_for_a_race_window_peer_finish() {
+    if !isolated_parked_test("reconcile_uses_a_correction_key_for_a_race_window_peer_finish") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let conversation = locally_reportable_child_with_unanswered("child-1");
+    let identity = mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: 3,
+        completed_ordinal: 9,
+        state: "completed".into(),
+    };
+    let backend = child_backend_with_protocol(
+        "child-1",
+        conversation,
+        Vec::new(),
+        Vec::new(),
+        Some(mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL),
+    );
+    let report = backend
+        .reconcile_child_report("parent-1", "child-1", 9)
+        .await
+        .unwrap();
+    assert!(
+        matches!(report, ChildReport::Told),
+        "{}",
+        child_report_name(&report)
+    );
+    let correction =
+        mj_core::subagent::subagent_unanswered_correction_key("parent-1", "child-1", &identity);
+    let standard = mj_core::subagent::subagent_report_key("parent-1", "child-1", &identity);
+    assert_ne!(correction, standard);
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    let event = events
+        .iter()
+        .find_map(|row| {
+            serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&row.event_json)
+                .ok()
+                .filter(|event| event.key == correction)
+        })
+        .expect("the correction is queued under its own key");
+    assert!(event.key.starts_with("subagent-finished-unanswered-"));
+    let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+        panic!("the correction is a SubagentFinished report");
+    };
+    assert_eq!(report.child_session_id, "child-1");
+    assert_eq!(report.unanswered_event_keys, ["parent-mail-1"]);
+    assert_eq!(
+        mj_controller::database::load_report_mail("parent-1", "child-1").unwrap(),
+        Some(mj_controller::database::ReportMail {
+            key: correction.clone(),
+            accepted_ordinal: None,
+        })
+    );
+
+    // A pre-P2P worker cannot have delivered the finish locally before this
+    // observation, so its unanswered report keeps the standard key.
+    let conversation = locally_reportable_child_with_unanswered("child-2");
+    let backend = child_backend_with_protocol(
+        "child-2",
+        conversation,
+        Vec::new(),
+        Vec::new(),
+        Some(mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL - 1),
+    );
+    let report = backend
+        .reconcile_child_report("parent-1", "child-2", 9)
+        .await
+        .unwrap();
+    assert!(
+        matches!(report, ChildReport::Told),
+        "{}",
+        child_report_name(&report)
+    );
+    let standard = mj_core::subagent::subagent_report_key("parent-1", "child-2", &identity);
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert!(
+        events.iter().any(|row| row.event_key == standard),
+        "an older worker uses the standard report key: {:?}",
+        events
+            .iter()
+            .map(|row| row.event_key.clone())
+            .collect::<Vec<_>>()
+    );
 }
