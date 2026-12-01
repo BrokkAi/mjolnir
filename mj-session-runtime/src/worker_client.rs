@@ -31,6 +31,7 @@ pub use mj_client::session::RelayAttachment;
 pub type SubagentQueueSnapshot = (
     mj_core::snapshot_map::SharedSnapshot<Vec<mj_core::subagent::SubagentToolRequest>>,
     mj_core::snapshot_map::SharedSnapshot<Vec<mj_core::subagent::SubagentCompletion>>,
+    mj_core::snapshot_map::SharedSnapshot<BTreeSet<String>>,
 );
 
 const RELAY_RPC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -161,6 +162,10 @@ pub struct RelayClient {
     latest_digest: String,
     subagent_acknowledged: Option<u64>,
     subagent_queue: BTreeMap<String, mj_core::subagent::SubagentQueueChange>,
+    /// Requests a colocated target worker already accepted, from the latest
+    /// queue page. Published with the queue so the daemon keeps their mailbox
+    /// route before the target's relay protocol is available.
+    subagent_peer_accepted: BTreeSet<String>,
     /// Invalidated under this connection's exclusive borrow before applying
     /// queue changes; partial-page failures cannot leave a valid stale view.
     subagent_publication: Option<SubagentQueueSnapshot>,

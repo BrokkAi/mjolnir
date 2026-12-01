@@ -870,6 +870,7 @@ async fn observation_deadline_tolerates_load_and_distinguishes_eof() {
                             sequence: 1,
                             changes: Vec::new(),
                             has_more: false,
+                            peer_accepted_request_ids: Vec::new(),
                         },
                     }
                 }
@@ -897,7 +898,7 @@ async fn observation_deadline_tolerates_load_and_distinguishes_eof() {
             client
                 .subagent_requests()
                 .await
-                .map(|(requests, _)| assert!(requests.is_empty()))
+                .map(|(requests, _, _)| assert!(requests.is_empty()))
         };
         let elapsed = start.elapsed();
         let expected = delay.min(RELAY_OBSERVATION_TIMEOUT);
@@ -4518,7 +4519,7 @@ for line in sys.stdin:
                 .unwrap();
         let result = client.subagent_requests().await;
         if accepted {
-            let (requests, results) = result.unwrap();
+            let (requests, results, _) = result.unwrap();
             assert!(requests.is_empty() && results.is_empty());
         } else {
             assert!(result.is_err(), "{code:?} must still fail the sync");
@@ -4542,7 +4543,7 @@ for line in sys.stdin:
     elif method == "claim_subagent_requests":
         ids = req["request"]["params"]["request_ids"]
         assert ids == ["claimed", "withdrawn"], ids
-        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"]}}
+        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"], "peer_accepted_request_ids": ["claimed"]}}
     else:
         raise AssertionError(method)
     print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
@@ -4557,7 +4558,7 @@ for line in sys.stdin:
             .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
             .await
             .unwrap(),
-        ["claimed"]
+        (vec!["claimed".to_owned()], vec!["claimed".to_owned()])
     );
 }
 
@@ -4667,6 +4668,7 @@ async fn delegation_publications_share_empty_polls_and_recover_partial_pages() {
                 sequence,
                 changes,
                 has_more,
+                peer_accepted_request_ids: Vec::new(),
             },
         },
     };

@@ -203,6 +203,7 @@ fn snapshot(session: MaterializedSession, window: ProjectionWindow) -> ManagedSe
         worker_build: None,
         subagent_requests: Default::default(),
         subagent_completions: Default::default(),
+        subagent_peer_accepted_requests: Default::default(),
         subagent_queue_error: None,
         operational: serde_json::from_value(serde_json::json!({
             "session_id": "session-1",

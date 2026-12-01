@@ -1332,11 +1332,29 @@ impl ApiBackend {
         handle.claim_subagent_requests(request_ids).await
     }
 
-    /// Recover the immutable effect selection before doing any external work.
+    /// Test entry point for durable execution without a peer-accepted route.
+    #[cfg(test)]
     pub(crate) async fn execute_subagent_tool_durable(
         self: &Arc<Self>,
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
+    ) -> Result<crate::daemon::delegation::DelegationResult> {
+        self.execute_subagent_tool_durable_with_peer(parent, request, false)
+            .await
+    }
+
+    /// Recover the immutable effect selection before doing any external work.
+    ///
+    /// `peer_accepted` says a colocated target worker already accepted this
+    /// request before the daemon caught up. Its mailbox route must then be
+    /// preserved even when the target's relay protocol is not published yet:
+    /// otherwise the catch-up would submit a second turn under another command
+    /// ID.
+    pub(crate) async fn execute_subagent_tool_durable_with_peer(
+        self: &Arc<Self>,
+        parent: String,
+        request: mj_core::subagent::SubagentToolRequest,
+        peer_accepted: bool,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
         let stored = blocking("load delegation effect", {
             let parent = parent.clone();
@@ -1351,7 +1369,7 @@ impl ApiBackend {
             )
         {
             let result = self
-                .execute_subagent_tool_prepared(parent, request, None, None)
+                .execute_subagent_tool_prepared(parent, request, None, None, peer_accepted)
                 .await;
             return Ok(crate::daemon::delegation::DelegationResult {
                 result,
@@ -1428,6 +1446,7 @@ impl ApiBackend {
                 prepared.request.clone(),
                 Some(&prepared),
                 handback_review,
+                peer_accepted,
             )
             .await;
         let stored_result = mj_controller::database::StoredDelegationResult {
@@ -1505,8 +1524,14 @@ impl ApiBackend {
             .await
             .ok()
             .flatten();
-        self.execute_subagent_tool_prepared(parent_session_id, request, None, handback_review)
-            .await
+        self.execute_subagent_tool_prepared(
+            parent_session_id,
+            request,
+            None,
+            handback_review,
+            false,
+        )
+        .await
     }
 
     /// Whether the child's worker still queues a handback the daemon has not
@@ -1557,9 +1582,16 @@ impl ApiBackend {
         request: mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
+        peer_accepted: bool,
     ) -> mj_core::subagent::SubagentToolResult {
         let outcome = self
-            .execute_subagent_tool_inner(&parent_session_id, &request, prepared, handback_review)
+            .execute_subagent_tool_inner(
+                &parent_session_id,
+                &request,
+                prepared,
+                handback_review,
+                peer_accepted,
+            )
             .await;
         let child_id = match &request.action {
             mj_core::subagent::SubagentToolAction::SendInput {
@@ -1629,6 +1661,7 @@ impl ApiBackend {
         request: &mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
+        peer_accepted: bool,
     ) -> Result<serde_json::Value> {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;
@@ -2063,6 +2096,7 @@ impl ApiBackend {
                         message.clone(),
                         request.request_id.clone(),
                         request_created_at_ms,
+                        peer_accepted,
                     )
                     .await?;
                 if let Some(ordinal) = delivery.turn_id {
@@ -2085,6 +2119,7 @@ impl ApiBackend {
                         message.clone(),
                         request.request_id.clone(),
                         request_created_at_ms,
+                        peer_accepted,
                     )
                     .await?;
                 subagent_message_result(delivery, &request.request_id).await
@@ -6492,6 +6527,7 @@ impl SubagentBackend for ApiBackend {
                 text,
                 request_id,
                 created_at_ms,
+                false,
             )
             .await
         })

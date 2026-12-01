@@ -4895,6 +4895,7 @@ pub(super) fn ready_startup_view() -> ManagedSessionView {
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,

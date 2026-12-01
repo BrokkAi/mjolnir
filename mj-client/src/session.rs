@@ -249,7 +249,13 @@ pub enum SubagentRequestClaim {
     Unsupported,
     /// IDs the worker durably recorded as claimed. Any request the daemon
     /// dispatched but is not listed was withdrawn and must not be executed.
-    Claimed(Vec<String>),
+    Claimed {
+        claimed: Vec<String>,
+        /// Claimed IDs already committed to a colocated peer mailbox route.
+        /// The daemon must keep their mailbox route even before the target's
+        /// protocol is published.
+        peer_accepted_request_ids: Vec<String>,
+    },
 }
 
 pub struct SessionHandle {

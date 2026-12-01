@@ -212,14 +212,18 @@ impl RelayClient {
     pub async fn claim_subagent_requests(
         &mut self,
         request_ids: Vec<String>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Vec<String>)> {
         let payload = self
             .call(RelayRequest::ClaimSubagentRequests { request_ids })
             .await?;
-        let RelayResponsePayload::SubagentRequestsClaimed { claimed } = payload else {
+        let RelayResponsePayload::SubagentRequestsClaimed {
+            claimed,
+            peer_accepted_request_ids,
+        } = payload
+        else {
             bail!("relay returned an unexpected sub-agent claim response");
         };
-        Ok(claimed)
+        Ok((claimed, peer_accepted_request_ids))
     }
 
     pub async fn subagent_requests(&mut self) -> Result<SubagentQueueSnapshot> {
@@ -239,6 +243,14 @@ impl RelayClient {
                         .is_none_or(|previous| page.sequence > previous),
                     "sub-agent queue page did not advance"
                 );
+                let peer_accepted = page
+                    .peer_accepted_request_ids
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                if peer_accepted != self.subagent_peer_accepted {
+                    self.subagent_peer_accepted = peer_accepted;
+                    self.subagent_publication = None;
+                }
                 if !page.changes.is_empty() {
                     self.subagent_publication = None;
                 }
@@ -275,13 +287,17 @@ impl RelayClient {
                             }
                         }
                     }
-                    (requests.into(), completions.into())
+                    (
+                        requests.into(),
+                        completions.into(),
+                        self.subagent_peer_accepted.clone().into(),
+                    )
                 })
                 .clone());
         }
         let request = RelayRequest::SubagentRequests;
         if !request.supported_at(self.protocol_version) {
-            return Ok((Default::default(), Default::default()));
+            return Ok((Default::default(), Default::default(), Default::default()));
         }
         match self.call(request).await {
             Ok(RelayResponsePayload::SubagentRequests { requests, results }) => {
@@ -290,12 +306,15 @@ impl RelayClient {
                     .map(mj_core::subagent::SubagentCompletion::from)
                     .collect::<Vec<_>>();
                 let changed = self.subagent_publication.as_ref().is_none_or(
-                    |(before_requests, before_completions)| {
-                        **before_requests != requests || **before_completions != completions
+                    |(before_requests, before_completions, before_peer_accepted)| {
+                        **before_requests != requests
+                            || **before_completions != completions
+                            || !before_peer_accepted.is_empty()
                     },
                 );
                 if changed {
-                    self.subagent_publication = Some((requests.into(), completions.into()));
+                    self.subagent_publication =
+                        Some((requests.into(), completions.into(), BTreeSet::new().into()));
                 }
                 Ok(self
                     .subagent_publication
@@ -314,7 +333,7 @@ impl RelayClient {
                     .downcast_ref::<RelayRejected>()
                     .is_some_and(|rejected| rejected.0.code == RelayErrorCode::InvalidState) =>
             {
-                Ok((Default::default(), Default::default()))
+                Ok((Default::default(), Default::default(), Default::default()))
             }
             Err(error) => Err(error),
         }

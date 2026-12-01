@@ -1017,6 +1017,7 @@ async fn wait_reports_background_knowledge_without_claiming_checkpoint_readiness
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,
@@ -2263,6 +2264,7 @@ fn live_view(model: &str, efforts: &[&str]) -> ManagedSessionView {
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             window: mj_core::state::ProjectionWindow::of(&materialized),
             materialized,
@@ -5463,6 +5465,7 @@ fn live_observation(
             operational: operational.into(),
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             latest_credential_sync_signal: None,
             worker_build: None,
@@ -7612,6 +7615,7 @@ fn session_wait_uses_the_workers_published_jev_activity() {
             operational: relay.operational_state().into(),
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
             subagent_queue_error: None,
             latest_credential_sync_signal: None,
             worker_build: None,

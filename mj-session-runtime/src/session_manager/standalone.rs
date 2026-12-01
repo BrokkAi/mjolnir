@@ -73,6 +73,9 @@ pub struct StandaloneSession {
         mj_core::snapshot_map::SharedSnapshot<Vec<mj_core::subagent::SubagentToolRequest>>,
     pub subagent_completions:
         mj_core::snapshot_map::SharedSnapshot<Vec<mj_core::subagent::SubagentCompletion>>,
+    /// Requests a colocated target worker already accepted, from the queue page.
+    pub subagent_peer_accepted:
+        mj_core::snapshot_map::SharedSnapshot<std::collections::BTreeSet<String>>,
     subagent_queue: Option<super::subagent_queue::SubagentQueueObserver>,
     subagent_queue_error: Option<String>,
     pub(super) history_jobs: tokio::task::JoinSet<mj_core::history::HistoryResult>,
@@ -139,6 +142,7 @@ impl StandaloneSession {
             memory_sync_trigger: true,
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
+            subagent_peer_accepted: Default::default(),
             subagent_queue: None,
             subagent_queue_error: None,
             history_jobs: tokio::task::JoinSet::new(),
@@ -652,11 +656,13 @@ impl StandaloneSession {
         }
         let previous_requests = self.subagent_requests.clone();
         let previous_results = self.subagent_completions.clone();
+        let previous_peer_accepted = self.subagent_peer_accepted.clone();
         let previous_error = self.subagent_queue_error.clone();
         if let Some(queue) = &self.subagent_queue {
             (
                 self.subagent_requests,
                 self.subagent_completions,
+                self.subagent_peer_accepted,
                 self.subagent_queue_error,
             ) = queue.observe(self.follows_closely());
         }
@@ -665,7 +671,8 @@ impl StandaloneSession {
             || self.materialized.applied_event_digest != original_digest
             || self.operational != original_operational
             || self.subagent_requests != previous_requests
-            || self.subagent_completions != previous_results;
+            || self.subagent_completions != previous_results
+            || self.subagent_peer_accepted != previous_peer_accepted;
         let changed = changed || self.subagent_queue_error != previous_error;
         Ok((changed, cpu_reply))
     }
@@ -947,6 +954,7 @@ impl StandaloneSession {
             worker_build: self.client.worker_build().map(str::to_owned),
             subagent_requests: self.subagent_requests.clone(),
             subagent_completions: self.subagent_completions.clone(),
+            subagent_peer_accepted_requests: self.subagent_peer_accepted.clone(),
             subagent_queue_error: self.subagent_queue_error.clone(),
         }
     }

@@ -1034,6 +1034,7 @@ async fn a_title_from_the_harness_reaches_the_conversation_header_with_the_row()
                 worker_build: None,
                 subagent_requests: Default::default(),
                 subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
                 subagent_queue_error: None,
             }),
             connected: true,
@@ -1385,6 +1386,7 @@ async fn a_prose_question_survives_worker_polling_and_background_projection() {
         worker_build: None,
         subagent_requests: Default::default(),
         subagent_completions: Default::default(),
+        subagent_peer_accepted_requests: Default::default(),
         subagent_queue_error: None,
     };
     let projection = crate::pollers::apply_worker_poll_update(

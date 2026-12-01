@@ -6,6 +6,9 @@ use mj_core::subagent::SubagentToolRequest;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DelegationObservation {
     pub requests: mj_core::snapshot_map::SharedSnapshot<Vec<SubagentToolRequest>>,
+    /// Requests a colocated target worker already accepted. The daemon keeps
+    /// their mailbox route even if the target protocol is not published yet.
+    pub peer_accepted: std::collections::BTreeSet<String>,
     pub completed: Vec<String>,
     /// Present only once the worker has resolved this ending, including its
     /// assessment and retries. Completion cannot observe an intermediate stop.
@@ -73,6 +76,7 @@ impl DelegationObservation {
             turn_imminent_until_ms(&snapshot.operational, mj_core::clock::epoch_millis());
         Some(Self {
             requests: snapshot.subagent_requests.clone(),
+            peer_accepted: (*snapshot.subagent_peer_accepted_requests).clone(),
             completed: snapshot
                 .subagent_completions
                 .iter()

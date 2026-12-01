@@ -507,12 +507,13 @@ async fn run(
                 tracing::debug!(parent_session_id = %parent, request_id = %id.1, "delegation dispatch");
                 let task = jobs.spawn(async move {
                     match job {
-                        Job::Execute(request) => {
+                        Job::Execute(request, peer_accepted) => {
                             // Claim at the single pending-to-executing
                             // transition, before any side effect (including a
                             // non-durable ListAgents). A withdrawn request is
                             // retired without executing; a claim that failed
                             // in transport stays retryable.
+                            let mut peer_accepted = peer_accepted;
                             match backend
                                 .claim_subagent_requests(
                                     &parent,
@@ -521,9 +522,10 @@ async fn run(
                                 .await
                             {
                                 Ok(mj_client::session::SubagentRequestClaim::Unsupported) => {}
-                                Ok(mj_client::session::SubagentRequestClaim::Claimed(claimed))
-                                    if !claimed.iter().any(|id| id == &request.request_id) =>
-                                {
+                                Ok(mj_client::session::SubagentRequestClaim::Claimed {
+                                    claimed,
+                                    ..
+                                }) if !claimed.iter().any(|id| id == &request.request_id) => {
                                     tracing::debug!(
                                         parent_session_id = %parent,
                                         request_id = %request.request_id,
@@ -531,7 +533,20 @@ async fn run(
                                     );
                                     return Ok(Completed::Withdrawn);
                                 }
-                                Ok(mj_client::session::SubagentRequestClaim::Claimed(_)) => {}
+                                Ok(mj_client::session::SubagentRequestClaim::Claimed {
+                                    peer_accepted_request_ids,
+                                    ..
+                                }) => {
+                                    // The claim reply is authoritative and
+                                    // atomic with the queue lock, closing the
+                                    // gap between a possibly stale queue page
+                                    // and this execution.
+                                    peer_accepted = claim_mailbox_route(
+                                        peer_accepted,
+                                        &peer_accepted_request_ids,
+                                        &request.request_id,
+                                    );
+                                }
                                 Err(error) => {
                                     tracing::warn!(
                                         parent_session_id = %parent,
@@ -568,7 +583,11 @@ async fn run(
                                 Some(work)
                             };
                             let result = backend
-                                .execute_subagent_tool_durable(parent.clone(), request)
+                                .execute_subagent_tool_durable_with_peer(
+                                    parent.clone(),
+                                    request,
+                                    peer_accepted,
+                                )
                                 .await?;
                             // The requester is the session whose ended turn may
                             // be waiting on this request.
@@ -640,7 +659,11 @@ async fn run(
                 versions.bump(&id);
                 if let Some(observation) = observation {
                     policy.observe(&id, &observation);
-                    dispatch.observe(&id, &observation.requests);
+                    dispatch.observe_with_peer(
+                        &id,
+                        &observation.requests,
+                        &observation.peer_accepted,
+                    );
                     observations.insert(id, observation);
                 } else {
                     dispatch.retire(&id);
@@ -1095,6 +1118,17 @@ async fn settle_child(
     }
 }
 
+/// The dispatch snapshot and the atomic claim reply both say whether a
+/// request is committed to the mailbox route. The claim reply is newer, so it
+/// can only add the route, never take it away.
+fn claim_mailbox_route(
+    dispatch_peer_accepted: bool,
+    peer_accepted_request_ids: &[String],
+    request_id: &str,
+) -> bool {
+    dispatch_peer_accepted || peer_accepted_request_ids.iter().any(|id| id == request_id)
+}
+
 // Results are durable and request-ID keyed. The dispatch phase owns one attempt
 // until it settles, with backoff on failure. Handoff must not wait for actor
 // queues or relay traffic: coordinator cancellation aborts these jobs and the
@@ -1228,6 +1262,15 @@ mod tests {
     use mj_controller::controller::ParkOutcome;
     use mj_controller::controller::test_support::{IsolatedTest, test_name};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_claim_reply_can_commit_the_mailbox_route() {
+        let claimed = ["route-me".to_owned()];
+        assert!(claim_mailbox_route(false, &claimed, "route-me"));
+        assert!(!claim_mailbox_route(false, &claimed, "other"));
+        assert!(claim_mailbox_route(true, &[], "other"));
+        assert!(!claim_mailbox_route(false, &[], "other"));
+    }
 
     // Hard-won: #1487: native provider source reads blocked unrelated daemon events.
     #[cfg(unix)]
@@ -1498,6 +1541,7 @@ mod tests {
         publish_idle_child(&manager, &turn).await;
         let observation = DelegationObservation {
             requests: Default::default(),
+            peer_accepted: Default::default(),
             completed: Vec::new(),
             in_flight: Vec::new(),
             credential_signal: None,
@@ -1775,6 +1819,7 @@ mod tests {
         publish_idle_child(&manager, &newer).await;
         let observation = DelegationObservation {
             requests: Default::default(),
+            peer_accepted: Default::default(),
             completed: Vec::new(),
             in_flight: Vec::new(),
             credential_signal: None,
@@ -1919,6 +1964,7 @@ mod tests {
         for child in ["child-off", "child-push"] {
             let observation = DelegationObservation {
                 requests: Default::default(),
+                peer_accepted: Default::default(),
                 completed: Vec::new(),
                 in_flight: Vec::new(),
                 credential_signal: None,

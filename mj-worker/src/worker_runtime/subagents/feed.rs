@@ -59,6 +59,7 @@ impl SubagentFeed {
             self.pending = None;
         }
         let mut current = BTreeMap::new();
+        let mut peer_accepted_request_ids = Vec::new();
         self.pending_generation = None;
         if let Some(endpoint) = endpoint {
             let mut state = endpoint
@@ -68,17 +69,42 @@ impl SubagentFeed {
             state.collections.count += 1;
             state.collections.last = Some(Instant::now());
             self.pending_generation = Some(state.generation);
+            // A peer-routed request keeps its mailbox route until the daemon
+            // completes it, so publish it with every page, including an
+            // unchanged one: generation bumped when it was accepted, and the
+            // daemon may reconnect only after that page was acknowledged.
+            // A brand-new in-flight peer send is hidden until its guard
+            // settles, so the daemon cannot claim it with a stale route.
+            peer_accepted_request_ids = state
+                .peer_accepted_requests
+                .union(&state.peer_mailbox_routed_requests)
+                .filter(|id| {
+                    state.requests.contains_key(*id)
+                        && (!state.peer_send_in_flight.contains(*id)
+                            || self.known.contains_key(*id))
+                })
+                .cloned()
+                .collect();
             if self.known_generation == Some(state.generation) {
                 let page = SubagentQueuePage {
                     sequence: self.sequence + 1,
                     changes: Vec::new(),
                     has_more: false,
+                    peer_accepted_request_ids,
                 };
                 self.sequence = page.sequence;
                 self.pending = Some(page.clone());
                 return Ok(page);
             }
             for request in state.requests.values() {
+                if state.peer_send_in_flight.contains(&request.request_id)
+                    && !self.known.contains_key(&request.request_id)
+                {
+                    // Hide a brand-new peer submission until its durable route
+                    // commitment settles; the guard's generation bump
+                    // republishes it.
+                    continue;
+                }
                 current.insert(
                     request.request_id.clone(),
                     SubagentQueueChange::Request(request.clone()),
@@ -107,6 +133,7 @@ impl SubagentFeed {
             sequence: self.sequence + 1,
             changes: Vec::new(),
             has_more: false,
+            peer_accepted_request_ids,
         };
         let mut bytes = 1024;
         for change in changes {
@@ -187,5 +214,113 @@ mod tests {
         assert_eq!(seen.len(), 12);
         assert!(matches!(seen[&first_id], SubagentQueueChange::Completed(_)));
         assert!(page.changes.is_empty());
+    }
+
+    /// A brand-new in-flight peer send is hidden from the daemon until its
+    /// guard settles; the guard's generation bump republishes it together with
+    /// the committed mailbox route.
+    #[tokio::test]
+    async fn an_in_flight_peer_send_is_hidden_then_published_on_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint
+            .enqueue(SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "peer-send".into(),
+                created_at_ms: 1,
+                action: SubagentToolAction::SendMessage {
+                    child_session_id: "child".into(),
+                    message: "keep going".into(),
+                },
+            })
+            .unwrap();
+        let mut generations = endpoint.generations();
+        {
+            let mut state = endpoint.state.lock().unwrap();
+            state.peer_send_in_flight.insert("peer-send".into());
+            state
+                .peer_mailbox_routed_requests
+                .insert("peer-send".into());
+        }
+        let guard = endpoint.peer_send_guard("peer-send");
+        let mut feed = SubagentFeed::default();
+        let hidden = feed.poll(Some(&endpoint), None).unwrap();
+        assert!(
+            hidden
+                .changes
+                .iter()
+                .all(|change| change.request_id() != "peer-send"),
+            "an unsettled peer submission must stay invisible"
+        );
+        assert!(hidden.peer_accepted_request_ids.is_empty());
+
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), generations.changed())
+            .await
+            .expect("the guard drop wakes the generation watch")
+            .expect("the generation watch stays open");
+        let published = feed.poll(Some(&endpoint), Some(hidden.sequence)).unwrap();
+        assert!(
+            published
+                .changes
+                .iter()
+                .any(|change| change.request_id() == "peer-send")
+        );
+        assert_eq!(
+            published.peer_accepted_request_ids,
+            vec!["peer-send".to_owned()],
+            "the durable mailbox route is published with the request"
+        );
+    }
+
+    /// Every page, including an unchanged one, carries the peer-accepted
+    /// request IDs still queued for the daemon's catch-up.
+    #[test]
+    fn peer_accepted_requests_are_published_with_queued_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        for id in ["accepted", "plain"] {
+            endpoint
+                .enqueue(SubagentToolRequest {
+                    originating_command_id: None,
+                    request_id: id.into(),
+                    created_at_ms: 1,
+                    action: SubagentToolAction::ListAgents,
+                })
+                .unwrap();
+        }
+        endpoint
+            .state
+            .lock()
+            .unwrap()
+            .peer_accepted_requests
+            .insert("accepted".into());
+
+        let mut feed = SubagentFeed::default();
+        let page = feed.poll(Some(&endpoint), None).unwrap();
+        assert_eq!(page.peer_accepted_request_ids, vec!["accepted".to_owned()]);
+        // A reconnecting daemon that last acknowledged this page still needs
+        // the fact, so an unchanged generation resends it.
+        let unchanged = feed.poll(Some(&endpoint), Some(page.sequence)).unwrap();
+        assert_eq!(
+            unchanged.peer_accepted_request_ids,
+            vec!["accepted".to_owned()]
+        );
+
+        endpoint
+            .complete(SubagentToolResult {
+                request_id: "accepted".into(),
+                completed_at_ms: 2,
+                is_error: false,
+                message: "done".into(),
+            })
+            .unwrap();
+        let completed = feed
+            .poll(Some(&endpoint), Some(unchanged.sequence))
+            .unwrap();
+        assert!(
+            completed.peer_accepted_request_ids.is_empty(),
+            "a completed request needs no catch-up route"
+        );
     }
 }
