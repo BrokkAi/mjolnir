@@ -1940,6 +1940,7 @@ mod tests {
             .send_replace(mj_client::session::ManagedSessionView {
                 attention: Default::default(),
                 connected: true,
+                connection_generation: 1,
                 error: None,
                 snapshot: Some(mj_core::state::ManagedSessionSnapshot {
                     window: mj_core::state::ProjectionWindow::of(&materialized),

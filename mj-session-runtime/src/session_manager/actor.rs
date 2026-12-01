@@ -182,6 +182,7 @@ fn apply_worker_recovery_update(
                     attention: Default::default(),
                     snapshot,
                     connected: false,
+                    connection_generation: 0,
                     error: None,
                 },
                 view_tx,
@@ -362,6 +363,10 @@ async fn run_session_actor_inner(
     let mut recovery_watch_open = true;
     let mut owner_changes = updates.session_gate.subscribe();
     let mut recovery_waiting = None;
+    // A worker-side Move hold or closed sub-agent admission this actor could
+    // not repair because a lifecycle or the upgrade gate owns the session.
+    let mut repair_waiting: Option<crate::recovery_gate::RefusalCause> = None;
+    let mut repair_owner_changes = updates.session_gate.subscribe();
     let memory_slot = updates
         .session_gate
         .project_memory_sync_slot(&target.session_id);
@@ -377,6 +382,7 @@ async fn run_session_actor_inner(
         ConnectionActivity(ConnectionActivity),
         Policy,
         OwnerChanged(bool),
+        RepairGateReady(bool),
         Command(Option<Box<ActorCommand>>),
         Retirement(std::result::Result<(), watch::error::RecvError>),
         Storage(std::result::Result<(), watch::error::RecvError>),
@@ -461,6 +467,13 @@ async fn run_session_actor_inner(
                             crate::recovery_gate::RefusalCause::SessionHeld => updates.session_gate.wait_for_background_release(&target.session_id, crate::recovery_gate::BackgroundWork::RelayRecovery, &mut owner_changes).await,
                         }
                     }, if recovery_waiting.is_some() => Event::OwnerChanged(ready),
+                    ready = async {
+                        match repair_waiting.expect("guarded repair wait") {
+                            crate::recovery_gate::RefusalCause::Closed => false,
+                            crate::recovery_gate::RefusalCause::DaemonDraining => crate::upgrade::gate().wait_after_draining().await,
+                            crate::recovery_gate::RefusalCause::SessionHeld => updates.session_gate.wait_for_background_release(&target.session_id, crate::recovery_gate::BackgroundWork::WorkerObservation, &mut repair_owner_changes).await,
+                        }
+                    }, if repair_waiting.is_some() && connection.is_some() => Event::RepairGateReady(ready),
                     command = commands.recv() => Event::Command(command.map(Box::new)),
                     changed = retirement.changed() => Event::Retirement(changed),
                     changed = storage.changed(), if storage_wait.is_some() => Event::Storage(changed),
@@ -501,6 +514,57 @@ async fn run_session_actor_inner(
                 last_recovery_probe = None;
                 schedule.after(Duration::ZERO);
             }
+            Event::RepairGateReady(ready) => {
+                repair_waiting = None;
+                if !ready {
+                    // The gate is closed: no repair can run again in this
+                    // actor's lifetime. Keep serving the connection rather
+                    // than ending the session's actor over admission.
+                    continue;
+                }
+                let Some(conn) = connection.as_mut() else {
+                    continue;
+                };
+                match reopen_subagent_admission_after_move(
+                    &updates.session_gate,
+                    &target,
+                    conn,
+                    None,
+                )
+                .await
+                {
+                    Ok(AdmissionRepairOutcome::Done { worker_mutated }) => {
+                        if worker_mutated && let Some(conn) = connection.as_ref() {
+                            let snapshot = conn.snapshot();
+                            let generation = conn.connection_generation();
+                            publish_view(
+                                &target.session_id,
+                                ManagedSessionView {
+                                    attention: Default::default(),
+                                    snapshot: Some(snapshot),
+                                    connected: true,
+                                    connection_generation: generation,
+                                    error: None,
+                                },
+                                &view_tx,
+                                &updates,
+                            );
+                        }
+                    }
+                    Ok(AdmissionRepairOutcome::GateBusy(cause)) => {
+                        repair_waiting = Some(cause);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            session_id = %target.session_id,
+                            %error,
+                            "could not repair sub-agent admission after the session gate reopened"
+                        );
+                        connection = None;
+                        schedule.after(RECONNECT_INTERVAL);
+                    }
+                }
+            }
             Event::Policy => {
                 policies.borrow_and_update();
                 if let Some(connection) = &connection {
@@ -510,6 +574,7 @@ async fn run_session_actor_inner(
                             attention: Default::default(),
                             snapshot: Some(connection.snapshot()),
                             connected: true,
+                            connection_generation: connection.connection_generation(),
                             error: None,
                         },
                         &view_tx,
@@ -562,6 +627,39 @@ async fn run_session_actor_inner(
                     connection = returned.connection.map(|connection| *connection);
                     failures = 0;
                     schedule.after(SESSION_SYNC_INTERVAL);
+                    // A returned lease is the point a lifecycle stops owning
+                    // the worker: retry the repair such a lifecycle deferred.
+                    // A repair that already ran on this connection needs no
+                    // idempotent second admission RPC.
+                    if repair_waiting.is_some() {
+                        match connection.as_mut() {
+                            Some(conn) => match reopen_subagent_admission_after_move(
+                                &updates.session_gate,
+                                &target,
+                                conn,
+                                None,
+                            )
+                            .await
+                            {
+                                Ok(AdmissionRepairOutcome::Done { .. }) => {
+                                    repair_waiting = None;
+                                }
+                                Ok(AdmissionRepairOutcome::GateBusy(cause)) => {
+                                    repair_waiting = Some(cause);
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        session_id = %target.session_id,
+                                        %error,
+                                        "could not repair sub-agent admission on a returned relay connection"
+                                    );
+                                    connection = None;
+                                    schedule.after(RECONNECT_INTERVAL);
+                                }
+                            },
+                            None => repair_waiting = None,
+                        }
+                    }
                     // A lease syncs the connection it borrowed, so this actor's
                     // next sync can find nothing left to apply. Publish what the
                     // returned connection already knows or watchers keep reading
@@ -573,6 +671,7 @@ async fn run_session_actor_inner(
                                 attention: Default::default(),
                                 snapshot: Some(returned.snapshot()),
                                 connected: true,
+                                connection_generation: returned.connection_generation(),
                                 error: None,
                             },
                             &view_tx,
@@ -635,6 +734,7 @@ async fn run_session_actor_inner(
                 if lifecycle.is_leased() {
                     continue;
                 }
+                let mut deferred_repair = None;
                 let sync = async {
                     let now = tokio::time::Instant::now();
                     let cpu_due = now >= next_cpu_read;
@@ -646,6 +746,7 @@ async fn run_session_actor_inner(
                         Some(updates.guardian_stage1.get()),
                         cpu_due,
                         &mut cpu_reply,
+                        &mut deferred_repair,
                     )
                     .await?;
                     let observed_at = tokio::time::Instant::now();
@@ -693,6 +794,12 @@ async fn run_session_actor_inner(
                         }
                         failures = 0;
                         recovery_waiting = None;
+                        // A repair deferred by an owning lifecycle retries when
+                        // that owner releases the session. A later sync that
+                        // deferred nothing must not disarm an armed wait.
+                        if deferred_repair.is_some() {
+                            repair_waiting = deferred_repair;
+                        }
                         let cause = if updates.harness_failure.get().is_some() {
                             harness_readiness.observe_worker(
                                 observed_at,
@@ -722,6 +829,9 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot: Some(snapshot),
                                     connected: true,
+                                    connection_generation: connection
+                                        .as_ref()
+                                        .map_or(0, StandaloneSession::connection_generation),
                                     error: None,
                                 },
                                 &view_tx,
@@ -827,6 +937,7 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot,
                                     connected: false,
+                                    connection_generation: 0,
                                     error: Some(if integrity {
                                         ViewError::ProjectionIntegrity(detail)
                                     } else {
@@ -864,6 +975,7 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot,
                                     connected: false,
+                                    connection_generation: 0,
                                     error: Some(ViewError::Unreachable(match last_error {
                                         Some(cause) => {
                                             format!("this session ended as {state:?}: {cause}")
@@ -957,6 +1069,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(format!(
                                                 "{error:#}; {recovery}"
                                             ))),
@@ -983,6 +1096,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(
                                                 storage_wait_detail(&problem, &error),
                                             )),
@@ -1005,6 +1119,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(format!(
                                                 "{error:#}; relay worker is still alive, so it was not restarted"
                                             ))),
@@ -1026,6 +1141,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(format!(
                                                 "{error:#}; relay worker is still recovering its durable state, so it was not restarted"
                                             ))),
@@ -1044,6 +1160,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(format!(
                                                 "{error:#}; waiting for {} before worker recovery",
                                                 refusal.holders.join(" and ")
@@ -1074,6 +1191,7 @@ async fn run_session_actor_inner(
                                         attention: Default::default(),
                                         snapshot,
                                         connected: false,
+                                        connection_generation: 0,
                                         error: Some(ViewError::TargetMissing(
                                             "the managed Podman session container no longer exists"
                                                 .into(),
@@ -1088,6 +1206,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::TargetMissing(format!(
                                                 "the worker working directory {} is missing; resume this session from its recovery archive to restore it",
                                                 directory.display(),
@@ -1109,6 +1228,7 @@ async fn run_session_actor_inner(
                                             attention: Default::default(),
                                             snapshot,
                                             connected: false,
+                                            connection_generation: 0,
                                             error: Some(ViewError::Unreachable(format!(
                                                 "{error:#}; could not confirm the relay worker was dead, so it was not restarted: {recovery_error:#}"
                                             ))),
@@ -1126,7 +1246,9 @@ async fn run_session_actor_inner(
                 }
             }
             Event::Command(command) => {
-                let Some(command) = command else { break };
+                let Some(command) = command else {
+                    break;
+                };
                 let command = *command;
                 apply_worker_recovery_update(
                     &mut worker_recovery,
@@ -1287,6 +1409,10 @@ async fn run_session_actor_inner(
                                                 attention: Default::default(),
                                                 snapshot: Some(snapshot),
                                                 connected: true,
+                                                connection_generation: connection.as_ref().map_or(
+                                                    0,
+                                                    StandaloneSession::connection_generation,
+                                                ),
                                                 error: None,
                                             },
                                             &view_tx,
@@ -1409,6 +1535,9 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot: Some(snapshot.clone()),
                                     connected: true,
+                                    connection_generation: connection
+                                        .as_ref()
+                                        .map_or(0, StandaloneSession::connection_generation),
                                     error: None,
                                 },
                                 &view_tx,
@@ -1458,6 +1587,9 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot: Some(snapshot.clone()),
                                     connected: true,
+                                    connection_generation: connection
+                                        .as_ref()
+                                        .map_or(0, StandaloneSession::connection_generation),
                                     error: None,
                                 },
                                 &view_tx,
@@ -1540,6 +1672,9 @@ async fn run_session_actor_inner(
                                     attention: Default::default(),
                                     snapshot: Some(snapshot.clone()),
                                     connected: true,
+                                    connection_generation: connection
+                                        .as_ref()
+                                        .map_or(0, StandaloneSession::connection_generation),
                                     error: None,
                                 },
                                 &view_tx,
@@ -1844,6 +1979,7 @@ pub async fn deliver_submit(
                 attention: Default::default(),
                 snapshot: Some(snapshot),
                 connected: true,
+                connection_generation: session.connection_generation(),
                 error: None,
             },
             view_tx,
@@ -2176,7 +2312,7 @@ pub async fn sync_actor_connection(
     target: &RelaySessionTarget,
     connection: &mut Option<StandaloneSession>,
 ) -> Result<Option<ManagedSessionSnapshot>> {
-    sync_actor_connection_reads(gate, target, connection, None, false, &mut None).await
+    sync_actor_connection_reads(gate, target, connection, None, false, &mut None, &mut None).await
 }
 
 async fn sync_actor_connection_reads(
@@ -2186,6 +2322,7 @@ async fn sync_actor_connection_reads(
     actor: Option<Option<&Arc<dyn GuardianStage1>>>,
     cpu: bool,
     cpu_reply: &mut Option<Result<Option<mj_core::cpu_usage::SessionCpuUsage>>>,
+    deferred_repair: &mut Option<crate::recovery_gate::RefusalCause>,
 ) -> Result<Option<ManagedSessionSnapshot>> {
     let (observation, startup_owned) = if target.worker_recovery.is_some() {
         let id = target.session_id.clone();
@@ -2218,16 +2355,33 @@ async fn sync_actor_connection_reads(
     let result = async {
     if connection.is_none() {
         let mut fresh = StandaloneSession::connect(target).await?;
-        if let Err(error) =
-            reopen_subagent_admission_after_move(gate, target, &mut fresh, observation.as_ref())
-                .await
+        match reopen_subagent_admission_after_move(
+            gate,
+            target,
+            &mut fresh,
+            observation.as_ref(),
+        )
+        .await
         {
-            tracing::debug!(
-                session_id = target.session_id,
-                error = %error,
-                "could not repair sub-agent admission on relay reconnect; the next connection will retry"
-            );
-            return Err(error.context("repair sub-agent admission on relay reconnect"));
+            Ok(AdmissionRepairOutcome::Done { worker_mutated }) => {
+                if worker_mutated {
+                    // Re-read the admission the repair just changed.
+                    fresh.sync_reads(None, false).await?;
+                }
+            }
+            Ok(AdmissionRepairOutcome::GateBusy(cause)) => {
+                // Keep the connection; the actor retries when the owning
+                // lifecycle releases the gate.
+                *deferred_repair = Some(cause);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    session_id = target.session_id,
+                    error = %error,
+                    "could not repair sub-agent admission on relay reconnect; the next connection will retry"
+                );
+                return Err(error.context("repair sub-agent admission on relay reconnect"));
+            }
         }
         if fresh.operational().supports_notification_stack() {
             let read = crate::database::committed_state()?
@@ -2278,16 +2432,29 @@ async fn sync_actor_connection_reads(
     }
 }
 
+/// What one attempt to repair a worker's Move-owned sub-agent admission did.
+enum AdmissionRepairOutcome {
+    Done {
+        worker_mutated: bool,
+    },
+    /// A lifecycle or the upgrade gate owns the worker now. The actor waits
+    /// for that owner to finish and retries instead of dropping the
+    /// connection.
+    GateBusy(crate::recovery_gate::RefusalCause),
+}
+
 async fn reopen_subagent_admission_after_move(
     gate: &Arc<crate::recovery_gate::RecoveryGate>,
     target: &RelaySessionTarget,
     connection: &mut StandaloneSession,
     readiness_owner: Option<&crate::worker_lifecycle::WorkerPermit>,
-) -> Result<()> {
+) -> Result<AdmissionRepairOutcome> {
     // A failed harness has no delegation service to reopen. Keep its snapshot
     // attached so background policy can replace the worker that failed startup.
     if connection.operational().harness_preparation_failed() {
-        return Ok(());
+        return Ok(AdmissionRepairOutcome::Done {
+            worker_mutated: false,
+        });
     }
     let owner = if let Some(owner) = readiness_owner {
         Some(owner.clone())
@@ -2300,13 +2467,16 @@ async fn reopen_subagent_admission_after_move(
                 &target.session_id,
                 &admission,
             )?),
-            Err(_) => None,
+            // A lifecycle operation owns this worker. Its durable phase
+            // decides when it is safe to open admission again, and the actor
+            // retries when that owner releases the gate.
+            Err(refusal) => {
+                return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause));
+            }
         }
     };
     let Some(owner) = owner else {
-        // A lifecycle operation already owns this worker. Its durable phase
-        // decides when it is safe to open admission again.
-        return Ok(());
+        unreachable!("repair ownership");
     };
 
     let id = target.session_id.clone();
@@ -2335,14 +2505,17 @@ async fn reopen_subagent_admission_after_move(
                         subagent.as_ref().map(|child| child.handback_tool),
                         true,
                     );
+                // Fenced rows are the Move controller's to settle, so this
+                // sweep must never release their hold.
                 let move_active = current_move
                     .as_ref()
-                    .is_some_and(|op| op.in_place && op.is_active());
+                    .is_some_and(|op| op.in_place && (op.is_active() || op.awaits_worker_reload()));
                 Ok((queue_enabled, move_active, release_orphaned_hold))
             })
         })
         .await
         .context("inspect sub-agent admission ownership")??;
+    let mut worker_mutated = false;
     if let (Some(action), Some(store_id), Some(hold)) =
         (release_orphaned_hold, live_store_id, observed_hold)
         && connection.protocol_version() >= mj_core::relay::RELAY_IN_PLACE_MOVE_PROTOCOL
@@ -2364,7 +2537,7 @@ async fn reopen_subagent_admission_after_move(
                     operation_id,
                     "releasing orphaned in-place Move dispatch hold with no active intent"
                 );
-                if let Err(error) = connection
+                match connection
                     .client
                     .release_in_place_move_dispatch_checked(
                         &operation_id,
@@ -2373,19 +2546,30 @@ async fn reopen_subagent_admission_after_move(
                     )
                     .await
                 {
-                    tracing::warn!(session_id = target.session_id, operation_id, error = %error,
-                        "could not release orphaned in-place Move dispatch hold on reconnect");
+                    Ok(()) => worker_mutated = true,
+                    // A typed refusal is the worker's final answer.
+                    Err(error) if error.downcast_ref::<RelayRejected>().is_some() => {
+                        tracing::warn!(session_id = target.session_id, operation_id, error = %error,
+                            "could not release orphaned in-place Move dispatch hold on reconnect");
+                    }
+                    // A transport or timeout failure leaves this connection
+                    // unusable; the actor reconnects instead of keeping it.
+                    Err(error) => {
+                        return Err(error.context(
+                            "release orphaned in-place Move dispatch hold on relay reconnect",
+                        ));
+                    }
                 }
             }
         }
     }
     if !queue_enabled || move_active {
-        return Ok(());
+        return Ok(AdmissionRepairOutcome::Done { worker_mutated });
     }
     if !(mj_core::relay::RelayRequest::SetSubagentAdmission { open: true })
         .supported_at(connection.protocol_version())
     {
-        return Ok(());
+        return Ok(AdmissionRepairOutcome::Done { worker_mutated });
     }
     match connection.set_subagent_admission(true).await {
         // An older worker started without the queue has no gate to reopen.
@@ -2396,9 +2580,12 @@ async fn reopen_subagent_admission_after_move(
                     rejected.0.code == mj_core::relay::RelayErrorCode::InvalidRequest
                 }) =>
         {
-            Ok(())
+            Ok(AdmissionRepairOutcome::Done { worker_mutated })
         }
-        result => result,
+        Ok(()) => Ok(AdmissionRepairOutcome::Done {
+            worker_mutated: true,
+        }),
+        Err(error) => Err(error),
     }
 }
 

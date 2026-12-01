@@ -429,14 +429,34 @@ impl TerminalOperations for RuntimeState {
         session_id: String,
     ) -> BoxFuture<'static, Result<()>> {
         Box::pin(async move {
-            mj_core::runtime::spawn_blocking({
-                let session_id = session_id.clone();
-                move || mj_controller::database::request_move_cancellation(&session_id)
-            })
-            .await
-            .context("move cancellation task panicked")??;
-            self.cancel_lifecycle_with_intent(&session_id).await?;
-            Ok(())
+            match self.cancel_lifecycle_or_dormant_move(&session_id).await? {
+                CancelLifecycleOutcome::CancelledActive
+                | CancelLifecycleOutcome::StartedDormantCancel
+                | CancelLifecycleOutcome::CompletingDispatchReleased => Ok(()),
+                CancelLifecycleOutcome::NotRunning => {
+                    bail!("no lifecycle operation is running for session {session_id}")
+                }
+            }
+        })
+    }
+
+    fn terminal_cancel_move(
+        self: Arc<Self>,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            match self
+                .cancel_move_lifecycle(&session_id, operation_id.as_deref())
+                .await?
+            {
+                CancelLifecycleOutcome::CancelledActive
+                | CancelLifecycleOutcome::StartedDormantCancel
+                | CancelLifecycleOutcome::CompletingDispatchReleased => Ok(()),
+                CancelLifecycleOutcome::NotRunning => {
+                    bail!("no Move is running or awaiting recovery for session {session_id}")
+                }
+            }
         })
     }
 

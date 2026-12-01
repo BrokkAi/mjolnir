@@ -44,6 +44,12 @@ pub(crate) enum DashboardIoUpdate {
         result: std::result::Result<String, String>,
     },
     RuntimeConfirmationMissing(String),
+    /// A dormant in-place Move cancellation the dashboard asked the daemon to
+    /// start or settle.
+    MoveCancellationRequested {
+        session_id: String,
+        result: std::result::Result<(), String>,
+    },
     OperatorAway {
         away: bool,
         revision: u64,
@@ -695,6 +701,17 @@ impl DashboardContext {
             }
             DashboardIoUpdate::RuntimeConfirmationMissing(error) => {
                 self.dashboard.set_failure_notice(error)
+            }
+            DashboardIoUpdate::MoveCancellationRequested { session_id, result } => {
+                let name = self.session_notice_name(&session_id);
+                match result {
+                    Ok(()) => self
+                        .dashboard
+                        .set_notice(format!("Move cancellation requested for {name}.")),
+                    Err(error) => self
+                        .dashboard
+                        .set_failure_notice(format!("Could not cancel the Move for {name}: {error}")),
+                }
             }
             DashboardIoUpdate::SessionUsageFinished { generation, result } => {
                 self.dashboard

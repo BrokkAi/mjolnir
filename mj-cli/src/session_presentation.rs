@@ -356,6 +356,7 @@ mod tests {
                 subagent_queue_error: None,
             }),
             connected,
+            connection_generation: if connected { 1 } else { 0 },
             error: None,
         }
     }

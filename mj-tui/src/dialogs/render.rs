@@ -113,6 +113,17 @@ pub(crate) fn confirmation_buttons(
         {
             borrowed(&["Cancel", "Open transcript", "Retry move"])
         }
+        Confirmation::RecoverMove { operation }
+            if operation.awaits_worker_reload() && !operation.queue_admission_started =>
+        {
+            borrowed(&[
+                "Cancel",
+                "Open transcript",
+                "Retry move",
+                "Resume previous settings",
+                "Cancel move",
+            ])
+        }
         Confirmation::RecoverMove { .. } => borrowed(&[
             "Cancel",
             "Open transcript",

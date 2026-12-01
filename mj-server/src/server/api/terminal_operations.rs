@@ -12,8 +12,8 @@ use mj_client::daemon::{
 };
 use mj_client::daemon::{MAX_FRAME_BYTES, StartupPromptIdentityConflict};
 use mj_client::http::{
-    AbandonedPromptRequest, ImportSessionMetadata, LifecycleCompletion, MoveSourcesRequest,
-    RestartSessionRequest, SessionCommandRequest, StartupPromptOutcomesRequest,
+    AbandonedPromptRequest, CancelMoveRequest, ImportSessionMetadata, LifecycleCompletion,
+    MoveSourcesRequest, RestartSessionRequest, SessionCommandRequest, StartupPromptOutcomesRequest,
     StartupPromptRequest, SuspendPreflightRequest,
 };
 use mj_client::http::{
@@ -80,6 +80,7 @@ pub(super) fn terminal_operation_routes(state: ServerState) -> Router<ServerStat
             post(force_destroy_session),
         )
         .route("/sessions/{id}/lifecycle/cancel", post(cancel_lifecycle))
+        .route("/sessions/{id}/move/cancel", post(cancel_move))
         .layer(named_body_limit(MAX_FRAME_BYTES))
         .route(
             "/sessions/import",
@@ -215,6 +216,12 @@ pub trait TerminalOperations:
     fn terminal_cancel_lifecycle(
         self: Arc<Self>,
         session_id: String,
+    ) -> BoxFuture<'static, AnyResult<()>>;
+    /// Cancel only the Move the request names, never an unrelated lifecycle.
+    fn terminal_cancel_move(
+        self: Arc<Self>,
+        session_id: String,
+        operation_id: Option<String>,
     ) -> BoxFuture<'static, AnyResult<()>>;
 }
 
@@ -494,6 +501,27 @@ async fn cancel_lifecycle(
 ) -> Result<StatusCode, ApiFailure> {
     let backend = dashboard_backend(&state)?;
     backend.terminal_cancel_lifecycle(session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel_move(
+    State(state): State<ServerState>,
+    Path(session_id): Path<String>,
+    body: Bytes,
+) -> Result<StatusCode, ApiFailure> {
+    let backend = dashboard_backend(&state)?;
+    let operation_id = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<CancelMoveRequest>(&body)
+            .map_err(|error| {
+                ApiFailure::bad_request(format!("invalid cancel move request: {error}"))
+            })?
+            .operation_id
+    };
+    backend
+        .terminal_cancel_move(session_id, operation_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

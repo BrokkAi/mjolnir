@@ -21,7 +21,7 @@ struct WorkerInputsPublication {
 /// Fence credential sync until the Move either completes the restart or
 /// confirms source files intact and clears the store fence.
 fn move_fences_in_place_credentials(op: &mj_core::state::MoveOperation) -> bool {
-    op.in_place && op.in_place_expected_store_id.is_some() && !op.in_place_harness_restarted
+    op.in_place && op.in_place_state.is_fenced() && !op.in_place_state.handoff_complete()
 }
 
 impl PollableWorkerInputs {
@@ -1387,7 +1387,7 @@ mod tests {
 
         // Store fence captured while harness restart has not completed:
         // credential sync is excluded AND any in-flight preparation is rejected.
-        op.in_place_expected_store_id = Some("store-1".into());
+        op.in_place_state.fence_dispatch("store-1".into());
         owner.observe_committed(&commit(2, &op));
         let (published, receiver) = tokio::sync::watch::channel(Vec::new());
         assert!(!owner.install_credentials(
@@ -1419,7 +1419,7 @@ mod tests {
         assert!(!failed.session_is_current(&owner, LATCH_RELAY_SESSION));
 
         // Once harness restart completes (or store fence is cleared), sync resumes.
-        op.in_place_harness_restarted = true;
+        op.in_place_state.mark_handoff_complete();
         owner.observe_committed(&commit(4, &op));
         let restarted = owner.pollable_worker_inputs();
         assert!(

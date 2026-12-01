@@ -2032,6 +2032,15 @@ impl DashboardState {
                 self.cancel_modal();
                 DashboardAction::ResumeMove { operation }
             }
+            (Confirmation::RecoverMove { operation }, 4)
+                if operation.awaits_worker_reload() && !operation.queue_admission_started =>
+            {
+                self.cancel_modal();
+                DashboardAction::CancelMove {
+                    session_id: operation.selection.session_id.clone(),
+                    operation_id: operation.operation_id.clone(),
+                }
+            }
             (Confirmation::DestroyStopped { reopen, .. }, _) => {
                 self.restore_after_confirmation(reopen);
                 DashboardAction::None

@@ -1894,6 +1894,7 @@ pub(crate) mod tests {
         materialized.pending_elicitations = vec![request];
         let view = ManagedSessionView {
             connected: true,
+            connection_generation: 1,
             snapshot: Some(mj_core::state::ManagedSessionSnapshot {
                 window: Default::default(),
                 materialized,

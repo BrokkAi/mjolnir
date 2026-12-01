@@ -73,6 +73,7 @@ pub use mj_session_types::{
     DeferredWorkerBinaryRefresh, ProjectMemorySyncTarget, RelaySessionTarget, WorkerBinaryRefresh,
     WorkerBinaryRefreshPlan, WorkerLaunchRefreshPlan, WorkerRecoveryPlan, WorkerWorkspace,
 };
+pub use types::reconnect_delay;
 use types::*;
 mod recovery;
 pub use recovery::*;
