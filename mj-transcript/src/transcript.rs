@@ -408,16 +408,35 @@ fn command_source(raw: Option<&Value>) -> Option<ToolSummarySource> {
 }
 
 fn executable_basename(executable: &str) -> &str {
+    if executable.contains('/') {
+        let trimmed = executable.trim_end_matches('/');
+        return trimmed
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(executable);
+    }
+    let has_windows_separator = executable
+        .as_bytes()
+        .windows(2)
+        .any(|pair| pair[0] == b'\\' && !pair[1].is_ascii_whitespace());
+    if has_windows_separator {
+        let trimmed = executable.trim_end_matches('\\');
+        return trimmed
+            .rsplit('\\')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(executable);
+    }
     executable
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(executable)
+}
+
+fn is_shell_interpreter_name(basename: &str) -> bool {
+    matches!(basename, "sh" | "bash" | "dash" | "zsh")
 }
 
 fn is_shell_interpreter(value: &str) -> bool {
-    matches!(executable_basename(value), "sh" | "bash" | "dash" | "zsh")
+    is_shell_interpreter_name(executable_basename(value))
 }
 
 fn shell_script_argument<'a>(arguments: &'a [&'a str]) -> Option<&'a str> {
@@ -999,7 +1018,7 @@ fn summarize_invocation_with_literals(
     // than growing the call stack for long chains of nested commands.
     'invocations: loop {
         let basename = executable_basename(&executable).to_owned();
-        if is_shell_interpreter(&basename) {
+        if is_shell_interpreter_name(&basename) {
             words.push(summarize_shell_invocation(&basename, arguments, nesting));
             break;
         }
@@ -2479,6 +2498,13 @@ mod tests {
                 json!(r"'C:\Users\dev\.venv\Scripts\python.exe' script.py"),
                 "python.exe",
             ),
+            (
+                json!(r"'/tmp/tools/report\python' script.py"),
+                r"report\python",
+            ),
+            (json!(r"'/tmp/tools/my\bash' -c 'echo hi'"), r"my\bash"),
+            (json!(r"/opt/bin/my\ script arg"), r"my\ script"),
+            (json!(r"my\ script arg"), r"my\ script"),
             (json!("/foo/bar/ arg"), "bar"),
             (json!("/ arg"), "/"),
         ] {
