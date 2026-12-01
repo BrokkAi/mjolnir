@@ -2333,7 +2333,9 @@ fn run_in_isolated_child(marker: &str, test: &str) {
 
 /// An unfenced orphaned hold is the actor's to release, but a session-gate
 /// holder defers it without dropping the connection. Dropping the gate lets
-/// the actor release the hold and reopen the sub-agent queue.
+/// the actor release the hold and reopen the sub-agent queue. Sync and the
+/// initial tick may race to establish the connection.
+// Hard-won: #1722: an explicit sync lost deferred admission repair.
 #[cfg(unix)]
 #[tokio::test]
 async fn unfenced_hold_waits_for_a_busy_gate_then_releases_and_reopens_admission() {
@@ -3282,17 +3284,32 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
             .unwrap(),
     );
     let gate = Arc::default();
+    let mut repair_waiting = None;
     let queued_id = "q".repeat(128);
     let refused_id = "r".repeat(128);
     let command = RelayCommand::Prompt {
         prompt: vec!["do the work".into()],
     };
-    actor::submit_actor_command(&gate, &target, &mut connection, "active-prompt", &command)
-        .await
-        .unwrap();
-    actor::submit_actor_command(&gate, &target, &mut connection, &queued_id, &command)
-        .await
-        .unwrap();
+    actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        "active-prompt",
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
+    actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &queued_id,
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
     let before = {
         let mut relay = relay.lock().unwrap();
         // Use two events so neither observation reaches the separate event
@@ -3320,9 +3337,16 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
         relay.latest_ordinal()
     };
 
-    let error = actor::submit_actor_command(&gate, &target, &mut connection, &refused_id, &command)
-        .await
-        .unwrap_err();
+    let error = actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &refused_id,
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap_err();
     let failure = actor::submit_failure(&error);
     assert_eq!(failure.code, Some(RelayErrorCode::InvalidState));
     assert!(failure.refused);
@@ -3348,12 +3372,20 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
         &RelayCommand::RemoveQueuedPrompt {
             queued_command_id: queued_id,
         },
+        &mut repair_waiting,
     )
     .await
     .unwrap();
-    actor::submit_actor_command(&gate, &target, &mut connection, &refused_id, &command)
-        .await
-        .unwrap();
+    actor::submit_actor_command(
+        &gate,
+        &target,
+        &mut connection,
+        &refused_id,
+        &command,
+        &mut repair_waiting,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         relay.lock().unwrap().operational_state().queued_prompts[0].command_id,
         refused_id
@@ -4028,13 +4060,15 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
     // A fresh controller connection replays the same worker journal and must
     // still skip the old batch and return the original accepted receipt.
     let mut connection = None;
+    let mut repair_waiting = None;
     assert!(
         submit_actor_command(
             &crate::database::test_fixtures::worker_test_gate(),
             &target,
             &mut connection,
             &crate::mailbox_outbox::mailbox_command_id(&before.key),
-            &RelayCommand::DeliverMailboxEvent { event: before }
+            &RelayCommand::DeliverMailboxEvent { event: before },
+            &mut repair_waiting,
         )
         .await
         .is_err()
@@ -4045,7 +4079,8 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
             &target,
             &mut connection,
             &crate::mailbox_outbox::mailbox_command_id(&after.key),
-            &RelayCommand::DeliverMailboxEvent { event: after }
+            &RelayCommand::DeliverMailboxEvent { event: after },
+            &mut repair_waiting,
         )
         .await
         .unwrap(),

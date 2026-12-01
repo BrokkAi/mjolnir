@@ -13322,6 +13322,19 @@ async fn stuck_cancelled_in_place_move() {
     .await
     .expect("startup recovery did not settle child");
     if scenario == "none" {
+        // Error is persisted before the Move lifecycle releases ownership.
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while state
+                .owner()
+                .lifecycle
+                .get(LATCH_RELAY_SESSION)
+                .is_some_and(|active| active.is_running())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("startup Move recovery did not finish");
         let kept = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();

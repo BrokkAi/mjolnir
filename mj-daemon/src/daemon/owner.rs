@@ -97,7 +97,7 @@ impl PollableWorkerInputs {
                 })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn staged_credentials(
         &self,
     ) -> mj_controller::worker_client::StagedCredentialSessions {

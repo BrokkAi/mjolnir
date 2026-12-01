@@ -705,8 +705,15 @@ async fn run_session_actor_inner(
                                 &mut memory_pending,
                             );
                         }
-                        deliver_submit(&target, &mut connection, deferred, &view_tx, &updates)
-                            .await;
+                        deliver_submit(
+                            &target,
+                            &mut connection,
+                            deferred,
+                            &view_tx,
+                            &updates,
+                            &mut repair_waiting,
+                        )
+                        .await;
                     }
                 }
             }
@@ -1373,6 +1380,7 @@ async fn run_session_actor_inner(
                             },
                             &view_tx,
                             &updates,
+                            &mut repair_waiting,
                         )
                         .await;
                     }
@@ -1398,28 +1406,31 @@ async fn run_session_actor_inner(
                             }
                             continue;
                         }
-                        let result =
-                            sync_actor_connection(&updates.session_gate, &target, &mut connection)
-                                .await
-                                .map(|snapshot| {
-                                    if let Some(snapshot) = snapshot {
-                                        publish_view(
-                                            &target.session_id,
-                                            ManagedSessionView {
-                                                attention: Default::default(),
-                                                snapshot: Some(snapshot),
-                                                connected: true,
-                                                connection_generation: connection.as_ref().map_or(
-                                                    0,
-                                                    StandaloneSession::connection_generation,
-                                                ),
-                                                error: None,
-                                            },
-                                            &view_tx,
-                                            &updates,
-                                        );
-                                    }
-                                });
+                        let result = sync_actor_connection_with_repair(
+                            &updates.session_gate,
+                            &target,
+                            &mut connection,
+                            &mut repair_waiting,
+                        )
+                        .await
+                        .map(|snapshot| {
+                            if let Some(snapshot) = snapshot {
+                                publish_view(
+                                    &target.session_id,
+                                    ManagedSessionView {
+                                        attention: Default::default(),
+                                        snapshot: Some(snapshot),
+                                        connected: true,
+                                        connection_generation: connection
+                                            .as_ref()
+                                            .map_or(0, StandaloneSession::connection_generation),
+                                        error: None,
+                                    },
+                                    &view_tx,
+                                    &updates,
+                                );
+                            }
+                        });
                         if result.is_err() {
                             connection = None;
                         }
@@ -1518,8 +1529,13 @@ async fn run_session_actor_inner(
                             continue;
                         }
                         let result = async {
-                            sync_actor_connection(&updates.session_gate, &target, &mut connection)
-                                .await?;
+                            sync_actor_connection_with_repair(
+                                &updates.session_gate,
+                                &target,
+                                &mut connection,
+                                &mut repair_waiting,
+                            )
+                            .await?;
                             let connection =
                                 connection.as_mut().context("relay is disconnected")?;
                             connection
@@ -1572,8 +1588,13 @@ async fn run_session_actor_inner(
                             continue;
                         }
                         let result = async {
-                            sync_actor_connection(&updates.session_gate, &target, &mut connection)
-                                .await?;
+                            sync_actor_connection_with_repair(
+                                &updates.session_gate,
+                                &target,
+                                &mut connection,
+                                &mut repair_waiting,
+                            )
+                            .await?;
                             let connection =
                                 connection.as_mut().context("relay is disconnected")?;
                             connection.install_prompt_context(text).await?;
@@ -1657,8 +1678,13 @@ async fn run_session_actor_inner(
                             continue;
                         }
                         let result = async {
-                            sync_actor_connection(&updates.session_gate, &target, &mut connection)
-                                .await?;
+                            sync_actor_connection_with_repair(
+                                &updates.session_gate,
+                                &target,
+                                &mut connection,
+                                &mut repair_waiting,
+                            )
+                            .await?;
                             let connection =
                                 connection.as_mut().context("relay is disconnected")?;
                             connection.stop_background_task(background_task_id).await?;
@@ -1747,9 +1773,13 @@ async fn run_session_actor_inner(
                             continue;
                         }
                         let lease_id = next_lease_id;
-                        let synced =
-                            sync_actor_connection(&updates.session_gate, &target, &mut connection)
-                                .await;
+                        let synced = sync_actor_connection_with_repair(
+                            &updates.session_gate,
+                            &target,
+                            &mut connection,
+                            &mut repair_waiting,
+                        )
+                        .await;
                         if let Err(error) = synced {
                             connection = None;
                             tracing::warn!(session_id = %target.session_id, %error, "could not sync before leasing the session");
@@ -1878,6 +1908,7 @@ pub async fn deliver_submit(
     submission: DeferredSubmit,
     view_tx: &watch::Sender<ManagedSessionView>,
     updates: &CoalescedUpdateSender,
+    repair_waiting: &mut Option<crate::recovery_gate::RefusalCause>,
 ) {
     let DeferredSubmit {
         queued_at,
@@ -1923,6 +1954,7 @@ pub async fn deliver_submit(
         connection,
         &command_id,
         &command,
+        repair_waiting,
     )
     .await;
     tracing::debug!(target: "mj_controller::latency", session_id = %target.session_id,
@@ -2091,6 +2123,7 @@ pub async fn submit_actor_command(
     connection: &mut Option<StandaloneSession>,
     command_id: &str,
     command: &RelayCommand,
+    repair_waiting: &mut Option<crate::recovery_gate::RefusalCause>,
 ) -> Result<u64> {
     let mut first_error = None;
     for attempt in 1..=2 {
@@ -2098,7 +2131,7 @@ pub async fn submit_actor_command(
             // Synchronize and decide inside the serialized session owner on
             // every attempt. A clear completion must retire its outbox rows
             // before a stale batch can reach the fresh native conversation.
-            sync_actor_connection(gate, target, connection).await?;
+            sync_actor_connection_with_repair(gate, target, connection, repair_waiting).await?;
             let session_id = target.session_id.clone();
             let event_key = event.key.clone();
             let status = mj_core::runtime::spawn_blocking(move || {
@@ -2130,7 +2163,8 @@ pub async fn submit_actor_command(
             }
         }
         if connection.is_none()
-            && let Err(error) = sync_actor_connection(gate, target, connection).await
+            && let Err(error) =
+                sync_actor_connection_with_repair(gate, target, connection, repair_waiting).await
         {
             // Before any send was attempted, a failure to reach the worker
             // proves the command was not delivered. Callers may then retry
@@ -2312,7 +2346,34 @@ pub async fn sync_actor_connection(
     target: &RelaySessionTarget,
     connection: &mut Option<StandaloneSession>,
 ) -> Result<Option<ManagedSessionSnapshot>> {
-    sync_actor_connection_reads(gate, target, connection, None, false, &mut None, &mut None).await
+    let mut deferred_repair = None;
+    let result =
+        sync_actor_connection_with_repair(gate, target, connection, &mut deferred_repair).await;
+    if deferred_repair.is_some() {
+        // Standalone callers have no actor to wake on gate release. Do not
+        // retain a connection whose deferred repair nobody owns.
+        *connection = None;
+        return Err(RelayJobDeferred("session gate deferred relay admission repair").into());
+    }
+    result
+}
+
+async fn sync_actor_connection_with_repair(
+    gate: &Arc<crate::recovery_gate::RecoveryGate>,
+    target: &RelaySessionTarget,
+    connection: &mut Option<StandaloneSession>,
+    repair_waiting: &mut Option<crate::recovery_gate::RefusalCause>,
+) -> Result<Option<ManagedSessionSnapshot>> {
+    sync_actor_connection_reads(
+        gate,
+        target,
+        connection,
+        None,
+        false,
+        &mut None,
+        repair_waiting,
+    )
+    .await
 }
 
 async fn sync_actor_connection_reads(

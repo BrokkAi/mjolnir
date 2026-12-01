@@ -201,8 +201,8 @@ struct PendingNativeResume {
 /// before Turn B can be dispatched, or it is not reported at all.
 ///
 /// The shared relay computes this as part of its transitions on every target;
-/// only the Unix runtime and relay tests inspect the payload.
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+/// `work_facts` is consumed only by the Unix runtime.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct ReportableLocalFinish {
     pub start_position: u64,
@@ -1716,7 +1716,7 @@ impl DurableRelay {
 
     /// The mailbox events still waiting for delivery. Test-only: production
     /// reads delivery state through `operational_state`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn pending_mailbox_events(&self) -> &[mj_core::mailbox::MailboxEvent] {
         &self.snapshot.pending_mailbox_events
     }

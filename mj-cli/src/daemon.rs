@@ -958,7 +958,7 @@ fn strip_launcher_environment(command: &mut std::process::Command) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 fn host_daemon_command(
     login_environment: Option<mj_harness_install::login_environment::Environment>,
 ) -> Result<std::process::Command> {

@@ -229,12 +229,12 @@ impl DurableRelay {
         self.snapshot.review_open
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn recorded_handbacks(&self) -> &[mj_core::subagent::SubagentHandback] {
         &self.snapshot.recorded_handbacks
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn locally_reported_finishes(&self) -> &[mj_core::subagent::LocalFinishReceipt] {
         &self.snapshot.locally_reported_finishes
     }
