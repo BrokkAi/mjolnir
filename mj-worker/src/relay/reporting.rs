@@ -111,11 +111,17 @@ impl DurableRelay {
                     // starts a new transcript item, so the previous segment is
                     // complete. A chunk without an id continues the open
                     // segment.
-                    if let Some(id) = chunk.message_id.as_ref().map(ToString::to_string) {
-                        if !self.local_turn.segment.is_empty()
-                            && self.local_turn.segment_message_id.as_deref() != Some(id.as_str())
-                        {
+                    if let Some(id) = chunk.message_id.as_ref().map(ToString::to_string)
+                        && self.local_turn.segment_message_id.as_deref() != Some(id.as_str())
+                    {
+                        if !self.local_turn.segment.is_empty() {
                             self.local_turn.close_segment();
+                        }
+                        if !self.local_turn.seen_message_ids.insert(id.clone()) {
+                            // The projection keeps updating the item this id
+                            // opened earlier, so this segment is only a suffix
+                            // of the message the parent will materialize.
+                            self.local_turn.resumed_message_id = true;
                         }
                         self.local_turn.segment_message_id = Some(id);
                     }
@@ -370,6 +376,13 @@ impl DurableRelay {
             .map(|handback| handback.message.clone());
         if self.handback_tool && handback_message.is_none() {
             // The daemon owes this turn a reminder (and maybe a hold follow-up).
+            return None;
+        }
+        if handback_message.is_none() && self.local_turn.resumed_message_id {
+            // The transcript's canonical item resumed, so this segment is a
+            // suffix of it. The daemon reports the materialized message; a
+            // recorded handback does not use `last_message()` and still
+            // reports locally above.
             return None;
         }
         let last_assistant_message = self.local_turn.last_message();

@@ -525,3 +525,57 @@ fn an_autonomous_settle_whose_start_was_evicted_is_not_reported() {
         "the daemon owns a finish whose start this replay cannot prove"
     );
 }
+
+/// ACP can reuse an explicit message id after another message or a tool call
+/// interrupted it. The projection then keeps that id's earlier item, so the
+/// current segment is only a suffix of the canonical message; without a
+/// handback the daemon must report the whole materialized message.
+#[test]
+fn a_resumed_message_id_defers_to_the_daemon_without_a_handback() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    start_prompt(&mut relay, "prompt-turn", "do the work");
+    record_chunk_with_id(&mut relay, "first answer", "msg-1");
+    record_chunk_with_id(&mut relay, "second answer", "msg-2");
+    record_chunk_with_id(&mut relay, "resumed answer", "msg-1");
+    assert!(
+        complete_prompt(&mut relay, "prompt-turn").is_none(),
+        "a resumed message id must defer to the canonical materialized message"
+    );
+}
+
+/// The resumed-id deferral protects `last_message()` only; a handback names the
+/// report explicitly and still reports locally.
+#[test]
+fn a_resumed_message_id_still_reports_a_recorded_handback() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    relay.set_handback_tool(true);
+    start_prompt(&mut relay, "prompt-turn", "do the work");
+    record_chunk_with_id(&mut relay, "first answer", "msg-1");
+    record_chunk_with_id(&mut relay, "second answer", "msg-2");
+    record_chunk_with_id(&mut relay, "resumed answer", "msg-1");
+    submit_relay(
+        &mut relay,
+        "local-handback-report",
+        RelayCommand::RecordLocalHandback {
+            handback: mj_core::subagent::SubagentHandback {
+                command_id: "prompt-turn".into(),
+                message: "the explicit report".into(),
+                recorded_at_ms: 1,
+            },
+        },
+    );
+    let finish =
+        complete_prompt(&mut relay, "prompt-turn").expect("a handback reports despite the resume");
+    assert_eq!(finish.command_id, "prompt-turn");
+    assert_eq!(
+        finish.handback_message.as_deref(),
+        Some("the explicit report")
+    );
+    assert_eq!(
+        finish.last_assistant_message.as_deref(),
+        Some("resumed answer"),
+        "the handback wins even though the local segment is a suffix"
+    );
+}

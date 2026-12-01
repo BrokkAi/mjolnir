@@ -822,10 +822,15 @@ def main():
     finally:
         cleanup_error = None
         try:
-            if not failed:
-                lab.integrity()
-                finalize("passed")
-            lab.cleanup_owned()
+            # Terminate every owned process before integrity checks or trace
+            # finalization can fail, and always before runtime files are
+            # removed: a surviving writer must never see its files deleted.
+            try:
+                if not failed:
+                    lab.integrity()
+                    finalize("passed")
+            finally:
+                lab.cleanup_owned()
             leak = lab.leak_report()
             if leak:
                 raise RuntimeError(leak)

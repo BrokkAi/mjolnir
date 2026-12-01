@@ -231,6 +231,15 @@ struct LocalTurnReport {
     /// chunk naming a different id starts a new segment, exactly as the
     /// transcript projection starts a new item.
     segment_message_id: Option<String>,
+    /// Every explicit ACP message id this turn has seen. A repeated id means
+    /// the canonical transcript item spans interleaved items (A -> B -> A or
+    /// A -> tool -> A), so this turn's last segment is only a suffix.
+    seen_message_ids: std::collections::BTreeSet<String>,
+    /// An explicit ACP message id resumed after it was closed or interleaved.
+    /// A local last-message report would carry only that suffix, so the daemon
+    /// must report the canonical materialized message unless a handback names
+    /// the report explicitly.
+    resumed_message_id: bool,
     /// The last closed non-empty assistant segment in this turn.
     last_segment: String,
 }
