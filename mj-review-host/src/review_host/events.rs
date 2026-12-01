@@ -7,6 +7,22 @@ pub enum HostEvent {
         snapshot: Option<Box<MaterializedSession>>,
         /// The relay protocol of the session's worker, as its view reports.
         protocol: Option<u32>,
+        /// Whether the worker's relay currently considers a review open.
+        worker_review_open: Option<bool>,
+    },
+    /// A `SetReviewOpen` publication finished. Success records what the worker
+    /// now holds; a failure is retried only when the next view disagrees.
+    ReviewOpenPublished {
+        session_id: String,
+        desired: bool,
+        result: Result<(), String>,
+    },
+    /// A `RequestReview` completion waits until the worker's journal says a
+    /// review is open. The host serializes this with every publication, so a
+    /// stale close can never land after the new open.
+    ConfirmReviewOpen {
+        session_id: String,
+        reply: oneshot::Sender<()>,
     },
     /// Drop the retained last-view (with its full transcript) for every session
     /// no longer in the live set. Without this, `sessions` keeps a
@@ -164,6 +180,11 @@ pub enum HostEvent {
         abandoned_children: Vec<String>,
     },
     StartupRecoveryFailed(String),
+    /// Test-only: the sessions whose publication state the host still holds.
+    #[cfg(test)]
+    ReviewOpenSessions {
+        reply: oneshot::Sender<Vec<String>>,
+    },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -489,6 +510,30 @@ pub struct HostState {
     pub startup_failure: Option<String>,
     pub deferred_handbacks: Vec<(String, ReviewerHandback)>,
     pub deferred_admissions: Vec<HostEvent>,
+    /// Per-session `review_open` publication: what the worker last reported,
+    /// and the desired value most recently sent to it. Protocol-101 workers
+    /// decide from this whether a handback may settle locally.
+    pub review_open: BTreeMap<String, ReviewOpenSync>,
+}
+
+/// One session's worker `review_open` agreement.
+#[derive(Debug, Default)]
+pub struct ReviewOpenSync {
+    /// The relay protocol the session's view reports.
+    pub protocol: Option<u32>,
+    /// `operational.review_open` from the session's latest view.
+    pub worker_open: Option<bool>,
+    /// The desired value a publish task is currently submitting. At most one
+    /// publication runs per session, so transitions cannot overtake each other.
+    pub in_flight: Option<bool>,
+    /// The value whose publication failed since the last view. A failure is
+    /// retried only when a view shows the worker still disagrees, never in a
+    /// tight loop while the worker is unreachable.
+    pub failed_desired: Option<bool>,
+    /// `RequestReview` callers waiting for the worker to journal `open`.
+    /// They resolve only after `true` commits (or the attempt fails), never
+    /// before an earlier close has finished.
+    pub confirm_open_waiters: Vec<oneshot::Sender<()>>,
 }
 
 /// A review being prepared: its capture and its reviewer choice.

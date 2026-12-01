@@ -815,6 +815,10 @@ impl DurableRelay {
             // frontier, which `relay_event_digest` already validated.
             None => apply_relay_event(&mut self.snapshot, &event)?,
         }
+        // The running turn's report span and last message follow the applied
+        // event, so a completion transition can decide reportability in this
+        // same lock.
+        self.observe_local_turn(&event);
         // A journaled event moves the frontier, which ends every cut.
         self.checkpoint_mailbox_text = None;
         if let RelayObservation::SessionUpdate { update } = &event.observation {

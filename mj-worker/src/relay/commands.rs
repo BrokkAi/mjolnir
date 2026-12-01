@@ -146,6 +146,10 @@ impl DurableRelay {
         &mut self,
         launch: &mj_core::worker_launch::WorkerLaunchConfig,
     ) -> Result<()> {
+        // Whether this child was given the handback tool decides whether a
+        // finished turn owes a report. It belongs to the accepted launch, so
+        // record it even when nothing else about the launch changed.
+        self.set_handback_tool(launch.handback_tool);
         let previous = self.snapshot.accepted_launch.clone();
         let (model, effort) = match &previous {
             // A journal from before the record: which launch accepted its
@@ -2957,6 +2961,21 @@ impl DurableRelay {
         ) {
             bail!("checkpoint barriers complete through record_checkpoint_ready");
         }
+        // Reportability is decided with the completion's own facts, after the
+        // promotion below. Keep them before the outcome moves into the journal.
+        let prompt_finish = match &outcome {
+            RelayCommandOutcome::Prompt {
+                stop_reason,
+                diagnostic,
+                work_facts,
+                ..
+            } => Some((
+                stop_reason.clone(),
+                diagnostic.clone(),
+                work_facts.as_deref().cloned(),
+            )),
+            _ => None,
+        };
         let classifier_handoff = matches!(&outcome, RelayCommandOutcome::Prompt { stop_reason, .. }
             if matches!(stop_reason.as_str(),
                 mj_core::acp::AWAITING_INPUT_STOP_REASON
@@ -3019,6 +3038,18 @@ impl DurableRelay {
         }
         self.apply_held_kimi_turns()?;
         self.promote_next_queued_command()?;
+        // Strictly after promotion: a turn promoted into the queue means this
+        // one is not reportable, because the daemon judges the newer one.
+        self.pending_local_finish = match prompt_finish {
+            Some((stop_reason, diagnostic, work_facts)) => self.prompt_local_finish(
+                command_id,
+                &stop_reason,
+                diagnostic.as_ref(),
+                work_facts,
+                ordinal,
+            ),
+            None => None,
+        };
         Ok(ordinal)
     }
 

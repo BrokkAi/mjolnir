@@ -1,9 +1,18 @@
+use super::begin::resolve_confirm_open_waiters;
 use super::*;
 
 impl HostState {
     /// Returns true once shutdown has drained persistence and the host loop may
     /// stop.
     pub async fn handle(&mut self, event: HostEvent) -> bool {
+        let stopped = Box::pin(self.dispatch(event)).await;
+        // Every handling path can open, close, prepare or cancel a review.
+        // Reconciling here catches all of them, including recovery settling.
+        self.sync_all_review_open();
+        stopped
+    }
+
+    async fn dispatch(&mut self, event: HostEvent) -> bool {
         if let Some(reason) = &self.startup_failure {
             // A group restored before recovery failed still runs: its events,
             // and questions about whether it is open, are answered as usual.
@@ -79,7 +88,113 @@ impl HostState {
                 session_id,
                 snapshot,
                 protocol,
-            } => self.observe(session_id, snapshot, protocol).await,
+                worker_review_open,
+            } => {
+                if let Some(sync) = self.review_open.get_mut(&session_id) {
+                    sync.protocol = protocol;
+                    sync.worker_open = worker_review_open;
+                    // A fresh view is the retry trigger after a failed
+                    // publication.
+                    sync.failed_desired = None;
+                    // A disconnected worker reports no protocol: that is not
+                    // evidence that it can never apply the command, so the
+                    // caller keeps waiting. Only a worker that says it already
+                    // holds the open review, or one that proves an older
+                    // protocol, can release the confirmation here.
+                    if sync.in_flight.is_none()
+                        && (worker_review_open == Some(true)
+                            || matches!(
+                                protocol,
+                                Some(protocol)
+                                    if protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+                            ))
+                    {
+                        resolve_confirm_open_waiters(sync);
+                    }
+                } else {
+                    self.review_open.insert(
+                        session_id.clone(),
+                        ReviewOpenSync {
+                            protocol,
+                            worker_open: worker_review_open,
+                            in_flight: None,
+                            failed_desired: None,
+                            confirm_open_waiters: Vec::new(),
+                        },
+                    );
+                }
+                self.observe(session_id, snapshot, protocol).await
+            }
+            HostEvent::ReviewOpenPublished {
+                session_id,
+                desired,
+                result,
+            } => {
+                let still_desired = self.desired_review_open(&session_id);
+                if let Some(sync) = self.review_open.get_mut(&session_id) {
+                    if sync.in_flight == Some(desired) {
+                        sync.in_flight = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            sync.worker_open = Some(desired);
+                            sync.failed_desired = None;
+                            // A close that committed while a review is open
+                            // now must not release the caller: the next
+                            // reconcile publishes `true` first.
+                            if desired || !still_desired {
+                                resolve_confirm_open_waiters(sync);
+                            }
+                        }
+                        Err(ref error) => {
+                            sync.failed_desired = Some(desired);
+                            if !still_desired {
+                                // The review closed or was cancelled while
+                                // this publication ran; no caller is waiting
+                                // for it any more.
+                                tracing::debug!(
+                                    session_id = %session_id,
+                                    open = desired,
+                                    %error,
+                                    "could not publish review-open; the review already closed"
+                                );
+                                resolve_confirm_open_waiters(sync);
+                            } else if !desired {
+                                // A close failed while a review is open now.
+                                // A failed close may still have reached the
+                                // worker before the link broke, so forget the
+                                // assumed open state and let the follow-up
+                                // reconcile publish `true`; waiters keep
+                                // waiting for that commit.
+                                sync.worker_open = None;
+                                tracing::debug!(
+                                    session_id = %session_id,
+                                    open = desired,
+                                    %error,
+                                    "could not publish a review close; publishing open again"
+                                );
+                            } else {
+                                // The open itself failed. A RequestReview
+                                // caller must keep waiting for a retry to
+                                // commit: releasing it would clear the
+                                // worker-side guard before the worker knows a
+                                // review is open.
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    %error,
+                                    "could not publish review-open; RequestReview waits for the next view to retry"
+                                );
+                            }
+                        }
+                    }
+                }
+                // `handle` reconciles after this event: a success sends any
+                // newer desired value in order, and a failure is not retried
+                // until a view reports the worker still disagrees.
+            }
+            HostEvent::ConfirmReviewOpen { session_id, reply } => {
+                self.confirm_review_open(session_id, reply)
+            }
             HostEvent::Retain { live } => self.retain_sessions(&live),
             HostEvent::StartPush {
                 session_id,
@@ -319,6 +434,10 @@ impl HostState {
                     }
                 }
             }
+            #[cfg(test)]
+            HostEvent::ReviewOpenSessions { reply } => {
+                let _ = reply.send(self.review_open.keys().cloned().collect());
+            }
             HostEvent::Shutdown { reply } => {
                 let result = self.shutdown().await;
                 let _ = reply.send(result);
@@ -470,6 +589,13 @@ impl HostState {
         }
         self.sessions
             .retain(|session_id, _| live.contains(session_id));
+        // A removed session's publication state is only worth keeping until
+        // its last in-flight command finishes or a caller is still waiting on
+        // it; the next retain drops it then.
+        // Dropping an entry drops any waiting oneshot cleanly when a session
+        // is removed or destroyed; only an actual publication keeps it.
+        self.review_open
+            .retain(|session_id, sync| live.contains(session_id) || sync.in_flight.is_some());
         self.release_idle_state(live);
     }
 }

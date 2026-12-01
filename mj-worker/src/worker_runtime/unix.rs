@@ -101,6 +101,7 @@ impl SharedSubagents {
             .clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_serving(
         &self,
         runtime: &tokio::runtime::Handle,
@@ -108,6 +109,7 @@ impl SharedSubagents {
         relay: Arc<RelayCell>,
         harness: HarnessKind,
         subagent_kind: Option<mj_core::subagent::SubagentKind>,
+        handback_tool: bool,
         preparation: Option<&watch::Sender<PreparationSnapshot>>,
     ) -> Result<super::subagents::SubagentEndpoint> {
         let endpoint = {
@@ -124,6 +126,7 @@ impl SharedSubagents {
                 relay,
                 harness,
                 subagent_kind,
+                handback_tool,
                 self.presence.clone(),
             )?;
             state.endpoint = Some(endpoint.clone());
@@ -402,6 +405,7 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
             relay.clone(),
             config.harness,
             config.subagent_kind,
+            config.handback_tool,
             None,
         )?)
     } else {
@@ -649,6 +653,7 @@ fn start_bridge(
         capture,
         HarnessStartup::new(),
         Some(antigravity_refresh),
+        started.subagents.clone(),
     )));
     Ok(started)
 }
@@ -1230,6 +1235,7 @@ async fn restart_harness_in_place_response(
             relay.clone(),
             launch_config.harness,
             launch_config.subagent_kind,
+            launch_config.handback_tool,
             preparation_tx,
         )
     {
@@ -4299,7 +4305,7 @@ fn deliver_daemon_return_notice(
     }
 }
 
-fn daemon_queue_resumed(
+pub(super) fn daemon_queue_resumed(
     presence: &Option<Arc<super::daemon_presence::DaemonPresence>>,
     connection_id: Option<u64>,
     queue: bool,
@@ -7019,6 +7025,7 @@ mod preparation_tests {
                 relay.clone(),
                 HarnessKind::Antigravity,
                 None,
+                false,
                 Some(&preparation_tx),
             )
             .unwrap();

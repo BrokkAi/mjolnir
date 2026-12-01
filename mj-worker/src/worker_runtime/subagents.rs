@@ -1454,6 +1454,25 @@ fn accelerated_send_result(
     }
 }
 
+/// A `handback` answered by this worker without the daemon.
+fn local_handback_result(request_id: &str, is_error: bool, message: &str) -> SubagentToolResult {
+    SubagentToolResult {
+        request_id: request_id.to_owned(),
+        completed_at_ms: mj_core::clock::epoch_millis(),
+        is_error,
+        message: message.to_owned(),
+    }
+}
+
+/// What a local `handback` attempt did.
+enum LocalHandbackOutcome {
+    /// The worker answered the call itself.
+    Handled(SubagentToolResult),
+    /// The daemon owns the request. `checked` says whether the classifier gate
+    /// already ran for it.
+    FallThrough { checked: bool },
+}
+
 /// How often and how recently the daemon has read the queue.
 #[derive(Clone, Copy, Debug, Default)]
 struct Collections {
@@ -1482,6 +1501,9 @@ pub struct SubagentEndpoint {
     /// Absent for roots written before `peer.json` existed, for a missing
     /// `instance_id`, or in tests that do not exercise colocated P2P.
     local_peer: Option<super::peer_client::LocalPeer>,
+    /// Whether this child was given the `handback` tool, from its accepted
+    /// launch. Only then does a finished turn owe a report.
+    handback_tool: bool,
 }
 
 impl SubagentEndpoint {
@@ -1517,6 +1539,7 @@ impl SubagentEndpoint {
             generations: Arc::new(tokio::sync::watch::Sender::new(0)),
             presence: None,
             local_peer: super::peer_client::load_local_peer(root),
+            handback_tool: false,
         };
         endpoint.import_legacy_results()?;
         Ok(endpoint)
@@ -1549,7 +1572,9 @@ impl SubagentEndpoint {
             if owner.uses_claude_harness_turns() {
                 owner.open_harness_turn_if_allowed()?;
             }
-            request.originating_command_id = owner.originating_command_id();
+            if request.originating_command_id.is_none() {
+                request.originating_command_id = owner.originating_command_id();
+            }
             let client = owner.handback_verdict_client.clone();
             match client {
                 Some(client) => owner
@@ -1601,6 +1626,310 @@ impl SubagentEndpoint {
     fn cached_result(&self, request_id: &str) -> Result<Option<SubagentToolResult>> {
         let state = self.state.lock().expect("sub-agent queue lock poisoned");
         self.read_result(&state, request_id)
+    }
+    /// Whether this worker accepted a `RequestReview` the daemon has not
+    /// completed or withdrawn. While one is outstanding, a review is open even
+    /// before the daemon publishes `SetReviewOpen`.
+    pub(crate) fn has_pending_local_review_requests(&self) -> bool {
+        !self
+            .state
+            .lock()
+            .expect("sub-agent queue lock poisoned")
+            .pending_local_review_requests
+            .is_empty()
+    }
+
+    /// Whether this worker's relay or its own unfinished review requests hold
+    /// a review open. Only then may a local handback or finish settle.
+    fn effective_review_open(&self) -> bool {
+        self.relay.as_ref().is_none_or(|relay| relay.review_open())
+            || self.has_pending_local_review_requests()
+    }
+
+    /// A plain borrowed worker: it reports to a parent, is not an
+    /// orchestrator, reviewer or oracle, and was given the handback tool.
+    fn plain_borrowed_worker(&self) -> bool {
+        if !self.handback_tool {
+            return false;
+        }
+        let Some(local) = &self.local_peer else {
+            return false;
+        };
+        let info = local.info();
+        info.subagent_kind == Some(mj_core::subagent::SubagentKind::Worker)
+            && !info.orchestrator
+            && !info.oracle
+            && info.parent_session_id.is_some()
+    }
+
+    /// Handle a `handback` for a plain borrowed worker without the daemon.
+    ///
+    /// `FallThrough` means the worker must take the daemon route, either
+    /// before running the classifier gate (`checked == false`) or after it
+    /// (`checked == true`, so the caller must not run it again).
+    async fn try_local_handback(
+        &self,
+        request: &mut SubagentToolRequest,
+    ) -> Result<LocalHandbackOutcome> {
+        use mj_core::subagent::{SubagentKind, SubagentToolAction};
+        let SubagentToolAction::Handback { message } = &request.action else {
+            return Ok(LocalHandbackOutcome::FallThrough { checked: false });
+        };
+        // A retry of a request this worker already answered returns that same
+        // answer, even if the turn ended meanwhile. Re-running the check or
+        // recording it again would change the reply the caller already got.
+        if let Some(cached) = self.cached_result(&request.request_id)? {
+            return Ok(LocalHandbackOutcome::Handled(cached));
+        }
+        // A request that already fell through to the daemon queue stays bound
+        // to it: a retry must not answer it locally.
+        if self
+            .state
+            .lock()
+            .expect("sub-agent queue lock poisoned")
+            .requests
+            .contains_key(&request.request_id)
+        {
+            return Ok(LocalHandbackOutcome::FallThrough { checked: true });
+        }
+        let message = message.clone();
+        if !self.plain_borrowed_worker() || self.effective_review_open() {
+            return Ok(LocalHandbackOutcome::FallThrough { checked: false });
+        }
+        let Some(relay) = &self.relay else {
+            return Ok(LocalHandbackOutcome::FallThrough { checked: false });
+        };
+        // Capture the turn before the classifier check. The check may take a
+        // while, and a turn that ends meanwhile must still receive this
+        // report rather than whichever turn is active afterwards.
+        let originating = {
+            let mut owner = relay.lock().expect("relay lock poisoned");
+            if owner.uses_claude_harness_turns() {
+                owner.open_harness_turn_if_allowed()?;
+            }
+            owner.originating_command_id()
+        };
+        let Some(originating_command_id) = originating else {
+            return Ok(LocalHandbackOutcome::Handled(local_handback_result(
+                &request.request_id,
+                true,
+                "no turn is running, so there is nothing to report on; hand back your report during the turn that did the work",
+            )));
+        };
+        request.originating_command_id = Some(originating_command_id.clone());
+        if let Err(error) =
+            mj_core::subagent::validate_handback_message(SubagentKind::Worker, &message)
+        {
+            return Ok(LocalHandbackOutcome::Handled(local_handback_result(
+                &request.request_id,
+                true,
+                &format!("{error:#}"),
+            )));
+        }
+        if let Some(bounce) = self.check_handback(request).await? {
+            return Ok(LocalHandbackOutcome::Handled(bounce));
+        }
+        // A review may have opened while the classifier ran. If so, the daemon
+        // owns the report and its review gate.
+        if self.effective_review_open() {
+            return Ok(LocalHandbackOutcome::FallThrough { checked: true });
+        }
+        // The review-open decision and the journal submit happen under one
+        // relay lock, so a review cannot open between the check and the record.
+        // The queue lock is taken second, matching the global order.
+        let queue = self.state.clone();
+        let recorded = match relay.record_local_handback(
+            &format!("local-handback-{}", request.request_id),
+            mj_core::subagent::SubagentHandback {
+                command_id: originating_command_id,
+                message: message.clone(),
+                recorded_at_ms: mj_core::clock::epoch_millis(),
+            },
+            || {
+                !queue
+                    .lock()
+                    .expect("sub-agent queue lock poisoned")
+                    .pending_local_review_requests
+                    .is_empty()
+            },
+        ) {
+            Ok(crate::relay::LocalHandbackRecord::Recorded) => true,
+            Ok(crate::relay::LocalHandbackRecord::AlreadyDelivered) => false,
+            Ok(crate::relay::LocalHandbackRecord::ReviewOpen) => {
+                return Ok(LocalHandbackOutcome::FallThrough { checked: true });
+            }
+            Err(error) => {
+                tracing::warn!(
+                    request_id = %request.request_id,
+                    error = %format!("{error:#}"),
+                    "could not record a local handback; using the daemon route"
+                );
+                return Ok(LocalHandbackOutcome::FallThrough { checked: true });
+            }
+        };
+        let message = if recorded {
+            serde_json::json!({
+                "delivered": true,
+                "message": "Report delivered to the session that started you.",
+            })
+        } else {
+            serde_json::json!({
+                "delivered": false,
+                "message": "Nothing was sent: your report for this turn was already delivered. Stop now.",
+            })
+        };
+        Ok(LocalHandbackOutcome::Handled(local_handback_result(
+            &request.request_id,
+            false,
+            &message.to_string(),
+        )))
+    }
+
+    /// Deliver a completed turn's `SubagentFinished` straight to a colocated
+    /// parent, recording the receipt only once the parent accepted it.
+    ///
+    /// The daemon remains the fallback: any refusal, unreachable parent or
+    /// non-plain worker leaves the report to reconciliation.
+    pub(crate) fn spawn_local_finish(&self, reportable: crate::relay::ReportableLocalFinish) {
+        if !self.is_plain_worker_with_parent() {
+            return;
+        }
+        if self.has_pending_local_review_requests() {
+            return;
+        }
+        let Some(local_peer) = self.local_peer.clone() else {
+            return;
+        };
+        let info = local_peer.info().clone();
+        let Some(parent_id) = info.parent_session_id.clone() else {
+            return;
+        };
+        let identity = mj_core::subagent::SubagentFinishIdentity::Turn {
+            start_position: reportable.start_position,
+            completed_ordinal: reportable.completed_ordinal,
+            state: "completed".into(),
+        };
+        let event_key =
+            mj_core::subagent::subagent_report_key(&parent_id, &info.session_id, &identity);
+        let output = reportable
+            .handback_message
+            .clone()
+            .or_else(|| reportable.last_assistant_message.clone());
+        let report_source = if reportable.handback_message.is_some() {
+            "handback"
+        } else {
+            "last_message"
+        };
+        let task_name = info.task_name.as_deref().unwrap_or(&info.session_id);
+        let report = mj_core::subagent::build_completed_worker_report(
+            mj_core::subagent::CompletedWorkerReportInput {
+                child_session_id: &info.session_id,
+                task_name,
+                report_dir: info.report_dir.as_deref(),
+                output: output.as_deref(),
+                report_source,
+                facts: reportable.work_facts.clone(),
+            },
+        );
+        let event = mj_core::mailbox::MailboxEvent {
+            key: event_key.clone(),
+            source: "mjolnir".into(),
+            wake: true,
+            created_at_ms: mj_core::clock::epoch_millis().max(0) as u64,
+            body: mj_core::mailbox::MailboxEventBody::SubagentFinished {
+                report: Box::new(report),
+            },
+        };
+        // Only unconfirmed predecessors are passed: FIFO delivery means a
+        // parent holding the newest one holds every earlier send too.
+        let after_event_keys: Vec<String> = self
+            .state
+            .lock()
+            .expect("sub-agent queue lock poisoned")
+            .unconfirmed_send_order
+            .get(&parent_id)
+            .and_then(|order| order.last().map(|(_, key)| key.clone()))
+            .into_iter()
+            .collect();
+        let endpoint = self.clone();
+        mj_core::runtime::spawn(async move {
+            let outcome = super::peer_client::submit_peer_mailbox_to_parent(
+                &local_peer,
+                &event,
+                &after_event_keys,
+            )
+            .await;
+            let super::peer_client::PeerSubmitOutcome::Accepted { ordinal, .. } = outcome else {
+                // A refusal or an unreachable parent means the daemon still
+                // owes this report.
+                return;
+            };
+            endpoint.confirm_parent_predecessors(&parent_id, &after_event_keys);
+            if let Some(relay) = &endpoint.relay
+                && let Err(error) = relay.record_local_finish(
+                    &format!("local-finish-{}", reportable.completed_ordinal),
+                    mj_core::subagent::LocalFinishReceipt {
+                        completed_ordinal: reportable.completed_ordinal,
+                        command_id: reportable.command_id.clone(),
+                        event_key,
+                        identity,
+                        parent_accepted_ordinal: Some(ordinal),
+                    },
+                )
+            {
+                tracing::warn!(
+                    completed_ordinal = reportable.completed_ordinal,
+                    error = %format!("{error:#}"),
+                    "delivered a local finished report but could not record its receipt"
+                );
+            }
+        });
+    }
+
+    /// Whether this worker is a plain borrowed worker regardless of the
+    /// handback tool; reports its last message when it has none.
+    fn is_plain_worker_with_parent(&self) -> bool {
+        let Some(local) = &self.local_peer else {
+            return false;
+        };
+        let info = local.info();
+        info.subagent_kind == Some(mj_core::subagent::SubagentKind::Worker)
+            && !info.orchestrator
+            && !info.oracle
+            && info.parent_session_id.is_some()
+    }
+
+    /// The parent accepted this report, so every predecessor key it named has
+    /// arrived too. Drop them from the ordered list.
+    fn confirm_parent_predecessors(&self, parent_id: &str, after_event_keys: &[String]) {
+        if after_event_keys.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        let mut next = state.clone();
+        if let Some(order) = next.unconfirmed_send_order.get_mut(parent_id) {
+            // The newest confirmed key is the last one whose earlier sends the
+            // target proved it received. Drop the confirmed prefix only:
+            // entries appended after this report was submitted are newer and
+            // must stay ordered behind it.
+            let newest = after_event_keys
+                .iter()
+                .filter_map(|key| order.iter().position(|(_, candidate)| candidate == key))
+                .max();
+            if let Some(newest) = newest {
+                order.drain(..=newest);
+            }
+            if order.is_empty() {
+                next.unconfirmed_send_order.remove(parent_id);
+            }
+        }
+        if next.unconfirmed_send_order != state.unconfirmed_send_order {
+            if let Err(error) = self.persist(&mut next) {
+                tracing::warn!(%parent_id, error = %format!("{error:#}"), "could not prune confirmed peer sends");
+                return;
+            }
+            *state = next;
+        }
     }
 
     fn register_waiter(&self, request_id: &str) -> LiveWaiter {
@@ -1861,6 +2190,16 @@ impl SubagentEndpoint {
                 // Never trust an originating_command_id carried in a request.
                 request.originating_command_id =
                     captured_origin.or_else(|| relay.originating_command_id());
+            }
+            // A review request makes the worker's own review state hold a
+            // review open until the daemon completes or the request is
+            // withdrawn. Persisted with the request in the same queue write.
+            if matches!(
+                request.action,
+                mj_core::subagent::SubagentToolAction::RequestReview { .. }
+            ) {
+                next.pending_local_review_requests
+                    .insert(request_id.clone());
             }
             next.requests.entry(request_id.clone()).or_insert(request);
             changed = true;
@@ -2293,7 +2632,9 @@ impl SubagentEndpoint {
             )
             .await;
             match outcome {
-                Ok(super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery }) => {
+                Ok(super::peer_client::PeerSubmitOutcome::Accepted {
+                    mailbox_delivery, ..
+                }) => {
                     return self.finish_accepted_peer_send(
                         attempt.request_id,
                         attempt.send,
@@ -2601,7 +2942,9 @@ impl SubagentEndpoint {
             )
             .await;
             match outcome {
-                Ok(super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery }) => {
+                Ok(super::peer_client::PeerSubmitOutcome::Accepted {
+                    mailbox_delivery, ..
+                }) => {
                     return self.finish_accepted_peer_send(
                         resubmit.request_id,
                         resubmit.send,
@@ -2811,21 +3154,44 @@ impl SubagentEndpoint {
     }
 
     pub fn complete(&self, result: SubagentToolResult) -> Result<bool> {
+        self.complete_with(result, false)
+    }
+
+    /// Complete a request this worker answered without ever queueing it for
+    /// the daemon (today, a locally settled `handback`).
+    ///
+    /// Such a reply needs no daemon acknowledgement: the daemon never saw the
+    /// request and must not be asked to retire a receipt for it, or a long
+    /// outage of local handbacks fills the 512-slot admission bound.
+    pub fn complete_local(&self, result: SubagentToolResult) -> Result<bool> {
+        self.complete_with(result, true)
+    }
+
+    fn complete_with(&self, result: SubagentToolResult, daemon_acknowledged: bool) -> Result<bool> {
         let request_id = result.request_id.clone();
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         if state.completions.contains_key(&request_id) {
             return Ok(true);
         }
         let delivered = state.live_waiters.get(&request_id).copied().unwrap_or(0) > 0;
-        self.store_result(&mut state, result)?;
+        self.store_result_with(&mut state, result, daemon_acknowledged)?;
         drop(state);
         self.completed.notify_waiters();
         Ok(delivered)
     }
 
-    fn store_result(&self, state: &mut QueueState, result: SubagentToolResult) -> Result<()> {
+    fn store_result_with(
+        &self,
+        state: &mut QueueState,
+        result: SubagentToolResult,
+        daemon_acknowledged: bool,
+    ) -> Result<()> {
         let request_id = result.request_id.clone();
         let mut next = state.clone();
+        // A local reply was never admitted, so the daemon never saw it and
+        // never needs to acknowledge it. If it were queued, keep the ordinary
+        // receipt path.
+        let never_queued = !next.requests.contains_key(&request_id);
         next.requests.remove(&request_id);
         next.claimed_requests.remove(&request_id);
         next.pending_local_review_requests.remove(&request_id);
@@ -2850,6 +3216,10 @@ impl SubagentEndpoint {
         self.write_result(&result)?;
         next.completions
             .insert(request_id.clone(), SubagentCompletion::from(&result));
+        if daemon_acknowledged && never_queued {
+            // No page will ever carry this completion to the daemon.
+            next.daemon_acknowledged.insert(request_id.clone());
+        }
         self.retire_receipts(&mut next)?;
         self.persist(&mut next)?;
         *state = next;
@@ -4351,6 +4721,23 @@ enabled = false
         }
     }
 
+    fn spawn_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Spawn {
+                no_github_credentials: false,
+                task_name: "upgrade-probe".into(),
+                instructions: "do the work".into(),
+                task_type: mj_core::subagent::SubagentTaskType::default(),
+                working_directory: PathBuf::new(),
+                context: None,
+                files: Vec::new(),
+            },
+        }
+    }
+
     #[test]
     fn closed_mutation_admission_rejects_changes_but_keeps_observations_open() {
         let root = tempfile::tempdir().unwrap();
@@ -4942,6 +5329,192 @@ enabled = false
         assert!(directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
     }
 
+    /// A routine daemon upgrade takes up to 35 seconds and must stay
+    /// invisible at the worker: a daemon-only call admitted while the link is
+    /// down completes normally after the reconnect, and nothing arms a return
+    /// notice or journals a wake.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_keeps_a_thirty_second_upgrade_transparent_at_the_worker() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+        use crate::relay::{DurableRelay, RelayCell};
+
+        let directory = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(directory.path(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test")
+                .unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        let (served, read, _write) = start_call(&endpoint, spawn_request("upgrading")).await;
+        wait_queued(&endpoint, "upgrading").await;
+
+        // Opening SQLite plus recovery plus SSH connect takes 10–35 s.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !served.is_finished(),
+            "a 30 s routine restart must keep the caller waiting"
+        );
+
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let connection = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        endpoint.complete(done("upgrading")).unwrap();
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        assert_eq!(reply["acknowledgment_required"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["request_id"], "upgrading",
+            "the caller receives the real completion, not a refusal: {reply}"
+        );
+        assert!(
+            wake_events.try_recv().is_err(),
+            "a transparent upgrade must not journal a return wake"
+        );
+        assert!(!directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
+        let owner = relay.lock().unwrap();
+        assert!(owner.pending_mailbox_events().is_empty());
+    }
+
+    /// A controller connection that stays open but sends nothing (a half-open
+    /// SSH proxy) is detected at the grace boundary. The unclaimed call is
+    /// withdrawn, the next call refuses immediately, and reconnecting drains
+    /// both refused tools in one coalesced wake.
+    #[tokio::test(start_paused = true)]
+    async fn daemon_presence_withdraws_through_a_half_open_link_and_wakes_once_on_return() {
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+
+        let directory = tempfile::tempdir().unwrap();
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                directory.path(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "test",
+            )
+            .unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            directory.path(),
+            Duration::from_secs(45),
+        ));
+        // The connection stays open; only heartbeats are missing.
+        let connection = presence.connect();
+        presence.queue_drained(connection.connection_id());
+        let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        let (served, read, _write) = start_call(&endpoint, spawn_request("half-open")).await;
+        wait_queued(&endpoint, "half-open").await;
+
+        tokio::time::advance(Duration::from_secs(44)).await;
+        // No yield before this check: yielding lets the paused runtime jump to
+        // the only pending timer, which is the grace boundary itself.
+        assert!(
+            !served.is_finished(),
+            "44 s of silence is still inside the grace"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert_eq!(payload["tool"], "spawn_worker", "{payload}");
+        assert_eq!(payload["accepted"], false, "{payload}");
+        let notice_file = directory.path().join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.blocked_tools,
+            BTreeSet::from(["spawn_worker".to_owned()])
+        );
+
+        // A second daemon-only call is refused before it joins the queue, so
+        // it never waits out another grace period.
+        let (served, read, _write) = start_call(&endpoint, request("list-now")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert!(
+            !endpoint
+                .snapshot()
+                .0
+                .iter()
+                .any(|request| request.request_id == "list-now"),
+            "a refused call never joins the durable queue"
+        );
+        let payload = refusal_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert_eq!(payload["tool"], "list_agents", "{payload}");
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.blocked_tools,
+            BTreeSet::from(["list_agents".to_owned(), "spawn_worker".to_owned()]),
+            "both refused tools belong to one incident"
+        );
+
+        // One drain takes the whole incident and journals one wake.
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let reconnected = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(!notice_file.exists(), "the flushed incident is removed");
+        assert!(wake_events.try_recv().is_ok(), "the dispatcher was poked");
+        let returned = {
+            let owner = relay.lock().unwrap();
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(returned.len(), 1);
+        let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
+            panic!("the return wake is plain text");
+        };
+        assert!(
+            text.contains("spawn_worker") && text.contains("list_agents"),
+            "{text}"
+        );
+        assert!(text.contains("can now be retried"), "{text}");
+
+        // A second drain cannot journal the taken incident again.
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_err());
+        let owner = relay.lock().unwrap();
+        assert_eq!(
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .count(),
+            1
+        );
+    }
+
     /// A request behind a healthy connected daemon's busy lane is never
     /// withdrawn: the ordinary 110-second worker wait still applies.
     #[tokio::test(start_paused = true)]
@@ -4956,22 +5529,32 @@ enabled = false
         let queue = presence.connect();
         presence.queue_drained(queue.connection_id());
         let mut endpoint = SubagentEndpoint::open(directory.path()).unwrap();
-        endpoint.presence = Some(presence);
+        endpoint.presence = Some(presence.clone());
         let (served, read, _write) = start_call(&endpoint, request("busy-lane")).await;
         wait_queued(&endpoint, "busy-lane").await;
 
-        tokio::time::advance(Duration::from_secs(60)).await;
-        assert!(
-            !served.is_finished(),
-            "a fresh connected link must keep today's wait for lane queueing"
-        );
-        assert!(
-            endpoint
-                .snapshot()
-                .0
-                .iter()
-                .any(|request| request.request_id == "busy-lane")
-        );
+        // The observer keeps refreshing its live connection while the
+        // daemon's busy lane holds the request. Five 15-second steps prove
+        // the 60-second mark is crossed, not merely approached.
+        for _ in 0..5 {
+            tokio::time::advance(Duration::from_secs(15)).await;
+            presence.queue_wait_seen(queue.connection_id());
+            presence.request_seen(queue.connection_id());
+            tokio::task::yield_now().await;
+            assert!(
+                !served.is_finished(),
+                "a fresh connected link must keep today's wait for lane queueing"
+            );
+            assert!(
+                endpoint
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|request| request.request_id == "busy-lane"),
+                "an unclaimed request behind a connected lane stays queued past 60 s"
+            );
+        }
+        assert!(!presence.is_queue_unavailable_now());
         endpoint.complete(done("busy-lane")).unwrap();
         let reply = read_reply(read).await;
         served.await.unwrap().unwrap();
@@ -5015,7 +5598,7 @@ enabled = false
     /// retires once the daemon acknowledges it.
     #[tokio::test(start_paused = true)]
     async fn daemon_presence_never_withdraws_a_claimed_request_and_retires_its_receipt() {
-        use super::super::daemon_presence::DaemonPresence;
+        use super::super::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
 
         let directory = tempfile::tempdir().unwrap();
         let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
@@ -5034,11 +5617,20 @@ enabled = false
                 .contains("claimed"),
             "a claim is durable across a worker restart"
         );
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                directory.path(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "test",
+            )
+            .unwrap(),
+        ));
+        endpoint.relay = Some(relay.clone());
         let presence = Arc::new(DaemonPresence::open_with_grace(
             directory.path(),
             Duration::from_secs(45),
         ));
-        endpoint.presence = Some(presence);
+        endpoint.presence = Some(presence.clone());
         tokio::time::advance(Duration::from_secs(45)).await;
 
         let (served, read, _write) = start_call(&endpoint, request("claimed")).await;
@@ -5070,6 +5662,17 @@ enabled = false
                 .answered_without_ack
                 .contains("claimed")
         );
+        // The return notice says the outcome is unknown, not that the call is
+        // safe to blind-retry.
+        let notice_file = directory.path().join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert!(notice.blocked_tools.is_empty());
+        assert_eq!(
+            notice.unknown_outcome_tools,
+            BTreeSet::from(["list_agents".to_owned()])
+        );
+        assert!(notice.needs_subagent_queue);
 
         endpoint.complete(done("claimed")).unwrap();
         {
@@ -5085,6 +5688,42 @@ enabled = false
             !endpoint.result_path("claimed").exists(),
             "the receipt retires once both acknowledgements are present"
         );
+
+        // The returning daemon delivers exactly one coalesced wake and its
+        // file is removed only after that wake is journaled.
+        let (wake, mut wake_events) = tokio::sync::mpsc::channel(1);
+        let reconnected = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(!notice_file.exists());
+        assert!(wake_events.try_recv().is_ok());
+        {
+            let owner = relay.lock().unwrap();
+            let returned = owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .collect::<Vec<_>>();
+            assert_eq!(returned.len(), 1);
+            let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
+                panic!("the return wake is plain text");
+            };
+            assert!(text.contains("list_agents"), "{text}");
+            assert!(text.contains("outcome is unknown"), "{text}");
+        }
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(reconnected.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_err());
     }
 
     mod peer_accelerator {
@@ -6506,6 +7145,7 @@ pub(super) fn serve(
     relay: Arc<crate::relay::RelayCell>,
     _harness: mj_core::config::HarnessKind,
     subagent_kind: Option<mj_core::subagent::SubagentKind>,
+    handback_tool: bool,
     presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
 ) -> Result<(SubagentEndpoint, SubagentSocketGuard)> {
     let mut endpoint = SubagentEndpoint::open(root)?;
@@ -6514,6 +7154,7 @@ pub(super) fn serve(
     // replacement worker explicitly reopens admission after it reconnects.
     endpoint.relay = Some(relay);
     endpoint.subagent_kind = subagent_kind;
+    endpoint.handback_tool = handback_tool;
     let path = root.join(SUBAGENT_SOCKET);
     let _ = std::fs::remove_file(&path);
     let listener = mj_core::local_sockets::bind_unix_listener(&path)
@@ -6662,8 +7303,33 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
         Some(gate) => Some(gate.lock().await),
         None => None,
     };
+    // A plain borrowed worker answers its own handback: its parent is a
+    // colocated sibling, and the report is durable in this worker's relay.
+    let mut handback_checked = false;
+    if matches!(
+        request.action,
+        mj_core::subagent::SubagentToolAction::Handback { .. }
+    ) {
+        match endpoint.try_local_handback(&mut request).await? {
+            LocalHandbackOutcome::Handled(result) => {
+                endpoint.complete_local(result.clone())?;
+                drop(handback_guard);
+                return write_reply(
+                    &mut write,
+                    SocketReply {
+                        accepted: true,
+                        acknowledgment_required: true,
+                        result: Some(result),
+                        daemon: None,
+                    },
+                )
+                .await;
+            }
+            LocalHandbackOutcome::FallThrough { checked } => handback_checked = checked,
+        }
+    }
     // The optional classifier fails open after five seconds.
-    if let Some(result) = endpoint.check_handback(&mut request).await? {
+    if !handback_checked && let Some(result) = endpoint.check_handback(&mut request).await? {
         endpoint.complete(result)?;
     }
     // Only a request this worker has not already seen can be refused before
@@ -7179,5 +7845,1510 @@ mod review_gate_tests {
             std::os::unix::fs::symlink(&outside_dir, &plugin_dir).unwrap();
             assert!(!configure_antigravity_mailbox_hook(root.path(), "session-1", &home).unwrap());
         }
+    }
+}
+
+#[cfg(test)]
+mod local_report_tests {
+    use super::*;
+    use crate::relay::RelayCell;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::worker_runtime::peer_client::test_support::{
+        CHILD_ID, INSTANCE, PARENT_ID, TestPeer, WorkerPair,
+    };
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+
+    fn handback_request(id: &str, message: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: message.into(),
+            },
+        }
+    }
+
+    fn child_endpoint(pair: &WorkerPair) -> (SubagentEndpoint, Arc<RelayCell>) {
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.child_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.subagent_kind = Some(SubagentKind::Worker);
+        endpoint.handback_tool = true;
+        (endpoint, relay)
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str, text: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt(text));
+        owner.claim_pending_commands(true).unwrap();
+        assert_eq!(
+            owner.originating_command_id().as_deref(),
+            Some(command_id),
+            "{command_id} must be the running turn"
+        );
+    }
+
+    fn finish_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        relay
+            .lock()
+            .unwrap()
+            .record_command_completed(
+                command_id,
+                mj_core::relay::RelayCommandOutcome::Prompt {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                    diagnostic: None,
+                    work_facts: None,
+                },
+            )
+            .unwrap();
+    }
+
+    async fn start_call(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> (
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        (served, read, write)
+    }
+
+    async fn read_reply(read: tokio::net::unix::OwnedReadHalf) -> serde_json::Value {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    fn reply_json(reply: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(
+            reply["result"]["message"]
+                .as_str()
+                .expect("the result carries a message"),
+        )
+        .expect("handback replies are JSON")
+    }
+
+    #[tokio::test]
+    async fn a_plain_borrowed_child_records_a_handback_locally_with_the_daemon_shape() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt", "do the work");
+
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-1", "done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        assert_eq!(reply["acknowledgment_required"], true, "{reply}");
+        assert_eq!(
+            reply_json(&reply),
+            serde_json::json!({
+                "delivered": true,
+                "message": "Report delivered to the session that started you.",
+            })
+        );
+        {
+            let owner = relay.lock().unwrap();
+            assert_eq!(owner.recorded_handbacks().len(), 1);
+            assert_eq!(owner.recorded_handbacks()[0].command_id, "turn-1-prompt");
+            assert_eq!(owner.recorded_handbacks()[0].message, "done");
+        }
+        let (queued, _) = endpoint.snapshot();
+        assert!(
+            queued.is_empty(),
+            "a local handback never reaches the daemon queue"
+        );
+
+        // A second report for the same carried turn is refused without
+        // recording a second row.
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-2", "again")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(
+            reply_json(&reply),
+            serde_json::json!({
+                "delivered": false,
+                "message": "Nothing was sent: your report for this turn was already delivered. Stop now.",
+            })
+        );
+        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn each_turn_keeps_its_own_report() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt", "first");
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-1", "one")).await;
+        read_reply(read).await;
+        served.await.unwrap().unwrap();
+        finish_turn(&relay, "turn-1-prompt");
+
+        start_turn(&relay, "turn-2-prompt", "second");
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-2", "two")).await;
+        read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let owner = relay.lock().unwrap();
+        assert_eq!(
+            owner
+                .recorded_handbacks()
+                .iter()
+                .map(|handback| handback.command_id.as_str())
+                .collect::<Vec<_>>(),
+            ["turn-1-prompt", "turn-2-prompt"],
+            "Turn 2 must not clobber Turn 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handback_without_a_running_turn_is_answered_here() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-1", "done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["is_error"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["message"],
+            "no turn is running, so there is nothing to report on; hand back your report during the turn that did the work"
+        );
+        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        assert!(endpoint.snapshot().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_handback_is_rejected_here() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt", "do the work");
+        let (served, read, _write) =
+            start_call(&endpoint, handback_request("report-1", "   ")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["is_error"], true, "{reply}");
+        assert!(
+            reply["result"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("a report cannot be empty")),
+            "{reply}"
+        );
+        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        assert!(endpoint.snapshot().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_review_and_a_pending_review_request_fall_through_to_the_daemon() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt", "do the work");
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-open-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: true },
+            );
+        }
+        let (served, _read, _write) =
+            start_call(&endpoint, handback_request("report-1", "done")).await;
+        wait_for_queued(&endpoint, "report-1").await;
+        served.abort();
+
+        // Closing the review is not enough while a `RequestReview` of this
+        // worker is still unfinished.
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-closed-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: false },
+            );
+        }
+        endpoint
+            .enqueue(SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "review-request".into(),
+                created_at_ms: 2,
+                action: SubagentToolAction::RequestReview { paths: Vec::new() },
+            })
+            .unwrap();
+        assert!(endpoint.has_pending_local_review_requests());
+
+        let (served, _read, _write) =
+            start_call(&endpoint, handback_request("report-2", "done")).await;
+        wait_for_queued(&endpoint, "report-2").await;
+        served.abort();
+
+        endpoint
+            .complete(SubagentToolResult {
+                request_id: "review-request".into(),
+                completed_at_ms: 3,
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        assert!(!endpoint.has_pending_local_review_requests());
+    }
+
+    async fn wait_for_queued(endpoint: &SubagentEndpoint, request_id: &str) {
+        for _ in 0..200 {
+            if endpoint
+                .snapshot()
+                .0
+                .iter()
+                .any(|request| request.request_id == request_id)
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("{request_id} never reached the daemon queue");
+    }
+
+    #[test]
+    fn request_review_pending_ids_survive_a_reopen_and_clear_on_completion() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
+        endpoint
+            .enqueue(SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "review-request".into(),
+                created_at_ms: 1,
+                action: SubagentToolAction::RequestReview { paths: Vec::new() },
+            })
+            .unwrap();
+        assert!(endpoint.has_pending_local_review_requests());
+        let reopened = SubagentEndpoint::open(directory.path()).unwrap();
+        assert!(
+            reopened.has_pending_local_review_requests(),
+            "the pending review request is durable"
+        );
+        reopened
+            .complete(SubagentToolResult {
+                request_id: "review-request".into(),
+                completed_at_ms: 2,
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        assert!(!reopened.has_pending_local_review_requests());
+    }
+
+    fn reportable() -> crate::relay::ReportableLocalFinish {
+        crate::relay::ReportableLocalFinish {
+            start_position: 3,
+            completed_ordinal: 7,
+            command_id: "turn-1-prompt".into(),
+            handback_message: Some("the report".into()),
+            last_assistant_message: None,
+            work_facts: mj_core::work_facts::WorkFacts::unavailable("test"),
+        }
+    }
+
+    async fn wait_for_receipt(endpoint: &SubagentEndpoint, ordinal: u64) {
+        for _ in 0..200 {
+            let recorded = endpoint.relay.as_ref().is_some_and(|relay| {
+                relay
+                    .lock()
+                    .unwrap()
+                    .locally_reported_finishes()
+                    .iter()
+                    .any(|receipt| receipt.completed_ordinal == ordinal)
+            });
+            if recorded {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the local finish receipt was never recorded");
+    }
+
+    #[tokio::test]
+    async fn a_plain_child_delivers_a_completed_report_and_records_the_receipt() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, _relay) = child_endpoint(&pair);
+        let mut parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, Vec::new()).await;
+        endpoint.spawn_local_finish(reportable());
+        let attempt = parent.next_attempt().await;
+        let identity = mj_core::subagent::SubagentFinishIdentity::Turn {
+            start_position: 3,
+            completed_ordinal: 7,
+            state: "completed".into(),
+        };
+        assert_eq!(
+            attempt.event_key,
+            mj_core::subagent::subagent_report_key(PARENT_ID, CHILD_ID, &identity)
+        );
+        assert_eq!(attempt.event.source, "mjolnir");
+        assert!(attempt.event.wake);
+        let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = &attempt.event.body
+        else {
+            panic!("expected a SubagentFinished report");
+        };
+        assert_eq!(report.child_session_id, CHILD_ID);
+        assert_eq!(report.state, "completed");
+        assert!(report.finished);
+        assert_eq!(report.output.as_deref(), Some("the report"));
+        assert_eq!(report.report_source.as_deref(), Some("handback"));
+        assert!(report.facts.is_some());
+        wait_for_receipt(&endpoint, 7).await;
+        let receipt = endpoint
+            .relay
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .locally_reported_finishes()
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            receipt.parent_accepted_ordinal,
+            Some(1),
+            "the parent relay's acceptance ordinal becomes the parent-side receipt"
+        );
+        assert_eq!(receipt.event_key, attempt.event_key);
+        parent.shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_predecessor_is_passed_and_pruned_once_accepted() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, _relay) = child_endpoint(&pair);
+        let mut parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, Vec::new()).await;
+        let predecessor = "subagent-message-req-1".to_owned();
+        endpoint
+            .state
+            .lock()
+            .unwrap()
+            .unconfirmed_send_order
+            .insert(
+                PARENT_ID.to_owned(),
+                vec![("req-1".to_owned(), predecessor.clone())],
+            );
+
+        // The parent has not received the earlier message, so it refuses; the
+        // child must not record a receipt for a report that was not delivered.
+        endpoint.spawn_local_finish(reportable());
+        let attempt = parent.next_attempt().await;
+        assert_eq!(
+            attempt.after_event_keys.as_slice(),
+            std::slice::from_ref(&predecessor)
+        );
+        assert!(
+            endpoint
+                .state
+                .lock()
+                .unwrap()
+                .unconfirmed_send_order
+                .contains_key(PARENT_ID),
+            "a refused submit confirms nothing"
+        );
+
+        // Deliver the earlier message to the parent, then try again.
+        let earlier = mj_core::mailbox::MailboxEvent {
+            key: predecessor.clone(),
+            source: "session_message".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session {
+                    id: CHILD_ID.into(),
+                    title: "child".into(),
+                },
+                text: "earlier".into(),
+            },
+        };
+        parent
+            .relay
+            .lock()
+            .unwrap()
+            .handle(mj_core::relay::RelayRequestEnvelope {
+                request_id: "earlier".into(),
+                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                request: mj_core::relay::RelayRequest::SubmitPeerMailbox {
+                    command_id: mj_core::mailbox::mailbox_command_id(&predecessor),
+                    event: earlier,
+                    after_event_keys: Vec::new(),
+                },
+            });
+        endpoint.spawn_local_finish(reportable());
+        let attempt = parent.next_attempt().await;
+        assert_eq!(
+            attempt.after_event_keys.as_slice(),
+            std::slice::from_ref(&predecessor)
+        );
+        wait_for_receipt(&endpoint, 7).await;
+        assert!(
+            endpoint
+                .state
+                .lock()
+                .unwrap()
+                .unconfirmed_send_order
+                .is_empty(),
+            "acceptance confirms the predecessor"
+        );
+        parent.shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_oracle_child_never_delivers_a_local_finish() {
+        let pair = WorkerPair::new(INSTANCE);
+        let oracle_root = pair
+            .parent_root
+            .parent()
+            .unwrap()
+            .join(crate::worker_runtime::peer_client::test_support::ORACLE_ID);
+        crate::worker_runtime::peer_client::test_support::write_worker_identity(
+            &oracle_root,
+            crate::worker_runtime::peer_client::test_support::ORACLE_ID,
+            Some(PARENT_ID),
+            Some(SubagentKind::Oracle),
+            true,
+            INSTANCE,
+        );
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(
+                &oracle_root,
+                crate::worker_runtime::peer_client::test_support::ORACLE_ID,
+                "test",
+            )
+            .unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&oracle_root).unwrap();
+        endpoint.relay = Some(relay);
+        endpoint.subagent_kind = Some(SubagentKind::Oracle);
+        let mut parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, Vec::new()).await;
+        endpoint.spawn_local_finish(reportable());
+        parent.no_attempt().await;
+        parent.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod local_handback_retry_tests {
+    use super::*;
+    use crate::relay::RelayCell;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::worker_runtime::peer_client::test_support::{CHILD_ID, INSTANCE, WorkerPair};
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+
+    fn handback_request(id: &str, message: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: message.into(),
+            },
+        }
+    }
+
+    fn child_endpoint(pair: &WorkerPair) -> (SubagentEndpoint, Arc<RelayCell>) {
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.child_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.subagent_kind = Some(SubagentKind::Worker);
+        endpoint.handback_tool = true;
+        (endpoint, relay)
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt("do the work"));
+        owner.claim_pending_commands(true).unwrap();
+        assert!(owner.originating_command_id().is_some());
+    }
+
+    fn finish_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        relay
+            .lock()
+            .unwrap()
+            .record_command_completed(
+                command_id,
+                mj_core::relay::RelayCommandOutcome::Prompt {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                    diagnostic: None,
+                    work_facts: None,
+                },
+            )
+            .unwrap();
+    }
+
+    async fn call(endpoint: &SubagentEndpoint, request: SubagentToolRequest) -> serde_json::Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        served.await.unwrap().unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    fn reply_json(reply: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(reply["result"]["message"].as_str().unwrap()).unwrap()
+    }
+
+    /// A retried request id returns the reply the caller already got, even
+    /// after the turn ended; it never records a second handback or reports
+    /// that no turn is running.
+    #[tokio::test]
+    async fn retrying_a_completed_handback_returns_the_original_reply() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt");
+        let first = call(&endpoint, handback_request("report-1", "done")).await;
+        assert_eq!(
+            reply_json(&first),
+            serde_json::json!({
+                "delivered": true,
+                "message": "Report delivered to the session that started you.",
+            })
+        );
+        finish_turn(&relay, "turn-1-prompt");
+        let retried = call(&endpoint, handback_request("report-1", "done")).await;
+        assert_eq!(reply_json(&retried), reply_json(&first));
+        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+    }
+
+    /// A handback that already fell through to the daemon queue keeps that
+    /// binding: a retry must not answer it locally when the review closes.
+    #[tokio::test]
+    async fn a_queued_handback_retry_stays_with_the_daemon_queue() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt");
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-open-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: true },
+            );
+        }
+        {
+            use tokio::io::AsyncWriteExt;
+            let (client, server) = UnixStream::pair().unwrap();
+            let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+            let (_read, mut write) = client.into_split();
+            let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
+            body.push(b'\n');
+            write.write_all(&body).await.unwrap();
+            for _ in 0..200 {
+                if endpoint
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|request| request.request_id == "report-1")
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            served.abort();
+        }
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-closed-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: false },
+            );
+        }
+        // Retry the same request id while its queued copy waits for the daemon.
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (_read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        served.abort();
+        let (queued, completions) = endpoint.snapshot();
+        assert!(
+            queued
+                .iter()
+                .any(|request| request.request_id == "report-1"),
+            "the retried request stays in the daemon queue"
+        );
+        assert!(
+            !completions
+                .iter()
+                .any(|result| result.request_id == "report-1"),
+            "a queued handback retry must not be answered locally"
+        );
+        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+    }
+
+    /// The review-open decision and the journal submit happen under one relay
+    /// lock, so no review can open between them.
+    #[test]
+    fn the_local_handback_record_checks_review_open_under_the_relay_lock() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (_endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt");
+        let handback = || mj_core::subagent::SubagentHandback {
+            command_id: "turn-1-prompt".into(),
+            message: "done".into(),
+            recorded_at_ms: 1,
+        };
+        assert_eq!(
+            relay
+                .record_local_handback("local-handback-review", handback(), || true)
+                .unwrap(),
+            crate::relay::LocalHandbackRecord::ReviewOpen,
+            "a pending review request prevents the record"
+        );
+        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-open-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: true },
+            );
+        }
+        assert_eq!(
+            relay
+                .record_local_handback("local-handback-review", handback(), || false)
+                .unwrap(),
+            crate::relay::LocalHandbackRecord::ReviewOpen,
+            "the relay's own review_open prevents the record"
+        );
+        {
+            let mut owner = relay.lock().unwrap();
+            submit_relay(
+                &mut owner,
+                "review-closed-turn",
+                crate::relay::RelayCommand::SetReviewOpen { open: false },
+            );
+        }
+        assert_eq!(
+            relay
+                .record_local_handback("local-handback-review", handback(), || false)
+                .unwrap(),
+            crate::relay::LocalHandbackRecord::Recorded
+        );
+        assert_eq!(
+            relay
+                .record_local_handback("local-handback-review-2", handback(), || false)
+                .unwrap(),
+            crate::relay::LocalHandbackRecord::AlreadyDelivered
+        );
+        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod local_handback_receipt_tests {
+    use super::*;
+    use crate::relay::RelayCell;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::worker_runtime::peer_client::test_support::{
+        CHILD_ID, INSTANCE, PARENT_ID, TestPeer, WorkerPair,
+    };
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+
+    fn child_endpoint(pair: &WorkerPair) -> (SubagentEndpoint, Arc<RelayCell>) {
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.child_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.subagent_kind = Some(SubagentKind::Worker);
+        endpoint.handback_tool = true;
+        (endpoint, relay)
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt("do the work"));
+        owner.claim_pending_commands(true).unwrap();
+        assert!(owner.originating_command_id().is_some());
+    }
+
+    async fn request(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> serde_json::Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        served.await.unwrap().unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    async fn acknowledge(endpoint: &SubagentEndpoint, request_id: &str) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&serde_json::json!({
+            "acknowledge_result": request_id,
+        }))
+        .unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker acknowledges")
+        .unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    fn handback_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: "done".into(),
+            },
+        }
+    }
+
+    /// Local handbacks never reach the daemon, so the daemon never
+    /// acknowledges them. Their receipts must still retire on the caller's
+    /// acknowledgement, or a long outage fills the 512-slot admission bound
+    /// and refuses later work.
+    #[tokio::test]
+    async fn local_handbacks_retire_without_daemon_acknowledgements() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt");
+        let count = mj_core::relay::RELAY_RETRY_ID_RETENTION + 1;
+        for index in 0..count {
+            let request_id = format!("local-report-{index:04}");
+            let reply = request(&endpoint, handback_request(&request_id)).await;
+            assert_eq!(reply["accepted"], true, "{reply}");
+            acknowledge(&endpoint, &request_id).await;
+        }
+        let (queued, completed) = endpoint.snapshot();
+        assert!(queued.is_empty());
+        assert!(
+            completed.len() <= mj_core::relay::RELAY_RETRY_ID_RETENTION,
+            "acknowledged local receipts are evictable, not stuck at {}",
+            completed.len()
+        );
+
+        // A later send is still admitted: the admission bound no longer
+        // counts receipts no daemon will ever acknowledge.
+        let parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, Vec::new()).await;
+        let send = SubagentToolRequest {
+            originating_command_id: None,
+            request_id: "send-after-outage".into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::SendMessage {
+                child_session_id: PARENT_ID.into(),
+                message: "keep going".into(),
+            },
+        };
+        let reply = request(&endpoint, send).await;
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let payload: serde_json::Value =
+            serde_json::from_str(reply["result"]["message"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "accepted", "{reply}");
+        parent.shutdown();
+    }
+}
+
+/// Real-time integration tests for the colocated lifecycle. Every side here is
+/// the production implementation over real Unix sockets: two relay cells, two
+/// `SubagentEndpoint`s, two `control.sock` servers, and the staged
+/// `peer.json`/`ownership.json` identities. The daemon side is driven through
+/// its own protocol entry points, not a mock, so the test proves the pieces
+/// agree rather than that a stub was called.
+#[cfg(test)]
+mod colocated_lifecycle_tests {
+    use super::*;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::relay::{DurableRelay, RelayCell, RelayCommandOutcome};
+    use crate::worker_runtime::daemon_presence::{DAEMON_RETURN_NOTICE_FILE, DaemonPresence};
+    use crate::worker_runtime::peer_client::test_support::{
+        CHILD_ID, INSTANCE, PARENT_ID, WorkerPair,
+    };
+    use crate::worker_runtime::peer_client::{PeerTarget, submit_peer_mailbox};
+    use crate::worker_runtime::unix::{ConnectionRuntime, serve_client_with_memory};
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+    use tokio::sync::mpsc;
+
+    fn done(id: &str) -> SubagentToolResult {
+        SubagentToolResult {
+            request_id: id.into(),
+            completed_at_ms: 2,
+            is_error: false,
+            message: "done".into(),
+        }
+    }
+
+    fn handback_request(id: &str, message: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: message.into(),
+            },
+        }
+    }
+
+    fn send_request(id: &str, target: &str, text: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::SendMessage {
+                child_session_id: target.into(),
+                message: text.into(),
+            },
+        }
+    }
+
+    fn request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::ListAgents,
+        }
+    }
+
+    fn spawn_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Spawn {
+                no_github_credentials: false,
+                task_name: "colocated-probe".into(),
+                instructions: "do the work".into(),
+                task_type: mj_core::subagent::SubagentTaskType::default(),
+                working_directory: PathBuf::new(),
+                context: None,
+                files: Vec::new(),
+            },
+        }
+    }
+
+    fn review_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::RequestReview { paths: Vec::new() },
+        }
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt("do the work"));
+        owner.claim_pending_commands(true).unwrap();
+        assert_eq!(owner.originating_command_id().as_deref(), Some(command_id));
+    }
+
+    fn finish_turn(
+        relay: &Arc<RelayCell>,
+        command_id: &str,
+    ) -> crate::relay::ReportableLocalFinish {
+        let mut owner = relay.lock().unwrap();
+        owner
+            .record_command_completed(
+                command_id,
+                RelayCommandOutcome::Prompt {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                    diagnostic: None,
+                    work_facts: None,
+                },
+            )
+            .unwrap();
+        owner
+            .take_reportable_local_finish()
+            .expect("a clean handback turn reports locally")
+    }
+
+    fn finished_reports(relay: &Arc<RelayCell>) -> Vec<mj_core::mailbox::SubagentFinishedReport> {
+        relay
+            .lock()
+            .unwrap()
+            .pending_mailbox_events()
+            .iter()
+            .filter_map(|event| match &event.body {
+                MailboxEventBody::SubagentFinished { report } => Some(report.as_ref().clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pending_key(relay: &Arc<RelayCell>, key: &str) -> bool {
+        relay
+            .lock()
+            .unwrap()
+            .pending_mailbox_events()
+            .iter()
+            .any(|event| event.key == key)
+    }
+
+    async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn start_call(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> (
+        tokio::task::JoinHandle<Result<()>>,
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        (served, read, write)
+    }
+
+    async fn read_reply(read: tokio::net::unix::OwnedReadHalf) -> serde_json::Value {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    fn reply_payload(reply: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(
+            reply["result"]["message"]
+                .as_str()
+                .expect("the reply carries a message"),
+        )
+        .unwrap()
+    }
+
+    /// Serve one worker root's production `control.sock` protocol.
+    fn serve_root(
+        root: &Path,
+        relay: Arc<RelayCell>,
+        endpoint: SubagentEndpoint,
+        presence: Arc<DaemonPresence>,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        let listener = UnixListener::bind(root.join("control.sock")).unwrap();
+        mj_core::runtime::spawn(async move {
+            let (wake, wake_receiver) = mpsc::channel(8);
+            let (fatal, fatal_receiver) = mpsc::channel(8);
+            let _keep_alive = (wake_receiver, fatal_receiver);
+            loop {
+                let (stream, _) = listener.accept().await?;
+                let relay = relay.clone();
+                let endpoint = endpoint.clone();
+                let presence = presence.clone();
+                let wake = wake.clone();
+                let fatal = fatal.clone();
+                mj_core::runtime::spawn(async move {
+                    let runtime = ConnectionRuntime {
+                        subagents: Some(endpoint),
+                        presence: Some(presence),
+                        ..Default::default()
+                    };
+                    // A peer or daemon connection ending is not this test's
+                    // subject; the caller observes its effects directly.
+                    let _ = serve_client_with_memory(
+                        stream,
+                        relay,
+                        wake,
+                        Err("no credentials".into()),
+                        runtime,
+                        fatal,
+                    )
+                    .await;
+                });
+            }
+        })
+    }
+
+    fn child_target(pair: &WorkerPair) -> PeerTarget {
+        let peer: mj_core::worker_launch::WorkerPeerInfo = serde_json::from_slice(
+            &std::fs::read(
+                pair.child_root
+                    .join(mj_core::worker_launch::WORKER_PEER_FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        PeerTarget {
+            root: pair.child_root.clone(),
+            peer,
+            own_child: true,
+        }
+    }
+
+    /// Milestone 5 scenario 1: a parent and its own borrowed child keep
+    /// working while the daemon is absent, then catch up when it returns.
+    #[tokio::test]
+    async fn offline_colocated_lifecycle_reports_locally_and_recovers_on_daemon_return() {
+        let pair = WorkerPair::new(INSTANCE);
+        let parent_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.parent_root, PARENT_ID, "test").unwrap(),
+        ));
+        let child_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let parent_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let child_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.child_root,
+            Duration::from_millis(80),
+        ));
+        let mut parent = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        parent.relay = Some(parent_relay.clone());
+        parent.presence = Some(parent_presence.clone());
+        let mut child = SubagentEndpoint::open(&pair.child_root).unwrap();
+        child.relay = Some(child_relay.clone());
+        child.presence = Some(child_presence.clone());
+        child.subagent_kind = Some(SubagentKind::Worker);
+        child.handback_tool = true;
+        let parent_server = serve_root(
+            &pair.parent_root,
+            parent_relay.clone(),
+            parent.clone(),
+            parent_presence.clone(),
+        );
+        let child_server = serve_root(
+            &pair.child_root,
+            child_relay.clone(),
+            child.clone(),
+            child_presence.clone(),
+        );
+
+        // Turn 1: handback is handled locally, and the completed turn's
+        // SubagentFinished crosses the real parent control socket.
+        start_turn(&child_relay, "turn-1-prompt");
+        let (served, read, _write) =
+            start_call(&child, handback_request("report-1", "turn one done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let finish = finish_turn(&child_relay, "turn-1-prompt");
+        child.spawn_local_finish(finish);
+        wait_until("the parent receives Turn 1's finish", || {
+            finished_reports(&parent_relay).len() == 1
+        })
+        .await;
+        let reports = finished_reports(&parent_relay);
+        assert_eq!(reports[0].output.as_deref(), Some("turn one done"));
+        assert_eq!(reports[0].state, "completed");
+        wait_until("the child records the parent's acceptance ordinal", || {
+            child_relay
+                .lock()
+                .unwrap()
+                .locally_reported_finishes()
+                .iter()
+                .any(|receipt| receipt.parent_accepted_ordinal.is_some())
+        })
+        .await;
+
+        // Parent -> child message while no daemon drains either queue.
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-1", CHILD_ID, "keep going")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert!(
+            matches!(payload["status"].as_str(), Some("accepted" | "queued")),
+            "{payload}"
+        );
+        assert_eq!(payload["via"], "mailbox", "{payload}");
+        wait_until("the child receives the parent's message", || {
+            pending_key(&child_relay, "subagent-message-message-1")
+        })
+        .await;
+
+        // Turn 2: the child's next completed turn is reported locally too.
+        start_turn(&child_relay, "turn-2-prompt");
+        let (served, read, _write) =
+            start_call(&child, handback_request("report-2", "turn two done")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let finish = finish_turn(&child_relay, "turn-2-prompt");
+        child.spawn_local_finish(finish);
+        wait_until("the parent receives Turn 2's finish", || {
+            finished_reports(&parent_relay).len() == 2
+        })
+        .await;
+        assert_eq!(
+            finished_reports(&parent_relay)
+                .iter()
+                .map(|report| report.output.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("turn one done"), Some("turn two done")]
+        );
+
+        // Daemon-only calls fail cleanly once the 80 ms grace expires, and
+        // leave no ghost requests behind.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        for (id, request, tool) in [
+            ("daemon-list", request("daemon-list"), "list_agents"),
+            (
+                "daemon-spawn",
+                spawn_request("daemon-spawn"),
+                "spawn_worker",
+            ),
+            (
+                "daemon-review",
+                review_request("daemon-review"),
+                "request_review",
+            ),
+        ] {
+            let (served, read, _write) = start_call(&parent, request).await;
+            let reply = read_reply(read).await;
+            served.await.unwrap().unwrap();
+            let payload = reply_payload(&reply);
+            assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+            assert_eq!(payload["tool"], tool, "{payload}");
+            assert_eq!(payload["accepted"], false, "{payload}");
+            assert_eq!(payload["will_notify_on_return"], true, "{payload}");
+            assert!(
+                !parent
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|queued| queued.request_id == id),
+                "{tool} left a ghost request"
+            );
+        }
+        let mut history = super::super::history::HistoryEndpoint::default();
+        history.set_presence(parent_presence.clone());
+        let error = history
+            .query(mj_core::history::HistoryQuery::SearchHistory {
+                query: "needle".into(),
+                session_ids: None,
+                session_id: None,
+                role: None,
+                order: None,
+                limit: 20,
+                context_messages: 0,
+                max_chars: 16_000,
+                cursor: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<mj_core::history::HistoryDaemonUnavailable>()
+                .is_some(),
+            "{error:#}"
+        );
+        assert!(history.requests().is_empty(), "no ghost history query");
+
+        // Reconnecting drains both queues and journals exactly one wake that
+        // names every deferred tool; the notice file is removed with it.
+        let notice_file = pair.parent_root.join(DAEMON_RETURN_NOTICE_FILE);
+        assert!(notice_file.exists());
+        let (wake, mut wake_events) = mpsc::channel(1);
+        let connection = parent_presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(parent_presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &parent_relay,
+            &wake,
+        );
+        super::super::unix::daemon_queue_resumed(
+            &Some(parent_presence.clone()),
+            Some(connection.connection_id()),
+            false,
+            &parent_relay,
+            &wake,
+        );
+        assert!(!notice_file.exists());
+        assert!(wake_events.try_recv().is_ok());
+        let returned = {
+            let owner = parent_relay.lock().unwrap();
+            owner
+                .pending_mailbox_events()
+                .iter()
+                .filter(|event| event.key.starts_with("daemon-returned-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(returned.len(), 1, "one coalesced wake");
+        let MailboxEventBody::PlainText { text } = &returned[0].body else {
+            panic!("the return wake is plain text");
+        };
+        for tool in [
+            "list_agents",
+            "spawn_worker",
+            "request_review",
+            "search_history",
+        ] {
+            assert!(text.contains(tool), "the wake names {tool}: {text}");
+        }
+
+        // A retried daemon-only call now reaches the daemon.
+        let (served, read, _write) = start_call(&parent, request("retry-list")).await;
+        wait_until("the retried call is queued", || {
+            parent
+                .snapshot()
+                .0
+                .iter()
+                .any(|queued| queued.request_id == "retry-list")
+        })
+        .await;
+        parent.complete(done("retry-list")).unwrap();
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        assert_eq!(reply["result"]["request_id"], "retry-list", "{reply}");
+
+        parent_server.abort();
+        child_server.abort();
+    }
+
+    /// Milestone 5 scenario 2: the daemon claimed a mutating call and then
+    /// vanished. The caller gets the unknown-outcome answer, the request stays
+    /// durable, and the returning daemon completes it with no leaked slot.
+    #[tokio::test]
+    async fn a_claimed_spawn_recovers_when_the_daemon_vanishes() {
+        let pair = WorkerPair::new(INSTANCE);
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.parent_root, PARENT_ID, "test").unwrap(),
+        ));
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.presence = Some(presence.clone());
+        endpoint.enqueue(spawn_request("claimed-spawn")).unwrap();
+        endpoint.claim_requests(&["claimed-spawn".into()]).unwrap();
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (served, read, _write) = start_call(&endpoint, spawn_request("claimed-spawn")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(
+            payload["status"], "daemon_unavailable_outcome_unknown",
+            "{payload}"
+        );
+        assert_eq!(payload["accepted"], true, "{payload}");
+        assert_eq!(payload["claimed"], true, "{payload}");
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(state.requests.contains_key("claimed-spawn"));
+            assert!(state.claimed_requests.contains("claimed-spawn"));
+            assert!(state.answered_without_ack.contains("claimed-spawn"));
+        }
+        let notice_file = pair.parent_root.join(DAEMON_RETURN_NOTICE_FILE);
+        let notice: super::super::daemon_presence::DaemonReturnNotice =
+            serde_json::from_slice(&std::fs::read(&notice_file).unwrap()).unwrap();
+        assert_eq!(
+            notice.unknown_outcome_tools,
+            BTreeSet::from(["spawn_worker".to_owned()])
+        );
+
+        let (wake, mut wake_events) = mpsc::channel(1);
+        let connection = presence.connect();
+        super::super::unix::daemon_queue_resumed(
+            &Some(presence.clone()),
+            Some(connection.connection_id()),
+            true,
+            &relay,
+            &wake,
+        );
+        assert!(wake_events.try_recv().is_ok());
+        assert!(!notice_file.exists());
+
+        endpoint.complete(done("claimed-spawn")).unwrap();
+        endpoint
+            .acknowledge_replies(&["claimed-spawn".into()], false)
+            .unwrap();
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(state.requests.is_empty());
+            assert!(state.claimed_requests.is_empty());
+            assert!(state.answered_without_ack.is_empty());
+            assert!(state.caller_acknowledged.contains("claimed-spawn"));
+        }
+        assert!(
+            !endpoint.result_path("claimed-spawn").exists(),
+            "the receipt retires and leaves no leaked slot"
+        );
+    }
+
+    /// Milestone 5 scenario 3: a message the daemon queued for a parked child
+    /// must arrive before a peer message may overtake it, even across the two
+    /// routes.
+    #[tokio::test]
+    async fn a_peer_message_waits_for_the_daemon_queued_predecessor() {
+        let pair = WorkerPair::new(INSTANCE);
+        let child_relay = Arc::new(RelayCell::new(
+            DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let child_presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.child_root,
+            Duration::from_millis(80),
+        ));
+        let mut child = SubagentEndpoint::open(&pair.child_root).unwrap();
+        child.relay = Some(child_relay.clone());
+        child.presence = Some(child_presence.clone());
+        child.subagent_kind = Some(SubagentKind::Worker);
+        let child_server = serve_root(
+            &pair.child_root,
+            child_relay.clone(),
+            child.clone(),
+            child_presence,
+        );
+        let presence = Arc::new(DaemonPresence::open_with_grace(
+            &pair.parent_root,
+            Duration::from_millis(80),
+        ));
+        let mut parent = SubagentEndpoint::open(&pair.parent_root).unwrap();
+        parent.presence = Some(presence.clone());
+
+        // The daemon queued message-1 for the parked child and the parent has
+        // not confirmed it: exactly what `unconfirmed_send_order` records.
+        {
+            let mut state = parent.state.lock().unwrap();
+            state.unconfirmed_send_order.insert(
+                CHILD_ID.to_owned(),
+                vec![("message-1".into(), "subagent-message-message-1".into())],
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-2", CHILD_ID, "second")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(payload["status"], "daemon_unavailable", "{payload}");
+        assert!(
+            !pending_key(&child_relay, "subagent-message-message-2"),
+            "message-2 must not overtake message-1"
+        );
+
+        // The daemon's catch-up delivers message-1 over the same real socket.
+        let target = child_target(&pair);
+        let first = MailboxEvent {
+            key: "subagent-message-message-1".into(),
+            source: "mjolnir".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: MailboxEventBody::ParentMessage {
+                text: "first".into(),
+            },
+        };
+        assert!(matches!(
+            submit_peer_mailbox(&target, &first, &[]).await,
+            crate::worker_runtime::peer_client::PeerSubmitOutcome::Accepted { .. }
+        ));
+        wait_until("message-1 reaches the child", || {
+            pending_key(&child_relay, "subagent-message-message-1")
+        })
+        .await;
+
+        // The daemon confirmed its predecessor; a retry of the peer message
+        // now carries it and the target accepts both in order.
+        parent
+            .state
+            .lock()
+            .unwrap()
+            .unconfirmed_send_order
+            .remove(CHILD_ID);
+        let (served, read, _write) =
+            start_call(&parent, send_request("message-2", CHILD_ID, "second")).await;
+        let reply = read_reply(read).await;
+        served.await.unwrap().unwrap();
+        let payload = reply_payload(&reply);
+        assert_eq!(payload["status"], "accepted", "{payload}");
+        assert_eq!(payload["event_key"], "subagent-message-message-2");
+        let child = child_relay.lock().unwrap();
+        let keys = child
+            .pending_mailbox_events()
+            .iter()
+            .skip_while(|event| event.key != "subagent-message-message-1")
+            .map(|event| event.key.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            ["subagent-message-message-1", "subagent-message-message-2"],
+            "message-2 is accepted strictly after its predecessor"
+        );
+        drop(child);
+        child_server.abort();
     }
 }

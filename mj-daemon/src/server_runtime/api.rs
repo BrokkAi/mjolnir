@@ -604,7 +604,8 @@ impl ExportRuntime for RuntimeState {
         paths: Vec<String>,
     ) -> BoxFuture<'_, Result<serde_json::Value>> {
         Box::pin(async move {
-            self.review_host()
+            let accepted = self
+                .review_host()
                 .begin_push(
                     &session_id,
                     if paths.is_empty() {
@@ -616,7 +617,13 @@ impl ExportRuntime for RuntimeState {
                     },
                 )
                 .await
-                .map_err(|error| anyhow!("request_review refused: {}", error.0))
+                .map_err(|error| anyhow!("request_review refused: {}", error.0))?;
+            // The review is open in the host now. The host is the single
+            // serialized publisher of `review_open`, so this waits through any
+            // publication already in flight and for `true` to commit before
+            // the caller can hand back.
+            self.review_host().confirm_review_open(&session_id).await;
+            Ok(accepted)
         })
     }
 
@@ -2375,6 +2382,14 @@ impl ApiBackend {
             } else {
                 None
             };
+            // The child's worker records a local handback before the daemon
+            // sees it. Store it before anything judges the child's report.
+            let operational = view
+                .as_ref()
+                .and_then(|view| view.snapshot.as_ref())
+                .map(|snapshot| (*snapshot.operational).clone());
+            crate::daemon::delegation::sync_child_handbacks_from_view(id, operational.as_ref())
+                .await?;
             observations.push(ChildObservation {
                 record,
                 parking,
@@ -3005,6 +3020,74 @@ impl ApiBackend {
                 keep
             });
         }
+        // A child's worker may already have delivered a completed turn's
+        // report straight to a colocated parent. A confirmed clean finish is
+        // recorded as an already-accepted outbox row (nothing is re-sent); a
+        // finish whose unanswered messages the parent has not been told about
+        // gets a distinct correction key. A finish that may already have
+        // reached the parent over the peer socket before the daemon observed
+        // its receipt also gets the correction, never the plain key.
+        let mut local_finishes = mj_controller::database::LocalFinishReconcile::default();
+        if !ready.is_empty() {
+            for child in &ready {
+                let Some(identity) = child.identity.as_ref() else {
+                    continue;
+                };
+                if child.state != "completed"
+                    || child.relation.kind != mj_core::subagent::SubagentKind::Worker
+                    || child.relation.orchestrator
+                {
+                    continue;
+                }
+                let mj_core::subagent::SubagentFinishIdentity::Turn {
+                    completed_ordinal, ..
+                } = identity
+                else {
+                    continue;
+                };
+                let id = child.relation.child_session_id.clone();
+                let operational = match self.session_handle(id.clone()).await? {
+                    Some(handle) => handle
+                        .view()
+                        .snapshot
+                        .map(|snapshot| (*snapshot.operational).clone()),
+                    None => None,
+                };
+                let peer_delivery_possible = operational
+                    .as_ref()
+                    .and_then(|operational| operational.relay_protocol_version)
+                    .is_none_or(|protocol| {
+                        protocol >= mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+                    });
+                let confirmed = operational.as_ref().and_then(|operational| {
+                    operational
+                        .locally_reported_finishes
+                        .iter()
+                        .find_map(|receipt| {
+                            if receipt.completed_ordinal == *completed_ordinal
+                                && &receipt.identity == identity
+                                && receipt.event_key
+                                    == mj_core::subagent::subagent_report_key(
+                                        parent_id, &id, identity,
+                                    )
+                            {
+                                receipt.parent_accepted_ordinal
+                            } else {
+                                None
+                            }
+                        })
+                });
+                if let Some(accepted_ordinal) = confirmed {
+                    // Requiring the parent's acceptance ordinal guarantees an
+                    // incomplete receipt can neither bypass nor wedge the
+                    // parent-turn parking gate.
+                    local_finishes.confirmed.insert(id, accepted_ordinal);
+                } else if peer_delivery_possible && !child.progress.unanswered_event_keys.is_empty()
+                {
+                    local_finishes.peer_delivery_possible.insert(id);
+                }
+            }
+        }
         // Told failures stay listed until they leave the delivery window, so
         // the store, not this snapshot, says which are news.
         if !failures.is_empty() {
@@ -3111,7 +3194,12 @@ impl ApiBackend {
         }
         let parent = parent_id.to_owned();
         blocking("enqueue finished child reports", move || {
-            mj_controller::database::enqueue_subagent_reports(parent, notifications, failures)
+            mj_controller::database::enqueue_subagent_reports_with_locally_reported(
+                parent,
+                notifications,
+                failures,
+                local_finishes,
+            )
         })
         .await?;
         for id in enqueued {
