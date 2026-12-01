@@ -30,10 +30,11 @@ impl RuntimeState {
         &self.session_gate
     }
 
-    fn request_lifecycle_cancel(
+    pub(super) fn request_lifecycle_cancel(
         &self,
         session_id: &str,
         expected_kind: Option<LifecycleKind>,
+        expected_move_operation_id: Option<&str>,
     ) -> Result<Option<(bool, Option<String>, LifecycleWatch)>> {
         let mut controller_owner = self.owner();
         let durable = durable_session_state(controller_owner.controller(), session_id);
@@ -42,8 +43,24 @@ impl RuntimeState {
         };
         ensure!(
             expected_kind.is_none_or(|kind| kind == active.kind),
-            "this session has no pending container upgrade; its other operation was left running"
+            if expected_kind == Some(LifecycleKind::Move) {
+                format!(
+                    "this session has no running Move; its {} was left running",
+                    active.kind.label()
+                )
+            } else {
+                "this session has no pending container upgrade; its other operation was left running"
+                    .to_owned()
+            }
         );
+        if active.kind == LifecycleKind::Move
+            && let Some(expected) = expected_move_operation_id
+            && active.move_operation_id.as_deref() != Some(expected)
+        {
+            bail!(
+                "Move {expected} is no longer the running Move for session {session_id}; its newer operation was left running"
+            );
+        }
         ensure!(
             active.person_may_cancel_kind(durable),
             "the {} of {session_id} cannot be cancelled on its own",
@@ -82,7 +99,7 @@ impl RuntimeState {
         Ok(Some(accepted))
     }
 
-    async fn persist_restart_cancellation(
+    pub(super) async fn persist_restart_cancellation(
         &self,
         session_id: &str,
         intent_id: Option<String>,
@@ -133,11 +150,11 @@ impl RuntimeState {
     }
 
     pub async fn cancel_lifecycle_with_intent(&self, session_id: &str) -> Result<()> {
-        self.cancel_selected_lifecycle(session_id, None).await
+        self.cancel_selected_lifecycle(session_id, None, None).await
     }
 
     pub async fn cancel_container_upgrade(&self, session_id: &str) -> Result<()> {
-        self.cancel_selected_lifecycle(session_id, Some(LifecycleKind::UpgradeContainer))
+        self.cancel_selected_lifecycle(session_id, Some(LifecycleKind::UpgradeContainer), None)
             .await
     }
 
@@ -145,9 +162,10 @@ impl RuntimeState {
         &self,
         session_id: &str,
         expected_kind: Option<LifecycleKind>,
+        expected_move_operation_id: Option<&str>,
     ) -> Result<()> {
         let (restart, intent_id, pending) = self
-            .request_lifecycle_cancel(session_id, expected_kind)?
+            .request_lifecycle_cancel(session_id, expected_kind, expected_move_operation_id)?
             .with_context(|| {
                 format!("no lifecycle operation is running for session {session_id}")
             })?;
@@ -160,7 +178,7 @@ impl RuntimeState {
 
     pub async fn cancel_lifecycle_if_active(&self, session_id: &str) -> Result<bool> {
         let Some((restart, intent_id, pending)) =
-            self.request_lifecycle_cancel(session_id, None)?
+            self.request_lifecycle_cancel(session_id, None, None)?
         else {
             return Ok(false);
         };

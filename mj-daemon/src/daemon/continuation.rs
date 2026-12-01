@@ -640,7 +640,8 @@ fn spawn_with_gate(
                     if view.connected
                         && view.connection_generation != 0
                         && let Some(recovery) = &environment.move_recovery
-                        && recovery.has_fenced_in_place_move(&id)
+                        && recovery
+                            .has_fenced_in_place_move(&id, view.connection_generation)
                     {
                         let state = recovery.clone();
                         let session_id = id.clone();

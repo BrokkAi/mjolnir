@@ -1441,7 +1441,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
         let mut daemon = daemon::connect_or_start()
             .await
             .context("connect to move daemon")?;
-        daemon.cancel_lifecycle(args.session.clone()).await?;
+        daemon.cancel_move(args.session.clone(), None).await?;
         if args.json {
             println!(
                 "{}",

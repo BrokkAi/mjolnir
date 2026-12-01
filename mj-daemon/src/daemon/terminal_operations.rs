@@ -440,6 +440,26 @@ impl TerminalOperations for RuntimeState {
         })
     }
 
+    fn terminal_cancel_move(
+        self: Arc<Self>,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            match self
+                .cancel_move_lifecycle(&session_id, operation_id.as_deref())
+                .await?
+            {
+                CancelLifecycleOutcome::CancelledActive
+                | CancelLifecycleOutcome::StartedDormantCancel
+                | CancelLifecycleOutcome::CompletingDispatchReleased => Ok(()),
+                CancelLifecycleOutcome::NotRunning => {
+                    bail!("no Move is running or awaiting recovery for session {session_id}")
+                }
+            }
+        })
+    }
+
     fn terminal_transcription_available(
         self: Arc<Self>,
         preferred_profile: String,

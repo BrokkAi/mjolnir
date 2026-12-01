@@ -180,6 +180,13 @@ impl TerminalOperations for ProfileBackend {
     ) -> BoxFuture<'static, AnyResult<()>> {
         unimplemented!()
     }
+    fn terminal_cancel_move(
+        self: Arc<Self>,
+        session_id: String,
+        operation_id: Option<String>,
+    ) -> BoxFuture<'static, AnyResult<()>> {
+        unimplemented!()
+    }
 }
 
 #[allow(unused_variables)]

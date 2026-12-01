@@ -2038,6 +2038,7 @@ impl DashboardState {
                 self.cancel_modal();
                 DashboardAction::CancelMove {
                     session_id: operation.selection.session_id.clone(),
+                    operation_id: operation.operation_id.clone(),
                 }
             }
             (Confirmation::DestroyStopped { reopen, .. }, _) => {

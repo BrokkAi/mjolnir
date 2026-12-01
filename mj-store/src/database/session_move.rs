@@ -664,20 +664,60 @@ pub(super) fn reap_finished_move_intents_with(connection: &Connection) -> Result
     Ok(reaped)
 }
 
+/// Mark the Move of `session_id` for cancellation. With `operation_id`, only
+/// that exact row is marked, so a stale caller can never flip the flag on a
+/// newer Move.
 pub fn request_move_cancellation(session_id: &str) -> Result<()> {
+    request_move_cancellation_for(session_id, None)
+}
+
+/// Mark one exact Move operation for cancellation. A newer row for the same
+/// session is left untouched.
+pub fn request_move_cancellation_for_operation(session_id: &str, operation_id: &str) -> Result<()> {
+    request_move_cancellation_for(session_id, Some(operation_id))
+}
+
+fn request_move_cancellation_for(session_id: &str, operation_id: Option<&str>) -> Result<()> {
     let session_id = session_id.to_owned();
+    let operation_id = operation_id.map(str::to_owned);
     submit_database_write("request_move_cancellation", move |connection| {
-        connection.execute(
-            "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-             WHERE session_id=?1 AND json_extract(operation_json, '$.phase') IN (
-                 'capturing','transferring','restoring','destination_starting',
-                 'destination_owns','source_retired','queue_admitted','dispatch_released',
-                 'preparing','closing_source','resuming_destination','starting_queue'
-             )",
-            [session_id],
-        )?;
+        match operation_id {
+            Some(operation_id) => connection.execute(
+                "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
+                 WHERE session_id=?1 AND operation_id=?2 AND json_extract(operation_json, '$.phase') IN (
+                     'capturing','transferring','restoring','destination_starting',
+                     'destination_owns','source_retired','queue_admitted','dispatch_released',
+                     'preparing','closing_source','resuming_destination','starting_queue'
+                 )",
+                params![session_id, operation_id],
+            )?,
+            None => connection.execute(
+                "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
+                 WHERE session_id=?1 AND json_extract(operation_json, '$.phase') IN (
+                     'capturing','transferring','restoring','destination_starting',
+                     'destination_owns','source_retired','queue_admitted','dispatch_released',
+                     'preparing','closing_source','resuming_destination','starting_queue'
+                 )",
+                [session_id],
+            )?,
+        };
         Ok(())
     })
+}
+
+/// Whether this exact Move names the session's close intent. One primary-key
+/// lookup, so a fenced-recovery check never scans or decodes the Move table.
+pub fn move_has_close_request(session_id: &str, operation_id: &str) -> Result<bool> {
+    let connection = open_reader(&database_path())?;
+    let requested: Option<i64> = connection
+        .query_row(
+            "SELECT COALESCE(close_requested_operation_id = ?2, 0)
+             FROM session_moves WHERE session_id = ?1 AND operation_id = ?2",
+            params![session_id, operation_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(requested.unwrap_or(0) != 0)
 }
 
 pub fn clear_move_cancellation_for_retry(session_id: &str) -> Result<()> {
@@ -811,6 +851,63 @@ pub fn retired_login_move_active(session_id: &str, operation_id: &str) -> Result
 pub(in crate::database) mod tests {
     use super::*;
     use mj_core::state::{MovePhase, MoveSelection, ResumeQueueDisposition};
+
+    /// Cancellation and close intent name exactly one operation, so a stale
+    /// caller can never mutate a newer row for the same session.
+    #[test]
+    fn move_cancellation_and_close_intent_are_scoped_to_one_operation() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        const CHILD: &str = "MJ_TEST_SCOPED_MOVE_CANCEL";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "move_cancellation_and_close_intent_are_scoped_to_one_operation",
+            ))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "scoped-move-cancel")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let session = super::super::tests::session("scoped-move", "project");
+        crate::database::save_session(&session).unwrap();
+        let mut first = operation(&session);
+        first.operation_id = "move-first".into();
+        first.phase = MovePhase::Capturing;
+        first.in_place = true;
+        save_move_operation(&first).unwrap();
+        assert!(!move_has_close_request(&session.id, "move-first").unwrap());
+
+        let connection = open_reader(&database_path()).unwrap();
+        connection
+            .execute(
+                "UPDATE session_moves SET close_requested_operation_id='move-first'
+                 WHERE session_id=?1",
+                [&session.id],
+            )
+            .unwrap();
+        assert!(move_has_close_request(&session.id, "move-first").unwrap());
+        assert!(!move_has_close_request(&session.id, "move-second").unwrap());
+
+        // A newer row replaces the old one; a stale cancellation must not
+        // flip the new row's flag.
+        let mut second = operation(&session);
+        second.operation_id = "move-second".into();
+        second.phase = MovePhase::Capturing;
+        second.in_place = true;
+        save_move_operation(&second).unwrap();
+        request_move_cancellation_for_operation(&session.id, "move-first").unwrap();
+        let saved = load_move_operation(&session.id).unwrap().unwrap();
+        assert_eq!(saved.operation_id, "move-second");
+        assert!(!saved.cancellation_requested);
+        assert!(!move_has_close_request(&session.id, "move-second").unwrap());
+
+        request_move_cancellation_for_operation(&session.id, "move-second").unwrap();
+        let saved = load_move_operation(&session.id).unwrap().unwrap();
+        assert!(saved.cancellation_requested);
+    }
 
     #[test]
     fn schema_preserves_legacy_move_orchestrator_choices() {
