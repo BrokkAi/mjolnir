@@ -2919,6 +2919,7 @@ async fn late_worker_handback_settles_quota_without_starting_move() {
         project_memory: None,
     }]);
     let environment = Environment {
+        move_recovery: None,
         child_switch_runtime: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
