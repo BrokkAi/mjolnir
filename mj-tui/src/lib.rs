@@ -508,6 +508,10 @@ pub enum DashboardAction {
     ResumeMove {
         operation: Box<MoveOperation>,
     },
+    /// Cancel a dormant in-place Move whose lifecycle is no longer running.
+    CancelMove {
+        session_id: String,
+    },
     PreflightResumeRepositories {
         launch: Box<DashboardAction>,
     },

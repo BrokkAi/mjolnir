@@ -25,13 +25,15 @@ pub fn classify_orphaned_in_place_move_hold(
     use OrphanedInPlaceMoveHoldAction::*;
     use mj_core::{relay::InPlaceReloadPhase, state::MovePhase};
     let owner = current_move.filter(|op| op.in_place && op.operation_id == hold.operation_id);
-    if owner.is_some_and(|op| op.is_active() && op.phase != MovePhase::DispatchReleased) {
+    // The Move controller settles every active or fenced in-place Move,
+    // including a `DispatchReleased` one whose release has not been confirmed.
+    if owner.is_some_and(|op| op.is_active() || op.awaits_worker_reload()) {
         return OwnedByActiveMove;
     }
     // A settled record names the destination; a missing fence alone does not
     // prove that a started reload's destination has been recorded.
     let settled = owner.is_some_and(|op| {
-        matches!(op.phase, MovePhase::Completed | MovePhase::DispatchReleased)
+        op.phase == MovePhase::Completed
             || (!op.is_active()
                 && op.in_place_expected_store_id.is_none()
                 && matches!(

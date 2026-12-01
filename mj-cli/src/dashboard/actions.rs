@@ -1523,6 +1523,26 @@ pub(crate) async fn apply_dashboard_action(
                 },
             );
         }
+        DashboardAction::CancelMove { session_id } => {
+            context.dashboard.set_notice(format!(
+                "Cancelling the move for {}…",
+                context.session_notice_name(&session_id)
+            ));
+            let updates = context.dashboard_io_tx.clone();
+            mj_core::runtime::spawn(async move {
+                let result = async {
+                    let mut client = daemon::connect_or_start().await?;
+                    client.cancel_lifecycle(session_id.clone()).await
+                }
+                .await
+                .map_err(|error: anyhow::Error| format!("{error:#}"));
+                report(
+                    "cancelling a dormant Move",
+                    &updates,
+                    DashboardIoUpdate::MoveCancellationRequested { session_id, result },
+                );
+            });
+        }
         DashboardAction::RetryMove { operation } => {
             let operation = *operation;
             let session_id = operation.selection.session_id.clone();

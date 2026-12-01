@@ -73,6 +73,7 @@ pub(super) fn view(id: &str, completed: bool) -> ManagedSessionView {
     ManagedSessionView {
         attention: Default::default(),
         connected: true,
+        connection_generation: 1,
         error: None,
         snapshot: Some(ManagedSessionSnapshot {
             window: ProjectionWindow::of(&materialized),
@@ -161,6 +162,7 @@ async fn a_worker_quota_assessment_schedules_recovery_whatever_the_spent_allowan
     }]);
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         start_quota_move: Arc::new(|_, _, _, _| {
@@ -266,6 +268,7 @@ async fn recovered_deadlines_wait_resume_or_clear_without_reclassification() {
         );
         let environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             start_quota_move: Arc::new(|_, _, _, _| {
@@ -375,6 +378,7 @@ async fn a_due_recovery_that_cannot_be_submitted_says_which_fact_refused_it() {
     let log_dir = tempfile::tempdir().unwrap();
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         start_quota_move: Arc::new(|_, _, _, _| {
@@ -480,6 +484,7 @@ async fn a_self_started_turn_that_hits_the_quota_schedules_recovery_against_itse
         let log = mj_core::jev::DecisionLog::open(log_dir.path().to_path_buf()).unwrap();
         let environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             start_quota_move: Arc::new(|_, _, _, _| {
@@ -577,6 +582,7 @@ async fn a_due_recovery_resumes_a_usage_limited_goal_and_leaves_a_spent_budget_a
         }]);
         let environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             start_quota_move: Arc::new(|_, _, _, _| {
@@ -682,6 +688,7 @@ async fn handoff_defers_a_quota_assessment_without_consuming_its_trigger() {
     let (calls, mut requests) = mpsc::unbounded_channel();
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         start_quota_move: Arc::new(|_, _, _, _| {
@@ -748,6 +755,7 @@ fn idle_feed(
 ) -> UpdateFeed {
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         start_quota_move: Arc::new(|_, _, _, _| {
@@ -1164,6 +1172,7 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
         let plan_reservation = Arc::new(Mutex::new(Some(reservation)));
         let environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             log: None,
@@ -1719,6 +1728,7 @@ async fn quota_owner_wait_rechecks_identity_and_turn_without_holding_handoff() {
         let permitted = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             start_quota_move: Arc::new(|_, _, _, _| {
@@ -2097,6 +2107,7 @@ async fn refused_quota_scheduling_waits_for_backoff_or_a_new_assessment() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: gate,
         schedules: Default::default(),
         log: None,
@@ -2274,6 +2285,7 @@ async fn slow_quota_scheduling_finishes_and_yields_to_a_persons_move() {
     let session_gate = Arc::new(mj_controller::recovery_gate::RecoveryGate::default());
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: session_gate.clone(),
         schedules: Default::default(),
         log: None,
@@ -2386,6 +2398,7 @@ async fn quota_schedule_keeps_the_identical_command_until_acceptance_is_known() 
         }]);
         let environment = Environment {
             child_switch_runtime: None,
+            move_recovery: None,
             session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
             schedules: Default::default(),
             log: None,
@@ -2561,6 +2574,7 @@ async fn unanswered_wait_reconciles_even_when_the_snapshot_already_shows_it_is_d
     let (prepared, mut plans) = mpsc::unbounded_channel();
     let environment = Environment {
         child_switch_runtime: None,
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         log: None,
@@ -2912,6 +2926,7 @@ async fn failed_move_publishes_notice_on_disconnect_and_releases_refused_wait() 
     let gate = Arc::new(mj_controller::upgrade::Gate::default());
     let environment = Environment {
         child_switch_runtime: Some(runtime.clone()),
+        move_recovery: None,
         session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
         schedules: Default::default(),
         log: None,

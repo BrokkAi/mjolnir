@@ -1523,6 +1523,7 @@ fn view_at_ordinal(ordinal: u64) -> ManagedSessionView {
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
@@ -2327,6 +2328,106 @@ fn run_in_isolated_child(marker: &str, test: &str) {
         .env("MJ_DATA_DIR", directory.path())
         .env("MJ_CONFIG_DIR", directory.path().join("config"))
         .run();
+}
+
+/// An unfenced orphaned hold is the actor's to release, but a session-gate
+/// holder defers it without dropping the connection. Dropping the gate lets
+/// the actor release the hold and reopen the sub-agent queue.
+#[cfg(unix)]
+#[tokio::test]
+async fn unfenced_hold_waits_for_a_busy_gate_then_releases_and_reopens_admission() {
+    const CHILD: &str = "MJ_TEST_ORPHANED_HOLD_GATE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "unfenced_hold_waits_for_a_busy_gate_then_releases_and_reopens_admission",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let directory = tempfile::tempdir().unwrap();
+    let relay_root = directory.path().join("relay");
+    std::fs::create_dir_all(&relay_root).unwrap();
+    let admission_path = relay_root.join("subagent-admission.json");
+    let admission_open = || {
+        std::fs::read(&admission_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|state| state["open"].as_bool())
+            .unwrap_or(false)
+    };
+    let hold = || {
+        mj_worker::relay::DurableRelay::open(&relay_root, LEASED_RELAY_SESSION, "1.0.0")
+            .unwrap()
+            .operational_state()
+            .in_place_move_hold
+    };
+    {
+        let mut relay =
+            mj_worker::relay::DurableRelay::open(&relay_root, LEASED_RELAY_SESSION, "1.0.0")
+                .unwrap();
+        let store_id = relay.operational_state().store_id.unwrap();
+        let response = relay.handle(mj_core::relay::RelayRequestEnvelope {
+            request_id: "seed-orphaned-hold".into(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request: mj_core::relay::RelayRequest::HoldInPlaceMoveDispatch {
+                operation_id: "orphaned-move".into(),
+                expected_store_id: store_id,
+            },
+        });
+        assert!(
+            matches!(response.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+            "{response:?}"
+        );
+    }
+    let SessionManagerChannels {
+        session_cpu: _,
+        targets,
+        control,
+        updates: _updates,
+        shutdown,
+    } = spawn_session_manager().expect("spawn the session manager");
+    // Hold the gate before the actor can attempt its first repair.
+    let held_gate = control
+        .session_gate
+        .try_start(
+            LEASED_RELAY_SESSION,
+            crate::recovery_gate::BackgroundWork::WorkerObservation,
+        )
+        .expect("hold the session gate");
+    targets.send_replace(vec![leased_relay_target(&relay_root)]);
+    let session = control
+        .wait_for_session(LEASED_RELAY_SESSION, Duration::from_secs(5))
+        .await
+        .expect("manager registered the relay actor");
+    session
+        .sync_now()
+        .await
+        .expect("relay actor established a live connection");
+    assert!(session.view().connected);
+    // The busy gate deferred the repair: the connection stayed and the hold
+    // and the closed admission are untouched.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        hold().is_some(),
+        "a busy session gate must defer the orphaned-hold release"
+    );
+    assert!(!admission_open(), "the deferred repair reopened admission");
+
+    drop(held_gate);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hold().is_some() || !admission_open() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the released gate did not resume the orphaned-hold repair");
+    assert!(session.view().connected, "the actor kept its connection");
+    tokio::time::timeout(Duration::from_secs(2), shutdown.shutdown())
+        .await
+        .expect("manager shutdown stayed within its deadline")
+        .expect("manager shutdown task completed cleanly");
 }
 
 #[cfg(unix)]

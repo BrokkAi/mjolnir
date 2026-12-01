@@ -255,6 +255,7 @@ fn view_of(
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }

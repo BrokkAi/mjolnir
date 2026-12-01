@@ -1012,6 +1012,7 @@ async fn wait_reports_background_knowledge_without_claiming_checkpoint_readiness
     let mut live = mj_client::session::ManagedSessionView {
         attention: Default::default(),
         connected: true,
+        connection_generation: 1,
         error: None,
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             subagent_requests: Default::default(),
@@ -2270,6 +2271,7 @@ fn live_view(model: &str, efforts: &[&str]) -> ManagedSessionView {
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
@@ -5453,6 +5455,7 @@ fn live_observation(
     let live = ManagedSessionView {
         attention: Default::default(),
         connected: true,
+        connection_generation: 1,
         error: None,
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             window: mj_core::state::ProjectionWindow::of(&materialized),
@@ -6188,6 +6191,7 @@ fn relay_health_names_each_way_the_live_view_can_be_unusable() {
     let connected = ManagedSessionView {
         attention: Default::default(),
         connected: true,
+        connection_generation: 1,
         ..ManagedSessionView::default()
     };
     assert_eq!(
@@ -6223,6 +6227,7 @@ fn relay_health_names_each_way_the_live_view_can_be_unusable() {
         let view = ManagedSessionView {
             attention: Default::default(),
             connected: true,
+            connection_generation: 1,
             error: Some(error),
             ..ManagedSessionView::default()
         };
@@ -7599,6 +7604,7 @@ fn session_wait_uses_the_workers_published_jev_activity() {
     let mut live = ManagedSessionView {
         attention: Default::default(),
         connected: true,
+        connection_generation: 1,
         error: None,
         snapshot: Some(mj_core::state::ManagedSessionSnapshot {
             window: mj_core::state::ProjectionWindow::of(&materialized),
@@ -8465,6 +8471,7 @@ fn actor_without_projection() -> ManagedSessionView {
         attention: Default::default(),
         snapshot: None,
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }

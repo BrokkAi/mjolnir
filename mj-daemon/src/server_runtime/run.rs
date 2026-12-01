@@ -399,15 +399,27 @@ pub(crate) async fn start_api(
                         _ => {}
                     }
                     if let ControllerAction::Cancel { session_id } = &request.action {
-                        let outcome = match daemon_runtime.cancel_lifecycle_if_active(session_id).await {
-                            Ok(true) => ActionOutcome::accepted(),
-                            Ok(false)
+                        let outcome = match daemon_runtime
+                            .cancel_lifecycle_or_dormant_move(session_id)
+                            .await
+                        {
+                            Ok(
+                                crate::daemon::CancelLifecycleOutcome::CancelledActive
+                                | crate::daemon::CancelLifecycleOutcome::StartedDormantCancel
+                                | crate::daemon::CancelLifecycleOutcome::CompletingDispatchReleased,
+                            ) => ActionOutcome::accepted(),
+                            Ok(crate::daemon::CancelLifecycleOutcome::NotRunning)
                                 if request_phone_action_cancellation(
                                     session_id,
                                     &action_sessions,
                                     &action_cancellations,
-                                ) => ActionOutcome::accepted(),
-                            Ok(false) => ActionOutcome::NotCancellable,
+                                ) =>
+                            {
+                                ActionOutcome::accepted()
+                            }
+                            Ok(crate::daemon::CancelLifecycleOutcome::NotRunning) => {
+                                ActionOutcome::NotCancellable
+                            }
                             Err(error) => ActionOutcome::Refused(Refusal::precondition(format!(
                                 "{error:#}"
                             ))),

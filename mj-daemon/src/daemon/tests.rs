@@ -1867,6 +1867,7 @@ async fn daemon_records_definitive_missing_workspaces_without_an_attached_surfac
         attention: Default::default(),
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::Unreachable(
             "relay proxy disconnected during hello".into(),
         )),
@@ -4902,6 +4903,7 @@ pub(super) fn ready_startup_view() -> ManagedSessionView {
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
@@ -5463,6 +5465,7 @@ async fn recovered_container_replacement_keeps_commit_authority_after_failure() 
         attention: Default::default(),
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::TargetMissing(
             "retained source was renamed".into(),
         )),

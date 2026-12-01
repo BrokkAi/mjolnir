@@ -381,6 +381,7 @@ pub(super) fn runtime_projection_view(
             attention: runtime.attention,
             snapshot: None,
             connected: runtime.connected,
+            connection_generation: 0,
             error: runtime.error,
         });
     };
@@ -404,6 +405,7 @@ pub(super) fn runtime_projection_view(
                     subagent_queue_error: None,
                 }),
                 connected: runtime.connected,
+                connection_generation: 0,
                 error: runtime.error,
             });
         }
@@ -437,6 +439,7 @@ pub(super) fn runtime_projection_view(
         attention: runtime.attention,
         snapshot: None,
         connected: false,
+        connection_generation: 0,
         error: Some(ViewError::ProjectionIntegrity(detail)),
     })
 }

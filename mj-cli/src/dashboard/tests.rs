@@ -1037,6 +1037,7 @@ async fn a_title_from_the_harness_reaches_the_conversation_header_with_the_row()
                 subagent_queue_error: None,
             }),
             connected: true,
+            connection_generation: 1,
             error: None,
         },
     );
@@ -1084,6 +1085,7 @@ fn missing_target_poll_preserves_the_daemon_notice() {
             attention: Default::default(),
             snapshot: None,
             connected: false,
+            connection_generation: 0,
             error: Some(mj_controller::session_manager::ViewError::TargetMissing(
                 "working directory is missing".into(),
             )),
@@ -1393,6 +1395,7 @@ async fn a_prose_question_survives_worker_polling_and_background_projection() {
                 attention: Default::default(),
                 snapshot: Some(snapshot),
                 connected: true,
+                connection_generation: 1,
                 error: None,
             },
         ),

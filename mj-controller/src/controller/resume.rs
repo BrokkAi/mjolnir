@@ -1971,6 +1971,41 @@ impl Controller {
         .await
     }
 
+    /// Retire the store fence of an in-place Move whose environment a full
+    /// restore just replaced. A fresh target cannot carry the old worker's
+    /// hold, so the record must not keep blocking retries, credential sync, or
+    /// the migration preflight.
+    pub(in crate::controller) fn retire_dead_in_place_move_after_full_restore(
+        &mut self,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        use mj_core::state::MovePhase;
+        let Some(mut operation) = crate::database::load_move_operation(session_id)? else {
+            return Ok(());
+        };
+        if !operation.in_place || operation.is_resolved() {
+            return Ok(());
+        }
+        operation.in_place_expected_store_id = None;
+        operation.in_place_held_command_ids.clear();
+        crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
+        if operation.phase == MovePhase::DispatchReleased {
+            // Dispatch release already committed on the destination that is
+            // gone; the Move completed rather than being cancelled.
+            operation.phase = MovePhase::Completed;
+            operation.error = None;
+        } else {
+            operation.phase = MovePhase::Cancelled;
+            operation.error = Some(reason.to_owned());
+        }
+        operation.queue_admission_finished = true;
+        operation.updated_at = now();
+        crate::database::save_move_operation(&operation)?;
+        super::move_session::restore_move_queue_hold(&operation);
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn resume_session_with_origin(
         &mut self,
@@ -2062,6 +2097,10 @@ impl Controller {
                         let reason = format!("The target is confirmed absent and this session has no checkpoint. Run `mj destroy --session {session_id}` to clean its remaining resources, or restore another recovery archive.");
                         record.last_error = Some(reason.clone());
                         crate::database::save_lifecycle_session(record)?;
+                        self.retire_dead_in_place_move_after_full_restore(
+                            session_id,
+                            "The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
+                        )?;
                         bail!("{reason}");
                     }
                 },
@@ -2967,6 +3006,12 @@ impl Controller {
         drop(ephemeral_conversion_archive);
         match result {
             Ok(materialized) => {
+                // A full restore recreated the environment on a fresh target;
+                // any in-place Move that named the old worker is dead.
+                self.retire_dead_in_place_move_after_full_restore(
+                    session_id,
+                    "Resume restored the session from its recovery copy, so its in-place Move was cancelled.",
+                )?;
                 let latest = crate::database::load_session_record(session_id)?.context("resumed session disappeared")?;
                 let record = self.state.sessions.get_mut(session_id).unwrap();
                 record.checkpoint = latest.checkpoint;
@@ -4063,9 +4108,7 @@ mod repair;
 pub use in_place::InPlaceRestartError;
 #[cfg(test)]
 pub(super) use repair::MissingNativeHistoryError;
-pub(super) use repair::{
-    RetainedWorker, is_missing_native_history_error, release_settled_in_place_hold,
-};
+pub(super) use repair::{RetainedWorker, is_missing_native_history_error};
 
 #[cfg(test)]
 mod tests;

@@ -1116,6 +1116,7 @@ fn ready_view(model: &str) -> ManagedSessionView {
             worker_build: None,
         }),
         connected: true,
+        connection_generation: 1,
         error: None,
     }
 }
