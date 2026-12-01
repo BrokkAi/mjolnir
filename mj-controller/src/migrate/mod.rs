@@ -93,19 +93,20 @@ mod tests {
     fn fenced_memory_capture_uses_final_snapshot_and_skips_missing_identity() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
+        let source_data = Path::new("/old-data");
         std::fs::create_dir_all(data.join("sessions")).unwrap();
         let path = data.join("mj.sqlite3");
         let fence = StoreFenceRecord {
             destination: "destination".into(),
             fenced_at: "now".into(),
             fenced_host: "source".into(),
-            fenced_data_dir: data.clone(),
+            fenced_data_dir: source_data.into(),
             note: None,
         };
         let mut gone = mj_store::database::test_session("gone", "removed-bundle");
         gone.checkpoint = None;
         gone.target = Some(Box::new(TargetLocator::LocalBare {
-            worker_root: DataLayout::at(&data).worker_root("gone"),
+            worker_root: DataLayout::at(source_data).worker_root("gone"),
         }));
         gone.project_directory = Some(root.path().join("project-gone"));
         save_session_to(&path, &gone).unwrap();
@@ -118,20 +119,20 @@ mod tests {
         let mut fresh = gone.clone();
         fresh.id = "fresh".into();
         fresh.target = Some(Box::new(TargetLocator::LocalBare {
-            worker_root: DataLayout::at(&data).worker_root("fresh"),
+            worker_root: DataLayout::at(source_data).worker_root("fresh"),
         }));
         fresh.project_directory = Some(root.path().join("project-fresh"));
         save_session_to(&path, &fresh).unwrap();
         let mut pinned = fresh.clone();
         pinned.id = "pinned".into();
         pinned.target = Some(Box::new(TargetLocator::LocalBare {
-            worker_root: DataLayout::at(&data).worker_root("pinned"),
+            worker_root: DataLayout::at(source_data).worker_root("pinned"),
         }));
         save_session_to(&path, &pinned).unwrap();
         let mut missing = fresh.clone();
         missing.id = "missing".into();
         missing.target = Some(Box::new(TargetLocator::LocalBare {
-            worker_root: DataLayout::at(&data).worker_root("missing"),
+            worker_root: DataLayout::at(source_data).worker_root("missing"),
         }));
         missing.project_directory = None;
         save_session_to(&path, &missing).unwrap();
@@ -156,7 +157,7 @@ mod tests {
         drop(connection);
         let spec = MigrationRewriteSpec {
             expected_fence: fence,
-            old_data_root: data.clone(),
+            old_data_root: source_data.into(),
             new_data_root: root.path().join("new-data"),
             old_config_root: root.path().join("old-config"),
             new_config_root: root.path().join("new-config"),

@@ -392,14 +392,9 @@ fn host_bare_checkpoint_paths_preserve_spaces_and_unicode_over_ssh() {
     };
     let path = format!("/source home/資料/workers/{SESSION}/quote's.zip");
     let staging = format!(".local/share/hel/transfers/{SESSION}-operation.hel.zip");
-    let plan = transfer_plan(
-        &locator,
-        SESSION,
-        &path,
-        Path::new("/tmp/destination"),
-        &staging,
-    )
-    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("destination");
+    let plan = transfer_plan(&locator, SESSION, &path, &destination, &staging).unwrap();
     assert_eq!(plan.commands.len(), 2);
     assert_eq!(plan.commands[0].program, "ssh");
     let stage = plan.commands[0].args.last().unwrap();
@@ -422,7 +417,6 @@ fn host_bare_checkpoint_paths_preserve_spaces_and_unicode_over_ssh() {
             .unwrap()
             .contains(&format!("'rm' '-f' '--' '{staging}'"))
     );
-    let temp = tempfile::tempdir().unwrap();
     let destination = temp.path().join("checkpoint.zip");
     let transfer = CheckpointTransfer {
         locator: &locator,

@@ -1084,9 +1084,6 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let mut session = mj_store::database::test_session("one", "project");
         session.project_directory = Some(project);
-        session.target = Some(Box::new(TargetLocator::LocalBare {
-            worker_root: DataLayout::at(&old_data).worker_root("one"),
-        }));
         session.checkpoint = None;
         let db_path = old_data.join("mj.sqlite3");
         mj_store::database::save_session_to(&db_path, &session).unwrap();

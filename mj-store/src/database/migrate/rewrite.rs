@@ -967,7 +967,7 @@ mod tests {
 
     fn fixture() -> (tempfile::TempDir, PathBuf, MigrationRewriteSpec) {
         let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("old-data");
+        let old = PathBuf::from("/old-data");
         let old_config = root.path().join("old-home/config");
         let new_config = root.path().join("new-home/config");
         let staged = root.path().join("staged");

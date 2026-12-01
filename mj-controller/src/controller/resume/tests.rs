@@ -4304,7 +4304,7 @@ const MISSING_NATIVE_HISTORY_CHILD: &str = "MJ_MISSING_NATIVE_HISTORY_CHILD";
 fn missing_native_history_session(directory: &Path, session_id: &str) -> (SessionRecord, PathBuf) {
     let checkout = directory.join("retained checkout");
     std::fs::create_dir_all(&checkout).unwrap();
-    let root = directory.join("worker roots").join(session_id);
+    let root = Path::new("/worker roots").join(session_id);
     let mut session = checkpoint_test_session(session_id);
     session.state = SessionState::Error;
     session.native_session_id = Some("missing-native-thread".into());

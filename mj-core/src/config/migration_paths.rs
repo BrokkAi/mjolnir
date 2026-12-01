@@ -14,8 +14,10 @@ pub fn strip_normal_prefix<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> 
 }
 
 pub fn relocate_ec2_path(path: &mut PathBuf, old_config: &Path, new_config: &Path) {
-    if let Some(relative) = strip_normal_prefix(path, &old_config.join("ec2")) {
-        *path = new_config.join("ec2").join(relative);
+    let old_ec2 = crate::target_path::join(old_config, Path::new("ec2"));
+    if let Some(relative) = strip_normal_prefix(path, &old_ec2) {
+        let new_ec2 = crate::target_path::join(new_config, Path::new("ec2"));
+        *path = crate::target_path::join(&new_ec2, relative);
     }
 }
 
@@ -29,9 +31,9 @@ pub fn relocate_ssh_identity_path(
     if let Some(relative) = strip_normal_prefix(path, old_config)
         && !relative.starts_with("instances")
     {
-        *path = new_config.join(relative);
+        *path = crate::target_path::join(new_config, relative);
     } else if let Some(relative) = strip_normal_prefix(path, old_home) {
-        *path = new_home.join(relative);
+        *path = crate::target_path::join(new_home, relative);
     }
 }
 
