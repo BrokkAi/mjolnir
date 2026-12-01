@@ -43,6 +43,8 @@ pub(crate) enum PeerSubmitOutcome {
     /// The target relay accepted the event (possibly returning the ordinal of
     /// an earlier identical submission).
     Accepted {
+        /// The target relay's acceptance ordinal for the event.
+        ordinal: u64,
         mailbox_delivery: Option<MailboxDeliveryMode>,
     },
     /// Nothing was accepted by the target. Either the attempt never reached
@@ -356,9 +358,14 @@ pub(crate) async fn submit_peer_mailbox_with_commit(
         RelayResponseBody::Ok {
             payload:
                 RelayResponsePayload::PeerMailboxAccepted {
-                    mailbox_delivery, ..
+                    ordinal,
+                    mailbox_delivery,
+                    ..
                 },
-        } => PeerSubmitOutcome::Accepted { mailbox_delivery },
+        } => PeerSubmitOutcome::Accepted {
+            ordinal,
+            mailbox_delivery,
+        },
         RelayResponseBody::Error { .. } => PeerSubmitOutcome::ExplicitFallback {
             target_refused: true,
         },

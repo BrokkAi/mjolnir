@@ -318,60 +318,6 @@ pub fn load_subagent(child_session_id: &str) -> Result<Option<mj_core::subagent:
 /// This writes only the marker; the report itself reached the parent's worker
 /// through the colocated mailbox. A stored marker for a later finish is never
 /// moved back, so a late catch-up cannot un-report a newer turn.
-pub fn record_locally_reported_finish(
-    child_session_id: &str,
-    identity: &mj_core::subagent::SubagentFinishIdentity,
-) -> Result<bool> {
-    let child_session_id = child_session_id.to_owned();
-    let identity = identity.clone();
-    submit_database_write("record locally reported finish", move |connection| {
-        record_locally_reported_finish_with(connection, &child_session_id, &identity)
-    })
-}
-
-#[cfg(test)]
-pub(super) fn record_locally_reported_finish_to(
-    path: &Path,
-    child_session_id: &str,
-    identity: &mj_core::subagent::SubagentFinishIdentity,
-) -> Result<bool> {
-    record_locally_reported_finish_with(&mut open(path)?, child_session_id, identity)
-}
-
-fn record_locally_reported_finish_with(
-    connection: &mut Connection,
-    child_session_id: &str,
-    identity: &mj_core::subagent::SubagentFinishIdentity,
-) -> Result<bool> {
-    let stored: Option<String> = connection
-        .query_row(
-            "SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1",
-            [child_session_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(stored) = stored else {
-        return Ok(false);
-    };
-    let mut relation: mj_core::subagent::SubagentRecord = serde_json::from_str(&stored)?;
-    if relation.reported_finish.as_ref() == Some(identity) {
-        return Ok(false);
-    }
-    if let (Some(existing), Some(new)) = (
-        relation.reported_finish.as_ref(),
-        identity.completed_ordinal(),
-    ) && existing.completed_ordinal().is_some_and(|old| old > new)
-    {
-        return Ok(false);
-    }
-    relation.reported_finish = Some(identity.clone());
-    connection.execute(
-        "UPDATE subagent_sessions SET record_json = ?2 WHERE child_session_id = ?1",
-        params![child_session_id, serde_json::to_string(&relation)?],
-    )?;
-    Ok(true)
-}
-
 pub(super) fn load_subagent_with(
     connection: &Connection,
     child_session_id: &str,

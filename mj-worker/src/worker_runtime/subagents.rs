@@ -1859,7 +1859,7 @@ impl SubagentEndpoint {
                 &after_event_keys,
             )
             .await;
-            let super::peer_client::PeerSubmitOutcome::Accepted { .. } = outcome else {
+            let super::peer_client::PeerSubmitOutcome::Accepted { ordinal, .. } = outcome else {
                 // A refusal or an unreachable parent means the daemon still
                 // owes this report.
                 return;
@@ -1873,6 +1873,7 @@ impl SubagentEndpoint {
                         command_id: reportable.command_id.clone(),
                         event_key,
                         identity,
+                        parent_accepted_ordinal: Some(ordinal),
                     },
                 )
             {
@@ -2631,7 +2632,9 @@ impl SubagentEndpoint {
             )
             .await;
             match outcome {
-                Ok(super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery }) => {
+                Ok(super::peer_client::PeerSubmitOutcome::Accepted {
+                    mailbox_delivery, ..
+                }) => {
                     return self.finish_accepted_peer_send(
                         attempt.request_id,
                         attempt.send,
@@ -2939,7 +2942,9 @@ impl SubagentEndpoint {
             )
             .await;
             match outcome {
-                Ok(super::peer_client::PeerSubmitOutcome::Accepted { mailbox_delivery }) => {
+                Ok(super::peer_client::PeerSubmitOutcome::Accepted {
+                    mailbox_delivery, ..
+                }) => {
                     return self.finish_accepted_peer_send(
                         resubmit.request_id,
                         resubmit.send,
@@ -7941,6 +7946,22 @@ mod local_report_tests {
         assert_eq!(report.report_source.as_deref(), Some("handback"));
         assert!(report.facts.is_some());
         wait_for_receipt(&endpoint, 7).await;
+        let receipt = endpoint
+            .relay
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .locally_reported_finishes()
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            receipt.parent_accepted_ordinal,
+            Some(1),
+            "the parent relay's acceptance ordinal becomes the parent-side receipt"
+        );
+        assert_eq!(receipt.event_key, attempt.event_key);
         parent.shutdown();
     }
 

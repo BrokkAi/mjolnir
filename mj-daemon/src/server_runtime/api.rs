@@ -3021,20 +3021,22 @@ impl ApiBackend {
             });
         }
         // A child's worker may already have delivered a completed turn's
-        // report straight to a colocated parent. Suppress the daemon's own
-        // notice only for a clean completed finish with no unanswered mailbox
-        // events, and only when the worker's durable receipt covers exactly
-        // this identity. A finish that was already delivered locally but now
-        // has unanswered messages still gets the daemon's correction, under a
-        // distinct key so the parent's relay does not deduplicate it.
-        let mut locally_reported_with_unanswered = std::collections::BTreeSet::new();
+        // report straight to a colocated parent. A confirmed clean finish is
+        // recorded as an already-accepted outbox row (nothing is re-sent); a
+        // finish whose unanswered messages the parent has not been told about
+        // gets a distinct correction key. A finish that may already have
+        // reached the parent over the peer socket before the daemon observed
+        // its receipt also gets the correction, never the plain key.
+        let mut local_finishes = mj_controller::database::LocalFinishReconcile::default();
         if !ready.is_empty() {
-            let mut suppressed = Vec::new();
             for child in &ready {
                 let Some(identity) = child.identity.as_ref() else {
                     continue;
                 };
-                if child.state != "completed" {
+                if child.state != "completed"
+                    || child.relation.kind != mj_core::subagent::SubagentKind::Worker
+                    || child.relation.orchestrator
+                {
                     continue;
                 }
                 let mj_core::subagent::SubagentFinishIdentity::Turn {
@@ -3044,41 +3046,45 @@ impl ApiBackend {
                     continue;
                 };
                 let id = child.relation.child_session_id.clone();
-                let Some(handle) = self.session_handle(id.clone()).await? else {
-                    continue;
+                let operational = match self.session_handle(id.clone()).await? {
+                    Some(handle) => handle
+                        .view()
+                        .snapshot
+                        .map(|snapshot| (*snapshot.operational).clone()),
+                    None => None,
                 };
-                let Some(operational) = handle
-                    .view()
-                    .snapshot
-                    .map(|snapshot| (*snapshot.operational).clone())
-                else {
-                    continue;
-                };
-                if !operational.locally_reported_finishes.iter().any(|receipt| {
-                    receipt.completed_ordinal == *completed_ordinal && &receipt.identity == identity
-                }) {
-                    continue;
-                }
-                if child.progress.unanswered_event_keys.is_empty() {
-                    suppressed.push((id, identity.clone()));
-                } else {
-                    locally_reported_with_unanswered.insert(id);
-                }
-            }
-            if !suppressed.is_empty() {
-                let rows = suppressed.clone();
-                blocking("record locally reported child finishes", move || {
-                    for (id, identity) in rows {
-                        mj_controller::database::record_locally_reported_finish(&id, &identity)?;
-                    }
-                    Ok::<(), anyhow::Error>(())
-                })
-                .await?;
-                let suppressed: std::collections::BTreeSet<String> =
-                    suppressed.into_iter().map(|(id, _)| id).collect();
-                ready.retain(|child| !suppressed.contains(&child.relation.child_session_id));
-                for id in suppressed {
-                    reconciled.children.insert(id, ChildDisposition::Reported);
+                let peer_delivery_possible = operational
+                    .as_ref()
+                    .and_then(|operational| operational.relay_protocol_version)
+                    .is_none_or(|protocol| {
+                        protocol >= mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+                    });
+                let confirmed = operational.as_ref().and_then(|operational| {
+                    operational
+                        .locally_reported_finishes
+                        .iter()
+                        .find_map(|receipt| {
+                            if receipt.completed_ordinal == *completed_ordinal
+                                && &receipt.identity == identity
+                                && receipt.event_key
+                                    == mj_core::subagent::subagent_report_key(
+                                        parent_id, &id, identity,
+                                    )
+                            {
+                                receipt.parent_accepted_ordinal
+                            } else {
+                                None
+                            }
+                        })
+                });
+                if let Some(accepted_ordinal) = confirmed {
+                    // Requiring the parent's acceptance ordinal guarantees an
+                    // incomplete receipt can neither bypass nor wedge the
+                    // parent-turn parking gate.
+                    local_finishes.confirmed.insert(id, accepted_ordinal);
+                } else if peer_delivery_possible && !child.progress.unanswered_event_keys.is_empty()
+                {
+                    local_finishes.peer_delivery_possible.insert(id);
                 }
             }
         }
@@ -3192,7 +3198,7 @@ impl ApiBackend {
                 parent,
                 notifications,
                 failures,
-                locally_reported_with_unanswered,
+                local_finishes,
             )
         })
         .await?;

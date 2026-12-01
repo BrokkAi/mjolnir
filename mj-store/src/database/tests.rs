@@ -11249,58 +11249,144 @@ fn mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution() {
     }
 }
 
-/// A locally delivered finish moves only the marker: the report already
-/// reached the parent through the colocated mailbox, so no outbox row is
-/// written, and a marker for a later turn is never moved backwards.
+/// A correction belongs to the finish it names. A later clean local finish
+/// replaces the mail record with its own exact key, and a daemon-recorded
+/// finish with no mail record never falls back to an older correction.
 #[test]
-fn a_locally_reported_finish_moves_only_the_reported_marker() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("local-finish.sqlite3");
-    let (parent, child) = subagent_pair(&path);
+fn report_mail_follows_the_current_finish_not_an_older_correction() {
+    const CHILD_ENV: &str = "MJ_REPORT_MAIL_CURRENT_FINISH_TEST";
+    const NAME: &str = "report_mail_follows_the_current_finish_not_an_older_correction";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD_ENV, "1")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    let mut parent = session("parent", "project");
+    parent.state = mj_core::state::SessionState::Running;
+    save_session(&parent).unwrap();
+    let mut child = session("child", "project");
+    child.state = mj_core::state::SessionState::Running;
+    save_subagent_session(&child, &test_subagent("parent", "child")).unwrap();
     let identity = |ordinal: u64| mj_core::subagent::SubagentFinishIdentity::Turn {
         start_position: ordinal.saturating_sub(1),
         completed_ordinal: ordinal,
         state: "completed".into(),
     };
-    assert!(
-        record_locally_reported_finish_to(&path, &child.id, &identity(9)).unwrap(),
-        "the first local finish is stored"
-    );
-    assert_eq!(
-        load_subagent_with(&open(&path).unwrap(), &child.id)
-            .unwrap()
-            .unwrap()
-            .reported_finish,
-        Some(identity(9))
-    );
-    assert!(
-        !record_locally_reported_finish_to(&path, &child.id, &identity(9)).unwrap(),
-        "the same finish is not stored twice"
-    );
-    assert!(
-        !record_locally_reported_finish_to(&path, &child.id, &identity(7)).unwrap(),
-        "an older finish never moves the marker back"
-    );
-    assert!(
-        record_locally_reported_finish_to(&path, &child.id, &identity(11)).unwrap(),
-        "a later finish moves the marker forward"
-    );
-    assert_eq!(
-        load_subagent_with(&open(&path).unwrap(), &child.id)
-            .unwrap()
-            .unwrap()
-            .reported_finish,
-        Some(identity(11))
-    );
-    let outbox: i64 = open(&path)
+    let report = |unanswered: &[&str]| {
+        serde_json::from_value::<mj_core::mailbox::SubagentFinishedReport>(serde_json::json!({
+            "child_session_id": child.id,
+            "task_name": "probe",
+            "state": "completed",
+            "finished": true,
+            "output": "done",
+            "report_dir": null,
+            "unanswered_event_keys": unanswered,
+        }))
         .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM mailbox_outbox WHERE target_session_id=?1",
-            [&parent.id],
+    };
+    // Turn 1 delivered locally but left a parent message unanswered: the
+    // db-owned report is a correction under its own key.
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.peer_delivery_possible.insert(child.id.clone());
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(identity(9), report(&["parent-mail-1"]))],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    let turn_one_key =
+        mj_core::subagent::subagent_unanswered_correction_key(&parent.id, &child.id, &identity(9));
+    assert_eq!(
+        load_report_mail(&parent.id, &child.id).unwrap(),
+        Some(ReportMail {
+            key: turn_one_key.clone(),
+            accepted_ordinal: None,
+        })
+    );
+
+    // Turn 2 is a clean local finish the parent already accepted at ordinal
+    // 99; the daemon records an already-accepted row and the exact mail.
+    let turn_two_key = mj_core::subagent::subagent_report_key(&parent.id, &child.id, &identity(11));
+    let mut reconcile = LocalFinishReconcile::default();
+    reconcile.confirmed.insert(child.id.clone(), 99);
+    let mut clean = report(&[]);
+    clean.message_deliveries = vec![serde_json::json!({
+        "event_key": "parent-mail-1",
+        "status": "unanswered",
+    })];
+    enqueue_subagent_reports_with_locally_reported(
+        parent.id.clone(),
+        vec![(identity(11), clean)],
+        Vec::new(),
+        reconcile,
+    )
+    .unwrap();
+    assert_eq!(
+        load_report_mail(&parent.id, &child.id).unwrap(),
+        Some(ReportMail {
+            key: turn_two_key.clone(),
+            accepted_ordinal: Some(99),
+        }),
+        "the current finish's mail wins over Turn 1's correction"
+    );
+    assert!(
+        pending_mailbox_events(10)
+            .unwrap()
+            .iter()
+            .all(|row| row.event_key != turn_two_key),
+        "an already-accepted local finish adds nothing pending"
+    );
+    let connection = open_reader(&database_path()).unwrap();
+    let (accepted_at, accepted_ordinal, event_json): (Option<String>, Option<i64>, String) =
+        connection
+            .query_row(
+                "SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1",
+                [&turn_two_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+    assert!(
+        accepted_at.is_some(),
+        "the local finish is recorded as already accepted"
+    );
+    assert_eq!(accepted_ordinal, Some(99));
+    let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&event_json).unwrap();
+    let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+        panic!("wrong report");
+    };
+    assert!(
+        report.message_deliveries.is_empty(),
+        "the local finish carried no delivery details"
+    );
+
+    // A daemon-recorded finish that never wrote an outbox row must not
+    // resolve to the old correction.
+    let child_id = child.id.clone();
+    let next_identity = identity(13);
+    submit_database_write("advance reported finish without mail", move |connection| {
+        let stored: String = connection.query_row(
+            "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",
+            [&child_id],
             |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(outbox, 0, "a local finish writes no duplicate outbox row");
+        )?;
+        let mut relation: mj_core::subagent::SubagentRecord = serde_json::from_str(&stored)?;
+        relation.reported_finish = Some(next_identity);
+        connection.execute(
+            "UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+            rusqlite::params![child_id, serde_json::to_string(&relation)?],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(load_report_mail(&parent.id, &child.id).unwrap(), None);
 }
 
 /// Steady-state handback sweeps read first: a batch whose turns are already
