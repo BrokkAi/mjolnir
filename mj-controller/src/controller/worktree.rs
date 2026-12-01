@@ -2505,7 +2505,11 @@ fn create_managed_clone_with_snapshot(
                     "git",
                     [
                         "clone",
-                        "--local",
+                        // `--local` is intentionally omitted: Git already
+                        // hardlinks local objects by default and falls back to
+                        // copying on EXDEV, while an explicit `--local` makes
+                        // the EXDEV link attempt fatal for cross-device linked
+                        // worktrees.
                         "--dissociate",
                         "--no-checkout",
                         "--",
@@ -3065,7 +3069,11 @@ pub(super) fn restore_legacy_worktree_as_managed_clone(
                     "git",
                     [
                         "clone",
-                        "--local",
+                        // `--local` is intentionally omitted: Git already
+                        // hardlinks local objects by default and falls back to
+                        // copying on EXDEV, while an explicit `--local` makes
+                        // the EXDEV link attempt fatal for cross-device linked
+                        // worktrees.
                         "--dissociate",
                         "--no-checkout",
                         "--",

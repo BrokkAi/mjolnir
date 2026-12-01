@@ -171,6 +171,280 @@ fn managed_clone_copies_large_origin_ref_sets_in_one_command() {
     assert_eq!(copies.len(), 1);
 }
 
+/// Two writable directories on different filesystems, or `None` on a host that
+/// has only one. Each probe is a real `tempdir_in` so a read-only candidate
+/// such as a read-only `$TMPDIR` is skipped rather than failing the test.
+#[cfg(unix)]
+fn cross_device_tempdirs() -> Option<(tempfile::TempDir, tempfile::TempDir)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut candidates = vec![std::env::temp_dir()];
+    candidates.extend(["/dev/shm", "/tmp", "/var/tmp"].map(PathBuf::from));
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+        candidates.push(PathBuf::from(target));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        candidates.extend(
+            executable
+                .ancestors()
+                .skip(1)
+                .take(3)
+                .filter(|directory| directory.is_dir())
+                .map(Path::to_path_buf),
+        );
+    }
+    let mut found: Vec<(u64, tempfile::TempDir)> = Vec::new();
+    for candidate in candidates {
+        let Ok(directory) = tempfile::tempdir_in(&candidate) else {
+            continue;
+        };
+        let Ok(metadata) = std::fs::metadata(directory.path()) else {
+            continue;
+        };
+        let device = metadata.dev();
+        if found.iter().any(|(existing, _)| *existing == device) {
+            continue;
+        }
+        found.push((device, directory));
+        if found.len() == 2 {
+            let second = found.pop().expect("two filesystems were found").1;
+            let first = found.pop().expect("two filesystems were found").1;
+            return Some((first, second));
+        }
+    }
+    None
+}
+
+/// A main repository on one filesystem with a linked worktree on another. The
+/// worktree's `.git` is a file naming the main repository's common object
+/// store, so cloning from the worktree reaches objects on the other device.
+#[cfg(unix)]
+struct CrossDeviceLinkedWorktree {
+    main_root: tempfile::TempDir,
+    _linked_root: tempfile::TempDir,
+    linked: PathBuf,
+    base: String,
+    session_head: String,
+    branch: String,
+}
+
+#[cfg(unix)]
+fn cross_device_linked_worktree() -> Option<CrossDeviceLinkedWorktree> {
+    use std::os::unix::fs::MetadataExt;
+
+    let (main_root, linked_root) = cross_device_tempdirs()?;
+    let main = main_root.path().join("main");
+    let linked = linked_root.path().join("linked");
+    std::fs::create_dir_all(&main).unwrap();
+    test_git(&main, &["init", "--initial-branch=main"]);
+    test_git(&main, &["config", "user.name", "Hel Tests"]);
+    test_git(&main, &["config", "user.email", "hel@example.invalid"]);
+    std::fs::write(main.join("base.txt"), "base\n").unwrap();
+    test_git(&main, &["add", "base.txt"]);
+    test_git(&main, &["commit", "-m", "base"]);
+    let base = test_git(&main, &["rev-parse", "HEAD"]);
+
+    let branch = "mj/cross-device";
+    std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    test_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            &linked.to_string_lossy(),
+            &base,
+        ],
+    );
+    let main = std::fs::canonicalize(&main).unwrap();
+    let linked = std::fs::canonicalize(&linked).unwrap();
+    assert_ne!(
+        std::fs::metadata(&main).unwrap().dev(),
+        std::fs::metadata(&linked).unwrap().dev(),
+        "fixture did not create a cross-device linked worktree"
+    );
+    assert!(
+        linked.join(".git").is_file(),
+        "fixture source must be a linked worktree, not a clone"
+    );
+    assert!(
+        std::fs::canonicalize(test_git(
+            &linked,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        ))
+        .unwrap()
+        .starts_with(&main),
+        "fixture worktree's object store must live in the main repository"
+    );
+
+    std::fs::write(linked.join("session.txt"), "session\n").unwrap();
+    test_git(&linked, &["add", "session.txt"]);
+    test_git(&linked, &["commit", "-m", "session"]);
+    let session_head = test_git(&linked, &["rev-parse", "HEAD"]);
+    std::fs::write(linked.join("untracked.txt"), "untracked\n").unwrap();
+    Some(CrossDeviceLinkedWorktree {
+        main_root,
+        _linked_root: linked_root,
+        linked,
+        base,
+        session_head,
+        branch: branch.into(),
+    })
+}
+
+// Hard-won: 90fc17a2b: managed clone seed failed with EXDEV on cross-device linked worktrees
+#[test]
+#[cfg(unix)]
+fn cross_device_linked_worktree_seeds_a_managed_clone() {
+    let Some(fixture) = cross_device_linked_worktree() else {
+        return;
+    };
+    let checkout = ManagedWorktree {
+        kind: ManagedCheckoutKind::Clone,
+        source_project_directory: fixture.linked.clone(),
+        source_repository: fixture.linked.clone(),
+        worktree_root: fixture.linked.join(".mj/clones/cross-device"),
+        branch: fixture.branch.clone(),
+        target: ManagedWorktreeTarget::Local,
+        base_commit: Some(fixture.session_head.clone()),
+    };
+    create_managed_clone(&ProcessExecutor, &checkout).unwrap();
+
+    assert!(checkout.worktree_root.join(".git").is_dir());
+    assert_eq!(
+        std::fs::canonicalize(test_git(
+            &checkout.worktree_root,
+            &["rev-parse", "--show-toplevel"]
+        ))
+        .unwrap(),
+        std::fs::canonicalize(&checkout.worktree_root).unwrap()
+    );
+    assert_eq!(
+        test_git(&checkout.worktree_root, &["rev-parse", "HEAD"]),
+        fixture.session_head
+    );
+    assert_eq!(
+        test_git(&checkout.worktree_root, &["branch", "--show-current"]),
+        fixture.branch
+    );
+}
+
+// Hard-won: 90fc17a2b: managed clone seed failed with EXDEV on cross-device linked worktrees
+#[test]
+#[cfg(unix)]
+fn cross_device_linked_worktree_restores_an_originless_legacy_clone() {
+    let Some(fixture) = cross_device_linked_worktree() else {
+        return;
+    };
+    let mut snapshot = mj_checkpoint::archive::collect_git_snapshot(
+        &mj_checkpoint::archive::SystemGit,
+        &fixture.linked,
+        &mj_checkpoint::archive::GitCollectionSpec {
+            id: "repo".into(),
+            relative_destination: "repo".into(),
+            history: mj_checkpoint::archive::GitHistoryMode::DeltaFrom(fixture.base.clone()),
+            origin_override: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        snapshot.metadata.origin.is_empty(),
+        "fixture archive must exercise the originless clone branch"
+    );
+    snapshot.metadata.base_commit = fixture.base.clone();
+
+    let archive_path = fixture.main_root.path().join("cross-device.hel.zip");
+    let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        pending_prompt_context: None,
+        command_ledger: None,
+        assessment_state: None,
+        notification_stack: None,
+        event_frontier: 0,
+        event_frontier_digest: mj_core::relay::RELAY_EVENT_GENESIS_DIGEST.into(),
+        session: mj_core::archive::CanonicalSessionState {
+            execution: mj_core::archive::CanonicalExecutionState::Idle,
+            last_activity_at_ms: None,
+            session_title: None,
+            configuration: Default::default(),
+        },
+        transcript: Vec::new(),
+        queued_prompts: Vec::new(),
+        mailbox: Default::default(),
+        native_use_evidence: None,
+    };
+    mj_checkpoint::archive::write_archive_atomic(
+        &archive_path,
+        &mj_checkpoint::archive::ArchiveInput {
+            session: mj_core::archive::SessionManifest {
+                id: "cross-device-legacy".into(),
+                title: "Cross-device legacy".into(),
+                harness_kind: mj_core::config::HarnessKind::Claude,
+                profile_id: "default".into(),
+                native_session_id: "native-1".into(),
+                created_at: "2026-11-21T00:00:00Z".into(),
+                checkpointed_at: "2026-11-21T00:00:00Z".into(),
+                hel_version: env!("CARGO_PKG_VERSION").into(),
+                relay_version: String::new(),
+                adapter_version: String::new(),
+            },
+            target: mj_core::archive::TargetManifest {
+                template_id: "local-bare".into(),
+                target_kind: "local-bare".into(),
+                details: Default::default(),
+            },
+            bundle: mj_core::archive::BundleManifest {
+                id: "repo".into(),
+                primary_repository: "repo".into(),
+            },
+            canonical_session: canonical,
+            repositories: vec![snapshot],
+            native_artifacts: Vec::new(),
+        },
+    )
+    .unwrap();
+    let verified = mj_checkpoint::archive::read_archive_verified(&archive_path).unwrap();
+
+    let legacy = ManagedWorktree {
+        kind: ManagedCheckoutKind::Worktree,
+        source_project_directory: fixture.linked.clone(),
+        source_repository: fixture.linked.clone(),
+        worktree_root: fixture.linked.clone(),
+        branch: fixture.branch.clone(),
+        target: ManagedWorktreeTarget::Local,
+        base_commit: Some(fixture.base.clone()),
+    };
+    let upgraded = upgrade_legacy_worktree_to_clone(&legacy, "cross-device-legacy");
+    assert_eq!(
+        upgraded.worktree_root,
+        fixture.linked.join(".mj/clones/cross-device-legacy")
+    );
+    let notices = restore_legacy_worktree_as_managed_clone(
+        &ProcessExecutor,
+        &upgraded,
+        &archive_path,
+        &verified.manifest,
+        None,
+    )
+    .unwrap();
+
+    assert!(notices.is_empty(), "unexpected notices: {notices:?}");
+    assert!(upgraded.worktree_root.join(".git").is_dir());
+    assert_eq!(
+        test_git(&upgraded.worktree_root, &["rev-parse", "HEAD"]),
+        fixture.session_head
+    );
+    assert_eq!(
+        test_git(&upgraded.worktree_root, &["branch", "--show-current"]),
+        fixture.branch
+    );
+    assert_eq!(
+        std::fs::read_to_string(upgraded.worktree_root.join("untracked.txt")).unwrap(),
+        "untracked\n"
+    );
+}
+
 #[test]
 #[cfg_attr(
     windows,
