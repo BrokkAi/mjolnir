@@ -7226,3 +7226,143 @@ async fn retain_sessions_prunes_idle_review_open_state() {
     );
     host.shutdown().await.unwrap();
 }
+
+/// A failed `SetReviewOpen(true)` must not release a `RequestReview` caller
+/// early: the caller waits until a view-driven retry actually commits.
+#[tokio::test]
+async fn confirm_review_open_waits_after_a_failed_open_until_a_view_retries() {
+    let session = session_id("confirm-open-failed");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.events
+        .send(HostEvent::RestoreGroups {
+            groups: Vec::new(),
+            abandoned_children: Vec::new(),
+        })
+        .unwrap();
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    tokio::task::yield_now().await;
+
+    let (start_reply, _start_answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::StartPush {
+            session_id: session.clone(),
+            scope: ReviewScope::Workspace,
+            reply: start_reply,
+        })
+        .unwrap();
+    let (opened, opened_reply) = manager.next_review_open_while_preparing().await;
+    assert!(opened);
+
+    let (confirm_reply, mut confirmed) = oneshot::channel();
+    host.events
+        .send(HostEvent::ConfirmReviewOpen {
+            session_id: session.clone(),
+            reply: confirm_reply,
+        })
+        .unwrap();
+    opened_reply
+        .send(Err(mj_client::session::SubmitFailure::from(
+            "worker unreachable",
+        )))
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut confirmed)
+            .await
+            .is_err(),
+        "a failed open must not release RequestReview"
+    );
+
+    // Only a view retries, and the caller is released only once `true`
+    // commits.
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    let (retried, retried_reply) = manager.next_review_open_while_preparing().await;
+    assert!(retried);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut confirmed)
+            .await
+            .is_err(),
+        "the retry must commit before RequestReview completes"
+    );
+    retried_reply.send(Ok(1)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), &mut confirmed)
+        .await
+        .expect("the confirmation resolves after the open commits")
+        .unwrap();
+    host.shutdown().await.unwrap();
+}
+
+/// A review cancelled while its worker is unreachable must unblock the
+/// waiting `RequestReview` caller rather than hang it forever.
+#[tokio::test]
+async fn confirm_review_open_unblocks_when_the_review_is_cancelled() {
+    let session = session_id("confirm-open-cancel");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.events
+        .send(HostEvent::RestoreGroups {
+            groups: Vec::new(),
+            abandoned_children: Vec::new(),
+        })
+        .unwrap();
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    tokio::task::yield_now().await;
+
+    let (start_reply, _start_answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::StartPush {
+            session_id: session.clone(),
+            scope: ReviewScope::Workspace,
+            reply: start_reply,
+        })
+        .unwrap();
+    let (opened, opened_reply) = manager.next_review_open_while_preparing().await;
+    assert!(opened);
+    let (confirm_reply, mut confirmed) = oneshot::channel();
+    host.events
+        .send(HostEvent::ConfirmReviewOpen {
+            session_id: session.clone(),
+            reply: confirm_reply,
+        })
+        .unwrap();
+    opened_reply
+        .send(Err(mj_client::session::SubmitFailure::from(
+            "worker unreachable",
+        )))
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut confirmed)
+            .await
+            .is_err()
+    );
+
+    host.resolve(&session, Resolution::Cancelled).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), &mut confirmed)
+        .await
+        .expect("cancelling the review unblocks the caller")
+        .unwrap();
+    host.shutdown().await.unwrap();
+}

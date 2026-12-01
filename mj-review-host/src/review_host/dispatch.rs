@@ -96,10 +96,18 @@ impl HostState {
                     // A fresh view is the retry trigger after a failed
                     // publication.
                     sync.failed_desired = None;
+                    // A disconnected worker reports no protocol: that is not
+                    // evidence that it can never apply the command, so the
+                    // caller keeps waiting. Only a worker that says it already
+                    // holds the open review, or one that proves an older
+                    // protocol, can release the confirmation here.
                     if sync.in_flight.is_none()
                         && (worker_review_open == Some(true)
-                            || protocol
-                                .is_none_or(|p| p < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL))
+                            || matches!(
+                                protocol,
+                                Some(protocol)
+                                    if protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+                            ))
                     {
                         resolve_confirm_open_waiters(sync);
                     }
@@ -140,25 +148,41 @@ impl HostState {
                         }
                         Err(ref error) => {
                             sync.failed_desired = Some(desired);
-                            if desired || !still_desired {
-                                tracing::warn!(
+                            if !still_desired {
+                                // The review closed or was cancelled while
+                                // this publication ran; no caller is waiting
+                                // for it any more.
+                                tracing::debug!(
                                     session_id = %session_id,
                                     open = desired,
                                     %error,
-                                    "could not publish review-open; RequestReview proceeds and the next view retries"
+                                    "could not publish review-open; the review already closed"
                                 );
                                 resolve_confirm_open_waiters(sync);
-                            } else {
+                            } else if !desired {
+                                // A close failed while a review is open now.
                                 // A failed close may still have reached the
-                                // worker before the link broke. Clear the
-                                // assumed open state so the follow-up reconcile
-                                // publishes `true` and settles any waiters.
+                                // worker before the link broke, so forget the
+                                // assumed open state and let the follow-up
+                                // reconcile publish `true`; waiters keep
+                                // waiting for that commit.
                                 sync.worker_open = None;
                                 tracing::debug!(
                                     session_id = %session_id,
                                     open = desired,
                                     %error,
-                                    "could not publish review-open; retrying on the next view"
+                                    "could not publish a review close; publishing open again"
+                                );
+                            } else {
+                                // The open itself failed. A RequestReview
+                                // caller must keep waiting for a retry to
+                                // commit: releasing it would clear the
+                                // worker-side guard before the worker knows a
+                                // review is open.
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    %error,
+                                    "could not publish review-open; RequestReview waits for the next view to retry"
                                 );
                             }
                         }
@@ -568,11 +592,10 @@ impl HostState {
         // A removed session's publication state is only worth keeping until
         // its last in-flight command finishes or a caller is still waiting on
         // it; the next retain drops it then.
-        self.review_open.retain(|session_id, sync| {
-            live.contains(session_id)
-                || sync.in_flight.is_some()
-                || !sync.confirm_open_waiters.is_empty()
-        });
+        // Dropping an entry drops any waiting oneshot cleanly when a session
+        // is removed or destroyed; only an actual publication keeps it.
+        self.review_open
+            .retain(|session_id, sync| live.contains(session_id) || sync.in_flight.is_some());
         self.release_idle_state(live);
     }
 }

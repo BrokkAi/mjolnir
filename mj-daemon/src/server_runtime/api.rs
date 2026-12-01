@@ -3024,15 +3024,17 @@ impl ApiBackend {
         // report straight to a colocated parent. Suppress the daemon's own
         // notice only for a clean completed finish with no unanswered mailbox
         // events, and only when the worker's durable receipt covers exactly
-        // this identity. Anything else (a failed turn, an unanswered wake)
-        // must still reach the parent as the daemon's correction.
+        // this identity. A finish that was already delivered locally but now
+        // has unanswered messages still gets the daemon's correction, under a
+        // distinct key so the parent's relay does not deduplicate it.
+        let mut locally_reported_with_unanswered = std::collections::BTreeSet::new();
         if !ready.is_empty() {
             let mut suppressed = Vec::new();
             for child in &ready {
                 let Some(identity) = child.identity.as_ref() else {
                     continue;
                 };
-                if child.state != "completed" || !child.progress.unanswered_event_keys.is_empty() {
+                if child.state != "completed" {
                     continue;
                 }
                 let mj_core::subagent::SubagentFinishIdentity::Turn {
@@ -3052,10 +3054,15 @@ impl ApiBackend {
                 else {
                     continue;
                 };
-                if operational.locally_reported_finishes.iter().any(|receipt| {
+                if !operational.locally_reported_finishes.iter().any(|receipt| {
                     receipt.completed_ordinal == *completed_ordinal && &receipt.identity == identity
                 }) {
+                    continue;
+                }
+                if child.progress.unanswered_event_keys.is_empty() {
                     suppressed.push((id, identity.clone()));
+                } else {
+                    locally_reported_with_unanswered.insert(id);
                 }
             }
             if !suppressed.is_empty() {
@@ -3181,7 +3188,12 @@ impl ApiBackend {
         }
         let parent = parent_id.to_owned();
         blocking("enqueue finished child reports", move || {
-            mj_controller::database::enqueue_subagent_reports(parent, notifications, failures)
+            mj_controller::database::enqueue_subagent_reports_with_locally_reported(
+                parent,
+                notifications,
+                failures,
+                locally_reported_with_unanswered,
+            )
         })
         .await?;
         for id in enqueued {

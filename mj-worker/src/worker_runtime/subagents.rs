@@ -3149,21 +3149,44 @@ impl SubagentEndpoint {
     }
 
     pub fn complete(&self, result: SubagentToolResult) -> Result<bool> {
+        self.complete_with(result, false)
+    }
+
+    /// Complete a request this worker answered without ever queueing it for
+    /// the daemon (today, a locally settled `handback`).
+    ///
+    /// Such a reply needs no daemon acknowledgement: the daemon never saw the
+    /// request and must not be asked to retire a receipt for it, or a long
+    /// outage of local handbacks fills the 512-slot admission bound.
+    pub fn complete_local(&self, result: SubagentToolResult) -> Result<bool> {
+        self.complete_with(result, true)
+    }
+
+    fn complete_with(&self, result: SubagentToolResult, daemon_acknowledged: bool) -> Result<bool> {
         let request_id = result.request_id.clone();
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         if state.completions.contains_key(&request_id) {
             return Ok(true);
         }
         let delivered = state.live_waiters.get(&request_id).copied().unwrap_or(0) > 0;
-        self.store_result(&mut state, result)?;
+        self.store_result_with(&mut state, result, daemon_acknowledged)?;
         drop(state);
         self.completed.notify_waiters();
         Ok(delivered)
     }
 
-    fn store_result(&self, state: &mut QueueState, result: SubagentToolResult) -> Result<()> {
+    fn store_result_with(
+        &self,
+        state: &mut QueueState,
+        result: SubagentToolResult,
+        daemon_acknowledged: bool,
+    ) -> Result<()> {
         let request_id = result.request_id.clone();
         let mut next = state.clone();
+        // A local reply was never admitted, so the daemon never saw it and
+        // never needs to acknowledge it. If it were queued, keep the ordinary
+        // receipt path.
+        let never_queued = !next.requests.contains_key(&request_id);
         next.requests.remove(&request_id);
         next.claimed_requests.remove(&request_id);
         next.pending_local_review_requests.remove(&request_id);
@@ -3188,6 +3211,10 @@ impl SubagentEndpoint {
         self.write_result(&result)?;
         next.completions
             .insert(request_id.clone(), SubagentCompletion::from(&result));
+        if daemon_acknowledged && never_queued {
+            // No page will ever carry this completion to the daemon.
+            next.daemon_acknowledged.insert(request_id.clone());
+        }
         self.retire_receipts(&mut next)?;
         self.persist(&mut next)?;
         *state = next;
@@ -7011,7 +7038,7 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
     ) {
         match endpoint.try_local_handback(&mut request).await? {
             LocalHandbackOutcome::Handled(result) => {
-                endpoint.complete(result.clone())?;
+                endpoint.complete_local(result.clone())?;
                 drop(handback_guard);
                 return write_reply(
                     &mut write,
@@ -8258,5 +8285,134 @@ mod local_handback_retry_tests {
             crate::relay::LocalHandbackRecord::AlreadyDelivered
         );
         assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod local_handback_receipt_tests {
+    use super::*;
+    use crate::relay::RelayCell;
+    use crate::relay::test_support::{prompt, submit_relay};
+    use crate::worker_runtime::peer_client::test_support::{
+        CHILD_ID, INSTANCE, PARENT_ID, TestPeer, WorkerPair,
+    };
+    use mj_core::subagent::{SubagentKind, SubagentToolAction};
+
+    fn child_endpoint(pair: &WorkerPair) -> (SubagentEndpoint, Arc<RelayCell>) {
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(&pair.child_root, CHILD_ID, "test").unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(&pair.child_root).unwrap();
+        endpoint.relay = Some(relay.clone());
+        endpoint.subagent_kind = Some(SubagentKind::Worker);
+        endpoint.handback_tool = true;
+        (endpoint, relay)
+    }
+
+    fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
+        let mut owner = relay.lock().unwrap();
+        submit_relay(&mut owner, command_id, prompt("do the work"));
+        owner.claim_pending_commands(true).unwrap();
+        assert!(owner.originating_command_id().is_some());
+    }
+
+    async fn request(
+        endpoint: &SubagentEndpoint,
+        request: SubagentToolRequest,
+    ) -> serde_json::Value {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&request).unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker answers")
+        .unwrap();
+        served.await.unwrap().unwrap();
+        serde_json::from_str(line.trim()).unwrap()
+    }
+
+    async fn acknowledge(endpoint: &SubagentEndpoint, request_id: &str) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let (read, mut write) = client.into_split();
+        let mut body = serde_json::to_vec(&serde_json::json!({
+            "acknowledge_result": request_id,
+        }))
+        .unwrap();
+        body.push(b'\n');
+        write.write_all(&body).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            BufReader::new(read).read_line(&mut line),
+        )
+        .await
+        .expect("the worker acknowledges")
+        .unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    fn handback_request(id: &str) -> SubagentToolRequest {
+        SubagentToolRequest {
+            originating_command_id: None,
+            request_id: id.into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::Handback {
+                message: "done".into(),
+            },
+        }
+    }
+
+    /// Local handbacks never reach the daemon, so the daemon never
+    /// acknowledges them. Their receipts must still retire on the caller's
+    /// acknowledgement, or a long outage fills the 512-slot admission bound
+    /// and refuses later work.
+    #[tokio::test]
+    async fn local_handbacks_retire_without_daemon_acknowledgements() {
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        start_turn(&relay, "turn-1-prompt");
+        let count = mj_core::relay::RELAY_RETRY_ID_RETENTION + 1;
+        for index in 0..count {
+            let request_id = format!("local-report-{index:04}");
+            let reply = request(&endpoint, handback_request(&request_id)).await;
+            assert_eq!(reply["accepted"], true, "{reply}");
+            acknowledge(&endpoint, &request_id).await;
+        }
+        let (queued, completed) = endpoint.snapshot();
+        assert!(queued.is_empty());
+        assert!(
+            completed.len() <= mj_core::relay::RELAY_RETRY_ID_RETENTION,
+            "acknowledged local receipts are evictable, not stuck at {}",
+            completed.len()
+        );
+
+        // A later send is still admitted: the admission bound no longer
+        // counts receipts no daemon will ever acknowledge.
+        let parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, Vec::new()).await;
+        let send = SubagentToolRequest {
+            originating_command_id: None,
+            request_id: "send-after-outage".into(),
+            created_at_ms: 1,
+            action: SubagentToolAction::SendMessage {
+                child_session_id: PARENT_ID.into(),
+                message: "keep going".into(),
+            },
+        };
+        let reply = request(&endpoint, send).await;
+        assert_eq!(reply["accepted"], true, "{reply}");
+        let payload: serde_json::Value =
+            serde_json::from_str(reply["result"]["message"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "accepted", "{reply}");
+        parent.shutdown();
     }
 }

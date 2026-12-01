@@ -11054,3 +11054,106 @@ async fn reconcile_syncs_worker_recorded_handbacks_before_judging() {
         .expect("the finished child reaches its parent");
     assert_eq!(report.output.as_deref(), Some("the worker's report"));
 }
+
+/// A finished turn the child's worker delivered locally still needs a
+/// correction when it left a parent message unanswered. The correction must
+/// use its own key, or the parent relay deduplicates it against the local
+/// finish and the unanswered-message details disappear.
+#[tokio::test]
+async fn reconcile_sends_unanswered_correction_under_a_distinct_key() {
+    if !isolated_parked_test("reconcile_sends_unanswered_correction_under_a_distinct_key") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let conversation = locally_reportable_child("child-1", "task-1");
+    // The child accepted a parent wake, never answered it, and completed
+    // `task-1` afterwards; the wake's turn is older than the finish.
+    let mut wake = finished_turn("mailbox-wake-12345678");
+    wake.accepted_ordinal = Some(4);
+    wake.turn_start_position = Some(5);
+    wake.completed_ordinal = 6;
+    wake.outcome = mj_core::state::TurnOutcomeKind::Completed {
+        stop_reason: mj_core::acp::PROMPT_UNANSWERED_STOP_REASON.into(),
+    };
+    {
+        let connection =
+            rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_turn_usage VALUES ('child-1',?1,?2,?3,?4)",
+                rusqlite::params![
+                    wake.command_id,
+                    wake.completed_ordinal,
+                    wake.turn_start_position,
+                    serde_json::json!({"raw_outcome": wake}).to_string()
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms)
+                 VALUES ('child-1','parent-mail-1',1,'wake','mailbox-wake-12345678',1)",
+                [],
+            )
+            .unwrap();
+    }
+    let identity = mj_core::subagent::SubagentFinishIdentity::Turn {
+        start_position: 3,
+        completed_ordinal: 9,
+        state: "completed".into(),
+    };
+    let backend = child_backend(
+        "child-1",
+        conversation,
+        Vec::new(),
+        vec![mj_core::subagent::LocalFinishReceipt {
+            completed_ordinal: 9,
+            command_id: "task-1".into(),
+            event_key: mj_core::subagent::subagent_report_key("parent-1", "child-1", &identity),
+            identity: identity.clone(),
+        }],
+    );
+    let report = backend
+        .reconcile_child_report("parent-1", "child-1", 9)
+        .await
+        .unwrap();
+    assert!(
+        matches!(report, ChildReport::Told),
+        "{}",
+        child_report_name(&report)
+    );
+
+    let events = mj_controller::database::pending_mailbox_events(10).unwrap();
+    assert_eq!(events.len(), 1, "the correction is the only queued notice");
+    let event: mj_core::mailbox::MailboxEvent =
+        serde_json::from_str(&events[0].event_json).unwrap();
+    assert!(
+        event.key.starts_with("subagent-finished-unanswered-"),
+        "{event:?}"
+    );
+    assert_ne!(
+        event.key,
+        mj_core::subagent::subagent_report_key("parent-1", "child-1", &identity),
+        "the correction must not reuse the local finish key"
+    );
+    let mj_core::mailbox::MailboxEventBody::SubagentFinished { report } = event.body else {
+        panic!("the correction is a SubagentFinished report");
+    };
+    assert_eq!(report.child_session_id, "child-1");
+    assert_eq!(report.unanswered_event_keys, ["parent-mail-1"]);
+    assert_eq!(
+        mj_controller::database::load_report_mail("parent-1", "child-1")
+            .unwrap()
+            .unwrap()
+            .key,
+        event.key,
+        "the report mail reader sees correction deliveries too"
+    );
+    assert_eq!(
+        mj_controller::database::load_subagent("child-1")
+            .unwrap()
+            .unwrap()
+            .reported_finish,
+        Some(identity)
+    );
+}

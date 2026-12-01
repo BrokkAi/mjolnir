@@ -2265,6 +2265,31 @@ pub fn subagent_report_key(parent: &str, child: &str, identity: &SubagentFinishI
     )
 }
 
+/// Stable outbox identity for the correction that names a finish's unanswered
+/// messages when the child's worker already delivered the finish itself.
+///
+/// The prefix stays under `subagent-finished-` so the report scans that find
+/// finish rows by that prefix also find corrections. Its inputs include the
+/// unanswered keys, so a correction is distinct from the local finish key and
+/// a repeated reconciliation of the same set stays idempotent.
+pub fn subagent_unanswered_correction_key(
+    parent: &str,
+    child: &str,
+    identity: &SubagentFinishIdentity,
+    unanswered_event_keys: &[String],
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut keys: Vec<&str> = unanswered_event_keys.iter().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let bytes = serde_json::to_vec(&("unanswered-correction", parent, child, identity, keys))
+        .expect("finish identity and unanswered keys serialize");
+    format!(
+        "subagent-finished-unanswered-{}",
+        crate::hex::lower_hex(Sha256::digest(bytes))
+    )
+}
+
 pub fn validate_handback_message(kind: SubagentKind, message: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !message.trim().is_empty(),

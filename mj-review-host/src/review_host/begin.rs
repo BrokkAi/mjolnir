@@ -16,11 +16,15 @@ impl HostState {
             return;
         };
         if !desired
-            || sync
-                .protocol
-                .is_none_or(|protocol| protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)
+            || matches!(
+                sync.protocol,
+                Some(protocol) if protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+            )
             || (sync.worker_open == Some(true) && sync.in_flight.is_none())
         {
+            // A temporarily disconnected worker reports no protocol at all;
+            // that is not a reason to release the caller, so only a known
+            // older protocol answers immediately.
             let _ = reply.send(());
             return;
         }
@@ -61,10 +65,15 @@ impl HostState {
         let Some(sync) = self.review_open.get_mut(session_id) else {
             return;
         };
-        if sync
-            .protocol
-            .is_none_or(|protocol| protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)
-        {
+        if !desired {
+            // Closing or cancelling the review unblocks a caller that was
+            // waiting on a worker which may be disconnected.
+            resolve_confirm_open_waiters(sync);
+        }
+        if !matches!(
+            sync.protocol,
+            Some(protocol) if protocol >= mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL
+        ) {
             return;
         }
         if sync.worker_open == Some(desired)
