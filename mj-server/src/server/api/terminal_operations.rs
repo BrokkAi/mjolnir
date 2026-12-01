@@ -507,14 +507,20 @@ async fn cancel_lifecycle(
 async fn cancel_move(
     State(state): State<ServerState>,
     Path(session_id): Path<String>,
-    request: Option<Json<CancelMoveRequest>>,
+    body: Bytes,
 ) -> Result<StatusCode, ApiFailure> {
     let backend = dashboard_backend(&state)?;
+    let operation_id = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<CancelMoveRequest>(&body)
+            .map_err(|error| {
+                ApiFailure::bad_request(format!("invalid cancel move request: {error}"))
+            })?
+            .operation_id
+    };
     backend
-        .terminal_cancel_move(
-            session_id,
-            request.and_then(|Json(request)| request.operation_id),
-        )
+        .terminal_cancel_move(session_id, operation_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

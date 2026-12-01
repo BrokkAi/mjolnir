@@ -1472,6 +1472,7 @@ type FakeToolDetails =
 #[derive(Default)]
 struct FakeBackend {
     profile_backend: bool,
+    cancel_moves: terminal_operations::test_profile_backend::RecordedCancelMoves,
     bundle_calls: Mutex<Option<mpsc::Sender<BundleCall>>>,
     purge_calls: Mutex<Option<mpsc::Sender<PurgeCall>>>,
     wiki_restore_requests: Mutex<Vec<mj_client::daemon::WikiRestoreRequest>>,
@@ -1567,8 +1568,9 @@ impl FakeBackend {
 impl SubagentBackend for FakeBackend {
     fn dashboard_backend(&self) -> Option<Arc<dyn DashboardBackend>> {
         self.profile_backend.then(|| {
-            Arc::new(terminal_operations::test_profile_backend::ProfileBackend)
-                as Arc<dyn DashboardBackend>
+            Arc::new(terminal_operations::test_profile_backend::ProfileBackend {
+                cancel_moves: Arc::clone(&self.cancel_moves),
+            }) as Arc<dyn DashboardBackend>
         })
     }
     fn resolve_suspend_blockers(
@@ -10206,4 +10208,72 @@ async fn suspend_history_only_accepts_both_http_shapes_and_refuses_conflicting_m
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn cancel_move_reads_body_without_content_type_and_rejects_unreadable_json() {
+    let backend = Arc::new(FakeBackend {
+        profile_backend: true,
+        ..Default::default()
+    });
+    let (mut options, _actions, _snapshot_tx, _bundles, _client_state) =
+        api_options_with_client_state(
+            Arc::clone(&backend),
+            |_| {},
+            absent_preferences_path(),
+            None,
+        );
+    options.set_loopback_token("terminal-token".into());
+    let app = router(options);
+
+    // JSON body without Content-Type must still deliver operation_id instead
+    // of silently dropping it to None.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/session-1/move/cancel")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .body(Body::from(r#"{"operation_id":"move-old"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // Empty body selects omitted operation_id.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/sessions/session-1/move/cancel")
+                .header(AUTHORIZATION, "Bearer terminal-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // Unreadable JSON and unknown fields must fail 400 rather than cancelling
+    // whichever Move happens to be current.
+    for bad_body in ["not-json", r#"{"operationId":"move-old"}"#] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions/session-1/move/cancel")
+                    .header(AUTHORIZATION, "Bearer terminal-token")
+                    .body(Body::from(bad_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad_body}");
+    }
+
+    assert_eq!(
+        *backend.cancel_moves.lock().unwrap(),
+        vec![
+            ("session-1".to_owned(), Some("move-old".to_owned())),
+            ("session-1".to_owned(), None),
+        ]
+    );
 }

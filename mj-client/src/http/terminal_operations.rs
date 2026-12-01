@@ -59,6 +59,7 @@ pub struct RestartSessionRequest {
 /// Names the exact Move a move-scoped cancel may stop. The daemon refuses a
 /// stale operation id instead of cancelling whatever owns the session now.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CancelMoveRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,

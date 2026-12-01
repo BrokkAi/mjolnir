@@ -2052,6 +2052,87 @@ mod staged_in_place_tests {
         );
     }
 
+    /// Cancelling a fenced Move whose replacement harness already failed after
+    /// commit must preserve `MovePhase::Failed` and the destination `Error`,
+    /// never overwriting them as a settled cancellation.
+    #[test]
+    fn recover_cancelled_fenced_move_preserves_failed_after_commit() {
+        if !isolated("recover_cancelled_fenced_move_preserves_failed_after_commit") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let relay_root = seed_source_relay(&fixture.worker_root);
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        mj_worker::stand_in_relay::seed_failed_after_commit_hold(
+            &relay_root,
+            &operation.operation_id,
+        );
+        let store_id =
+            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+                .unwrap()
+                .operational_state()
+                .store_id
+                .unwrap();
+        operation.phase = MovePhase::DestinationStarting;
+        operation.cancellation_requested = true;
+        operation.in_place_state.fence_dispatch(store_id);
+        crate::database::save_move_operation(&operation).unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = runtime.block_on(async {
+            let channels = crate::session_manager::spawn_session_manager().unwrap();
+            let target = crate::controller::checkpoint::stand_in::latch_relay_target(
+                &relay_root,
+                None,
+                crate::controller::checkpoint::stand_in::ReleaseSupport::Supported,
+                false,
+            );
+            channels.targets.send(vec![target]).unwrap();
+            channels
+                .control
+                .wait_for_session(LATCH_RELAY_SESSION, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+            let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+            let outcome = fixture
+                .controller
+                .recover_move_managed_controlled(
+                    &admission,
+                    operation.clone(),
+                    &executor(),
+                    &channels.control,
+                )
+                .await
+                .unwrap();
+            channels.shutdown.shutdown().await.unwrap();
+            outcome
+        });
+
+        assert_eq!(outcome.outcome, "failed", "{outcome:?}");
+        let settled = crate::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.phase, MovePhase::Failed);
+        assert!(!settled.in_place_state.is_fenced());
+        let session = crate::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.state, SessionState::Error);
+        assert_eq!(session.last_profile, IN_PLACE_DESTINATION_PROFILE);
+        assert!(
+            session
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("startup failed")),
+            "{:?}",
+            session.last_error
+        );
+    }
+
     /// A dead worker whose disk launch already names the destination must be
     /// repaired as the destination, never restaged from the source profile.
     #[test]

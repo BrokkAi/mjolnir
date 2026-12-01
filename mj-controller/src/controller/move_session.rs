@@ -3187,7 +3187,7 @@ impl Controller {
             self.save_in_place_move_outcome(operation)?;
             return Ok(InPlaceMoveReconciliation::Resolved { message });
         };
-        let result: Result<String> = async {
+        let result: Result<InPlaceMoveReconciliation> = async {
             let mut relay = match MoveSourceRelay::lease(admission, manager, &id).await {
                 Ok(relay) => relay,
                 Err(error) if allow_checkpoint_only_reopen => {
@@ -3221,22 +3221,17 @@ impl Controller {
                 relay.0 = Some(Box::pin(super::checkpoint::adopt_restarted_checkpoint_relay(admission, &id, Some(manager), connection)).await?);
             }
             let conn = relay.0.as_mut().context("missing relay")?.connection_mut();
-            match Box::pin(self.reconcile_in_place_move_on_relay(
+            Box::pin(self.reconcile_in_place_move_on_relay(
                 operation,
                 conn,
                 executor,
                 MovePhase::Cancelled,
             ))
-            .await?
-            {
-                InPlaceMoveReconciliation::Resolved { message }
-                | InPlaceMoveReconciliation::FailedAfterCommit { message } => Ok(message),
-                InPlaceMoveReconciliation::NeedsRepair(reason) => Err(reason.into()),
-            }
+            .await
         }
         .await;
         match result {
-            Ok(message) => Ok(InPlaceMoveReconciliation::Resolved { message }),
+            Ok(outcome) => Ok(outcome),
             Err(error) => {
                 tracing::warn!(session_id = %id, %error, "could not reconcile cancelled in-place Move");
                 Ok(repair())
