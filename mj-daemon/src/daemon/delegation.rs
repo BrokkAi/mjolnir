@@ -919,13 +919,11 @@ pub(crate) async fn sync_child_handbacks_from_view(
         return Ok(());
     }
     let child = child_id.to_owned();
-    mj_core::runtime::spawn_blocking(move || -> Result<()> {
-        for handback in &handbacks {
-            mj_controller::database::record_subagent_handback(&child, handback)?;
-        }
-        Ok(())
+    let synced = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::sync_subagent_handbacks(&child, &handbacks)
     })
     .await??;
+    tracing::trace!(child_session_id = %child_id, synced, "synced worker-recorded handbacks");
     Ok(())
 }
 

@@ -72,6 +72,11 @@ struct FakeManager {
     /// How many of the next `SetReviewOpen` submissions fail as if the worker
     /// could not be reached.
     review_open_failures: usize,
+    /// Reviewer actions held unanswered so a preparation stays in flight.
+    held_reviewer_replies: Vec<(
+        ReviewerAction,
+        oneshot::Sender<anyhow::Result<ReviewerOutcome>>,
+    )>,
     _shutdown: mj_session_runtime::session_manager::SessionManagerShutdown,
     _targets: tokio::sync::watch::Sender<Vec<RelaySessionTarget>>,
 }
@@ -99,6 +104,7 @@ impl FakeManager {
             review_open_submits: Vec::new(),
             review_open_attempts: Vec::new(),
             review_open_failures: 0,
+            held_reviewer_replies: Vec::new(),
             _shutdown: channels.shutdown,
             _targets: channels.targets,
         };
@@ -237,6 +243,39 @@ impl FakeManager {
                 }
                 RemoteSessionRequest::Reviewer { action, reply, .. } => {
                     let _ = reply.send(answer_for(&action));
+                }
+                RemoteSessionRequest::Submit { reply, .. } => {
+                    let _ = reply.send(Ok(1));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The next `SetReviewOpen` submission, holding every reviewer action
+    /// unanswered so the review preparation being observed stays in flight.
+    async fn next_review_open_while_preparing(
+        &mut self,
+    ) -> (
+        bool,
+        oneshot::Sender<std::result::Result<u64, mj_client::session::SubmitFailure>>,
+    ) {
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+                .await
+                .expect("the host makes a request")
+                .expect("the manager is still running");
+            match request {
+                RemoteSessionRequest::Submit {
+                    command: RelayCommand::SetReviewOpen { open },
+                    reply,
+                    ..
+                } => {
+                    self.review_open_attempts.push(open);
+                    return (open, reply);
+                }
+                RemoteSessionRequest::Reviewer { action, reply, .. } => {
+                    self.held_reviewer_replies.push((action, reply));
                 }
                 RemoteSessionRequest::Submit { reply, .. } => {
                     let _ = reply.send(Ok(1));
@@ -6953,6 +6992,18 @@ async fn review_open_publications_never_overlap() {
     let mut manager = FakeManager::new(&session).await;
     let environment = FakeEnvironment::new();
     let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    // Wait for the initial startup sweep before observing so the first
+    // `SetReviewOpen(true)` comes from `start()` rather than `!startup_ready`.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(host.has_open_review(&session).await, Ok(false)) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("startup sweep completes");
     host.observe(
         &session,
         &view_of(
@@ -6970,7 +7021,7 @@ async fn review_open_publications_never_overlap() {
     assert!(first_open, "opening the review publishes open first");
 
     // End the review while the open publication is still unanswered.
-    let _ = host.resolve(&session, Resolution::Cancelled).await;
+    host.resolve(&session, Resolution::Cancelled).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if matches!(host.has_open_review(&session).await, Ok(false)) {
@@ -7003,5 +7054,175 @@ async fn review_open_publications_never_overlap() {
         "the close is published after the open completes"
     );
     second_reply.send(Ok(1)).unwrap();
+    host.shutdown().await.unwrap();
+}
+
+/// The sessions whose publication state the host currently holds.
+async fn review_open_sessions(host: &TurnReviewHost) -> Vec<String> {
+    let (reply, answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::ReviewOpenSessions { reply })
+        .unwrap();
+    answer.await.unwrap()
+}
+
+/// Review 1's close can still be in flight when Review 2 opens. The host is
+/// the one serialized publisher, so the confirmation waits through the close
+/// and resolves only after `SetReviewOpen(true)` commits.
+#[tokio::test]
+async fn confirm_review_open_waits_through_an_in_flight_close() {
+    let session = session_id("confirm-open-fifo");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.events
+        .send(HostEvent::RestoreGroups {
+            groups: Vec::new(),
+            abandoned_children: Vec::new(),
+        })
+        .unwrap();
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    tokio::task::yield_now().await;
+
+    // Review 1 opens; its preparation is held so the review stays open work.
+    let (start_reply, _start_answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::StartPush {
+            session_id: session.clone(),
+            scope: ReviewScope::Workspace,
+            reply: start_reply,
+        })
+        .unwrap();
+    let (opened, opened_reply) = manager.next_review_open_while_preparing().await;
+    assert!(opened);
+    opened_reply.send(Ok(1)).unwrap();
+
+    // Review 1 closes while the host is publishing `false`; hold that RPC.
+    host.resolve(&session, Resolution::Cancelled).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(host.has_open_review(&session).await, Ok(false)) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("review 1 ends");
+    let (closing, closing_reply) = manager.next_review_open_while_preparing().await;
+    assert!(!closing, "the close is published first");
+
+    // Review 2 opens while `false` is unanswered.
+    let (start_reply, _start_answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::StartPush {
+            session_id: session.clone(),
+            scope: ReviewScope::Workspace,
+            reply: start_reply,
+        })
+        .unwrap();
+    let confirm_host = host.clone();
+    let confirm_session = session.clone();
+    let mut confirming = mj_core::runtime::spawn(async move {
+        confirm_host.confirm_review_open(&confirm_session).await;
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut confirming)
+            .await
+            .is_err(),
+        "the confirmation must wait for the in-flight close"
+    );
+
+    // The close commits, and the host dispatches the open next.
+    closing_reply.send(Ok(1)).unwrap();
+    let (opened, opened_reply) = manager.next_review_open_while_preparing().await;
+    assert!(opened, "the open is published after the close");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut confirming)
+            .await
+            .is_err(),
+        "the confirmation must wait for the open to commit"
+    );
+    opened_reply.send(Ok(1)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), confirming)
+        .await
+        .expect("the confirmation resolves after the open commits")
+        .unwrap();
+
+    // The worker holds the open review now, so a second confirmation is
+    // immediate and publishes nothing.
+    let attempts = manager.review_open_attempts.len();
+    tokio::time::timeout(Duration::from_secs(1), host.confirm_review_open(&session))
+        .await
+        .expect("an already-open review confirms immediately");
+    assert_eq!(manager.review_open_attempts.len(), attempts);
+    host.shutdown().await.unwrap();
+}
+
+/// A removed session's publication entry is pruned, but not while one of its
+/// publications is still in flight; the next retain after it finishes drops it.
+#[tokio::test]
+async fn retain_sessions_prunes_idle_review_open_state() {
+    let session = session_id("reviewopen-retain");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    let host = TurnReviewHost::spawn_in(manager.control.clone(), armed(None), environment.clone());
+    host.events
+        .send(HostEvent::RestoreGroups {
+            groups: Vec::new(),
+            abandoned_children: Vec::new(),
+        })
+        .unwrap();
+    host.observe(
+        &session,
+        &view_of(
+            &session,
+            mj_core::state::MaterializedExecutionState::Idle,
+            false,
+        ),
+    );
+    tokio::task::yield_now().await;
+    assert_eq!(
+        review_open_sessions(&host).await.as_slice(),
+        std::slice::from_ref(&session)
+    );
+
+    // Hold a publication in flight, then remove the session from the live set.
+    let (start_reply, _start_answer) = oneshot::channel();
+    host.events
+        .send(HostEvent::StartPush {
+            session_id: session.clone(),
+            scope: ReviewScope::Workspace,
+            reply: start_reply,
+        })
+        .unwrap();
+    let (opened, opened_reply) = manager.next_review_open_while_preparing().await;
+    assert!(opened);
+    host.retain_sessions(std::collections::BTreeSet::new());
+    assert_eq!(
+        review_open_sessions(&host).await.as_slice(),
+        std::slice::from_ref(&session),
+        "an in-flight publication keeps its entry"
+    );
+
+    opened_reply.send(Ok(1)).unwrap();
+    for _ in 0..100 {
+        host.retain_sessions(std::collections::BTreeSet::new());
+        if review_open_sessions(&host).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        review_open_sessions(&host).await.is_empty(),
+        "the entry is pruned once its publication finishes"
+    );
     host.shutdown().await.unwrap();
 }

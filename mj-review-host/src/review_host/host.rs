@@ -195,6 +195,28 @@ impl TurnReviewHost {
             .map(|_| ())
     }
 
+    /// Waits until the session's worker has journaled that a review is open.
+    ///
+    /// The host is the one serialized publisher of `review_open`, so this
+    /// waits through any publication already in flight (including a stale
+    /// close) and resolves only after `SetReviewOpen { open: true }` commits.
+    /// A failed attempt also resolves the caller, so a disconnected worker
+    /// never blocks a `RequestReview`; the next view retries the publication.
+    pub async fn confirm_review_open(&self, session_id: &str) {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .events
+            .send(HostEvent::ConfirmReviewOpen {
+                session_id: session_id.to_owned(),
+                reply,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = answer.await;
+    }
+
     /// Whether `session_id` has a review open. The host's own slots answer, so
     /// callers never infer this from a copy of the review views. A session
     /// with an open review is waiting for its verdict.

@@ -1,6 +1,37 @@
 use super::*;
 
 impl HostState {
+    /// Answer a `RequestReview` caller once this session's worker journals
+    /// that a review is open.
+    ///
+    /// Every publication goes through this host, so this is where an in-flight
+    /// close is ordered before the new open: the caller waits for the close to
+    /// finish and for `SetReviewOpen { open: true }` to commit.
+    pub fn confirm_review_open(&mut self, session_id: String, reply: oneshot::Sender<()>) {
+        let desired = self.desired_review_open(&session_id);
+        let Some(sync) = self.review_open.get_mut(&session_id) else {
+            // The host holds no view (and so no protocol) for this session
+            // yet; there is no publication to serialize against.
+            let _ = reply.send(());
+            return;
+        };
+        if !desired
+            || sync
+                .protocol
+                .is_none_or(|protocol| protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)
+            || (sync.worker_open == Some(true) && sync.in_flight.is_none())
+        {
+            let _ = reply.send(());
+            return;
+        }
+        // A close (or another publication) is in flight, or the worker does
+        // not hold an open review yet. Retry a previously failed publication
+        // now; `handle` reconciles after this event and sends `true` as soon
+        // as nothing is in flight.
+        sync.failed_desired = None;
+        sync.confirm_open_waiters.push(reply);
+    }
+
     /// Whether this session's worker should consider a review open.
     ///
     /// This is the host's own `has_open_work` view plus startup: until the
@@ -280,4 +311,11 @@ async fn run_review_off(
         "review": "off",
         "message": "Review is off for this session: no reviewers ran. You may push.",
     }))
+}
+
+/// Resolve every `RequestReview` caller waiting for this session's open.
+pub fn resolve_confirm_open_waiters(sync: &mut ReviewOpenSync) {
+    for waiter in sync.confirm_open_waiters.drain(..) {
+        let _ = waiter.send(());
+    }
 }

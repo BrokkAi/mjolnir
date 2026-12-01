@@ -838,6 +838,114 @@ pub(super) fn record_subagent_handback_to(
 ) -> Result<bool> {
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let inserted = insert_subagent_handback_in(&tx, child_session_id, handback)?;
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Record every handback whose carried turn is not stored yet, in one write.
+///
+/// A steady-state sweep usually has nothing new to record, so the existing
+/// turns are read first and an empty difference costs no write transaction.
+pub fn sync_subagent_handbacks(
+    child_session_id: &str,
+    handbacks: &[mj_core::subagent::SubagentHandback],
+) -> Result<usize> {
+    if handbacks.is_empty() {
+        return Ok(0);
+    }
+    let missing = {
+        let reader = open_reader(&database_path())?;
+        missing_subagent_handbacks(&reader, child_session_id, handbacks)?
+    };
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    let child = child_session_id.to_owned();
+    submit_database_write("sync_subagent_handbacks", move |_| {
+        write_missing_subagent_handbacks(&database_path(), &child, &missing)
+    })
+}
+
+#[cfg(test)]
+pub(super) fn sync_subagent_handbacks_to(
+    path: &Path,
+    child_session_id: &str,
+    handbacks: &[mj_core::subagent::SubagentHandback],
+) -> Result<usize> {
+    let missing = {
+        let reader = open_reader(path)?;
+        missing_subagent_handbacks(&reader, child_session_id, handbacks)?
+    };
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    write_missing_subagent_handbacks(path, child_session_id, &missing)
+}
+
+/// The handbacks whose carried turn is absent from the store, deduplicated by
+/// carried root within the slice.
+fn missing_subagent_handbacks(
+    connection: &Connection,
+    child_session_id: &str,
+    handbacks: &[mj_core::subagent::SubagentHandback],
+) -> Result<Vec<mj_core::subagent::SubagentHandback>> {
+    let mut existing: BTreeSet<String> = BTreeSet::new();
+    {
+        let mut turns = connection
+            .prepare("SELECT root_command_id FROM subagent_turn_handbacks WHERE session_id=?1")?;
+        for root in turns.query_map([child_session_id], |row| row.get::<_, String>(0))? {
+            existing.insert(mj_core::continuation::carried_command(&root?).to_owned());
+        }
+    }
+    let latest: Option<String> = connection
+        .query_row(
+            "SELECT handback_command_id FROM subagent_handbacks
+              WHERE child_session_id=?1 AND handback_command_id IS NOT NULL",
+            [child_session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(latest) = latest {
+        existing.insert(mj_core::continuation::carried_command(&latest).to_owned());
+    }
+    Ok(handbacks
+        .iter()
+        .filter(|handback| {
+            let root = mj_core::continuation::carried_command(&handback.command_id);
+            existing.insert(root.to_owned())
+        })
+        .cloned()
+        .collect())
+}
+
+fn write_missing_subagent_handbacks(
+    path: &Path,
+    child_session_id: &str,
+    handbacks: &[mj_core::subagent::SubagentHandback],
+) -> Result<usize> {
+    let mut connection = open(path)?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut inserted = 0;
+    for handback in handbacks {
+        inserted += usize::from(insert_subagent_handback_in(
+            &tx,
+            child_session_id,
+            handback,
+        )?);
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Insert one handback inside an open immediate transaction, with the same
+/// per-turn idempotency and turn-order guard every caller uses. Returns
+/// whether this call recorded the turn.
+fn insert_subagent_handback_in(
+    tx: &rusqlite::Transaction<'_>,
+    child_session_id: &str,
+    handback: &mj_core::subagent::SubagentHandback,
+) -> Result<bool> {
     let root = mj_core::continuation::carried_command(&handback.command_id);
     let recorded_for: Option<String> = tx
         .query_row(
@@ -919,7 +1027,6 @@ pub(super) fn record_subagent_handback_to(
         )?;
     }
     drop(turns);
-    tx.commit()?;
     Ok(true)
 }
 

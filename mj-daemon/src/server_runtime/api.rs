@@ -618,10 +618,11 @@ impl ExportRuntime for RuntimeState {
                 )
                 .await
                 .map_err(|error| anyhow!("request_review refused: {}", error.0))?;
-            // The review is open in the host now. Publish that fact on the
-            // worker's own journal before the caller can hand back: a local
-            // handback must never settle against a review that is already open.
-            self.confirm_review_open_for(&session_id).await;
+            // The review is open in the host now. The host is the single
+            // serialized publisher of `review_open`, so this waits through any
+            // publication already in flight and for `true` to commit before
+            // the caller can hand back.
+            self.review_host().confirm_review_open(&session_id).await;
             Ok(accepted)
         })
     }
@@ -3051,8 +3052,6 @@ impl ApiBackend {
                 else {
                     continue;
                 };
-                crate::daemon::delegation::sync_child_handbacks_from_view(&id, Some(&operational))
-                    .await?;
                 if operational.locally_reported_finishes.iter().any(|receipt| {
                     receipt.completed_ordinal == *completed_ordinal && &receipt.identity == identity
                 }) {

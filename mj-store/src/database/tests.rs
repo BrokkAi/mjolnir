@@ -11302,3 +11302,78 @@ fn a_locally_reported_finish_moves_only_the_reported_marker() {
         .unwrap();
     assert_eq!(outbox, 0, "a local finish writes no duplicate outbox row");
 }
+
+/// Steady-state handback sweeps read first: a batch whose turns are already
+/// stored opens no write transaction, and a mixed batch inserts only the
+/// missing turns once, in one transaction.
+#[test]
+fn sync_subagent_handbacks_writes_only_missing_turns_and_reads_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sync-handbacks.sqlite3");
+    let (_, child) = subagent_pair(&path);
+    let handback = |command_id: &str, message: &str, recorded_at_ms: i64| {
+        mj_core::subagent::SubagentHandback {
+            command_id: command_id.into(),
+            message: message.into(),
+            recorded_at_ms,
+        }
+    };
+    let first = handback("turn-a", "a", 1);
+    let second = handback("turn-b", "b", 2);
+    // A restart continuation carries `turn-a`; it is not a new turn.
+    let duplicate = handback("auto-continue-restart-1-turn-a", "duplicate", 3);
+    let batch = vec![first.clone(), second.clone(), duplicate];
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &batch).unwrap(),
+        2,
+        "one row per carried turn"
+    );
+    let rows: Vec<(String, String)> = {
+        let connection = open_reader(&path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=?1 ORDER BY root_command_id")
+            .unwrap();
+        statement
+            .query_map([&child.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows,
+        [
+            ("turn-a".to_owned(), "a".to_owned()),
+            ("turn-b".to_owned(), "b".to_owned()),
+        ]
+    );
+
+    let data_version = |path: &std::path::Path| -> i64 {
+        open_reader(path)
+            .unwrap()
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = data_version(&path);
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &batch).unwrap(),
+        0,
+        "an identical repeat records nothing"
+    );
+    assert_eq!(
+        data_version(&path),
+        before,
+        "the steady-state repeat opens no write transaction"
+    );
+
+    // Only the new turn is written; an already-known turn in the same batch
+    // is skipped.
+    let third = handback("turn-c", "c", 4);
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &[first, third]).unwrap(),
+        1
+    );
+    assert_eq!(
+        sync_subagent_handbacks_to(&path, &child.id, &[second]).unwrap(),
+        0
+    );
+}

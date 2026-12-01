@@ -17,6 +17,13 @@ pub enum HostEvent {
         desired: bool,
         result: Result<(), String>,
     },
+    /// A `RequestReview` completion waits until the worker's journal says a
+    /// review is open. The host serializes this with every publication, so a
+    /// stale close can never land after the new open.
+    ConfirmReviewOpen {
+        session_id: String,
+        reply: oneshot::Sender<()>,
+    },
     /// Drop the retained last-view (with its full transcript) for every session
     /// no longer in the live set. Without this, `sessions` keeps a
     /// `MaterializedSession` per session ever observed and never releases it.
@@ -173,6 +180,11 @@ pub enum HostEvent {
         abandoned_children: Vec<String>,
     },
     StartupRecoveryFailed(String),
+    /// Test-only: the sessions whose publication state the host still holds.
+    #[cfg(test)]
+    ReviewOpenSessions {
+        reply: oneshot::Sender<Vec<String>>,
+    },
     Shutdown {
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -518,6 +530,10 @@ pub struct ReviewOpenSync {
     /// retried only when a view shows the worker still disagrees, never in a
     /// tight loop while the worker is unreachable.
     pub failed_desired: Option<bool>,
+    /// `RequestReview` callers waiting for the worker to journal `open`.
+    /// They resolve only after `true` commits (or the attempt fails), never
+    /// before an earlier close has finished.
+    pub confirm_open_waiters: Vec<oneshot::Sender<()>>,
 }
 
 /// A review being prepared: its capture and its reviewer choice.

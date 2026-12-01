@@ -1,3 +1,4 @@
+use super::begin::resolve_confirm_open_waiters;
 use super::*;
 
 impl HostState {
@@ -95,6 +96,13 @@ impl HostState {
                     // A fresh view is the retry trigger after a failed
                     // publication.
                     sync.failed_desired = None;
+                    if sync.in_flight.is_none()
+                        && (worker_review_open == Some(true)
+                            || protocol
+                                .is_none_or(|p| p < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL))
+                    {
+                        resolve_confirm_open_waiters(sync);
+                    }
                 } else {
                     self.review_open.insert(
                         session_id.clone(),
@@ -103,6 +111,7 @@ impl HostState {
                             worker_open: worker_review_open,
                             in_flight: None,
                             failed_desired: None,
+                            confirm_open_waiters: Vec::new(),
                         },
                     );
                 }
@@ -113,6 +122,7 @@ impl HostState {
                 desired,
                 result,
             } => {
+                let still_desired = self.desired_review_open(&session_id);
                 if let Some(sync) = self.review_open.get_mut(&session_id) {
                     if sync.in_flight == Some(desired) {
                         sync.in_flight = None;
@@ -121,21 +131,45 @@ impl HostState {
                         Ok(()) => {
                             sync.worker_open = Some(desired);
                             sync.failed_desired = None;
+                            // A close that committed while a review is open
+                            // now must not release the caller: the next
+                            // reconcile publishes `true` first.
+                            if desired || !still_desired {
+                                resolve_confirm_open_waiters(sync);
+                            }
                         }
                         Err(ref error) => {
                             sync.failed_desired = Some(desired);
-                            tracing::debug!(
-                                session_id = %session_id,
-                                open = desired,
-                                %error,
-                                "could not publish review-open; retrying on the next view"
-                            );
+                            if desired || !still_desired {
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    open = desired,
+                                    %error,
+                                    "could not publish review-open; RequestReview proceeds and the next view retries"
+                                );
+                                resolve_confirm_open_waiters(sync);
+                            } else {
+                                // A failed close may still have reached the
+                                // worker before the link broke. Clear the
+                                // assumed open state so the follow-up reconcile
+                                // publishes `true` and settles any waiters.
+                                sync.worker_open = None;
+                                tracing::debug!(
+                                    session_id = %session_id,
+                                    open = desired,
+                                    %error,
+                                    "could not publish review-open; retrying on the next view"
+                                );
+                            }
                         }
                     }
                 }
                 // `handle` reconciles after this event: a success sends any
                 // newer desired value in order, and a failure is not retried
                 // until a view reports the worker still disagrees.
+            }
+            HostEvent::ConfirmReviewOpen { session_id, reply } => {
+                self.confirm_review_open(session_id, reply)
             }
             HostEvent::Retain { live } => self.retain_sessions(&live),
             HostEvent::StartPush {
@@ -376,6 +410,10 @@ impl HostState {
                     }
                 }
             }
+            #[cfg(test)]
+            HostEvent::ReviewOpenSessions { reply } => {
+                let _ = reply.send(self.review_open.keys().cloned().collect());
+            }
             HostEvent::Shutdown { reply } => {
                 let result = self.shutdown().await;
                 let _ = reply.send(result);
@@ -527,6 +565,14 @@ impl HostState {
         }
         self.sessions
             .retain(|session_id, _| live.contains(session_id));
+        // A removed session's publication state is only worth keeping until
+        // its last in-flight command finishes or a caller is still waiting on
+        // it; the next retain drops it then.
+        self.review_open.retain(|session_id, sync| {
+            live.contains(session_id)
+                || sync.in_flight.is_some()
+                || !sync.confirm_open_waiters.is_empty()
+        });
         self.release_idle_state(live);
     }
 }

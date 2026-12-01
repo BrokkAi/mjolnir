@@ -256,44 +256,6 @@ impl RuntimeState {
         &self.review_host
     }
 
-    /// Make a protocol-101 worker's relay journal say a review is open before
-    /// a `RequestReview` is completed to its caller.
-    ///
-    /// The review host publishes the same fact from session views, but its
-    /// publication is asynchronous. The worker must know a review is open
-    /// before the request that opened it is completed, so a concurrent
-    /// `handback` cannot settle locally in between. A disconnected worker is
-    /// not an error here: the review host retries from the next view.
-    pub(crate) async fn confirm_review_open_for(&self, session_id: &str) {
-        let Ok(handle) = self.session_manager.session(session_id.to_owned()).await else {
-            return;
-        };
-        let Some(snapshot) = handle.view().snapshot else {
-            return;
-        };
-        if snapshot
-            .operational
-            .relay_protocol_version
-            .is_none_or(|protocol| protocol < mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)
-            || snapshot.operational.review_open
-        {
-            return;
-        }
-        let Ok(command_id) = new_command_id("review-open") else {
-            return;
-        };
-        if let Err(error) = handle
-            .submit(command_id, RelayCommand::SetReviewOpen { open: true })
-            .await
-        {
-            tracing::warn!(
-                session_id,
-                error = %format!("{error:#}"),
-                "could not publish review-open to the worker before completing RequestReview"
-            );
-        }
-    }
-
     /// Whether `child_id` is still waiting for its review's verdict, so its
     /// ended turn or recorded handback is not final. Delegation completion,
     /// parent report reconciliation and the handback tool all ask here. The
