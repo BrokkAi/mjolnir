@@ -727,10 +727,23 @@ impl RuntimeState {
     }
 
     fn clear_fenced_move_recovery(&self, session_id: &str) {
-        self.fenced_move_recovery
+        self.clear_fenced_move_recovery_for(session_id, None);
+    }
+
+    /// Clear recovery state only while it still belongs to `operation_id`, so
+    /// a stale caller never discards a newer Move's attempt or backoff.
+    fn clear_fenced_move_recovery_for(&self, session_id: &str, operation_id: Option<&str>) {
+        let mut entries = self
+            .fenced_move_recovery
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session_id);
+            .unwrap_or_else(PoisonError::into_inner);
+        if operation_id.is_none_or(|operation_id| {
+            entries
+                .get(session_id)
+                .is_some_and(|entry| entry.operation_id == operation_id)
+        }) {
+            entries.remove(session_id);
+        }
     }
 
     /// Whether a fresh connection still needs this daemon to spawn recovery.
@@ -810,6 +823,7 @@ impl RuntimeState {
         session_id: &str,
         connection_generation: Option<u64>,
         force: bool,
+        expected_operation_id: Option<&str>,
     ) -> Result<bool> {
         let committed_operation = self
             .owner()
@@ -828,8 +842,21 @@ impl RuntimeState {
                 }
             }
         };
+        if let Some(expected) = expected_operation_id
+            && operation
+                .as_ref()
+                .map(|operation| operation.operation_id.as_str())
+                != Some(expected)
+        {
+            // The row is no longer the Move this caller decided on. Leave the
+            // newer Move's recovery state (and the row itself) untouched.
+            if force {
+                bail!("Move {expected} is no longer current for session {session_id}");
+            }
+            return Ok(false);
+        }
         let Some(operation) = operation.filter(Self::fenced_in_place_move_needs_recovery) else {
-            self.clear_fenced_move_recovery(session_id);
+            self.clear_fenced_move_recovery_for(session_id, expected_operation_id);
             return Ok(false);
         };
         let operation_id = operation.operation_id.clone();
@@ -1112,7 +1139,7 @@ impl RuntimeState {
             };
             if let Some(generation) = pending
                 && let Err(error) = state
-                    .maybe_recover_fenced_in_place_move(&session_id, Some(generation), false)
+                    .maybe_recover_fenced_in_place_move(&session_id, Some(generation), false, None)
                     .await
             {
                 tracing::debug!(
@@ -1162,7 +1189,7 @@ impl RuntimeState {
         if operation.in_place && operation.phase == MovePhase::DispatchReleased {
             self.clear_fenced_move_recovery(session_id);
             if !self
-                .maybe_recover_fenced_in_place_move(session_id, None, true)
+                .maybe_recover_fenced_in_place_move(session_id, None, true, None)
                 .await?
             {
                 // The row settled between the read and admission; nothing is
@@ -1178,7 +1205,7 @@ impl RuntimeState {
         if operation.awaits_worker_reload() {
             self.clear_fenced_move_recovery(session_id);
             if !self
-                .maybe_recover_fenced_in_place_move(session_id, None, true)
+                .maybe_recover_fenced_in_place_move(session_id, None, true, None)
                 .await?
             {
                 return Ok(CancelLifecycleOutcome::NotRunning);
@@ -1293,9 +1320,14 @@ impl RuntimeState {
             return Ok(CancelLifecycleOutcome::NotRunning);
         }
         if operation.in_place && operation.phase == MovePhase::DispatchReleased {
-            self.clear_fenced_move_recovery(session_id);
+            self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
-                .maybe_recover_fenced_in_place_move(session_id, None, true)
+                .maybe_recover_fenced_in_place_move(
+                    session_id,
+                    None,
+                    true,
+                    Some(&operation.operation_id),
+                )
                 .await?
             {
                 return Ok(CancelLifecycleOutcome::NotRunning);
@@ -1307,9 +1339,14 @@ impl RuntimeState {
             return Ok(CancelLifecycleOutcome::CompletingDispatchReleased);
         }
         if operation.awaits_worker_reload() {
-            self.clear_fenced_move_recovery(session_id);
+            self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
-                .maybe_recover_fenced_in_place_move(session_id, None, true)
+                .maybe_recover_fenced_in_place_move(
+                    session_id,
+                    None,
+                    true,
+                    Some(&operation.operation_id),
+                )
                 .await?
             {
                 return Ok(CancelLifecycleOutcome::NotRunning);
@@ -1960,7 +1997,7 @@ mod fenced_recovery_tests {
         runtime.block_on(async {
             assert!(
                 state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(7), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(7), false, None)
                     .await
                     .unwrap()
             );
@@ -1976,7 +2013,7 @@ mod fenced_recovery_tests {
             // The returned-lease view republishes the same connection.
             assert!(
                 !state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(7), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(7), false, None)
                     .await
                     .unwrap()
             );
@@ -1987,7 +2024,7 @@ mod fenced_recovery_tests {
             // A reconnect during the backoff does not bypass it.
             assert!(
                 !state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(8), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(8), false, None)
                     .await
                     .unwrap()
             );
@@ -2000,7 +2037,7 @@ mod fenced_recovery_tests {
             let (_, _, next_allowed_at) = entry(&state, LATCH_RELAY_SESSION).unwrap();
             tokio::time::sleep_until(next_allowed_at.unwrap() + Duration::from_millis(10)).await;
             let _ = state
-                .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(8), false)
+                .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(8), false, None)
                 .await;
             wait_for_failures(&state, LATCH_RELAY_SESSION, 2).await;
             assert_eq!(
@@ -2051,7 +2088,7 @@ mod fenced_recovery_tests {
                 .unwrap();
             assert!(
                 !state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(9), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(9), false, None)
                     .await
                     .unwrap()
             );
@@ -2067,7 +2104,7 @@ mod fenced_recovery_tests {
 
             assert!(
                 state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(9), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(9), false, None)
                     .await
                     .unwrap()
             );
@@ -2447,7 +2484,7 @@ mod fenced_recovery_tests {
         runtime.block_on(async {
             assert!(
                 state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(1), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(1), false, None)
                     .await
                     .unwrap()
             );
@@ -2462,7 +2499,7 @@ mod fenced_recovery_tests {
             // further updates for the same connection.
             assert!(
                 !state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(2), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(2), false, None)
                     .await
                     .unwrap()
             );
@@ -2475,7 +2512,7 @@ mod fenced_recovery_tests {
             );
             assert!(
                 !state
-                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(2), false)
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(2), false, None)
                     .await
                     .unwrap()
             );
@@ -2494,6 +2531,65 @@ mod fenced_recovery_tests {
                 Some(2),
                 "the pending connection consumed the automatic retry"
             );
+        });
+    }
+
+    /// A forced recovery pinned to an old Move must not touch or admit a
+    /// newer fenced Move that took its place.
+    #[test]
+    fn forced_recovery_refuses_a_stale_move_operation() {
+        if !isolated("forced_recovery_refuses_a_stale_move_operation") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let mut operation = save_fenced_move(MovePhase::Failed, false);
+        operation.operation_id = "move-new".into();
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (state, _upgrades, _channels) = runtime.block_on(async { failing_runtime() });
+        runtime.block_on(async {
+            {
+                let mut entries = state
+                    .fenced_move_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut entry = super::FencedMoveRecoveryState::new(&operation);
+                entry.last_admitted_generation = Some(9);
+                entries.insert(LATCH_RELAY_SESSION.to_owned(), entry);
+            }
+            let error = state
+                .maybe_recover_fenced_in_place_move(
+                    LATCH_RELAY_SESSION,
+                    None,
+                    true,
+                    Some("move-old"),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no longer current"),
+                "{error:#}"
+            );
+            let preserved = recovery_state(&state, LATCH_RELAY_SESSION)
+                .expect("the newer Move keeps its recovery state");
+            assert_eq!(preserved.operation_id, "move-new");
+            assert_eq!(preserved.last_admitted_generation, Some(9));
+            assert!(
+                state
+                    .owner()
+                    .lifecycle
+                    .get(LATCH_RELAY_SESSION)
+                    .is_none_or(|active| !active.is_running()),
+                "a stale forced recovery admits nothing"
+            );
+            let saved = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.operation_id, "move-new");
+            assert!(!saved.cancellation_requested);
         });
     }
 }

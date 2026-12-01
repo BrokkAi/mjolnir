@@ -1398,7 +1398,27 @@ mod staged_in_place_tests {
         .env("MJ_WORKER_BINARY", fake_worker_dispatcher())
         .env(LATCH_RECORD_SUBAGENT_ADMISSION, "1")
         .isolated_store(dir.path());
-        child.run();
+        // A worker restart runs `worker prepare-harness` on the staged binary.
+        // The bare dispatcher has no behavior file beside it, so these cases
+        // install a complete fake worker and name it for the child.
+        if matches!(
+            name,
+            "repair_applies_a_committed_destination_before_restaging"
+                | "repair_applies_a_committed_destination_with_a_recreated_store"
+        ) {
+            let worker_dir = tempfile::tempdir().unwrap();
+            mj_core::test_hooks::install_fake_worker(
+                worker_dir.path(),
+                "mj-worker",
+                "#!/bin/sh\nexit 0\n",
+            );
+            child
+                .env("MJ_WORKER_BINARY", worker_dir.path().join("mj-worker"))
+                .run();
+            drop(worker_dir);
+        } else {
+            child.run();
+        }
         false
     }
 
@@ -1976,6 +1996,102 @@ mod staged_in_place_tests {
         let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
         let owner = crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
             .unwrap();
+        let error = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(owner.scope(async {
+                fixture
+                    .controller
+                    .repair_existing_environment(
+                        LATCH_RELAY_SESSION,
+                        crate::controller::resume::RetainedWorker::Live,
+                        false,
+                        &executor(),
+                    )
+                    .await
+            }))
+            .unwrap_err();
+        // A failed replacement harness is a settled destination failure, not a
+        // ready session: repair must report it and never publish Running.
+        assert!(format!("{error:#}").contains("startup failed"), "{error:#}");
+        let repaired = crate::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.state, SessionState::Error);
+        assert_eq!(repaired.last_profile, IN_PLACE_DESTINATION_PROFILE);
+        assert!(
+            repaired
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("startup failed")),
+            "{:?}",
+            repaired.last_error
+        );
+        assert!(
+            !repaired
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("Retry Resume when the target is reachable")),
+            "a settled reload failure must keep its own message: {:?}",
+            repaired.last_error
+        );
+        let settled = crate::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.phase, MovePhase::Failed);
+        assert!(settled.in_place_expected_store_id.is_none());
+        let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+            .unwrap()
+            .operational_state();
+        assert!(relay.in_place_move_hold.is_none());
+        assert!(
+            subagent_admission_open(&relay_root),
+            "repair settles the hold and reopens sub-agent admission"
+        );
+    }
+
+    /// A dead worker whose disk launch already names the destination must be
+    /// repaired as the destination, never restaged from the source profile.
+    #[test]
+    fn repair_applies_a_committed_destination_before_restaging() {
+        if isolated("repair_applies_a_committed_destination_before_restaging") {
+            committed_destination_repair_case(true);
+        }
+    }
+
+    /// The same committed destination must survive a relay journal that was
+    /// recreated (no hold to consult).
+    #[test]
+    fn repair_applies_a_committed_destination_with_a_recreated_store() {
+        if isolated("repair_applies_a_committed_destination_with_a_recreated_store") {
+            committed_destination_repair_case(false);
+        }
+    }
+
+    /// A retained relay can hold a dispatch hold whose Move row is gone. Repair
+    /// must still release it before publishing the session as running.
+    #[test]
+    fn repair_releases_an_orphaned_hold_without_a_move_row() {
+        if !isolated("repair_releases_an_orphaned_hold_without_a_move_row") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let relay_root = seed_source_relay(&fixture.worker_root);
+        mj_worker::stand_in_relay::seed_in_place_hold(&relay_root, "orphaned-move", false);
+        let session = fixture
+            .controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap();
+        session.state = SessionState::Error;
+        crate::database::save_session(session).unwrap();
+        install_latch_relay_proxy(&fixture.worker_root, &relay_root);
+        let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+        let owner = crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
+            .unwrap();
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1992,25 +2108,176 @@ mod staged_in_place_tests {
                     .await
                     .unwrap();
             }));
+        assert!(
+            crate::database::load_move_operation(LATCH_RELAY_SESSION)
+                .unwrap()
+                .is_none(),
+            "no Move row was created by the cleanup"
+        );
+        let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+            .unwrap()
+            .operational_state();
+        assert!(
+            relay.in_place_move_hold.is_none(),
+            "an orphaned hold is released even without a Move row"
+        );
+        assert!(
+            subagent_admission_open(&relay_root),
+            "the orphaned-hold cleanup reopens sub-agent admission"
+        );
         let repaired = crate::database::load_session_record(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();
         assert_eq!(repaired.state, SessionState::Running);
+    }
+
+    /// Point the fixture's `hel` proxy at a specific relay root. Unlike the
+    /// fixture script it does not serve the worker root, so a restarted worker
+    /// reconnects to the relay the test seeded (or to a fresh one).
+    fn install_seeded_relay_script(worker_root: &std::path::Path, relay_root: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r#"case "${{2:-}}" in
+build-id)
+    if [ -f {root}/worker-build ]; then cat {root}/worker-build; else printf '%s\n' '{worker_build}'; fi
+    ;;
+proxy)
+    unset LATCH_CHECKPOINT_ONLY
+    {relay_root_var}={relay_root}
+    export {relay_root_var}
+    {binary} --exact {child} --nocapture | grep --line-buffered '^{{'
+    ;;
+*) exit 0 ;;
+esac
+exit 0
+"#,
+            root = shell_literal(worker_root),
+            worker_build = mj_core::worker_build::worker_build_id(),
+            relay_root_var = mj_core::test_hooks::latch_relay::LATCH_RELAY_ROOT,
+            relay_root = shell_literal(relay_root),
+            binary = shell_literal(&std::env::current_exe().unwrap()),
+            child = mj_core::test_hooks::latch_relay::CHILD_TEST,
+        );
+        let path = worker_root.join("hel.script");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn install_latch_relay_proxy(worker_root: &std::path::Path, relay_root: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let proxy = worker_root.join("hel");
+        fs::remove_file(&proxy).unwrap();
+        fs::write(
+            &proxy,
+            format!(
+                "#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n{}\n",
+                latch_relay_proxy_command(relay_root)
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn committed_destination_repair_case(started_hold: bool) {
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        // The retained relay is either the seeded source with its Started hold
+        // or a recreated, empty store.
+        let relay_root = if started_hold {
+            let relay_root = seed_source_relay(&fixture.worker_root);
+            mj_worker::stand_in_relay::seed_in_place_hold(
+                &relay_root,
+                &operation.operation_id,
+                true,
+            );
+            relay_root
+        } else {
+            let relay_root = fixture
+                .worker_root
+                .parent()
+                .unwrap()
+                .join("recreated-relay");
+            fs::create_dir_all(&relay_root).unwrap();
+            relay_root
+        };
+        operation.phase = MovePhase::Failed;
+        let store_id =
+            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+                .unwrap()
+                .operational_state()
+                .store_id;
+        operation.in_place_expected_store_id = if started_hold {
+            store_id
+        } else {
+            Some("store-that-was-replaced".into())
+        };
+        // The destination harness committed on disk before the worker died.
+        write_committed_launch(&fixture.worker_root, &operation.operation_id);
+        crate::database::save_move_operation(&operation).unwrap();
+        let session = fixture
+            .controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap();
+        session.state = SessionState::Error;
+        session.last_error = Some("worker died after the reload committed".into());
+        crate::database::save_session(session).unwrap();
+        install_seeded_relay_script(&fixture.worker_root, &relay_root);
+        let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+        let owner = crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(owner.scope(async {
+                fixture
+                    .controller
+                    .repair_existing_environment(
+                        LATCH_RELAY_SESSION,
+                        crate::controller::resume::RetainedWorker::Missing,
+                        false,
+                        &executor(),
+                    )
+                    .await
+                    .unwrap();
+            }));
+        let repaired = crate::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            repaired.state,
+            SessionState::Running,
+            "{:?}",
+            repaired.last_error
+        );
         assert_eq!(repaired.last_profile, IN_PLACE_DESTINATION_PROFILE);
-        assert_eq!(repaired.last_error, None);
+        // The restarted worker was staged from the destination, not the source.
+        let staged: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.worker_root.join("profile/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(staged["profile"], "destination");
+        let launch: mj_core::worker_launch::WorkerLaunchConfig =
+            serde_json::from_slice(&fs::read(fixture.worker_root.join("launch.json")).unwrap())
+                .unwrap();
+        // The restarted launch uses the staged profile that the destination
+        // staging just filled; the settings check above proves its owner.
+        assert_eq!(launch.harness_home, fixture.worker_root.join("profile"));
+        assert_eq!(launch.session_id, LATCH_RELAY_SESSION);
         let settled = crate::database::load_move_operation(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();
-        assert_eq!(settled.phase, MovePhase::Failed);
         assert!(settled.in_place_expected_store_id.is_none());
+        assert!(settled.in_place_harness_restarted);
+        assert!(settled.is_resolved());
         let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
             .unwrap()
             .operational_state();
         assert!(relay.in_place_move_hold.is_none());
-        assert!(
-            subagent_admission_open(&relay_root),
-            "repair settles the hold and reopens sub-agent admission"
-        );
+        assert!(subagent_admission_open(&relay_root));
     }
 
     // Hard-won: in-place Move staged a stale database native session ID over the live worker's ID.

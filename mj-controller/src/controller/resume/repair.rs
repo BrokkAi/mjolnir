@@ -219,71 +219,91 @@ impl Controller {
         session_id: &str,
         relay: &mut crate::session_manager::StandaloneSession,
         executor: &(impl CommandExecutor + Sync),
+        committed_destination_before_repair: bool,
     ) -> Result<mj_core::state::ManagedSessionSnapshot> {
         use mj_core::state::MovePhase;
-        let Some(mut operation) = crate::database::load_move_operation(session_id)? else {
-            return relay.sync().await;
-        };
-        if operation.in_place && operation.phase == MovePhase::DispatchReleased {
-            // The worker already applied the destination; the release is
-            // idempotent and a mismatched store settles rather than refuses.
-            self.finish_in_place_dispatch_released_on_relay(&mut operation, relay)
-                .await?;
-        } else if operation.awaits_worker_reload() {
-            // The retained worker still names this Move's hold. Settle a
-            // committed reload, a started one, or a recreated store.
-            match Box::pin(self.reconcile_in_place_move_on_relay(
-                &mut operation,
-                relay,
-                executor,
-                MovePhase::Cancelled,
-            ))
-            .await?
+        // A missing Move row still owns cleanup: an orphaned hold can outlive
+        // its record, and Resume must not publish a session whose queue is
+        // blocked by one.
+        let mut operation = crate::database::load_move_operation(session_id)?;
+        match operation.as_mut() {
+            Some(operation)
+                if operation.in_place && operation.phase == MovePhase::DispatchReleased =>
             {
-                InPlaceMoveReconciliation::Resolved { .. } => {}
-                InPlaceMoveReconciliation::NeedsRepair(reason) => return Err(reason.into()),
+                // The worker already applied the destination; the release is
+                // idempotent and a mismatched store settles rather than refuses.
+                self.finish_in_place_dispatch_released_on_relay(operation, relay)
+                    .await?;
             }
-        } else if operation.in_place
-            && !operation.is_resolved()
-            && (operation.is_active() || operation.cancellation_requested)
-        {
-            // An unfenced active row was cancelled while its source still ran.
-            // Its hold, if any, belongs to unrelated worker state, so the row
-            // is settled without a release when the source never switched.
-            let can_cancel = !operation.in_place_harness_restarted
-                && matches!(
-                    self.committed_in_place_launch(&operation, executor),
-                    Ok(None)
-                );
-            if can_cancel {
-                crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
-                operation.in_place_held_command_ids.clear();
-                operation.phase = MovePhase::Cancelled;
-                operation.queue_admission_finished = true;
-                operation.updated_at = now();
-                operation.error = Some(
-                    "in-place Move was cancelled before switching to the destination profile"
-                        .into(),
-                );
-                self.save_in_place_move_outcome(&mut operation)?;
-            } else if release_orphaned_in_place_hold(session_id, relay).await? {
-                tracing::info!(
-                    session_id,
-                    "released a settled in-place Move dispatch hold during repair"
-                );
+            Some(operation) if operation.awaits_worker_reload() => {
+                // The retained worker still names this Move's hold. Settle a
+                // committed reload, a started one, or a recreated store.
+                match Box::pin(self.reconcile_in_place_move_on_relay(
+                    operation,
+                    relay,
+                    executor,
+                    MovePhase::Cancelled,
+                    committed_destination_before_repair,
+                ))
+                .await?
+                {
+                    InPlaceMoveReconciliation::Resolved { .. } => {}
+                    // The destination is settled in Error; report it so repair
+                    // never publishes a failed harness as ready.
+                    InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
+                    InPlaceMoveReconciliation::NeedsRepair(reason) => {
+                        return Err(reason.into());
+                    }
+                }
             }
-            if self.repair_can_reopen_subagent_admission(session_id, relay) {
-                reopen_subagent_admission_for_repair(relay).await?;
+            Some(operation)
+                if operation.in_place
+                    && !operation.is_resolved()
+                    && (operation.is_active() || operation.cancellation_requested) =>
+            {
+                // An unfenced active row was cancelled while its source still
+                // ran. Its hold, if any, belongs to unrelated worker state, so
+                // the row is settled without a release when the source never
+                // switched.
+                let can_cancel = !operation.in_place_harness_restarted
+                    && matches!(
+                        self.committed_in_place_launch(operation, executor),
+                        Ok(None)
+                    );
+                if can_cancel {
+                    crate::database::clear_pending_retired_login(
+                        session_id,
+                        &operation.operation_id,
+                    )?;
+                    operation.in_place_held_command_ids.clear();
+                    operation.phase = MovePhase::Cancelled;
+                    operation.queue_admission_finished = true;
+                    operation.updated_at = now();
+                    operation.error = Some(
+                        "in-place Move was cancelled before switching to the destination profile"
+                            .into(),
+                    );
+                    self.save_in_place_move_outcome(operation)?;
+                } else if release_orphaned_in_place_hold(session_id, relay).await? {
+                    tracing::info!(
+                        session_id,
+                        "released a settled in-place Move dispatch hold during repair"
+                    );
+                }
+                if self.repair_can_reopen_subagent_admission(session_id, relay) {
+                    reopen_subagent_admission_for_repair(relay).await?;
+                }
             }
-        } else {
-            if release_orphaned_in_place_hold(session_id, relay).await? {
-                tracing::info!(
-                    session_id,
-                    "released a settled in-place Move dispatch hold during repair"
-                );
-            }
-            if self.repair_can_reopen_subagent_admission(session_id, relay) {
-                reopen_subagent_admission_for_repair(relay).await?;
+            _ => {
+                if release_orphaned_in_place_hold(session_id, relay).await? {
+                    tracing::info!(
+                        session_id,
+                        "released a settled in-place Move dispatch hold during repair"
+                    );
+                }
+                if self.repair_can_reopen_subagent_admission(session_id, relay) {
+                    reopen_subagent_admission_for_repair(relay).await?;
+                }
             }
         }
         relay.sync().await
@@ -309,22 +329,49 @@ impl Controller {
         );
         let result = async {
             // A reload that committed before its harness failed names the
-            // destination profile. Settle it before staging a replacement
-            // worker from the profile files, which would otherwise start the
-            // old source account.
+            // destination profile. Settle it, or apply the committed
+            // destination, before staging a replacement worker from the
+            // profile files, which would otherwise start the old source
+            // account. Reading disk state must not fail silently here: an
+            // unknown committed destination must never be overwritten with
+            // source credentials.
+            let mut committed_destination_before_repair = false;
             if let Some(mut operation) = crate::database::load_move_operation(session_id)?
                 && operation.awaits_worker_reload()
             {
-                match self.committed_in_place_failure(&operation, executor) {
-                    Ok(Some(failure)) => {
-                        self.settle_in_place_reload_failure(&mut operation, failure)?;
+                if let Some(failure) = self.committed_in_place_failure(&operation, executor)? {
+                    self.settle_in_place_reload_failure(&mut operation, failure)?;
+                } else if !operation.in_place_harness_restarted
+                    && let Some(launch) =
+                        self.committed_in_place_launch(&operation, executor)?
+                {
+                    // The destination harness started before its worker died.
+                    // Its launch is the durable record that the switch
+                    // committed; apply it before touching the source files.
+                    self.apply_in_place_destination(&operation)?;
+                    self.state
+                        .sessions
+                        .get_mut(session_id)
+                        .context("Move session missing")?
+                        .staged_aws_profile =
+                        launch.environment.get("AWS_PROFILE").cloned();
+                    crate::database::save_resumed_session(
+                        &self.state.sessions[session_id],
+                        None,
+                    )?;
+                    if self.move_native_continuity(&operation)? {
+                        // Same-harness repair resumes the destination directly.
+                        // Record the commit durably so a crash or a recreated
+                        // journal cannot regress to the source.
+                        operation.in_place_harness_restarted = true;
+                        operation.updated_at = now();
+                        crate::database::save_move_operation(&operation)?;
+                    } else {
+                        // A cross-harness prompt handoff is installed on the
+                        // restarted relay by reconciliation; remember the
+                        // commit locally until then.
+                        committed_destination_before_repair = true;
                     }
-                    Ok(None) => {}
-                    Err(error) => tracing::warn!(
-                        session_id,
-                        error = format!("{error:#}"),
-                        "could not probe the committed in-place reload failure before repair"
-                    ),
                 }
             }
             // Preparation and journal replay can resume from this retained
@@ -443,7 +490,12 @@ impl Controller {
             };
             executor.end_resumable_work("resume repair publication")?;
             let snapshot = self
-                .reconcile_in_place_move_for_repair(session_id, &mut relay, executor)
+                .reconcile_in_place_move_for_repair(
+                    session_id,
+                    &mut relay,
+                    executor,
+                    committed_destination_before_repair,
+                )
                 .await?;
             self.mark_worker_connected(
                 session_id,
@@ -459,6 +511,17 @@ impl Controller {
         }
         .await;
         if let Err(error) = &result {
+            // A harness that failed after its reload committed is a settled
+            // destination failure, not an unreachable target: keep its exact
+            // failure instead of the generic retry wrapper.
+            let settled_reload_failure = crate::database::load_move_operation(session_id)
+                .ok()
+                .flatten()
+                .is_some_and(|operation| {
+                    operation.in_place
+                        && operation.phase == mj_core::state::MovePhase::Failed
+                        && operation.in_place_expected_store_id.is_none()
+                });
             let record = self
                 .state
                 .sessions
@@ -471,6 +534,8 @@ impl Controller {
                 // has. Keep the whole operator instruction, not the generic
                 // retry wrapper that promises a retry would work.
                 super::super::worker_binary::failure_line(error)
+            } else if settled_reload_failure {
+                format!("{error:#}")
             } else {
                 format!(
                     "Resume repair failed: {error:#}. The environment was kept. Retry Resume when the target is reachable."

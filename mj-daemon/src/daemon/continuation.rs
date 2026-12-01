@@ -652,6 +652,7 @@ fn spawn_with_gate(
                                     &session_id,
                                     Some(generation),
                                     false,
+                                    None,
                                 )
                                 .await
                             {

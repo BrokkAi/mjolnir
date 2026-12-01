@@ -127,7 +127,14 @@ pub fn is_unsealed_cancelled_move(operation: &MoveOperation) -> bool {
 }
 
 pub enum InPlaceMoveReconciliation {
-    Resolved { message: String },
+    Resolved {
+        message: String,
+    },
+    /// The worker committed the reload, then its replacement harness failed to
+    /// start. The session is settled on the destination in `Error`.
+    FailedAfterCommit {
+        message: String,
+    },
     NeedsRepair(super::lifecycle::LifecycleFailureReason),
 }
 
@@ -1104,7 +1111,10 @@ fn replace_queued_images_with_placeholders(
 }
 
 impl Controller {
-    fn move_native_continuity(&self, operation: &MoveOperation) -> Result<bool> {
+    pub(in crate::controller) fn move_native_continuity(
+        &self,
+        operation: &MoveOperation,
+    ) -> Result<bool> {
         if let Some(preparation) = &operation.accepted_preparation {
             return Ok(!preparation.cross_harness);
         }
@@ -1130,7 +1140,10 @@ impl Controller {
         )
     }
 
-    fn apply_in_place_destination(&mut self, operation: &MoveOperation) -> Result<()> {
+    pub(in crate::controller) fn apply_in_place_destination(
+        &mut self,
+        operation: &MoveOperation,
+    ) -> Result<()> {
         let native_continuity = self.move_native_continuity(operation)?;
         let profile_id = operation
             .selection
@@ -1371,7 +1384,8 @@ impl Controller {
                 ))
                 .await?
                 {
-                    InPlaceMoveReconciliation::Resolved { .. } => Ok(false),
+                    InPlaceMoveReconciliation::Resolved { .. }
+                    | InPlaceMoveReconciliation::FailedAfterCommit { .. } => Ok(false),
                     InPlaceMoveReconciliation::NeedsRepair(reason) => Err(reason.into()),
                 };
             }
@@ -3197,10 +3211,12 @@ impl Controller {
                 conn,
                 executor,
                 MovePhase::Cancelled,
+                false,
             ))
             .await?
             {
-                InPlaceMoveReconciliation::Resolved { message } => Ok(message),
+                InPlaceMoveReconciliation::Resolved { message }
+                | InPlaceMoveReconciliation::FailedAfterCommit { message } => Ok(message),
                 InPlaceMoveReconciliation::NeedsRepair(reason) => Err(reason.into()),
             }
         }
@@ -3229,6 +3245,7 @@ impl Controller {
         conn: &mut StandaloneSession,
         executor: &(impl CommandExecutor + Sync),
         terminal_phase: MovePhase,
+        committed_destination_before_repair: bool,
     ) -> Result<InPlaceMoveReconciliation> {
         use mj_core::relay::InPlaceReloadPhase;
         let id = operation.selection.session_id.clone();
@@ -3283,7 +3300,7 @@ impl Controller {
             if self.source_has_request_queue(&id) && !status.checkpoint_only {
                 reopen_subagent_admission_tolerating_legacy(conn).await?;
             }
-            return Ok(InPlaceMoveReconciliation::Resolved { message });
+            return Ok(InPlaceMoveReconciliation::FailedAfterCommit { message });
         }
         if hold
             .as_ref()
@@ -3291,12 +3308,16 @@ impl Controller {
         {
             bail!("in-place harness reload is still starting; retry to reconnect");
         }
-        let started = hold.as_ref().is_some_and(|hold| {
-            hold.harness_restarted || matches!(hold.reload_phase, Some(InPlaceReloadPhase::Started))
-        }) || (hold.is_none()
-            && self
-                .committed_in_place_launch(operation, executor)?
-                .is_some());
+        let started = operation.in_place_harness_restarted
+            || committed_destination_before_repair
+            || hold.as_ref().is_some_and(|hold| {
+                hold.harness_restarted
+                    || matches!(hold.reload_phase, Some(InPlaceReloadPhase::Started))
+            })
+            || (hold.is_none()
+                && self
+                    .committed_in_place_launch(operation, executor)?
+                    .is_some());
         let reopen_admission = self.source_has_request_queue(&id) && !status.checkpoint_only;
         if started {
             let destination_id = operation
@@ -3440,7 +3461,8 @@ impl Controller {
                 if operation.cancellation_requested || operation.phase == MovePhase::Cancelled {
                     operation.cancellation_requested = true;
                     match Box::pin(self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false)).await? {
-                        InPlaceMoveReconciliation::Resolved { message } => bail!("{message}"),
+                        InPlaceMoveReconciliation::Resolved { message }
+                        | InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
                         InPlaceMoveReconciliation::NeedsRepair(reason) => return Err(reason.into()),
                     }
                 }
@@ -3460,10 +3482,12 @@ impl Controller {
                         conn,
                         executor,
                         MovePhase::Failed,
+                        false,
                     ))
                     .await?
                     {
-                        InPlaceMoveReconciliation::Resolved { message } => bail!("{message}"),
+                        InPlaceMoveReconciliation::Resolved { message }
+                        | InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
                         InPlaceMoveReconciliation::NeedsRepair(reason) => {
                             return Err(reason.into());
                         }
@@ -3486,10 +3510,12 @@ impl Controller {
                             conn,
                             executor,
                             MovePhase::Failed,
+                            false,
                         ))
                         .await?
                         {
-                            InPlaceMoveReconciliation::Resolved { message } => bail!("{message}"),
+                            InPlaceMoveReconciliation::Resolved { message }
+                            | InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
                             InPlaceMoveReconciliation::NeedsRepair(reason) => {
                                 return Err(reason.into());
                             }
