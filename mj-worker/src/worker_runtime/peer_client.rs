@@ -17,6 +17,7 @@ use mj_core::relay::{
 use mj_core::subagent::SubagentKind;
 use mj_core::worker_launch::{WORKER_PEER_FILE, WorkerOwnership, WorkerPeerInfo};
 use serde::de::DeserializeOwned;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -25,6 +26,21 @@ use super::subagents::SOCKET_IO_DEADLINE;
 
 const CONTROL_SOCKET: &str = "control.sock";
 const OWNERSHIP_FILE: &str = "ownership.json";
+
+async fn connect_peer_socket(socket: &Path) -> Result<tokio::net::UnixStream> {
+    if socket.as_os_str().as_bytes().len() <= mj_core::local_sockets::unix_socket_path_limit() {
+        return Ok(tokio::net::UnixStream::connect(socket).await?);
+    }
+
+    let socket = socket.to_owned();
+    let stream = mj_core::runtime::spawn_blocking(move || {
+        mj_core::local_sockets::connect_unix_stream(&socket)
+    })
+    .await
+    .context("join long peer socket connect")??;
+    stream.set_nonblocking(true)?;
+    Ok(tokio::net::UnixStream::from_std(stream)?)
+}
 
 /// How long a sender waits for the target relay's answer after writing the
 /// `SubmitPeerMailbox` frame.
@@ -244,11 +260,7 @@ pub(crate) async fn submit_peer_mailbox_with_commit(
     before_submit: impl FnOnce() -> Result<()>,
 ) -> Result<PeerSubmitOutcome> {
     let socket = target.root.join(CONTROL_SOCKET);
-    let stream = match tokio::time::timeout(
-        SOCKET_IO_DEADLINE,
-        tokio::net::UnixStream::connect(&socket),
-    )
-    .await
+    let stream = match tokio::time::timeout(SOCKET_IO_DEADLINE, connect_peer_socket(&socket)).await
     {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
@@ -755,7 +767,7 @@ pub(crate) mod test_support {
 
     impl WorkerPair {
         pub(crate) fn new(instance_id: &str) -> Self {
-            let temporary = tempfile::tempdir().unwrap();
+            let temporary = tempfile::tempdir_in("/tmp").expect("short peer socket directory");
             let parent_root = temporary.path().join(PARENT_ID);
             let child_root = temporary.path().join(CHILD_ID);
             write_worker_identity(&parent_root, PARENT_ID, None, None, false, instance_id);

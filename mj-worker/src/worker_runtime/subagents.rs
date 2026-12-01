@@ -4018,7 +4018,7 @@ console.log("OpenCode durable mailbox bridge passed");
                 "/previous-target/workers/session",
             ),
         ] {
-            let temp = tempfile::tempdir().unwrap();
+            let temp = tempfile::tempdir_in("/tmp").expect("short sub-agent socket directory");
             let root = temp.path().join("worker with spaces");
             let home = root.join("profile");
             let checkout = temp.path().join("checkout");
@@ -5137,7 +5137,7 @@ enabled = false
         use tokio::io::{AsyncWriteExt, BufReader};
 
         for daemon_reads_it in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir_in("/tmp").expect("short control socket directory");
             let endpoint = SubagentEndpoint::open(directory.path()).unwrap();
             endpoint.record_collection();
             let socket = directory.path().join("test.sock");

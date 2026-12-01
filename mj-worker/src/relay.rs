@@ -37,6 +37,7 @@ mod journal;
 mod native_history;
 mod replay;
 mod reporting;
+#[cfg(unix)]
 pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
 #[cfg(unix)]
@@ -198,6 +199,10 @@ struct PendingNativeResume {
 ///
 /// Computed and taken under the relay lock, so either Turn A is reported
 /// before Turn B can be dispatched, or it is not reported at all.
+///
+/// The shared relay computes this as part of its transitions on every target;
+/// only the Unix runtime and relay tests inspect the payload.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct ReportableLocalFinish {
     pub start_position: u64,
@@ -434,6 +439,8 @@ pub struct DurableRelay {
     handback_tool: bool,
     /// The reportability decision computed by the latest completion
     /// transition, taken by the dispatcher under the same relay lock.
+    // Shared transitions retain this on Windows; only Unix runtime and tests consume it.
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
     pending_local_finish: Option<ReportableLocalFinish>,
     /// Canonical, non-overlapping slices of the durable journal. Event bodies
     /// stay on disk; only enough metadata to locate a requested ordinal is
@@ -3024,6 +3031,7 @@ impl DurableRelay {
     /// The monitor reads this identity to attribute a prompt's usage and
     /// failure to the turn the relay actually assigned to the prompt, rather
     /// than guessing from timestamps when a scan contains a successor.
+    #[cfg(any(unix, test))]
     pub(crate) fn kimi_prompt_native_turn(&self) -> Option<crate::acp::KimiNativeTurn> {
         self.kimi_native_turn
             .as_ref()
