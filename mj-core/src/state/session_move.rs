@@ -543,10 +543,8 @@ impl LegacyMoveOperation {
             skip_keep_paths: Vec::new(),
             granted_keys: Vec::new(),
             granted_ec2_rules: Vec::new(),
-            in_place_expected_store_id: None,
             in_place_continuation_command_id: None,
-            in_place_held_command_ids: Vec::new(),
-            in_place_harness_restarted: false,
+            in_place_state: InPlaceMoveState::Unfenced,
             deferred_environment_changes: Vec::new(),
             source_snapshot: None,
             source_checkpoint_only: self.source_checkpoint_only,
@@ -660,8 +658,228 @@ pub struct MoveSourceSnapshot {
     pub mailbox: Option<crate::archive::CanonicalMailbox>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The single durable state of an in-place Move's worker dispatch hold,
+/// destination commit, and cross-harness transcript handoff.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum InPlaceMoveState {
+    /// No worker dispatch hold is owned, and the destination harness has not
+    /// completed an in-place reload.
+    #[default]
+    Unfenced,
+    /// Worker dispatch hold is owned on `expected_store_id`; destination
+    /// reload has not yet been observed as committed.
+    HoldingDispatch {
+        expected_store_id: String,
+        held_command_ids: Vec<String>,
+    },
+    /// The destination launch committed on disk and was applied to the session
+    /// record, while a cross-harness transcript handoff is still owed on the
+    /// live relay before dispatch may resume.
+    DestinationCommitted {
+        expected_store_id: String,
+        held_command_ids: Vec<String>,
+    },
+    /// The destination harness started and any required cross-harness
+    /// transcript handoff is installed; the dispatch hold is still owned until
+    /// queue actions and hold release finish.
+    HandoffComplete {
+        expected_store_id: String,
+        held_command_ids: Vec<String>,
+    },
+    /// The dispatch hold has been released after the destination harness
+    /// started and any required transcript handoff completed.
+    SettledOnDestination,
+}
+
+impl InPlaceMoveState {
+    pub fn expected_store_id(&self) -> Option<&str> {
+        match self {
+            Self::HoldingDispatch {
+                expected_store_id, ..
+            }
+            | Self::DestinationCommitted {
+                expected_store_id, ..
+            }
+            | Self::HandoffComplete {
+                expected_store_id, ..
+            } => Some(expected_store_id),
+            Self::Unfenced | Self::SettledOnDestination => None,
+        }
+    }
+
+    pub fn is_fenced(&self) -> bool {
+        self.expected_store_id().is_some()
+    }
+
+    pub fn held_command_ids(&self) -> &[String] {
+        match self {
+            Self::HoldingDispatch {
+                held_command_ids, ..
+            }
+            | Self::DestinationCommitted {
+                held_command_ids, ..
+            }
+            | Self::HandoffComplete {
+                held_command_ids, ..
+            } => held_command_ids,
+            Self::Unfenced | Self::SettledOnDestination => &[],
+        }
+    }
+
+    pub fn destination_committed(&self) -> bool {
+        matches!(
+            self,
+            Self::DestinationCommitted { .. }
+                | Self::HandoffComplete { .. }
+                | Self::SettledOnDestination
+        )
+    }
+
+    pub fn handoff_complete(&self) -> bool {
+        matches!(
+            self,
+            Self::HandoffComplete { .. } | Self::SettledOnDestination
+        )
+    }
+
+    pub fn fences_credentials(&self) -> bool {
+        matches!(
+            self,
+            Self::HoldingDispatch { .. } | Self::DestinationCommitted { .. }
+        )
+    }
+
+    /// Take the dispatch hold for `store_id`, or move it to the new store while
+    /// preserving the current stage and captured command IDs.
+    pub fn fence_dispatch(&mut self, store_id: String) {
+        match self {
+            Self::Unfenced => {
+                *self = Self::HoldingDispatch {
+                    expected_store_id: store_id,
+                    held_command_ids: Vec::new(),
+                };
+            }
+            Self::SettledOnDestination => {
+                *self = Self::HandoffComplete {
+                    expected_store_id: store_id,
+                    held_command_ids: Vec::new(),
+                };
+            }
+            Self::HoldingDispatch {
+                expected_store_id, ..
+            }
+            | Self::DestinationCommitted {
+                expected_store_id, ..
+            }
+            | Self::HandoffComplete {
+                expected_store_id, ..
+            } => *expected_store_id = store_id,
+        }
+    }
+
+    /// Record the command IDs captured by the worker's hold, only when none are
+    /// recorded yet.
+    pub fn record_held_command_ids(&mut self, ids: Vec<String>) {
+        let held = match self {
+            Self::HoldingDispatch {
+                held_command_ids, ..
+            }
+            | Self::DestinationCommitted {
+                held_command_ids, ..
+            }
+            | Self::HandoffComplete {
+                held_command_ids, ..
+            } => held_command_ids,
+            Self::Unfenced | Self::SettledOnDestination => return,
+        };
+        if held.is_empty() && !ids.is_empty() {
+            *held = ids;
+        }
+    }
+
+    /// Record that the destination launch committed on disk. Monotonic: a
+    /// state that is already committed never moves backwards.
+    pub fn mark_destination_committed(&mut self) {
+        let previous = std::mem::take(self);
+        match previous {
+            Self::HoldingDispatch {
+                expected_store_id,
+                held_command_ids,
+            } => {
+                *self = Self::DestinationCommitted {
+                    expected_store_id,
+                    held_command_ids,
+                };
+            }
+            Self::Unfenced => {
+                debug_assert!(
+                    false,
+                    "mark_destination_committed requires a fenced in-place Move"
+                );
+            }
+            Self::DestinationCommitted { .. }
+            | Self::HandoffComplete { .. }
+            | Self::SettledOnDestination => *self = previous,
+        }
+    }
+
+    /// Record that the destination harness started and any required
+    /// cross-harness transcript handoff is installed.
+    pub fn mark_handoff_complete(&mut self) {
+        let previous = std::mem::take(self);
+        match previous {
+            Self::HoldingDispatch {
+                expected_store_id,
+                held_command_ids,
+            }
+            | Self::DestinationCommitted {
+                expected_store_id,
+                held_command_ids,
+            } => {
+                *self = Self::HandoffComplete {
+                    expected_store_id,
+                    held_command_ids,
+                };
+            }
+            Self::Unfenced => *self = Self::SettledOnDestination,
+            Self::HandoffComplete { .. } | Self::SettledOnDestination => *self = previous,
+        }
+    }
+
+    /// Release the dispatch hold after the destination started. Releasing
+    /// while a cross-harness handoff is still owed is a programming error.
+    pub fn release_fence(&mut self) {
+        let previous = std::mem::take(self);
+        match previous {
+            Self::HoldingDispatch { .. } => *self = Self::Unfenced,
+            Self::HandoffComplete { .. } => *self = Self::SettledOnDestination,
+            Self::DestinationCommitted { .. } => {
+                debug_assert!(
+                    false,
+                    "cannot release in-place Move fence while cross-harness transcript handoff is still owed"
+                );
+                *self = Self::Unfenced;
+            }
+            Self::Unfenced | Self::SettledOnDestination => *self = previous,
+        }
+    }
+
+    /// Abandon the fence because the destination reload failed or the whole
+    /// environment was replaced by a full restore.
+    pub fn abort_fence(&mut self) {
+        let previous = std::mem::take(self);
+        match previous {
+            Self::HandoffComplete { .. } => *self = Self::SettledOnDestination,
+            Self::HoldingDispatch { .. } | Self::DestinationCommitted { .. } | Self::Unfenced => {
+                *self = Self::Unfenced
+            }
+            Self::SettledOnDestination => *self = Self::SettledOnDestination,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "MoveOperationWire")]
 pub struct MoveOperation {
     /// Daemon-owned continuation after an automatic quota profile switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -689,18 +907,13 @@ pub struct MoveOperation {
     /// Shared EC2 security-group ingress rules used by this Move (persisted before install).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub granted_ec2_rules: Vec<GrantedEc2Rule>,
-    /// In-place Move: relay `store_id` captured before holding dispatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_place_expected_store_id: Option<String>,
     /// In-place Move: operation-derived command ID for `SubmitFront` continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_place_continuation_command_id: Option<String>,
-    /// In-place Move: pending command IDs recorded when `HoldInPlaceMoveDispatch` ran.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub in_place_held_command_ids: Vec<String>,
-    /// In-place Move: whether `RestartHarnessInPlace` has completed.
-    #[serde(default)]
-    pub in_place_harness_restarted: bool,
+    /// In-place Move: the single durable owner of the dispatch hold, the
+    /// destination commit, and the cross-harness transcript handoff. The flat
+    /// `in_place_*` JSON fields are preserved by the wire conversion.
+    pub in_place_state: InPlaceMoveState,
     /// Environment changes deferred until the session's environment is next recreated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_environment_changes: Vec<String>,
@@ -745,6 +958,276 @@ pub struct MoveOperation {
     pub created_at: String,
     pub updated_at: String,
     pub error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveOperationWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quota_stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quota_continuation: Option<QuotaMoveContinuation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_destination: Option<PreparedMoveDestination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_preparation: Option<Box<MovePreparation>>,
+    #[serde(default)]
+    acknowledge_interruption: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_route: Option<TransferRoute>,
+    #[serde(default)]
+    consent: crate::suspend_consent::SuspendConsent,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skip_keep_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    granted_keys: Vec<GrantedMoveKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    granted_ec2_rules: Vec<GrantedEc2Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_place_continuation_command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deferred_environment_changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_snapshot: Option<Box<MoveSourceSnapshot>>,
+    #[serde(default)]
+    source_checkpoint_only: bool,
+    #[serde(default)]
+    in_place: bool,
+    operation_id: String,
+    selection: MoveSelection,
+    source_profile_id: String,
+    source_target_template_id: String,
+    source_target: Option<TargetLocator>,
+    source_native_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited_resource_allocation: Option<SessionResourceAllocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inherited_additional_mounts: Vec<AdditionalMount>,
+    source_additional_mounts: Vec<AdditionalMount>,
+    source_resource_allocation: Option<SessionResourceAllocation>,
+    destination_target: Option<TargetLocator>,
+    destination_native_session_id: Option<String>,
+    destination_store_id: Option<String>,
+    configuration_fingerprint: String,
+    checkpoint: Option<CheckpointMetadata>,
+    recovery_session: Option<SessionRecord>,
+    queue: ResumeQueueDisposition,
+    phase: MovePhase,
+    queue_admission_started: bool,
+    queue_admission_finished: bool,
+    cancellation_requested: bool,
+    created_at: String,
+    updated_at: String,
+    error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_place_expected_store_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    in_place_held_command_ids: Vec<String>,
+    #[serde(default)]
+    in_place_harness_restarted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_place_destination_committed: bool,
+}
+
+#[derive(Serialize)]
+struct MoveOperationSerialize<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_stop_reason: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quota_continuation: &'a Option<QuotaMoveContinuation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prepared_destination: &'a Option<PreparedMoveDestination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted_preparation: &'a Option<Box<MovePreparation>>,
+    acknowledge_interruption: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_route: &'a Option<TransferRoute>,
+    consent: &'a crate::suspend_consent::SuspendConsent,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skip_keep_paths: &'a Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    granted_keys: &'a Vec<GrantedMoveKey>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    granted_ec2_rules: &'a Vec<GrantedEc2Rule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_place_continuation_command_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deferred_environment_changes: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_snapshot: &'a Option<Box<MoveSourceSnapshot>>,
+    source_checkpoint_only: bool,
+    in_place: bool,
+    operation_id: &'a String,
+    selection: &'a MoveSelection,
+    source_profile_id: &'a String,
+    source_target_template_id: &'a String,
+    source_target: &'a Option<TargetLocator>,
+    source_native_session_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inherited_resource_allocation: &'a Option<SessionResourceAllocation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inherited_additional_mounts: &'a Vec<AdditionalMount>,
+    source_additional_mounts: &'a Vec<AdditionalMount>,
+    source_resource_allocation: &'a Option<SessionResourceAllocation>,
+    destination_target: &'a Option<TargetLocator>,
+    destination_native_session_id: &'a Option<String>,
+    destination_store_id: &'a Option<String>,
+    configuration_fingerprint: &'a String,
+    checkpoint: &'a Option<CheckpointMetadata>,
+    recovery_session: &'a Option<SessionRecord>,
+    queue: &'a ResumeQueueDisposition,
+    phase: &'a MovePhase,
+    queue_admission_started: bool,
+    queue_admission_finished: bool,
+    cancellation_requested: bool,
+    created_at: &'a String,
+    updated_at: &'a String,
+    error: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_place_expected_store_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    in_place_held_command_ids: &'a [String],
+    in_place_harness_restarted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    in_place_destination_committed: bool,
+}
+
+fn slice_is_empty<T>(values: &&[T]) -> bool {
+    values.is_empty()
+}
+
+impl<'a> From<&'a MoveOperation> for MoveOperationSerialize<'a> {
+    fn from(op: &'a MoveOperation) -> Self {
+        Self {
+            quota_stop_reason: &op.quota_stop_reason,
+            quota_continuation: &op.quota_continuation,
+            prepared_destination: &op.prepared_destination,
+            accepted_preparation: &op.accepted_preparation,
+            acknowledge_interruption: op.acknowledge_interruption,
+            transfer_route: &op.transfer_route,
+            consent: &op.consent,
+            skip_keep_paths: &op.skip_keep_paths,
+            granted_keys: &op.granted_keys,
+            granted_ec2_rules: &op.granted_ec2_rules,
+            in_place_continuation_command_id: &op.in_place_continuation_command_id,
+            deferred_environment_changes: &op.deferred_environment_changes,
+            source_snapshot: &op.source_snapshot,
+            source_checkpoint_only: op.source_checkpoint_only,
+            in_place: op.in_place,
+            operation_id: &op.operation_id,
+            selection: &op.selection,
+            source_profile_id: &op.source_profile_id,
+            source_target_template_id: &op.source_target_template_id,
+            source_target: &op.source_target,
+            source_native_session_id: &op.source_native_session_id,
+            inherited_resource_allocation: &op.inherited_resource_allocation,
+            inherited_additional_mounts: &op.inherited_additional_mounts,
+            source_additional_mounts: &op.source_additional_mounts,
+            source_resource_allocation: &op.source_resource_allocation,
+            destination_target: &op.destination_target,
+            destination_native_session_id: &op.destination_native_session_id,
+            destination_store_id: &op.destination_store_id,
+            configuration_fingerprint: &op.configuration_fingerprint,
+            checkpoint: &op.checkpoint,
+            recovery_session: &op.recovery_session,
+            queue: &op.queue,
+            phase: &op.phase,
+            queue_admission_started: op.queue_admission_started,
+            queue_admission_finished: op.queue_admission_finished,
+            cancellation_requested: op.cancellation_requested,
+            created_at: &op.created_at,
+            updated_at: &op.updated_at,
+            error: &op.error,
+            in_place_expected_store_id: op.in_place_state.expected_store_id(),
+            in_place_held_command_ids: op.in_place_state.held_command_ids(),
+            in_place_harness_restarted: op.in_place_state.handoff_complete(),
+            in_place_destination_committed: matches!(
+                op.in_place_state,
+                InPlaceMoveState::DestinationCommitted { .. }
+            ),
+        }
+    }
+}
+
+impl Serialize for MoveOperation {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        MoveOperationSerialize::from(self).serialize(serializer)
+    }
+}
+
+impl TryFrom<MoveOperationWire> for MoveOperation {
+    type Error = String;
+
+    fn try_from(wire: MoveOperationWire) -> std::result::Result<Self, Self::Error> {
+        let in_place_state = match (
+            wire.in_place_expected_store_id,
+            wire.in_place_harness_restarted,
+            wire.in_place_destination_committed,
+        ) {
+            (Some(expected_store_id), true, _) => InPlaceMoveState::HandoffComplete {
+                expected_store_id,
+                held_command_ids: wire.in_place_held_command_ids,
+            },
+            (Some(expected_store_id), false, true) => InPlaceMoveState::DestinationCommitted {
+                expected_store_id,
+                held_command_ids: wire.in_place_held_command_ids,
+            },
+            (Some(expected_store_id), false, false) => InPlaceMoveState::HoldingDispatch {
+                expected_store_id,
+                held_command_ids: wire.in_place_held_command_ids,
+            },
+            (None, true, _) => InPlaceMoveState::SettledOnDestination,
+            (None, false, false) => InPlaceMoveState::Unfenced,
+            (None, false, true) => {
+                return Err("invalid MoveOperation: in_place_destination_committed requires in_place_expected_store_id".into());
+            }
+        };
+        Ok(MoveOperation {
+            quota_stop_reason: wire.quota_stop_reason,
+            quota_continuation: wire.quota_continuation,
+            prepared_destination: wire.prepared_destination,
+            accepted_preparation: wire.accepted_preparation,
+            acknowledge_interruption: wire.acknowledge_interruption,
+            transfer_route: wire.transfer_route,
+            consent: wire.consent,
+            skip_keep_paths: wire.skip_keep_paths,
+            granted_keys: wire.granted_keys,
+            granted_ec2_rules: wire.granted_ec2_rules,
+            in_place_state,
+            in_place_continuation_command_id: wire.in_place_continuation_command_id,
+            deferred_environment_changes: wire.deferred_environment_changes,
+            source_snapshot: wire.source_snapshot,
+            source_checkpoint_only: wire.source_checkpoint_only,
+            in_place: wire.in_place,
+            operation_id: wire.operation_id,
+            selection: wire.selection,
+            source_profile_id: wire.source_profile_id,
+            source_target_template_id: wire.source_target_template_id,
+            source_target: wire.source_target,
+            source_native_session_id: wire.source_native_session_id,
+            inherited_resource_allocation: wire.inherited_resource_allocation,
+            inherited_additional_mounts: wire.inherited_additional_mounts,
+            source_additional_mounts: wire.source_additional_mounts,
+            source_resource_allocation: wire.source_resource_allocation,
+            destination_target: wire.destination_target,
+            destination_native_session_id: wire.destination_native_session_id,
+            destination_store_id: wire.destination_store_id,
+            configuration_fingerprint: wire.configuration_fingerprint,
+            checkpoint: wire.checkpoint,
+            recovery_session: wire.recovery_session,
+            queue: wire.queue,
+            phase: wire.phase,
+            queue_admission_started: wire.queue_admission_started,
+            queue_admission_finished: wire.queue_admission_finished,
+            cancellation_requested: wire.cancellation_requested,
+            created_at: wire.created_at,
+            updated_at: wire.updated_at,
+            error: wire.error,
+        })
+    }
 }
 
 impl MoveOperation {
@@ -853,7 +1336,13 @@ impl MoveOperation {
     /// the worker holds (or the hold is released), so a `Failed` or
     /// `Cancelled` Move that still carries it is awaited just as an active one.
     pub fn awaits_worker_reload(&self) -> bool {
-        self.in_place && !self.is_resolved() && self.in_place_expected_store_id.is_some()
+        self.in_place && !self.is_resolved() && self.in_place_state.is_fenced()
+    }
+
+    /// Whether a cross-harness destination handoff still gates credential
+    /// synchronization for this in-place Move.
+    pub fn fences_in_place_credentials(&self) -> bool {
+        self.in_place && self.in_place_state.fences_credentials()
     }
 
     /// Whether a retry of this Move has something to resume: a checkpoint, or
@@ -897,5 +1386,226 @@ impl MoveOperation {
                 | MovePhase::QueueAdmitted
                 | MovePhase::DispatchReleased
         )
+    }
+}
+
+#[cfg(test)]
+mod in_place_state_tests {
+    use super::*;
+
+    fn wire(
+        store: Option<&str>,
+        held: &[&str],
+        harness_restarted: bool,
+        destination_committed: bool,
+    ) -> String {
+        let store = store.map_or_else(|| "null".to_owned(), |store| format!("\"{store}\""));
+        let held = held
+            .iter()
+            .map(|id| format!("\"{id}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"operation_id":"op","selection":{{"session_id":"s","profile_id":"p","target_template_id":"t","additional_mounts":null,"resource_allocation":null}},"source_profile_id":"p","source_target_template_id":"t","source_target":null,"source_native_session_id":null,"source_additional_mounts":[],"source_resource_allocation":null,"destination_target":null,"destination_native_session_id":null,"destination_store_id":null,"configuration_fingerprint":"f","checkpoint":null,"recovery_session":null,"queue":"start","phase":"capturing","queue_admission_started":false,"queue_admission_finished":false,"cancellation_requested":false,"created_at":"now","updated_at":"now","error":null,"in_place":true,"in_place_expected_store_id":{store},"in_place_held_command_ids":[{held}],"in_place_harness_restarted":{harness_restarted},"in_place_destination_committed":{destination_committed}}}"#
+        )
+    }
+
+    fn decode(json: &str) -> MoveOperation {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn wire_round_trips_every_state() {
+        for (state, store, held, restarted, committed) in [
+            (InPlaceMoveState::Unfenced, None, &[][..], false, false),
+            (
+                InPlaceMoveState::HoldingDispatch {
+                    expected_store_id: "store".into(),
+                    held_command_ids: vec!["held".into()],
+                },
+                Some("store"),
+                &["held"][..],
+                false,
+                false,
+            ),
+            (
+                InPlaceMoveState::DestinationCommitted {
+                    expected_store_id: "store".into(),
+                    held_command_ids: vec!["held".into()],
+                },
+                Some("store"),
+                &["held"][..],
+                false,
+                true,
+            ),
+            (
+                InPlaceMoveState::HandoffComplete {
+                    expected_store_id: "store".into(),
+                    held_command_ids: vec!["held".into()],
+                },
+                Some("store"),
+                &["held"][..],
+                true,
+                false,
+            ),
+            (
+                InPlaceMoveState::SettledOnDestination,
+                None,
+                &[][..],
+                true,
+                false,
+            ),
+        ] {
+            let operation = decode(&wire(store, held, restarted, committed));
+            assert_eq!(operation.in_place_state, state, "{state:?}");
+            let encoded = serde_json::to_value(&operation).unwrap();
+            assert_eq!(
+                encoded["in_place_expected_store_id"].as_str(),
+                store,
+                "{state:?}"
+            );
+            assert_eq!(
+                encoded["in_place_held_command_ids"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or(0),
+                held.len(),
+                "{state:?}"
+            );
+            assert_eq!(
+                encoded["in_place_harness_restarted"].as_bool(),
+                Some(restarted),
+                "{state:?}"
+            );
+            assert_eq!(
+                encoded
+                    .get("in_place_destination_committed")
+                    .and_then(|value| value.as_bool()),
+                committed.then_some(true),
+                "{state:?}"
+            );
+            let reparsed = decode(&serde_json::to_string(&operation).unwrap());
+            assert_eq!(reparsed, operation);
+        }
+    }
+
+    #[test]
+    fn wire_rejects_committed_without_a_store() {
+        let error = serde_json::from_str::<MoveOperation>(&wire(None, &[], false, true))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("in_place_destination_committed requires in_place_expected_store_id"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn stored_move_operation_still_falls_back_to_legacy_handoff_rows() {
+        let legacy = r#"{"operation_id":"op","source_profile_id":"p","source_target_template_id":"t","source_target":null,"source_native_session_id":null,"destination_target":null,"destination_native_session_id":null,"destination_store_id":null,"queue":"start","phase":"failed","created_at":"now","updated_at":"now","handoff":null}"#;
+        match StoredMoveOperation::decode_json(legacy).unwrap() {
+            StoredMoveOperation::Legacy(operation) => assert_eq!(operation.operation_id, "op"),
+            StoredMoveOperation::Current(_) => panic!("legacy handoff row decoded as current"),
+        }
+        match StoredMoveOperation::decode_json(&wire(None, &[], false, false)).unwrap() {
+            StoredMoveOperation::Current(operation) => {
+                assert_eq!(operation.in_place_state, InPlaceMoveState::Unfenced);
+            }
+            StoredMoveOperation::Legacy(_) => panic!("current row decoded as legacy"),
+        }
+    }
+
+    #[test]
+    fn transitions_own_the_hold_commit_and_handoff_stages() {
+        let mut state = InPlaceMoveState::Unfenced;
+        assert_eq!(state.expected_store_id(), None);
+        assert!(!state.is_fenced());
+        assert!(!state.destination_committed());
+        assert!(!state.handoff_complete());
+        assert!(!state.fences_credentials());
+
+        state.fence_dispatch("store-a".into());
+        assert_eq!(
+            state,
+            InPlaceMoveState::HoldingDispatch {
+                expected_store_id: "store-a".into(),
+                held_command_ids: Vec::new(),
+            }
+        );
+        assert!(state.is_fenced());
+        assert!(state.fences_credentials());
+        state.record_held_command_ids(vec!["one".into()]);
+        state.record_held_command_ids(vec!["two".into()]);
+        assert_eq!(state.held_command_ids(), ["one"]);
+
+        state.fence_dispatch("store-b".into());
+        let InPlaceMoveState::HoldingDispatch {
+            expected_store_id,
+            held_command_ids,
+        } = &state
+        else {
+            panic!("re-fencing must keep the stage");
+        };
+        assert_eq!(expected_store_id, "store-b");
+        assert_eq!(held_command_ids, &["one".to_owned()]);
+
+        state.mark_destination_committed();
+        assert!(matches!(
+            state,
+            InPlaceMoveState::DestinationCommitted {
+                expected_store_id: _,
+                held_command_ids: _,
+            }
+        ));
+        assert!(state.destination_committed());
+        assert!(!state.handoff_complete());
+        assert!(state.fences_credentials());
+        // Monotonic.
+        state.mark_destination_committed();
+        assert!(matches!(
+            state,
+            InPlaceMoveState::DestinationCommitted { .. }
+        ));
+
+        state.mark_handoff_complete();
+        assert!(matches!(state, InPlaceMoveState::HandoffComplete { .. }));
+        assert!(state.handoff_complete());
+        assert!(!state.fences_credentials());
+        assert_eq!(state.held_command_ids(), ["one"]);
+
+        state.mark_handoff_complete();
+        assert!(matches!(state, InPlaceMoveState::HandoffComplete { .. }));
+        state.release_fence();
+        assert_eq!(state, InPlaceMoveState::SettledOnDestination);
+        state.release_fence();
+        assert_eq!(state, InPlaceMoveState::SettledOnDestination);
+
+        // Unfenced -> HandoffComplete when switching from a settled state.
+        state.fence_dispatch("store-c".into());
+        assert!(matches!(state, InPlaceMoveState::HandoffComplete { .. }));
+        state.abort_fence();
+        assert_eq!(state, InPlaceMoveState::SettledOnDestination);
+
+        // A fresh hold aborts back to unfenced; a held handoff stays settled.
+        let mut state = InPlaceMoveState::Unfenced;
+        state.fence_dispatch("store".into());
+        state.abort_fence();
+        assert_eq!(state, InPlaceMoveState::Unfenced);
+        state.fence_dispatch("store".into());
+        state.mark_handoff_complete();
+        state.abort_fence();
+        assert_eq!(state, InPlaceMoveState::SettledOnDestination);
+
+        // Parked in-place Moves may complete the handoff without a hold.
+        let mut state = InPlaceMoveState::Unfenced;
+        state.mark_handoff_complete();
+        assert_eq!(state, InPlaceMoveState::SettledOnDestination);
+        assert!(state.destination_committed());
+
+        // Releasing a hold without a destination start is the abort path.
+        let mut state = InPlaceMoveState::Unfenced;
+        state.fence_dispatch("store".into());
+        state.release_fence();
+        assert_eq!(state, InPlaceMoveState::Unfenced);
     }
 }

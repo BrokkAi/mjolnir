@@ -112,6 +112,10 @@ pub fn serve_latch_relay() {
                     | mj_core::relay::RelayRequest::DiscardHeldMoveCommands { .. }
                     | mj_core::relay::RelayRequest::SubmitFront { .. }
                     | mj_core::relay::RelayRequest::ReleaseInPlaceMoveDispatch { .. }
+                    | mj_core::relay::RelayRequest::Submit {
+                        command: mj_core::relay::RelayCommand::InstallPromptContext { .. },
+                        ..
+                    }
             )
         {
             use std::io::Write as _;
@@ -120,7 +124,14 @@ pub fn serve_latch_relay() {
                 .append(true)
                 .open(Path::new(&root).join("in-place-move-requests.log"))
                 .unwrap();
-            writeln!(log, "{}", request.request.method_name()).unwrap();
+            let name = match &request.request {
+                mj_core::relay::RelayRequest::Submit {
+                    command: mj_core::relay::RelayCommand::InstallPromptContext { .. },
+                    ..
+                } => "install_prompt_context",
+                other => other.method_name(),
+            };
+            writeln!(log, "{name}").unwrap();
         }
         let payload = match &request.request {
             mj_core::relay::RelayRequest::Hello { supported, .. } => {

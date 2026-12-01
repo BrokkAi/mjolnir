@@ -665,8 +665,8 @@ fn sealed_selection_difference(retained: &MoveSelection, requested: &MoveSelecti
 use crate::session_manager::{SessionManagerControl, StandaloneSession, new_command_id};
 use mj_checkpoint::archive::{CanonicalQueuedCommandKind, verify_archive_streaming};
 use mj_core::state::{
-    DestinationChecks, MoveOperation, MovePhase, PreparedDestinationState, ResumeQueueDisposition,
-    SessionState,
+    DestinationChecks, InPlaceMoveState, MoveOperation, MovePhase, PreparedDestinationState,
+    ResumeQueueDisposition, SessionState,
 };
 
 pub use mj_core::state::{MoveOutcome, MovePreparation, MoveSelection, MoveSessionRequest};
@@ -1206,8 +1206,7 @@ impl Controller {
             return Err(error);
         }
         // Unfence only after the row names the same account as committed disk.
-        operation.in_place_expected_store_id = None;
-        operation.in_place_held_command_ids.clear();
+        operation.in_place_state.abort_fence();
         operation.phase = MovePhase::Failed;
         operation.error = Some(failure.message);
         operation.updated_at = now();
@@ -2480,10 +2479,8 @@ impl Controller {
                 skip_keep_paths: checked.selection.skip_keep_paths.clone(),
                 granted_keys: carried_keys,
                 granted_ec2_rules: Vec::new(),
-                in_place_expected_store_id: None,
                 in_place_continuation_command_id: None,
-                in_place_held_command_ids: Vec::new(),
-                in_place_harness_restarted: false,
+                in_place_state: InPlaceMoveState::Unfenced,
                 deferred_environment_changes: Vec::new(),
                 source_snapshot: None,
                 source_checkpoint_only: false,
@@ -2627,7 +2624,7 @@ impl Controller {
         }
         if let Err(error) = &result
             && operation.in_place
-            && (operation.in_place_expected_store_id.is_some() || committed_parked_boot)
+            && (operation.in_place_state.is_fenced() || committed_parked_boot)
             && operation.phase != MovePhase::DispatchReleased
             && operation.phase != MovePhase::Failed
         {
@@ -2646,7 +2643,7 @@ impl Controller {
         let settled_reload_error = operation.in_place
             && operation.phase == MovePhase::Failed
             && self.state.sessions[&operation.selection.session_id].state == SessionState::Error
-            && operation.in_place_expected_store_id.is_none();
+            && !operation.in_place_state.is_fenced();
         let result = match result {
             Err(error)
                 if !operation.queue_admission_started
@@ -2666,7 +2663,13 @@ impl Controller {
             result => result,
         };
         let session_id = operation.selection.session_id.clone();
+        let settled_cancellation = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<SettledMoveCancellation>())
+            .map(|settled| settled.message.clone());
         let fail_closing_source = result.is_err()
+            && settled_cancellation.is_none()
             && ((!operation.in_place && operation.holds_source_environment())
                 || (operation.in_place && !operation.queue_admission_started))
             && self.state.sessions[&session_id].state == SessionState::Closing;
@@ -2691,67 +2694,80 @@ impl Controller {
                 ("completed", None, None)
             }
             Err(error) => {
-                let phase = match operation.phase {
-                    MovePhase::Capturing => "capturing the source snapshot",
-                    MovePhase::Transferring => "transferring the snapshot",
-                    MovePhase::Restoring => "restoring the destination",
-                    MovePhase::DestinationStarting => "starting the destination worker",
-                    MovePhase::DestinationOwns => "retiring the source",
-                    MovePhase::SourceRetired => "admitting the destination queue",
-                    MovePhase::QueueAdmitted => "settling the move",
-                    MovePhase::DispatchReleased => "releasing in-place dispatch",
-                    MovePhase::Completed | MovePhase::Failed | MovePhase::Cancelled => {
-                        "recovering the move"
+                if let Some(message) = &settled_cancellation {
+                    operation.cancellation_requested = true;
+                    operation.phase = MovePhase::Cancelled;
+                    operation.error = None;
+                    if last_error
+                        .as_deref()
+                        .is_some_and(|error| error.starts_with(mj_core::state::MOVE_FAILURE_PREFIX))
+                    {
+                        last_error = None;
                     }
-                };
-                let cancelled = !settled_reload_error
-                    && (executor.cancellation_requested() || operation.cancellation_requested);
-                // `DispatchReleased` is post-commit for an in-place Move: keep
-                // its durable phase when the worker is disconnected so later
-                // recovery (and fresh worker attach) retries releasing the hold.
-                if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
-                    operation.phase = if cancelled {
-                        MovePhase::Cancelled
-                    } else {
-                        MovePhase::Failed
+                    ("cancelled", Some(message.clone()), None)
+                } else {
+                    let phase = match operation.phase {
+                        MovePhase::Capturing => "capturing the source snapshot",
+                        MovePhase::Transferring => "transferring the snapshot",
+                        MovePhase::Restoring => "restoring the destination",
+                        MovePhase::DestinationStarting => "starting the destination worker",
+                        MovePhase::DestinationOwns => "retiring the source",
+                        MovePhase::SourceRetired => "admitting the destination queue",
+                        MovePhase::QueueAdmitted => "settling the move",
+                        MovePhase::DispatchReleased => "releasing in-place dispatch",
+                        MovePhase::Completed | MovePhase::Failed | MovePhase::Cancelled => {
+                            "recovering the move"
+                        }
                     };
-                }
-                operation.cancellation_requested = cancelled;
-                released_handoffs = forget_unsealed_move_archives(
-                    operation,
-                    matches!(
-                        self.state
-                            .sessions
-                            .get(&session_id)
-                            .map(|record| record.state),
-                        Some(SessionState::Running | SessionState::Disconnected)
-                    ),
-                )
-                .unwrap_or_default();
-                let recovery = failed_move_recovery(operation, &self.state);
-                let error = format!("{error:#}");
-                tracing::warn!(
-                    %session_id,
-                    reference = %operation.operation_id,
-                    phase,
-                    cancelled,
-                    %error,
-                    "session move did not finish"
-                );
-                if !settled_reload_error {
-                    last_error = Some(failed_move_message(
-                        Some(phase),
+                    let cancelled = !settled_reload_error
+                        && (executor.cancellation_requested() || operation.cancellation_requested);
+                    // `DispatchReleased` is post-commit for an in-place Move: keep
+                    // its durable phase when the worker is disconnected so later
+                    // recovery (and fresh worker attach) retries releasing the hold.
+                    if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
+                        operation.phase = if cancelled {
+                            MovePhase::Cancelled
+                        } else {
+                            MovePhase::Failed
+                        };
+                    }
+                    operation.cancellation_requested = cancelled;
+                    released_handoffs = forget_unsealed_move_archives(
+                        operation,
+                        matches!(
+                            self.state
+                                .sessions
+                                .get(&session_id)
+                                .map(|record| record.state),
+                            Some(SessionState::Running | SessionState::Disconnected)
+                        ),
+                    )
+                    .unwrap_or_default();
+                    let recovery = failed_move_recovery(operation, &self.state);
+                    let error = format!("{error:#}");
+                    tracing::warn!(
+                        %session_id,
+                        reference = %operation.operation_id,
+                        phase,
                         cancelled,
-                        &recovery,
-                        &operation.operation_id,
-                    ));
+                        %error,
+                        "session move did not finish"
+                    );
+                    if !settled_reload_error {
+                        last_error = Some(failed_move_message(
+                            Some(phase),
+                            cancelled,
+                            &recovery,
+                            &operation.operation_id,
+                        ));
+                    }
+                    operation.error = Some(error.clone());
+                    (
+                        if cancelled { "cancelled" } else { "failed" },
+                        Some(error),
+                        Some(recovery),
+                    )
                 }
-                operation.error = Some(error.clone());
-                (
-                    if cancelled { "cancelled" } else { "failed" },
-                    Some(error),
-                    Some(recovery),
-                )
             }
         };
         operation.updated_at = now();
@@ -3073,7 +3089,7 @@ impl Controller {
             .as_ref()
             .is_some_and(|hold| hold.operation_id == operation.operation_id);
         let release_store_id = match (
-            operation.in_place_expected_store_id.as_deref(),
+            operation.in_place_state.expected_store_id(),
             live_store_id.as_deref(),
         ) {
             (Some(expected), Some(live)) if expected == live => Some(live.to_owned()),
@@ -3113,8 +3129,7 @@ impl Controller {
             tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
         }
         operation.phase = MovePhase::Completed;
-        operation.in_place_expected_store_id = None;
-        operation.in_place_held_command_ids.clear();
+        operation.in_place_state.release_fence();
         operation.queue_admission_finished = true;
         operation.updated_at = now();
         crate::database::save_move_operation(operation)?;
@@ -3136,8 +3151,8 @@ impl Controller {
                 super::lifecycle::LifecycleFailureReason::UnsealedMoveSource,
             )
         };
-        if operation.in_place_expected_store_id.is_none() {
-            if operation.in_place_harness_restarted
+        if !operation.in_place_state.is_fenced() {
+            if operation.in_place_state.destination_committed()
                 || !matches!(
                     self.committed_in_place_launch(operation, executor),
                     Ok(None)
@@ -3161,7 +3176,7 @@ impl Controller {
                 return Ok(repair());
             }
             crate::database::clear_pending_retired_login(&id, &operation.operation_id)?;
-            operation.in_place_held_command_ids.clear();
+            operation.in_place_state.abort_fence();
             operation.phase = MovePhase::Cancelled;
             operation.queue_admission_finished = true;
             operation.updated_at = now();
@@ -3211,7 +3226,6 @@ impl Controller {
                 conn,
                 executor,
                 MovePhase::Cancelled,
-                false,
             ))
             .await?
             {
@@ -3245,13 +3259,13 @@ impl Controller {
         conn: &mut StandaloneSession,
         executor: &(impl CommandExecutor + Sync),
         terminal_phase: MovePhase,
-        committed_destination_before_repair: bool,
     ) -> Result<InPlaceMoveReconciliation> {
         use mj_core::relay::InPlaceReloadPhase;
         let id = operation.selection.session_id.clone();
         let expected_store_id = operation
-            .in_place_expected_store_id
-            .clone()
+            .in_place_state
+            .expected_store_id()
+            .map(str::to_owned)
             .context("in-place Move reconciliation requires a store fence")?;
         let status =
             wait_for_committed_in_place_reload(conn, &operation.operation_id, executor).await?;
@@ -3308,8 +3322,7 @@ impl Controller {
         {
             bail!("in-place harness reload is still starting; retry to reconnect");
         }
-        let started = operation.in_place_harness_restarted
-            || committed_destination_before_repair
+        let started = operation.in_place_state.destination_committed()
             || hold.as_ref().is_some_and(|hold| {
                 hold.harness_restarted
                     || matches!(hold.reload_phase, Some(InPlaceReloadPhase::Started))
@@ -3333,7 +3346,14 @@ impl Controller {
                     launch.environment.get("AWS_PROFILE").cloned();
             }
             crate::database::save_resumed_session(&self.state.sessions[&id], None)?;
-            if !native_continuity && !operation.in_place_harness_restarted {
+            if !native_continuity && !operation.in_place_state.destination_committed() {
+                // The destination launch is applied; persist that fact before
+                // installing the cross-harness handoff so a crash cannot lose it.
+                operation.in_place_state.mark_destination_committed();
+                operation.updated_at = now();
+                crate::database::save_move_operation(operation)?;
+            }
+            if !native_continuity && !operation.in_place_state.handoff_complete() {
                 let materialized = crate::database::load_materialized_session(&id)?
                     .context("in-place Move session projection is missing")?;
                 let snapshot =
@@ -3346,7 +3366,7 @@ impl Controller {
                 let handoff = crate::compaction::render_recent_snapshot(&snapshot, budget);
                 conn.client.install_prompt_context(handoff).await?;
             }
-            operation.in_place_harness_restarted = true;
+            operation.in_place_state.mark_handoff_complete();
             operation.updated_at = now();
             crate::database::save_move_operation(operation)?;
         }
@@ -3383,8 +3403,7 @@ impl Controller {
         {
             tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
         }
-        operation.in_place_expected_store_id = None;
-        operation.in_place_held_command_ids.clear();
+        operation.in_place_state.release_fence();
         operation.phase = terminal_phase;
         operation.queue_admission_finished = terminal_phase == MovePhase::Cancelled;
         operation.updated_at = now();
@@ -3427,11 +3446,11 @@ impl Controller {
                 }
                 if operation.phase == MovePhase::DestinationStarting
                     && session.state == SessionState::Running
-                    && operation.in_place_expected_store_id.is_none()
+                    && !operation.in_place_state.is_fenced()
                 {
                     return self.finish_parked_in_place_move(admission, &mut operation, executor).await;
                 }
-                if !(operation.in_place_expected_store_id.is_none()
+                if !(!operation.in_place_state.is_fenced()
                     && (operation.cancellation_requested || operation.phase == MovePhase::Cancelled))
                 {
                     match self.committed_in_place_failure(&operation, executor) {
@@ -3460,7 +3479,13 @@ impl Controller {
                 }
                 if operation.cancellation_requested || operation.phase == MovePhase::Cancelled {
                     operation.cancellation_requested = true;
+                    let fenced = operation.in_place_state.is_fenced();
                     match Box::pin(self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false)).await? {
+                        // A fenced cancel settled by reconciliation is a
+                        // finished outcome, not a Move failure to publish.
+                        InPlaceMoveReconciliation::Resolved { message } if fenced => {
+                            return Err(anyhow::Error::new(SettledMoveCancellation { message }));
+                        }
                         InPlaceMoveReconciliation::Resolved { message }
                         | InPlaceMoveReconciliation::FailedAfterCommit { message } => bail!("{message}"),
                         InPlaceMoveReconciliation::NeedsRepair(reason) => return Err(reason.into()),
@@ -3482,7 +3507,6 @@ impl Controller {
                         conn,
                         executor,
                         MovePhase::Failed,
-                        false,
                     ))
                     .await?
                     {
@@ -3497,7 +3521,9 @@ impl Controller {
                 // A recreated relay store proves the recorded hold is gone.
                 // Settle the fence as failed instead of entering `execute_move`,
                 // which can only refuse the changed store.
-                if let Some(expected_store_id) = operation.in_place_expected_store_id.clone() {
+                if let Some(expected_store_id) =
+                    operation.in_place_state.expected_store_id().map(str::to_owned)
+                {
                     let conn = relay
                         .0
                         .as_mut()
@@ -3510,7 +3536,6 @@ impl Controller {
                             conn,
                             executor,
                             MovePhase::Failed,
-                            false,
                         ))
                         .await?
                         {
@@ -4017,7 +4042,7 @@ impl Controller {
         let id = operation.selection.session_id.clone();
         self.settle_pending_parked_move_boot(admission, &id, executor)
             .await?;
-        operation.in_place_harness_restarted = true;
+        operation.in_place_state.mark_handoff_complete();
         operation.phase = MovePhase::Completed;
         operation.queue_admission_finished = true;
         operation.updated_at = now();
@@ -4212,8 +4237,8 @@ impl Controller {
                 // settling a reload an older worker already restarted. That
                 // needs no staged reload, so the gate waits until the hold
                 // shows a reload still has to be sent (below).
-                if operation.in_place_expected_store_id.is_none()
-                    && !operation.in_place_harness_restarted
+                if !operation.in_place_state.is_fenced()
+                    && !operation.in_place_state.handoff_complete()
                 {
                     in_place::ensure_worker_supports_in_place_move(
                         &id,
@@ -4234,7 +4259,7 @@ impl Controller {
                 );
 
                 let mut closed_subagent_admission = false;
-                if !operation.in_place_harness_restarted {
+                if !operation.in_place_state.handoff_complete() {
                     operation.phase = MovePhase::Capturing;
                     operation.updated_at = now();
                     crate::database::save_move_operation(operation)?;
@@ -4318,8 +4343,12 @@ impl Controller {
                     .store_id
                     .clone()
                     .context("in-place Move worker does not expose a durable store_id")?;
-                let had_prior_expected_store_id = operation.in_place_expected_store_id.is_some();
-                let expected_store_id = match operation.in_place_expected_store_id.clone() {
+                let had_prior_expected_store_id = operation.in_place_state.is_fenced();
+                let expected_store_id = match operation
+                    .in_place_state
+                    .expected_store_id()
+                    .map(str::to_owned)
+                {
                     Some(recorded) => {
                         if live_store_id != recorded {
                             let unapplied = match operation.queue {
@@ -4341,7 +4370,7 @@ impl Controller {
                         recorded
                     }
                     None => {
-                        operation.in_place_expected_store_id = Some(live_store_id.clone());
+                        operation.in_place_state.fence_dispatch(live_store_id.clone());
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                         live_store_id
@@ -4370,10 +4399,10 @@ impl Controller {
                             }
                             if reopened.is_ok()
                                 && !had_prior_expected_store_id
-                                && !operation.in_place_harness_restarted
+                                && !operation.in_place_state.handoff_complete()
+                                && !operation.in_place_state.destination_committed()
                             {
-                                operation.in_place_expected_store_id = None;
-                                operation.in_place_held_command_ids.clear();
+                                operation.in_place_state.abort_fence();
                                 operation.updated_at = now();
                                 crate::database::save_move_operation(operation)?;
                             }
@@ -4384,10 +4413,10 @@ impl Controller {
                 let source_session = self.state.sessions[&id].clone();
                 let mut candidate_id = None;
                 let mut live_native_session_id = None;
-                let mut reload_progress = if operation.in_place_harness_restarted { InPlaceReloadProgress::Started } else if had_prior_expected_store_id { InPlaceReloadProgress::Unknown } else { InPlaceReloadProgress::BeforeCommit };
+                let mut reload_progress = if operation.in_place_state.handoff_complete() { InPlaceReloadProgress::Started } else if had_prior_expected_store_id { InPlaceReloadProgress::Unknown } else { InPlaceReloadProgress::BeforeCommit };
                 let post_hold: Result<()> = async {
-                    if operation.in_place_held_command_ids.is_empty() && !held_ids.is_empty() {
-                        operation.in_place_held_command_ids = held_ids;
+                    if operation.in_place_state.held_command_ids().is_empty() && !held_ids.is_empty() {
+                        operation.in_place_state.record_held_command_ids(held_ids);
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                     }
@@ -4399,7 +4428,7 @@ impl Controller {
                         !executor.shutdown_interrupted(),
                         "in-place Move interrupted by daemon shutdown after holding dispatch"
                     );
-                    if had_prior_expected_store_id && !operation.in_place_harness_restarted {
+                    if had_prior_expected_store_id && !operation.in_place_state.handoff_complete() {
                         use mj_core::relay::InPlaceReloadPhase;
                         // A committed reload is starting its harness. The worker
                         // owns that outcome and answers it with `Started`, a
@@ -4423,9 +4452,11 @@ impl Controller {
                                 None if hold.harness_restarted => reload_progress = InPlaceReloadProgress::Started,
                                 None => reload_progress = InPlaceReloadProgress::BeforeCommit,
                             }
+                        } else if operation.in_place_state.destination_committed() {
+                            reload_progress = InPlaceReloadProgress::Started;
                         } else { bail!("in-place Move worker lost its reload hold; keeping credential synchronization fenced"); }
                     }
-                    if !operation.in_place_harness_restarted {
+                    if !operation.in_place_state.handoff_complete() {
                         if reload_progress != InPlaceReloadProgress::Started {
                         // New reloads require protocol 93; already-started legacy holds settle above.
                         in_place::ensure_worker_supports_in_place_move(
@@ -4654,6 +4685,16 @@ impl Controller {
                             }
                         }
                         crate::database::save_resumed_session(&self.state.sessions[&id], None)?;
+                        if utility_handoff.is_some()
+                            && !operation.in_place_state.destination_committed()
+                        {
+                            // The restart committed on disk; persist that
+                            // before the cross-harness handoff so a crash
+                            // cannot lose it.
+                            operation.in_place_state.mark_destination_committed();
+                            operation.updated_at = now();
+                            crate::database::save_move_operation(operation)?;
+                        }
                         // Install cross-harness handoff context BEFORE marking
                         // `in_place_harness_restarted = true`: if context
                         // installation fails or crashes, retry sees
@@ -4662,18 +4703,18 @@ impl Controller {
                         if let Some(handoff) = utility_handoff {
                             conn.client.install_prompt_context(handoff).await?;
                         }
-                        operation.in_place_harness_restarted = true;
+                        operation.in_place_state.mark_handoff_complete();
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                     }
                     match operation.queue {
                         ResumeQueueDisposition::Discard => {
-                            if !operation.in_place_held_command_ids.is_empty() {
+                            if !operation.in_place_state.held_command_ids().is_empty() {
                                 conn.client
                                     .discard_held_move_commands(
                                         &operation.operation_id,
                                         &expected_store_id,
-                                        operation.in_place_held_command_ids.clone(),
+                                        operation.in_place_state.held_command_ids().to_vec(),
                                     )
                                     .await?;
                             }
@@ -4707,7 +4748,7 @@ impl Controller {
                 .await;
                 if let Err(err) = post_hold {
                     if matches!(reload_progress, InPlaceReloadProgress::BeforeCommit | InPlaceReloadProgress::FailedAfterCommit)
-                        || (reload_progress == InPlaceReloadProgress::Started && operation.in_place_harness_restarted)
+                        || (reload_progress == InPlaceReloadProgress::Started && operation.in_place_state.handoff_complete())
                     {
                         if reload_progress == InPlaceReloadProgress::BeforeCommit {
                             crate::database::clear_pending_retired_login(&id, &operation.operation_id)?;
@@ -4739,10 +4780,9 @@ impl Controller {
                         if closed_subagent_admission { let _ = conn.set_subagent_admission(true).await; }
                         if reload_progress == InPlaceReloadProgress::FailedAfterCommit
                             || (hold_released && (reload_progress == InPlaceReloadProgress::BeforeCommit
-                                || (reload_progress == InPlaceReloadProgress::Started && operation.in_place_harness_restarted)))
+                                || (reload_progress == InPlaceReloadProgress::Started && operation.in_place_state.handoff_complete())))
                         {
-                            operation.in_place_expected_store_id = None;
-                            operation.in_place_held_command_ids.clear();
+                            operation.in_place_state.abort_fence();
                         }
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
@@ -4757,8 +4797,7 @@ impl Controller {
                 ).await.1 {
                     tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
                 }
-                operation.in_place_expected_store_id = None;
-                operation.in_place_held_command_ids.clear();
+                operation.in_place_state.release_fence();
                 operation.phase = MovePhase::Completed;
                 operation.queue_admission_finished = true;
                 operation.updated_at = now();
@@ -5957,10 +5996,8 @@ fn legacy_shim_move_operation(
         skip_keep_paths: Vec::new(),
         granted_keys: Vec::new(),
         granted_ec2_rules: Vec::new(),
-        in_place_expected_store_id: None,
         in_place_continuation_command_id: None,
-        in_place_held_command_ids: Vec::new(),
-        in_place_harness_restarted: false,
+        in_place_state: InPlaceMoveState::Unfenced,
         deferred_environment_changes: Vec::new(),
         source_snapshot: None,
         source_checkpoint_only: legacy.source_checkpoint_only,
@@ -6274,6 +6311,22 @@ fn bare_targets_share_environment(
         _ => false,
     }
 }
+/// A cancelled in-place Move was already settled by reconciliation. The
+/// recovery lifecycle must publish it as a finished cancellation, not run the
+/// Move-failure bookkeeping that would overwrite the settled outcome.
+#[derive(Debug)]
+struct SettledMoveCancellation {
+    message: String,
+}
+
+impl std::fmt::Display for SettledMoveCancellation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SettledMoveCancellation {}
+
 fn outcome(
     operation_id: &str,
     selection: &MoveSelection,

@@ -684,19 +684,29 @@ fn request_move_cancellation_for(session_id: &str, operation_id: Option<&str>) -
         match operation_id {
             Some(operation_id) => connection.execute(
                 "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND operation_id=?2 AND json_extract(operation_json, '$.phase') IN (
-                     'capturing','transferring','restoring','destination_starting',
-                     'destination_owns','source_retired','queue_admitted','dispatch_released',
-                     'preparing','closing_source','resuming_destination','starting_queue'
+                 WHERE session_id=?1 AND operation_id=?2 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
                  )",
                 params![session_id, operation_id],
             )?,
             None => connection.execute(
                 "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND json_extract(operation_json, '$.phase') IN (
-                     'capturing','transferring','restoring','destination_starting',
-                     'destination_owns','source_retired','queue_admitted','dispatch_released',
-                     'preparing','closing_source','resuming_destination','starting_queue'
+                 WHERE session_id=?1 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
                  )",
                 [session_id],
             )?,
@@ -852,6 +862,104 @@ pub(in crate::database) mod tests {
     use super::*;
     use mj_core::state::{MovePhase, MoveSelection, ResumeQueueDisposition};
 
+    /// A dormant fenced in-place failure still owns the worker's hold, so it
+    /// must accept a cancellation request; a resolved or cross-target failure
+    /// must not.
+    #[test]
+    fn request_move_cancellation_covers_a_fenced_failed_move() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        const CHILD: &str = "MJ_TEST_FENCED_FAILED_CANCEL";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "request_move_cancellation_covers_a_fenced_failed_move",
+            ))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "fenced-failed-cancel")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let session = super::super::tests::session("fenced-failed", "project");
+        crate::database::save_session(&session).unwrap();
+        let mut fenced = operation(&session);
+        fenced.operation_id = "move-fenced".into();
+        fenced.phase = MovePhase::Failed;
+        fenced.in_place = true;
+        fenced.in_place_state.fence_dispatch("store-1".into());
+        save_move_operation(&fenced).unwrap();
+        request_move_cancellation_for_operation(&session.id, "move-fenced").unwrap();
+        assert!(
+            load_move_operation(&session.id)
+                .unwrap()
+                .unwrap()
+                .cancellation_requested
+        );
+
+        // The session-wide form covers the same fenced failure.
+        let mut fenced_session = operation(&session);
+        fenced_session.operation_id = "move-fenced-session".into();
+        fenced_session.phase = MovePhase::Failed;
+        fenced_session.in_place = true;
+        fenced_session
+            .in_place_state
+            .fence_dispatch("store-1".into());
+        save_move_operation(&fenced_session).unwrap();
+        request_move_cancellation(&session.id).unwrap();
+        assert!(
+            load_move_operation(&session.id)
+                .unwrap()
+                .unwrap()
+                .cancellation_requested
+        );
+
+        // A cancel for session A never reaches a fenced failure stored for a
+        // different session, in either form.
+        let other = super::super::tests::session("fenced-other", "project");
+        crate::database::save_session(&other).unwrap();
+        let mut other_move = operation(&other);
+        other_move.operation_id = "other-fenced".into();
+        other_move.phase = MovePhase::Failed;
+        other_move.in_place = true;
+        other_move.in_place_state.fence_dispatch("store-1".into());
+        save_move_operation(&other_move).unwrap();
+        request_move_cancellation(&session.id).unwrap();
+        request_move_cancellation_for_operation(&session.id, "move-fenced-session").unwrap();
+        assert!(
+            !load_move_operation(&other.id)
+                .unwrap()
+                .unwrap()
+                .cancellation_requested,
+            "a cancel bound to session A must not touch session B"
+        );
+
+        // A resolved failure (no fence) and a cross-target failure keep their
+        // settled outcome.
+        for (operation_id, in_place, fence) in [
+            ("move-unfenced", true, None),
+            ("move-cross-target", false, Some("store-1".to_owned())),
+        ] {
+            let mut operation = operation(&session);
+            operation.operation_id = operation_id.into();
+            operation.phase = MovePhase::Failed;
+            operation.in_place = in_place;
+            if let Some(fence) = fence {
+                operation.in_place_state.fence_dispatch(fence);
+            }
+            save_move_operation(&operation).unwrap();
+            request_move_cancellation(&session.id).unwrap();
+            assert!(
+                !load_move_operation(&session.id)
+                    .unwrap()
+                    .unwrap()
+                    .cancellation_requested,
+                "{operation_id} must stay untouched"
+            );
+        }
+    }
+
     /// Cancellation and close intent name exactly one operation, so a stale
     /// caller can never mutate a newer row for the same session.
     #[test]
@@ -984,10 +1092,8 @@ pub(in crate::database) mod tests {
             skip_keep_paths: Vec::new(),
             granted_keys: Vec::new(),
             granted_ec2_rules: Vec::new(),
-            in_place_expected_store_id: None,
             in_place_continuation_command_id: None,
-            in_place_held_command_ids: Vec::new(),
-            in_place_harness_restarted: false,
+            in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
             deferred_environment_changes: Vec::new(),
             source_snapshot: None,
             in_place: false,
@@ -1076,7 +1182,7 @@ pub(in crate::database) mod tests {
         assert_eq!(inspect().blockers.len(), 1);
         intent.phase = MovePhase::Failed;
         intent.in_place = true;
-        intent.in_place_expected_store_id = Some("worker-store".into());
+        intent.in_place_state.fence_dispatch("worker-store".into());
         connection
             .execute(
                 "UPDATE session_moves SET operation_json=?1",

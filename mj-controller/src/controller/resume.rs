@@ -1987,8 +1987,7 @@ impl Controller {
         if !operation.in_place || operation.is_resolved() {
             return Ok(());
         }
-        operation.in_place_expected_store_id = None;
-        operation.in_place_held_command_ids.clear();
+        operation.in_place_state.abort_fence();
         crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
         if operation.phase == MovePhase::DispatchReleased {
             // Dispatch release already committed on the destination that is

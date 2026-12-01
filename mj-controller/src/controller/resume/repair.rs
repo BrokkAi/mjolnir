@@ -219,7 +219,6 @@ impl Controller {
         session_id: &str,
         relay: &mut crate::session_manager::StandaloneSession,
         executor: &(impl CommandExecutor + Sync),
-        committed_destination_before_repair: bool,
     ) -> Result<mj_core::state::ManagedSessionSnapshot> {
         use mj_core::state::MovePhase;
         // A missing Move row still owns cleanup: an orphaned hold can outlive
@@ -243,7 +242,6 @@ impl Controller {
                     relay,
                     executor,
                     MovePhase::Cancelled,
-                    committed_destination_before_repair,
                 ))
                 .await?
                 {
@@ -265,7 +263,7 @@ impl Controller {
                 // ran. Its hold, if any, belongs to unrelated worker state, so
                 // the row is settled without a release when the source never
                 // switched.
-                let can_cancel = !operation.in_place_harness_restarted
+                let can_cancel = !operation.in_place_state.destination_committed()
                     && matches!(
                         self.committed_in_place_launch(operation, executor),
                         Ok(None)
@@ -275,7 +273,7 @@ impl Controller {
                         session_id,
                         &operation.operation_id,
                     )?;
-                    operation.in_place_held_command_ids.clear();
+                    operation.in_place_state.abort_fence();
                     operation.phase = MovePhase::Cancelled;
                     operation.queue_admission_finished = true;
                     operation.updated_at = now();
@@ -335,13 +333,12 @@ impl Controller {
             // account. Reading disk state must not fail silently here: an
             // unknown committed destination must never be overwritten with
             // source credentials.
-            let mut committed_destination_before_repair = false;
             if let Some(mut operation) = crate::database::load_move_operation(session_id)?
                 && operation.awaits_worker_reload()
             {
                 if let Some(failure) = self.committed_in_place_failure(&operation, executor)? {
                     self.settle_in_place_reload_failure(&mut operation, failure)?;
-                } else if !operation.in_place_harness_restarted
+                } else if !operation.in_place_state.destination_committed()
                     && let Some(launch) =
                         self.committed_in_place_launch(&operation, executor)?
                 {
@@ -363,15 +360,17 @@ impl Controller {
                         // Same-harness repair resumes the destination directly.
                         // Record the commit durably so a crash or a recreated
                         // journal cannot regress to the source.
-                        operation.in_place_harness_restarted = true;
-                        operation.updated_at = now();
-                        crate::database::save_move_operation(&operation)?;
+                        operation.in_place_state.mark_handoff_complete();
                     } else {
-                        // A cross-harness prompt handoff is installed on the
-                        // restarted relay by reconciliation; remember the
-                        // commit locally until then.
-                        committed_destination_before_repair = true;
+                        // A cross-harness prompt handoff is still owed on the
+                        // restarted relay. Persist that the destination
+                        // committed before worker files (including
+                        // launch.json) are replaced, so a crash or recreated
+                        // journal cannot lose the handoff.
+                        operation.in_place_state.mark_destination_committed();
                     }
+                    operation.updated_at = now();
+                    crate::database::save_move_operation(&operation)?;
                 }
             }
             // Preparation and journal replay can resume from this retained
@@ -490,12 +489,7 @@ impl Controller {
             };
             executor.end_resumable_work("resume repair publication")?;
             let snapshot = self
-                .reconcile_in_place_move_for_repair(
-                    session_id,
-                    &mut relay,
-                    executor,
-                    committed_destination_before_repair,
-                )
+                .reconcile_in_place_move_for_repair(session_id, &mut relay, executor)
                 .await?;
             self.mark_worker_connected(
                 session_id,
@@ -520,7 +514,7 @@ impl Controller {
                 .is_some_and(|operation| {
                     operation.in_place
                         && operation.phase == mj_core::state::MovePhase::Failed
-                        && operation.in_place_expected_store_id.is_none()
+                        && !operation.in_place_state.is_fenced()
                 });
             let record = self
                 .state

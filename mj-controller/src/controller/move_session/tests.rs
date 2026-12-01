@@ -147,10 +147,8 @@ fn cross_target_move_route_preview_and_commit_point_ownership() {
         skip_keep_paths: vec![PathBuf::from("cache/big.bin")],
         granted_keys: Vec::new(),
         granted_ec2_rules: Vec::new(),
-        in_place_expected_store_id: None,
         in_place_continuation_command_id: None,
-        in_place_held_command_ids: Vec::new(),
-        in_place_harness_restarted: false,
+        in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
         deferred_environment_changes: Vec::new(),
         source_snapshot: None,
         source_checkpoint_only: false,
@@ -1405,6 +1403,7 @@ mod staged_in_place_tests {
             name,
             "repair_applies_a_committed_destination_before_restaging"
                 | "repair_applies_a_committed_destination_with_a_recreated_store"
+                | "cross_harness_commit_survives_worker_replacement_and_a_daemon_restart"
         ) {
             let worker_dir = tempfile::tempdir().unwrap();
             mj_core::test_hooks::install_fake_worker(
@@ -1563,7 +1562,7 @@ mod staged_in_place_tests {
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::Cancelled;
         operation.cancellation_requested = true;
-        operation.in_place_expected_store_id = Some("store".into());
+        operation.in_place_state.fence_dispatch("store".into());
         crate::database::save_move_operation(&operation).unwrap();
         let original_launch = fs::read(fixture.worker_root.join("launch.json")).unwrap();
         let pending = mj_core::worker_launch::PendingInPlaceReload {
@@ -1603,7 +1602,7 @@ mod staged_in_place_tests {
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::Cancelled;
         operation.cancellation_requested = true;
-        operation.in_place_expected_store_id = Some("store".into());
+        operation.in_place_state.fence_dispatch("store".into());
         crate::database::save_move_operation(&operation).unwrap();
         let path = fixture.worker_root.join("launch.json");
         let mut launch = mj_core::worker_launch::WorkerLaunchConfig::read(&path).unwrap();
@@ -1880,7 +1879,7 @@ mod staged_in_place_tests {
                     &operation.operation_id,
                 );
                 operation.phase = MovePhase::Failed;
-                operation.in_place_expected_store_id = None;
+                operation.in_place_state.abort_fence();
                 crate::database::save_move_operation(&operation).unwrap();
             } else {
                 mj_worker::stand_in_relay::seed_in_place_hold(
@@ -1967,11 +1966,13 @@ mod staged_in_place_tests {
             &operation.operation_id,
         );
         operation.phase = MovePhase::Failed;
-        operation.in_place_expected_store_id =
+        let store_id =
             mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
                 .unwrap()
                 .operational_state()
-                .store_id;
+                .store_id
+                .unwrap();
+        operation.in_place_state.fence_dispatch(store_id);
         crate::database::save_move_operation(&operation).unwrap();
         let session = fixture
             .controller
@@ -2040,7 +2041,7 @@ mod staged_in_place_tests {
             .unwrap()
             .unwrap();
         assert_eq!(settled.phase, MovePhase::Failed);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
             .unwrap()
             .operational_state();
@@ -2067,6 +2068,170 @@ mod staged_in_place_tests {
         if isolated("repair_applies_a_committed_destination_with_a_recreated_store") {
             committed_destination_repair_case(false);
         }
+    }
+
+    /// A cross-harness destination commit must survive worker replacement and
+    /// a daemon crash before the transcript handoff is installed: the durable
+    /// Move row, not the replaced launch file, is the owner of that fact.
+    #[test]
+    fn cross_harness_commit_survives_worker_replacement_and_a_daemon_restart() {
+        if !isolated("cross_harness_commit_survives_worker_replacement_and_a_daemon_restart") {
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let mut fixture = in_place_fixture(HarnessKind::Codex, HarnessKind::Claude);
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Failed;
+        operation
+            .in_place_state
+            .fence_dispatch("store-that-was-replaced".into());
+        operation.cancellation_requested = false;
+        // The destination harness committed on disk before the worker died.
+        write_committed_launch(&fixture.worker_root, &operation.operation_id);
+        crate::database::save_move_operation(&operation).unwrap();
+        crate::database::record_pending_retired_login(
+            LATCH_RELAY_SESSION,
+            &mj_core::credentials::PendingRetiredLogin {
+                operation_id: operation.operation_id.clone(),
+                source_profile_id: IN_PLACE_SOURCE_PROFILE.into(),
+                harness_kind: HarnessKind::Claude,
+                store_id: "store-that-was-replaced".into(),
+            },
+        )
+        .unwrap();
+        let session = fixture
+            .controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap();
+        session.state = SessionState::Error;
+        session.last_error = Some("worker died after the reload committed".into());
+        crate::database::save_session(session).unwrap();
+        // The relaunched worker finds a recreated relay with no hold.
+        let relay_root = fixture
+            .worker_root
+            .parent()
+            .unwrap()
+            .join("recreated-relay");
+        fs::create_dir_all(&relay_root).unwrap();
+        install_seeded_relay_script(&fixture.worker_root, &relay_root);
+
+        // First daemon: repair persists the commit, stages the destination,
+        // replaces launch.json, then dies before connecting to the relay.
+        let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+        let owner = crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
+            .unwrap();
+        let mut failed_executor = executor();
+        failed_executor.fail_purpose = Some("start detached Mjolnir worker");
+        let error = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(owner.scope(async {
+                fixture
+                    .controller
+                    .repair_existing_environment(
+                        LATCH_RELAY_SESSION,
+                        crate::controller::resume::RetainedWorker::Missing,
+                        false,
+                        &failed_executor,
+                    )
+                    .await
+            }))
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("start detached Mjolnir worker"),
+            "{error:#}"
+        );
+        let interrupted = crate::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert!(interrupted.in_place_state.destination_committed());
+        assert!(!interrupted.in_place_state.handoff_complete());
+        assert_eq!(interrupted.phase, MovePhase::Failed);
+        assert_eq!(
+            interrupted.in_place_state.expected_store_id(),
+            Some("store-that-was-replaced")
+        );
+        // Worker replacement overwrote the committed launch receipt.
+        let replaced = mj_core::worker_launch::WorkerLaunchConfig::read(
+            &fixture.worker_root.join("launch.json"),
+        )
+        .unwrap();
+        assert!(replaced.accepted_reload_operation_id.is_none());
+        // Codex stages `auth.json`; its destination copy proves the restaged
+        // worker uses the destination credentials, not the source login.
+        let staged: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.worker_root.join("profile/auth.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(staged["profile"], "destination");
+        assert!(
+            !crate::database::pending_retired_logins(LATCH_RELAY_SESSION)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Second daemon: load from SQLite and reconcile the recreated store.
+        let mut fresh = crate::controller::Controller::load().unwrap();
+        let backend = fresh.worker_placement(LATCH_RELAY_SESSION).unwrap().0;
+        let mut reconnect = crate::targets::reconnect_plan(&backend, LATCH_RELAY_SESSION)
+            .unwrap()
+            .commands
+            .remove(0);
+        // A replacement worker that cannot prove the retired login is absent
+        // keeps the pending row for a later credential sync.
+        reconnect.env.insert(
+            mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL.into(),
+            "92".into(),
+        );
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut relay = crate::session_manager::StandaloneSession::connect_command(
+                    &reconnect,
+                    LATCH_RELAY_SESSION,
+                )
+                .await
+                .unwrap();
+                fresh
+                    .reconcile_in_place_move_for_repair(
+                        LATCH_RELAY_SESSION,
+                        &mut relay,
+                        &executor(),
+                    )
+                    .await
+                    .unwrap();
+            });
+        let settled = crate::database::load_move_operation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.phase, MovePhase::Cancelled);
+        assert!(settled.in_place_state.destination_committed());
+        assert!(settled.in_place_state.handoff_complete());
+        assert!(!settled.in_place_state.is_fenced());
+        assert!(settled.error.is_none(), "{:?}", settled.error);
+        // The cross-harness handoff ran, so the retired login stays pending
+        // rather than being cleared as an unstarted Move.
+        assert!(
+            !crate::database::pending_retired_logins(LATCH_RELAY_SESSION)
+                .unwrap()
+                .is_empty()
+        );
+        let requests =
+            fs::read_to_string(relay_root.join("in-place-move-requests.log")).unwrap_or_default();
+        assert!(
+            requests.contains("install_prompt_context"),
+            "the recreated store still needs the transcript handoff: {requests}"
+        );
+        let repaired = crate::database::load_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.last_profile, IN_PLACE_DESTINATION_PROFILE);
+        assert_eq!(repaired.harness_kind, HarnessKind::Codex);
     }
 
     /// A retained relay can hold a dispatch hold whose Move row is gone. Repair
@@ -2207,11 +2372,12 @@ exit 0
                 .unwrap()
                 .operational_state()
                 .store_id;
-        operation.in_place_expected_store_id = if started_hold {
-            store_id
+        let store_id = if started_hold {
+            store_id.unwrap()
         } else {
-            Some("store-that-was-replaced".into())
+            "store-that-was-replaced".to_owned()
         };
+        operation.in_place_state.fence_dispatch(store_id);
         // The destination harness committed on disk before the worker died.
         write_committed_launch(&fixture.worker_root, &operation.operation_id);
         crate::database::save_move_operation(&operation).unwrap();
@@ -2270,8 +2436,8 @@ exit 0
         let settled = crate::database::load_move_operation(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();
-        assert!(settled.in_place_expected_store_id.is_none());
-        assert!(settled.in_place_harness_restarted);
+        assert!(!settled.in_place_state.is_fenced());
+        assert!(settled.in_place_state.handoff_complete());
         assert!(settled.is_resolved());
         let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
             .unwrap()
@@ -2356,7 +2522,7 @@ exit 0
                     format!("{error:#}").contains("injected destination write failure"),
                     "{error:#}"
                 );
-                assert!(operation.in_place_expected_store_id.is_some());
+                assert!(operation.in_place_state.is_fenced());
                 assert_eq!(
                     crate::database::load_session_record(LATCH_RELAY_SESSION)
                         .unwrap()
@@ -2381,7 +2547,8 @@ exit 0
                     crate::database::load_move_operation(LATCH_RELAY_SESSION)
                         .unwrap()
                         .unwrap()
-                        .in_place_expected_store_id
+                        .in_place_state
+                        .expected_store_id()
                         .is_some()
                 );
                 connection
@@ -2410,7 +2577,8 @@ exit 0
                     crate::database::load_move_operation(LATCH_RELAY_SESSION)
                         .unwrap()
                         .unwrap()
-                        .in_place_expected_store_id
+                        .in_place_state
+                        .expected_store_id()
                         .is_none()
                 );
             });
@@ -2462,7 +2630,7 @@ exit 0
                         .in_place_move_hold
                         .unwrap();
                 assert_eq!(hold.operation_id, operation.operation_id);
-                assert!(operation.in_place_expected_store_id.is_some());
+                assert!(operation.in_place_state.is_fenced());
                 assert_eq!(
                     crate::database::load_session_record(LATCH_RELAY_SESSION)
                         .unwrap()
@@ -2539,7 +2707,7 @@ exit 0
                 let error = format!("{:#}", result.unwrap_err());
                 assert!(error.contains("interrupted"), "{error}");
                 // The worker's hold and our fence stay for recovery.
-                assert!(operation.in_place_expected_store_id.is_some());
+                assert!(operation.in_place_state.is_fenced());
                 assert_eq!(
                     crate::database::load_session_record(LATCH_RELAY_SESSION)
                         .unwrap()
@@ -2649,8 +2817,10 @@ exit 0
         )
         .unwrap();
         drop(seed);
-        operation.in_place_expected_store_id = Some(store.clone());
-        operation.in_place_held_command_ids = captured_pending_command_ids;
+        operation.in_place_state.fence_dispatch(store.clone());
+        operation
+            .in_place_state
+            .record_held_command_ids(captured_pending_command_ids);
         crate::database::save_move_operation(&operation).unwrap();
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let executor = executor();
@@ -2669,6 +2839,17 @@ exit 0
             assert!(matches!(hold.reload_phase, Some(mj_core::relay::InPlaceReloadPhase::Started)));
             // The reply was lost before the controller published destination B.
             fixture.controller.state.sessions.insert(LATCH_RELAY_SESSION.into(), source);
+            let stale = format!("{}: stale cancellation failure", mj_core::state::MOVE_FAILURE_PREFIX);
+            {
+                let session = fixture
+                    .controller
+                    .state
+                    .sessions
+                    .get_mut(LATCH_RELAY_SESSION)
+                    .unwrap();
+                session.last_error = Some(stale);
+                crate::database::save_session(session).unwrap();
+            }
             assert_eq!(crate::database::load_session_record(LATCH_RELAY_SESSION).unwrap().unwrap().last_profile, IN_PLACE_SOURCE_PROFILE);
             drop(relay);
             channels.shutdown.shutdown().await.unwrap();
@@ -2686,10 +2867,16 @@ exit 0
             let record = crate::database::load_session_record(LATCH_RELAY_SESSION).unwrap().unwrap();
             assert_eq!(record.last_profile, IN_PLACE_DESTINATION_PROFILE);
             assert_eq!(record.harness_kind, HarnessKind::Claude);
+            assert_eq!(record.last_error, None);
+            assert_eq!(
+                fixture.controller.state.sessions[LATCH_RELAY_SESSION].last_error,
+                None,
+                "the in-memory view must clear the stale Move failure too"
+            );
             let operation = crate::database::load_move_operation(LATCH_RELAY_SESSION).unwrap().unwrap();
-            assert!(operation.in_place_harness_restarted);
-            assert!(operation.in_place_expected_store_id.is_none());
-            assert!(operation.in_place_held_command_ids.is_empty());
+            assert!(operation.in_place_state.handoff_complete());
+            assert!(!operation.in_place_state.is_fenced());
+            assert!(operation.in_place_state.held_command_ids().is_empty());
             let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(&fs::read(relay_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap()).unwrap();
             assert!(snapshot.in_place_move_hold.is_none());
             assert!(!snapshot.handled_commands.contains_key("cmd-must-not-continue"));
@@ -2808,8 +2995,8 @@ exit 0
                         assert!(result.is_err());
                         assert_eq!(live_files(&fixture.worker_root), before);
                         assert_candidates_empty(&fixture.worker_root);
-                        assert!(operation.in_place_expected_store_id.is_none());
-                        assert!(operation.in_place_held_command_ids.is_empty());
+                        assert!(!operation.in_place_state.is_fenced());
+                        assert!(operation.in_place_state.held_command_ids().is_empty());
                         let session = crate::database::load_session_record(LATCH_RELAY_SESSION)
                             .unwrap()
                             .unwrap();
@@ -2862,7 +3049,7 @@ exit 0
                     }
                     "lost-reply" => {
                         assert!(result.is_err());
-                        assert!(operation.in_place_expected_store_id.is_some());
+                        assert!(operation.in_place_state.is_fenced());
                         assert_eq!(
                             crate::database::load_session_record(LATCH_RELAY_SESSION)
                                 .unwrap()
@@ -2938,7 +3125,7 @@ exit 0
                             session.last_error.as_deref(),
                             Some("replacement harness failed after commit")
                         );
-                        assert!(operation.in_place_expected_store_id.is_none());
+                        assert!(!operation.in_place_state.is_fenced());
                         assert_eq!(operation.phase, MovePhase::Failed);
                         let committed = live_files(&fixture.worker_root);
                         // Recreate the daemon crash window: worker committed B and
@@ -2951,15 +3138,16 @@ exit 0
                             .insert(LATCH_RELAY_SESSION.into(), source_session);
                         operation.phase = MovePhase::Capturing;
                         operation.error = None;
-                        operation.in_place_expected_store_id =
-                            mj_worker::relay::DurableRelay::open(
-                                &relay_root,
-                                LATCH_RELAY_SESSION,
-                                "1.0.0",
-                            )
-                            .unwrap()
-                            .operational_state()
-                            .store_id;
+                        let store_id = mj_worker::relay::DurableRelay::open(
+                            &relay_root,
+                            LATCH_RELAY_SESSION,
+                            "1.0.0",
+                        )
+                        .unwrap()
+                        .operational_state()
+                        .store_id
+                        .unwrap();
+                        operation.in_place_state.fence_dispatch(store_id);
                         crate::database::save_move_operation(&operation).unwrap();
                         let channels = start_source_relay_manager(&relay_root);
                         let outcome = fixture
@@ -2987,7 +3175,8 @@ exit 0
                             crate::database::load_move_operation(LATCH_RELAY_SESSION)
                                 .unwrap()
                                 .unwrap()
-                                .in_place_expected_store_id
+                                .in_place_state
+                                .expected_store_id()
                                 .is_none()
                         );
                         assert_eq!(live_files(&fixture.worker_root), committed);
@@ -3059,7 +3248,7 @@ exit 0
                 .await
                 .unwrap_err();
             // The worker committed the hold before its reply was lost.
-            assert!(operation.in_place_expected_store_id.is_some(), "{error:#}");
+            assert!(operation.in_place_state.is_fenced(), "{error:#}");
             assert_eq!(operation.operation_id, first_id);
             let outcome = fixture
                 .controller
@@ -3077,7 +3266,7 @@ exit 0
             .unwrap()
             .unwrap();
         assert_eq!(interrupted.operation_id, first_id);
-        assert!(interrupted.in_place_expected_store_id.is_some());
+        assert!(interrupted.in_place_state.is_fenced());
         fixture.controller.state = crate::database::load_state().unwrap();
 
         runtime.block_on(async {
@@ -3110,7 +3299,7 @@ exit 0
             .unwrap()
             .unwrap();
         assert_eq!(settled.operation_id, first_id);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         assert!(subagent_admission_open(&relay_root));
     }
 
@@ -3152,7 +3341,7 @@ exit 0
                     format!("{error:#}").contains("persist relay snapshot failed after commit"),
                     "{error:#}"
                 );
-                assert!(operation.in_place_expected_store_id.is_some());
+                assert!(operation.in_place_state.is_fenced());
                 let outcome = fixture
                     .controller
                     .finish_move_result(&mut operation, Err(error), &executor)
@@ -3227,7 +3416,7 @@ exit 0
                     "{error:#}"
                 );
                 assert!(
-                    operation.in_place_expected_store_id.is_none(),
+                    !operation.in_place_state.is_fenced(),
                     "a pre-commit refusal must clear the credential fence"
                 );
                 assert!(
@@ -3252,14 +3441,14 @@ exit 0
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::DispatchReleased;
         operation.queue_admission_started = true;
-        operation.in_place_harness_restarted = true;
+        operation.in_place_state.mark_handoff_complete();
         let store_id =
             mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
                 .unwrap()
                 .operational_state()
                 .store_id
                 .unwrap();
-        operation.in_place_expected_store_id = Some(store_id);
+        operation.in_place_state.fence_dispatch(store_id);
         mj_worker::stand_in_relay::seed_in_place_hold(&relay_root, &operation.operation_id, true);
         crate::database::save_move_operation(&operation).unwrap();
         // What a daemon restarted at `DispatchReleased` reconstructs.
@@ -3341,8 +3530,10 @@ exit 0
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::DispatchReleased;
         operation.queue_admission_started = true;
-        operation.in_place_harness_restarted = true;
-        operation.in_place_expected_store_id = Some("store-that-was-replaced".into());
+        operation.in_place_state.mark_handoff_complete();
+        operation
+            .in_place_state
+            .fence_dispatch("store-that-was-replaced".into());
         crate::database::save_move_operation(&operation).unwrap();
         let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
         tokio::runtime::Builder::new_current_thread()
@@ -3370,7 +3561,7 @@ exit 0
             .unwrap()
             .unwrap();
         assert_eq!(settled.phase, MovePhase::Completed);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         assert!(settled.queue_admission_finished);
         let requests =
             fs::read_to_string(relay_root.join("in-place-move-requests.log")).unwrap_or_default();
@@ -3393,7 +3584,9 @@ exit 0
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::Failed;
         operation.cancellation_requested = true;
-        operation.in_place_expected_store_id = Some("store-that-was-replaced".into());
+        operation
+            .in_place_state
+            .fence_dispatch("store-that-was-replaced".into());
         crate::database::save_move_operation(&operation).unwrap();
         let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
         tokio::runtime::Builder::new_current_thread()
@@ -3421,7 +3614,7 @@ exit 0
             .unwrap()
             .unwrap();
         assert_eq!(settled.phase, MovePhase::Cancelled);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         assert!(settled.queue_admission_finished);
         let record = crate::database::load_session_record(LATCH_RELAY_SESSION)
             .unwrap()
@@ -3442,7 +3635,9 @@ exit 0
         let relay_root = seed_source_relay(&fixture.worker_root);
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = MovePhase::Capturing;
-        operation.in_place_expected_store_id = Some("store-that-was-replaced".into());
+        operation
+            .in_place_state
+            .fence_dispatch("store-that-was-replaced".into());
         write_committed_launch(&fixture.worker_root, &operation.operation_id);
         crate::database::save_move_operation(&operation).unwrap();
         let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
@@ -3472,7 +3667,7 @@ exit 0
             .unwrap()
             .unwrap();
         assert_eq!(settled.phase, MovePhase::Failed);
-        assert!(settled.in_place_expected_store_id.is_none());
+        assert!(!settled.in_place_state.is_fenced());
         let record = crate::database::load_session_record(LATCH_RELAY_SESSION)
             .unwrap()
             .unwrap();
@@ -4082,10 +4277,8 @@ fn move_session_sealed_continuity_survives_config_changes_and_absent_native_iden
         skip_keep_paths: vec![PathBuf::from("cache/big.bin")],
         granted_keys: Vec::new(),
         granted_ec2_rules: Vec::new(),
-        in_place_expected_store_id: None,
         in_place_continuation_command_id: None,
-        in_place_held_command_ids: Vec::new(),
-        in_place_harness_restarted: false,
+        in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
         deferred_environment_changes: Vec::new(),
         source_snapshot: None,
         source_checkpoint_only: false,

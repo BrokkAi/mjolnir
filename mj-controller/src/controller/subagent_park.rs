@@ -1654,7 +1654,7 @@ pub(in crate::controller) mod tests {
         );
         if cross_harness {
             operation.phase = mj_core::state::MovePhase::DestinationStarting;
-            operation.in_place_harness_restarted = false;
+            operation.in_place_state = mj_core::state::InPlaceMoveState::Unfenced;
             crate::database::save_move_operation(&operation).unwrap();
             let outcome = controller
                 .recover_move_managed_controlled(

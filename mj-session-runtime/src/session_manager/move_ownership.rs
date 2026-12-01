@@ -35,7 +35,7 @@ pub fn classify_orphaned_in_place_move_hold(
     let settled = owner.is_some_and(|op| {
         op.phase == MovePhase::Completed
             || (!op.is_active()
-                && op.in_place_expected_store_id.is_none()
+                && !op.in_place_state.is_fenced()
                 && matches!(
                     hold.reload_phase,
                     Some(InPlaceReloadPhase::FailedAfterCommit { .. })

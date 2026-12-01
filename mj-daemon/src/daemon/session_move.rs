@@ -1083,7 +1083,7 @@ impl RuntimeState {
             if let Ok(DaemonLifecycleResult::Move(outcome)) = &outcome
                 && !matches!(
                     outcome.outcome.as_str(),
-                    "completed" | "interrupted" | "unchanged"
+                    "completed" | "cancelled" | "interrupted" | "unchanged"
                 )
             {
                 finished_state.push_notice(
@@ -1254,7 +1254,12 @@ impl RuntimeState {
         let operation = blocking(move || mj_controller::database::load_move_operation(&id))
             .await
             .context("load Move for cancellation")?;
+        // A running Move that already names the expected operation may not
+        // have persisted its row yet; `request_lifecycle_cancel` and the
+        // post-write re-read decide that case. Only a dormant session can
+        // prove the stored row is stale here.
         if let Some(expected) = expected_operation_id
+            && running.is_none()
             && operation
                 .as_ref()
                 .map(|operation| operation.operation_id.as_str())
@@ -1262,9 +1267,25 @@ impl RuntimeState {
         {
             bail!("Move {expected} is no longer current for session {session_id}");
         }
-        if let Some(operation) = &operation {
+        // Bind the cancellation to the one Move this call decided on, even
+        // when the caller omitted the ID. Every later step (close intent, the
+        // durable flag, the lifecycle cancel, the re-read, and recovery) must
+        // name the same operation, so a Move that starts mid-flight can never
+        // be cancelled by a call that saw an older one.
+        let target_operation_id = if let Some(expected) = expected_operation_id {
+            Some(expected.to_owned())
+        } else if let Some((_, Some(running_id))) = &running {
+            Some(running_id.clone())
+        } else if let Some(operation) = &operation {
+            Some(operation.operation_id.clone())
+        } else if running.is_some() {
+            None
+        } else {
+            return Ok(CancelLifecycleOutcome::NotRunning);
+        };
+        if let Some(target) = &target_operation_id {
             let close_session = session_id.to_owned();
-            let close_operation = operation.operation_id.clone();
+            let close_operation = target.clone();
             let close_requested = blocking(move || {
                 mj_controller::database::move_has_close_request(&close_session, &close_operation)
             })
@@ -1273,16 +1294,8 @@ impl RuntimeState {
             if close_requested {
                 return Ok(CancelLifecycleOutcome::NotRunning);
             }
-        }
-        // The durable flag names exactly this Move, so a stale caller can
-        // never flip it on a newer row.
-        let request_operation_id = match (expected_operation_id, operation.as_ref()) {
-            (Some(operation_id), _) => Some(operation_id.to_owned()),
-            (None, Some(operation)) => Some(operation.operation_id.clone()),
-            (None, None) => None,
-        };
-        if let Some(operation_id) = request_operation_id {
             let session = session_id.to_owned();
+            let operation_id = target.clone();
             blocking(move || {
                 mj_controller::database::request_move_cancellation_for_operation(
                     &session,
@@ -1295,7 +1308,7 @@ impl RuntimeState {
         if let Some((restart, intent_id, pending)) = self.request_lifecycle_cancel(
             session_id,
             Some(LifecycleKind::Move),
-            expected_operation_id,
+            target_operation_id.as_deref(),
         )? {
             if restart {
                 self.persist_restart_cancellation(session_id, intent_id, pending)
@@ -1311,10 +1324,10 @@ impl RuntimeState {
         let Some(operation) = operation else {
             return Ok(CancelLifecycleOutcome::NotRunning);
         };
-        if let Some(expected) = expected_operation_id
-            && operation.operation_id != expected
+        if let Some(target) = target_operation_id.as_deref()
+            && operation.operation_id != target
         {
-            bail!("Move {expected} is no longer current for session {session_id}");
+            bail!("Move {target} is no longer current for session {session_id}");
         }
         if operation.is_resolved() {
             return Ok(CancelLifecycleOutcome::NotRunning);
@@ -1941,7 +1954,7 @@ mod fenced_recovery_tests {
         let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
         operation.phase = phase;
         operation.queue_admission_started = queue_admission_started;
-        operation.in_place_expected_store_id = Some("store-1".into());
+        operation.in_place_state.fence_dispatch("store-1".into());
         mj_controller::database::save_move_operation(&operation).unwrap();
         operation
     }
@@ -2590,6 +2603,275 @@ mod fenced_recovery_tests {
                 .unwrap();
             assert_eq!(saved.operation_id, "move-new");
             assert!(!saved.cancellation_requested);
+        });
+    }
+
+    /// An omitted-ID cancel is bound to the Move it decided on. A running Move
+    /// that replaced the stored row must not be the one it cancels.
+    #[test]
+    fn cancel_move_without_an_id_binds_to_the_move_it_saw() {
+        if !isolated("cancel_move_without_an_id_binds_to_the_move_it_saw") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let mut stored = save_fenced_move(MovePhase::Failed, false);
+        stored.operation_id = "move-old".into();
+        mj_controller::database::save_move_operation(&stored).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (state, _upgrades, _channels) = runtime.block_on(async { failing_runtime() });
+        runtime.block_on(async {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let held = release.clone();
+            let watch = state
+                .admit_lifecycle(
+                    LATCH_RELAY_SESSION.to_owned(),
+                    LifecycleKind::Move,
+                    super::super::lifecycle::LifecycleStart {
+                        origin: super::super::lifecycle::LifecycleOrigin::Automatic,
+                        resume_workspace_id: None,
+                        request_key: Some("held-move-b".into()),
+                        control: None,
+                        phase: LifecyclePhase::Executing,
+                        move_operation_id: Some("move-new".into()),
+                        deferrable_admission: None,
+                        holds_through_drain: false,
+                    },
+                    move |_state, _session, _control, _admission| async move {
+                        held.notified().await;
+                        Ok(DaemonLifecycleResult::Done)
+                    },
+                )
+                .await
+                .unwrap();
+            // An omitted ID binds to the running Move, not the older stored row.
+            assert_eq!(
+                state
+                    .cancel_move_lifecycle(LATCH_RELAY_SESSION, None)
+                    .await
+                    .unwrap(),
+                CancelLifecycleOutcome::CancelledActive
+            );
+            {
+                let owner = state.owner();
+                let active = owner
+                    .lifecycle
+                    .get(LATCH_RELAY_SESSION)
+                    .expect("the newer Move stays registered");
+                assert!(active.is_running());
+                assert!(active.control.cancel_accepted());
+            }
+            assert!(
+                !mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap()
+                    .cancellation_requested,
+                "the omitted-ID cancel must not touch the older stored Move"
+            );
+            release.notify_one();
+            let channel = watch.clone();
+            let _ = RuntimeState::wait_lifecycle_result(watch).await;
+            state.remove_completed_lifecycle(&channel);
+        });
+
+        // A pinned dormant cancel refuses a replacement stored row.
+        let mut replacement = save_fenced_move(MovePhase::Failed, false);
+        replacement.operation_id = "move-new".into();
+        mj_controller::database::save_move_operation(&replacement).unwrap();
+        runtime.block_on(async {
+            let error = state
+                .cancel_move_lifecycle(LATCH_RELAY_SESSION, Some("move-old"))
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no longer current"),
+                "{error:#}"
+            );
+            assert!(
+                !mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap()
+                    .cancellation_requested,
+                "a pinned cancel must not mark the replacement"
+            );
+        });
+
+        // A pinned running cancel refuses a Move that took the session over.
+        let mut stored = save_fenced_move(MovePhase::Failed, false);
+        stored.operation_id = "move-old".into();
+        mj_controller::database::save_move_operation(&stored).unwrap();
+        runtime.block_on(async {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let held = release.clone();
+            let watch = state
+                .admit_lifecycle(
+                    LATCH_RELAY_SESSION.to_owned(),
+                    LifecycleKind::Move,
+                    super::super::lifecycle::LifecycleStart {
+                        origin: super::super::lifecycle::LifecycleOrigin::Automatic,
+                        resume_workspace_id: None,
+                        request_key: Some("held-move-c".into()),
+                        control: None,
+                        phase: LifecyclePhase::Executing,
+                        move_operation_id: Some("move-new".into()),
+                        deferrable_admission: None,
+                        holds_through_drain: false,
+                    },
+                    move |_state, _session, _control, _admission| async move {
+                        held.notified().await;
+                        Ok(DaemonLifecycleResult::Done)
+                    },
+                )
+                .await
+                .unwrap();
+            let error = state
+                .cancel_move_lifecycle(LATCH_RELAY_SESSION, Some("move-old"))
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no longer the running Move"),
+                "{error:#}"
+            );
+            {
+                let owner = state.owner();
+                let active = owner
+                    .lifecycle
+                    .get(LATCH_RELAY_SESSION)
+                    .expect("the replacement Move stays registered");
+                assert!(active.is_running());
+                assert!(!active.control.cancel_accepted());
+            }
+            release.notify_one();
+            let channel = watch.clone();
+            let _ = RuntimeState::wait_lifecycle_result(watch).await;
+            state.remove_completed_lifecycle(&channel);
+        });
+
+        mj_controller::database::delete_move_operation(LATCH_RELAY_SESSION).unwrap();
+        runtime.block_on(async {
+            assert_eq!(
+                state
+                    .cancel_move_lifecycle(LATCH_RELAY_SESSION, None)
+                    .await
+                    .unwrap(),
+                CancelLifecycleOutcome::NotRunning,
+                "nothing was running or stored, so nothing may be cancelled"
+            );
+        });
+    }
+
+    /// A dormant fenced `Failed` in-place Move still owns the worker's hold:
+    /// cancelling it must record the request, run recovery, and settle the row
+    /// as `Cancelled` without a Move failure error.
+    #[test]
+    fn dormant_fenced_failed_move_cancel_settles_cancelled() {
+        if !isolated("dormant_fenced_failed_move_cancel_settles_cancelled") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
+        let relay_root = mj_worker::stand_in_relay::seed_source_relay(&fixture.worker_root);
+        let store_id =
+            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+                .unwrap()
+                .operational_state()
+                .store_id
+                .unwrap();
+        let mut operation = in_place_operation(&fixture.controller, IN_PLACE_DESTINATION_PROFILE);
+        operation.phase = MovePhase::Failed;
+        operation.in_place_state.fence_dispatch(store_id);
+        operation.queue_admission_started = false;
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
+            let mut target = mj_controller::controller::checkpoint::stand_in::latch_relay_target(
+                &relay_root,
+                None,
+                mj_controller::controller::checkpoint::stand_in::ReleaseSupport::Supported,
+                false,
+            );
+            target.spec.env.insert(
+                mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL.into(),
+                mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+            );
+            channels.targets.send(vec![target]).unwrap();
+            channels
+                .control
+                .wait_for_session(LATCH_RELAY_SESSION, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+            let recovery = channels.control.session_gate.clone();
+            let upgrades = crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(
+                channels.control.clone(),
+                &recovery,
+            );
+            let mut state = RuntimeState::new_with_controller_loader(
+                channels.control.clone(),
+                Controller::load().unwrap(),
+                recovery,
+                upgrades.observer(),
+                Vec::new(),
+                Controller::load,
+            );
+            state.committed = Some(mj_controller::database::subscribe_committed_state().unwrap());
+            let state = Arc::new(state);
+            assert_eq!(
+                state
+                    .cancel_move_lifecycle(LATCH_RELAY_SESSION, None)
+                    .await
+                    .unwrap(),
+                CancelLifecycleOutcome::StartedDormantCancel
+            );
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let saved = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap();
+                if saved.is_resolved() {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "dormant cancel did not settle: {saved:?}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let settled = mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                .unwrap()
+                .unwrap();
+            assert_eq!(settled.phase, MovePhase::Cancelled);
+            assert!(settled.cancellation_requested);
+            // A successful cancellation may record its cancellation notice,
+            // but never the Move's failure.
+            assert!(
+                settled
+                    .error
+                    .as_deref()
+                    .is_none_or(|error| !error.starts_with(mj_core::state::MOVE_FAILURE_PREFIX)),
+                "{:?}",
+                settled.error
+            );
+            assert!(!settled.in_place_state.is_fenced());
+            let session = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
+                .unwrap()
+                .unwrap();
+            // A successful cancellation may publish a cancellation notice, but
+            // it must not leave the Move's failure on the session.
+            assert!(
+                session
+                    .last_error
+                    .as_deref()
+                    .is_none_or(|error| !error.starts_with(mj_core::state::MOVE_FAILURE_PREFIX)),
+                "{:?}",
+                session.last_error
+            );
+            channels.shutdown.shutdown().await.unwrap();
         });
     }
 }
