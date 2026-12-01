@@ -84,6 +84,7 @@ fn child_quota_move_continuation_carries_the_completed_turn_ordinal() {
         true,
         mj_core::state::QuotaMoveContinuation::Prompt,
         Some(17),
+        Some(mj_core::relay::RELAY_HELD_QUOTA_RETRY_PROTOCOL),
     )
     .unwrap();
     let (command, _) = super::quota_move_continuation_command(&operation).unwrap();
@@ -106,6 +107,22 @@ fn child_quota_move_continuation_carries_the_completed_turn_ordinal() {
         work_facts: None,
     };
     assert!(turn.is_resubmitted_by(&command, true));
+
+    for version in [None, Some(mj_core::relay::RELAY_COLOCATED_P2P_PROTOCOL)] {
+        let mut legacy = super::test_fixtures::source_recovery_operation(&session);
+        legacy.quota_continuation = Some(mj_core::state::QuotaMoveContinuation::Prompt);
+        super::set_child_quota_move_command(
+            &mut legacy,
+            true,
+            mj_core::state::QuotaMoveContinuation::Prompt,
+            Some(17),
+            version,
+        )
+        .unwrap();
+        assert!(legacy.in_place_continuation_command_id.is_none());
+        let (command, _) = super::quota_move_continuation_command(&legacy).unwrap();
+        assert_eq!(command, format!("quota-retry-{}", legacy.operation_id));
+    }
 }
 
 #[test]

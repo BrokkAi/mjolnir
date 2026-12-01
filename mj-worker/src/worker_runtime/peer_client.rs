@@ -33,13 +33,34 @@ async fn connect_peer_socket(socket: &Path) -> Result<tokio::net::UnixStream> {
     }
 
     let socket = socket.to_owned();
-    let stream = mj_core::runtime::spawn_blocking(move || {
-        mj_core::local_sockets::connect_unix_stream(&socket)
+    let (temp_dir, short_socket) = mj_core::runtime::spawn_blocking(move || -> Result<_> {
+        let parent = socket
+            .parent()
+            .context("peer socket path has no parent directory")?;
+        let name = socket
+            .file_name()
+            .context("peer socket path has no file name")?;
+        let parent = std::fs::canonicalize(parent)
+            .with_context(|| format!("canonicalize peer socket parent {}", parent.display()))?;
+        let temp_dir = tempfile::Builder::new()
+            .prefix("mj-p-")
+            .tempdir_in("/tmp")
+            .context("create short peer socket directory")?;
+        let alias_dir = temp_dir.path().join("d");
+        std::os::unix::fs::symlink(&parent, &alias_dir).with_context(|| {
+            format!(
+                "symlink short peer socket directory {} to {}",
+                alias_dir.display(),
+                parent.display()
+            )
+        })?;
+        Ok((temp_dir, alias_dir.join(name)))
     })
     .await
-    .context("join long peer socket connect")??;
-    stream.set_nonblocking(true)?;
-    Ok(tokio::net::UnixStream::from_std(stream)?)
+    .context("join peer socket alias setup")??;
+    let stream = tokio::net::UnixStream::connect(&short_socket).await?;
+    drop(temp_dir);
+    Ok(stream)
 }
 
 /// How long a sender waits for the target relay's answer after writing the
@@ -936,6 +957,34 @@ mod tests {
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join(WORKER_PEER_FILE), b"{").unwrap();
         assert!(load_local_peer(&broken).is_none());
+    }
+
+    #[tokio::test]
+    async fn connect_peer_socket_handles_long_paths_without_changing_current_directory() {
+        let peer_root = tempfile::tempdir_in("/tmp").expect("short peer socket test root");
+        let mut long_root = peer_root.path().to_path_buf();
+        while long_root.join(CONTROL_SOCKET).as_os_str().as_bytes().len() <= 150 {
+            long_root.push("deep-peer-socket-component");
+            std::fs::create_dir(&long_root).unwrap();
+        }
+        let socket = long_root.join(CONTROL_SOCKET);
+        assert!(socket.as_os_str().as_bytes().len() > 150);
+
+        let short_root = tempfile::tempdir_in("/tmp").expect("short socket alias directory");
+        let aliased_root = short_root.path().join("peer");
+        std::os::unix::fs::symlink(&long_root, &aliased_root).unwrap();
+        let listener_path = aliased_root.join(CONTROL_SOCKET);
+        assert!(
+            listener_path.as_os_str().as_bytes().len()
+                <= mj_core::local_sockets::unix_socket_path_limit()
+        );
+        let listener = tokio::net::UnixListener::bind(&listener_path).unwrap();
+
+        let original_directory = std::env::current_dir().unwrap();
+        let stream = connect_peer_socket(&socket).await.unwrap();
+        assert_eq!(std::env::current_dir().unwrap(), original_directory);
+        let (accepted, _) = listener.accept().await.unwrap();
+        drop((stream, accepted));
     }
 
     #[tokio::test]

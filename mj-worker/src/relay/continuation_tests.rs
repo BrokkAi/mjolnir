@@ -163,6 +163,8 @@ fn recorded_handback_refuses_child_quota_retries_but_allows_settlement() {
             },
         },
     );
+    let recovery = relay.snapshot.continuation.quota_recovery.as_ref().unwrap();
+    assert_eq!((recovery.reset_at_ms, recovery.retry_at_ms), (None, None));
     let ordinal = relay
         .snapshot
         .assessment
@@ -201,7 +203,7 @@ fn recorded_handback_refuses_child_quota_retries_but_allows_settlement() {
 // Hard-won: 5216fb54: quota Move retries lost their completed turn identity.
 #[test]
 fn child_quota_move_front_admission_handles_held_input_and_handback() {
-    for handed_back in [false, true] {
+    for (handed_back, superseded) in [(false, false), (true, false), (false, true)] {
         let root = tempfile::tempdir().unwrap();
         let mut relay = open(root.path());
         relay.snapshot.managed_subagent = true;
@@ -233,7 +235,15 @@ fn child_quota_move_front_admission_handles_held_input_and_handback() {
                 .unwrap()
                 .is_ok()
         );
+        let assessment = relay.snapshot.assessment.clone();
+        let continuation = relay.snapshot.continuation.clone();
         submit_relay(&mut relay, "parent-followup", prompt("Follow up"));
+        if !superseded {
+            // Exercise a held queue whose unrelated entry did not supersede
+            // the quota decision. Real user input can supersede it instead.
+            relay.snapshot.assessment = assessment;
+            relay.snapshot.continuation = continuation;
+        }
         if handed_back {
             submit_relay(
                 &mut relay,
@@ -260,15 +270,109 @@ fn child_quota_move_front_admission_handles_held_input_and_handback() {
                 .submit_front_command("move", &store, &retry, prompt("Continue"))
                 .unwrap()
                 .is_ok(),
-            !handed_back
+            !handed_back && !superseded
         );
-        if !handed_back {
+        if !handed_back && !superseded {
             assert_eq!(relay.snapshot.queued_prompts[0].command_id, retry);
             assert_eq!(
                 relay.snapshot.queued_prompts[1].command_id,
                 "parent-followup"
             );
         }
+    }
+}
+
+// Hard-won: 5216fb54: a handback arriving after quota retry admission ran the child twice.
+#[test]
+fn handback_withdraws_an_admitted_held_quota_retry_and_replays() {
+    for legacy_id in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = open(root.path());
+        relay.snapshot.managed_subagent = true;
+        relay.recovers_child_quota = true;
+        submit_relay(&mut relay, "user-request", prompt("Implement"));
+        relay.claim_pending_commands(true).unwrap();
+        relay
+            .record_command_completed(
+                "user-request",
+                RelayCommandOutcome::Prompt {
+                    work_facts: None,
+                    stop_reason: "QuotaLimit".into(),
+                    usage: None,
+                    diagnostic: None,
+                },
+            )
+            .unwrap();
+        let due = quota_schedule(&mut relay, Some(epoch_millis() - 60_001));
+        submit_relay(&mut relay, "quota-schedule", due);
+        let ordinal = relay
+            .snapshot
+            .assessment
+            .as_ref()
+            .unwrap()
+            .completed_ordinal;
+        let retry = if legacy_id {
+            mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id("move")
+        } else {
+            mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal)
+        };
+        let store = relay.snapshot.store_id.clone().unwrap();
+        assert!(
+            relay
+                .hold_in_place_move_dispatch("move", &store)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            relay
+                .submit_front_command("move", &store, &retry, prompt("Continue"))
+                .unwrap()
+                .is_ok()
+        );
+        submit_relay(&mut relay, "parent-followup", prompt("Follow up"));
+        relay.persist_snapshot().unwrap();
+        let snapshot_path = root.path().join("relay-state.json");
+        let before_handback = std::fs::read(&snapshot_path).unwrap();
+        submit_relay(
+            &mut relay,
+            "record-handback",
+            RelayCommand::RecordLocalHandback {
+                handback: mj_core::subagent::SubagentHandback {
+                    command_id: "user-request".into(),
+                    message: "Finished".into(),
+                    recorded_at_ms: epoch_millis(),
+                },
+            },
+        );
+        let after = relay.snapshot.clone();
+        assert_eq!(after.queued_prompts.len(), 1);
+        assert_eq!(after.queued_prompts[0].command_id, "parent-followup");
+        assert!(!after.dispatches.contains_key(&retry));
+        assert!(after.handled_commands[&retry].terminal_ordinal.is_some());
+        assert_eq!(
+            after.handled_commands[&retry].failure.as_deref(),
+            Some("queued command was removed")
+        );
+        drop(relay);
+        std::fs::write(&snapshot_path, before_handback).unwrap();
+        let mut replayed = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+        let mut expected = after;
+        // A fresh worker recalculates its idle clock when it reopens.
+        expected.idle_since_ms = replayed.snapshot.idle_since_ms;
+        assert_eq!(replayed.snapshot, expected);
+        assert!(
+            replayed
+                .release_in_place_move_dispatch("move", &store, None)
+                .unwrap()
+                .is_ok()
+        );
+        let claimed = replayed.claim_pending_commands(true).unwrap();
+        assert!(claimed.iter().all(|command| command.command_id != retry));
+        assert!(
+            claimed
+                .iter()
+                .any(|command| command.command_id == "parent-followup")
+        );
     }
 }
 

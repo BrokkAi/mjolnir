@@ -624,9 +624,12 @@ fn set_child_quota_move_command(
     child: bool,
     continuation: mj_core::state::QuotaMoveContinuation,
     ordinal: Option<u64>,
+    relay_protocol_version: Option<u32>,
 ) -> Result<()> {
     if child
         && matches!(continuation, mj_core::state::QuotaMoveContinuation::Prompt)
+        && relay_protocol_version
+            .is_some_and(|version| version >= mj_core::relay::RELAY_HELD_QUOTA_RETRY_PROTOCOL)
         && operation.in_place_continuation_command_id.is_none()
     {
         operation.in_place_continuation_command_id = Some(
@@ -2233,6 +2236,7 @@ impl Controller {
         executor.notify_notice("Checking destination");
         let mut source_relay = MoveSourceRelay::default();
         let mut quota_completed_ordinal = None;
+        let mut quota_relay_protocol_version = None;
         let mut checked = {
             let _checking_destination =
                 ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
@@ -2300,6 +2304,7 @@ impl Controller {
                     let operational = &snapshot.as_ref().context("quota Move source unavailable")?.operational;
                     let fingerprint = quota_move_fingerprint(&id, &fingerprint, operational)?;
                     quota_completed_ordinal = operational.assessment.as_ref().map(|a| a.completed_ordinal);
+                    quota_relay_protocol_version = operational.relay_protocol_version;
                     fingerprint
                 } else { fingerprint };
             }
@@ -2438,7 +2443,7 @@ impl Controller {
         if let Some((reason, continuation)) = quota_move {
             operation.quota_stop_reason = Some(reason);
             operation.quota_continuation = Some(continuation);
-            set_child_quota_move_command(&mut operation, self.state.subagents.contains_key(&id), continuation, quota_completed_ordinal)?;
+            set_child_quota_move_command(&mut operation, self.state.subagents.contains_key(&id), continuation, quota_completed_ordinal, quota_relay_protocol_version)?;
         }
         operation.capture_container_settings(&source);
         operation.accepted_preparation = Some(Box::new(checked.clone()));

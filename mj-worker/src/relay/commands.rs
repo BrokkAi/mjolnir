@@ -1712,10 +1712,13 @@ impl DurableRelay {
             if !self.snapshot.assessment.as_ref().is_some_and(|assessment| {
                 assessment.completed_ordinal == ordinal
                     && !self.turn_handed_back(&assessment.turn_id)
-                    && ((insert_at_front && self.snapshot.in_place_move_hold.is_some())
-                        || continuation.user_command_id.as_ref().is_some_and(|user| {
-                            self.quota_recovery_admissible(user, &assessment.turn_id)
-                        }))
+                    && continuation.user_command_id.as_ref().is_some_and(|user| {
+                        self.quota_recovery_admissible_with_queue(
+                            user,
+                            &assessment.turn_id,
+                            insert_at_front && self.snapshot.in_place_move_hold.is_some(),
+                        )
+                    })
             }) {
                 return Ok(Err(relay_protocol_error(
                     RelayErrorCode::InvalidRequest,
@@ -2803,6 +2806,15 @@ impl DurableRelay {
     /// background work, a goal or plan mode does not prevent that, since none
     /// gets past the limit; resuming also needs `can_submit`.
     fn quota_recovery_admissible(&self, user: &str, completed: &str) -> bool {
+        self.quota_recovery_admissible_with_queue(user, completed, false)
+    }
+
+    fn quota_recovery_admissible_with_queue(
+        &self,
+        user: &str,
+        completed: &str,
+        allow_queued: bool,
+    ) -> bool {
         let c = &self.snapshot.continuation;
         !c.quota_suppressed
             && self.snapshot.assessment.as_ref().is_none_or(|a| {
@@ -2812,7 +2824,7 @@ impl DurableRelay {
             && !self.snapshot.goal.budget_limited()
             && c.user_command_id.as_deref() == Some(user)
             && c.completed_command_id.as_deref() == Some(completed)
-            && self.snapshot.queued_prompts.is_empty()
+            && (allow_queued || self.snapshot.queued_prompts.is_empty())
             && self.pending_close_barrier_id().is_none()
     }
 
