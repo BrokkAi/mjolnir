@@ -256,6 +256,22 @@ fn child_quota_move_front_admission_handles_held_input_and_handback() {
                     },
                 },
             );
+            let legacy_retry =
+                mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id("move");
+            assert!(
+                relay
+                    .submit_front_command("move", &store, &legacy_retry, prompt("Continue"))
+                    .unwrap()
+                    .is_err()
+            );
+            let assessment = relay.snapshot.assessment.take();
+            assert!(
+                relay
+                    .submit_front_command("move", &store, &legacy_retry, prompt("Continue"))
+                    .unwrap()
+                    .is_err()
+            );
+            relay.snapshot.assessment = assessment;
         }
         let stale = mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal + 1);
         assert!(

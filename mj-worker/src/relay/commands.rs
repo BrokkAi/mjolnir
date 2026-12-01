@@ -1703,23 +1703,40 @@ impl DurableRelay {
                 None,
             )));
         }
-        if self.snapshot.managed_subagent
-            && matches!(command, RelayCommand::Prompt { .. })
-            && let Some(ordinal) =
-                mj_core::continuation::GeneratedPrompt::QuotaRetry.retry_ordinal(command_id)
-        {
+        if self.snapshot.managed_subagent && matches!(command, RelayCommand::Prompt { .. }) {
+            let producer = mj_core::continuation::GeneratedPrompt::QuotaRetry;
+            let ordinal_retry = producer.retry_ordinal(command_id);
+            let active_move_retry = insert_at_front
+                && self
+                    .snapshot
+                    .in_place_move_hold
+                    .as_ref()
+                    .is_some_and(|hold| producer.command_id(&hold.operation_id) == command_id);
             let continuation = &self.snapshot.continuation;
-            if !self.snapshot.assessment.as_ref().is_some_and(|assessment| {
-                assessment.completed_ordinal == ordinal
-                    && !self.turn_handed_back(&assessment.turn_id)
-                    && continuation.user_command_id.as_ref().is_some_and(|user| {
-                        self.quota_recovery_admissible_with_queue(
-                            user,
-                            &assessment.turn_id,
-                            insert_at_front && self.snapshot.in_place_move_hold.is_some(),
-                        )
-                    })
-            }) {
+            let ordinal_invalid = ordinal_retry.is_some_and(|ordinal| {
+                !self.snapshot.assessment.as_ref().is_some_and(|assessment| {
+                    assessment.completed_ordinal == ordinal
+                        && !self.turn_handed_back(&assessment.turn_id)
+                        && continuation.user_command_id.as_ref().is_some_and(|user| {
+                            self.quota_recovery_admissible_with_queue(
+                                user,
+                                &assessment.turn_id,
+                                insert_at_front && self.snapshot.in_place_move_hold.is_some(),
+                            )
+                        })
+                })
+            });
+            let move_handed_back = active_move_retry
+                && (self
+                    .snapshot
+                    .assessment
+                    .as_ref()
+                    .is_some_and(|assessment| self.turn_handed_back(&assessment.turn_id))
+                    || continuation
+                        .completed_command_id
+                        .as_deref()
+                        .is_some_and(|completed| self.turn_handed_back(completed)));
+            if ordinal_invalid || move_handed_back {
                 return Ok(Err(relay_protocol_error(
                     RelayErrorCode::InvalidRequest,
                     "the child quota continuation no longer matches its completed turn",
