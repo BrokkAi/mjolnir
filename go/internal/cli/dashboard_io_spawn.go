@@ -405,7 +405,17 @@ func (s lifecycleSubmission) submit(
 	daemonClient *client.DaemonClient,
 	request client.SessionLifecycleRequest,
 ) (client.LifecycleReceipt, error) {
-	receipt, err := daemonClient.StartSessionLifecycle(ctx, request)
+	return s.submitReceipt(func() (client.LifecycleReceipt, error) {
+		return daemonClient.StartSessionLifecycle(ctx, request)
+	})
+}
+
+// submitReceipt runs request, which submits the lifecycle operation, and
+// releases the guard once the daemon has accepted it.
+func (s lifecycleSubmission) submitReceipt(
+	request func() (client.LifecycleReceipt, error),
+) (client.LifecycleReceipt, error) {
+	receipt, err := request()
 	if err != nil {
 		return client.LifecycleReceipt{}, err
 	}
@@ -702,7 +712,7 @@ func followCreateWait(
 	ctx context.Context,
 	sessionID string,
 	cancelled *atomic.Bool,
-	connect func(ctx context.Context) (*client.DaemonClient, error),
+	wait func(ctx context.Context) error,
 ) (daemon.LifecycleSuccess, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs follow_create_wait")
 }
