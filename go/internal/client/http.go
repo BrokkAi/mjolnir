@@ -76,7 +76,12 @@ func encodeSegment(segment string) (string, error) {
 	if segment == "" || segment == "." || segment == ".." {
 		return "", errors.New("invalid API path segment")
 	}
-	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
+	return percentEncode(segment), nil
+}
+
+// percentEncode is value form-urlencoded with spaces as %20.
+func percentEncode(value string) string {
+	return strings.ReplaceAll(core.FormURLEncode(value), "+", "%20")
 }
 
 func proofMAC(token, nonce string) hash.Hash {

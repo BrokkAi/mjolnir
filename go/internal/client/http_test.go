@@ -1097,3 +1097,54 @@ func TestAuthenticatesJSONAndBinaryRequestsAndDecodesAPIFailures(t *testing.T) {
 		t.Fatal("the server did not finish")
 	}
 }
+
+func TestUploadFileAttachmentEncodesFilenameAndDecodesReference(t *testing.T) {
+	listener := httpTestListen(t)
+	client, err := NewHttpDaemonClient("http://"+listener.Addr().String(), "endpoint-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte{'x'}, 128*1024)
+	filename := "café +.txt"
+	expected, err := core.NewFileAttachmentRef(data, filename, "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := json.Marshal(map[string]any{"file": expected})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := httpTestServe(func() error {
+		request, err := httpTestReadRequest(listener)
+		if err != nil {
+			return err
+		}
+		if request.line != "POST /api/v1/sessions/session-1/attachments?mode=file HTTP/1.1" {
+			request.conn.Close()
+			return fmt.Errorf("request line %q", request.line)
+		}
+		if name := request.headers.Get("x-mjolnir-filename"); name != "caf%C3%A9%20%2B.txt" {
+			request.conn.Close()
+			return fmt.Errorf("filename header %q", name)
+		}
+		if contentType := request.headers.Get("Content-Type"); contentType != "text/plain" {
+			request.conn.Close()
+			return fmt.Errorf("content type %q", contentType)
+		}
+		if !bytes.Equal(request.body, data) {
+			request.conn.Close()
+			return fmt.Errorf("body of %d bytes differs", len(request.body))
+		}
+		return httpTestRespond(request, "200 OK", string(answer))
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	uploaded, err := client.UploadFileAttachment(ctx, "session-1", filename, data, "text/plain")
+	httpTestWaitServer(t, ctx, serverDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploaded != expected {
+		t.Fatalf("uploaded %+v, want %+v", uploaded, expected)
+	}
+}
