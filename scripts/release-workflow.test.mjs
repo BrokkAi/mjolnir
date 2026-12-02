@@ -57,7 +57,7 @@ for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', '
     const job = `package-${target}`;
     const block = release.split(`  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0];
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(block, 'Package archive')], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_REF_NAME: 'v1.2.3' },
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RELEASE_TAG: 'v1.2.3' },
     });
     assert.equal(result.status, 0, result.stderr);
     const name = `brokk-mjolnir-v1.2.3-${target}`;
@@ -96,7 +96,7 @@ test('a release publishes its version image and leaves :latest to master', () =>
   assert.match(job, /publish_latest: \$\{\{ 'false' \}\}/);
   const releaseJob = release.split('  release:\n')[1];
   assert.match(releaseJob, /needs: \[[^\]]*publish-daemon-image\]/);
-  assert.match(releaseJob, /IMAGE_DIGEST: \$\{\{ needs\.publish-daemon-image\.outputs\.digest \}\}/);
+  assert.match(releaseJob, /IMAGE_DIGEST: \$\{\{ inputs\.backfill_tag && needs\.verify-version\.outputs\.backfill_image_digest \|\| needs\.publish-daemon-image\.outputs\.digest \}\}/);
   assert.match(releaseJob, /ghcr\.io\/brokkai\/mjolnir\/daemon:%s@%s/);
   assert.match(releaseJob, /^            daemon-image\.txt$/m);
 });
@@ -192,6 +192,33 @@ esac
       assert.ok(!create.includes(`--tag ghcr.io/test/mjolnir/daemon:${tag}`), create);
     }
     assert.match(readFileSync(output, 'utf8'), /digest=sha256:deadbeef/);
+  });
+}
+
+// Publishing makes a release latest by default. A backfill publishes an older
+// tag after newer releases and must leave the latest release where it is.
+for (const { label, backfillTag, expected } of [
+  { label: 'a release', backfillTag: '', expected: 'release edit v1.2.3 --draft=false' },
+  { label: 'a backfill', backfillTag: 'v1.2.3', expected: 'release edit v1.2.3 --draft=false --latest=false' },
+]) {
+  test(`publishing ${label} runs gh ${expected}`, t => {
+    const dir = fixture(t);
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin/gh'), '#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$FIXTURE/args"\n', { mode: 0o755 });
+    const job = release.split('  release:\n')[1];
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(job, 'Publish release')], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+        FIXTURE: dir,
+        RELEASE_TAG: 'v1.2.3',
+        BACKFILL_TAG: backfillTag,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(dir, 'args'), 'utf8'), `${expected}\n`);
   });
 }
 

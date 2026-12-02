@@ -5,8 +5,23 @@ on:
     tags:
       - 'v*.*.*'
   # nightly.yml starts its release this way, because a tag it pushes with
-  # GITHUB_TOKEN does not trigger the push event. Dispatch only on a tag.
-  workflow_dispatch: {}
+  # GITHUB_TOKEN does not trigger the push event. Dispatch on the tag, or on
+  # master with backfill_tag.
+  workflow_dispatch:
+    inputs:
+      backfill_tag:
+        description: >-
+          Backfill: publish this existing, unpublished tag as it is, without
+          running CI, and never mark it latest. Dispatch on master. Leave
+          empty for a normal release dispatched on its tag.
+        type: string
+        default: ''
+      notices_script_ref:
+        description: >-
+          Backfill only: generate the supplemental notices with the script
+          from this ref when the tag's own script is broken.
+        type: string
+        default: ''
 
 # Only the release job publishes; it raises its own permissions. Every build
 # job compiles third-party build scripts, so none may hold a write token.
@@ -18,25 +33,85 @@ permissions:
 # floating :latest a development build uses. See mj-core/build.rs.
 env:
   MJ_BUILD_CHANNEL: release
+  RELEASE_TAG: ${{ inputs.backfill_tag || github.ref_name }}
 
 jobs:
+  # Decides the released commit; every other job checks out this output.
   verify-version:
     name: Verify release version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      backfill_image_digest: ${{ steps.backfill.outputs.image_digest }}
+      backfill_previous_tag: ${{ steps.backfill.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || github.sha }}
           persist-credentials: false
+
+      # A backfill publishes a tag whose release run failed. That run already
+      # pushed daemon:<version> from the tag; the backfill publishes that image
+      # rather than replacing a version tag that hosts may have pulled.
+      - name: Check the backfill
+        id: backfill
+        if: inputs.backfill_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # publish-npm.yml publishes the head branch of a finished run whose
+          # name starts with v, which must not be this backfill.
+          if [ "$GITHUB_REF_TYPE" != branch ]; then
+            echo "dispatch a backfill on master, not on a tag" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --silent 2>lookup-error; then
+            echo "$RELEASE_TAG is already published" >&2
+            exit 1
+          fi
+          if ! grep -q 'HTTP 404' lookup-error; then
+            cat lookup-error >&2
+            exit 1
+          fi
+          commit="$(git rev-parse HEAD)"
+          image="ghcr.io/brokkai/mjolnir/daemon:${RELEASE_TAG#v}"
+          # One read, so the published digest is the image whose revisions match.
+          inspection="$(docker buildx imagetools inspect "$image" \
+            --format '{{.Manifest.Digest}}{{range .Image}}{{"\n"}}{{index .Config.Labels "org.brokk.mjolnir.revision"}}{{end}}')"
+          digest="$(head -n 1 <<<"$inspection")"
+          revisions="$(tail -n +2 <<<"$inspection")"
+          if [ -z "$revisions" ] || grep -vxF "$commit" <<<"$revisions"; then
+            echo "$image was not built from $RELEASE_TAG ($commit); found: $revisions" >&2
+            exit 1
+          fi
+          # The release notes start from the release tag before this one, not
+          # from the newer latest release. sort -V orders ~ first, which puts
+          # a prerelease before its release.
+          previous="$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##; s/-/~/' |
+            sort -V | sed 's/~/-/' |
+            awk -v tag="$RELEASE_TAG" '$0 == tag { print last; exit } !/-/ { last = $0 }')"
+          test -n "$previous"
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=$previous" >> "$GITHUB_OUTPUT"
+
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: Check tag against Cargo package versions
         id: version
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          NOTICES_SCRIPT_REF: ${{ inputs.notices_script_ref }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          if [ -n "$NOTICES_SCRIPT_REF" ] && [ -z "$BACKFILL_TAG" ]; then
+            echo "notices_script_ref applies only to a backfill" >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
           cargo metadata --locked --no-deps --format-version 1 |
             jq -e --arg version "$version" 'all(.packages[]; .version == $version)'
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   # A release uses this image for daemon-container mode, so it has to exist
   # for the tag before the release is published. :latest keeps tracking master;
@@ -44,6 +119,7 @@ jobs:
   publish-daemon-image:
     name: Publish daemon image
     needs: verify-version
+    if: ${{ !inputs.backfill_tag }}
     permissions:
       contents: read
       packages: write
@@ -54,9 +130,10 @@ jobs:
 
   # The full CI suite on the tagged commit. Builds run beside it; only
   # publication waits for it, so a release never depends on a branch CI run
-  # that a later push cancelled.
+  # that a later push cancelled. A backfill publishes its tag without it.
   ci:
     name: CI
+    if: ${{ !inputs.backfill_tag }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
@@ -68,6 +145,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: actions/setup-node@v6
@@ -75,9 +153,18 @@ jobs:
           node-version: 24
       - name: Install license report tool
         run: cargo install --locked cargo-about --version 0.9.1 --features cli
+      - name: Take the notices script from another ref
+        if: inputs.notices_script_ref
+        env:
+          NOTICES_SCRIPT_REF: ${{ inputs.notices_script_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$NOTICES_SCRIPT_REF"
+          git checkout FETCH_HEAD -- scripts/generate-supplemental-third-party-notices.mjs
       # The supplemental notices read each bundled web package's license file
       # from the locked install. Nothing is built, so no install scripts run.
+      # Tags before v2.78.0 have no web/ package.
       - name: Install the web UI's locked packages
+        if: hashFiles('web/package-lock.json') != ''
         working-directory: web
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Generate notices for the tagged dependency graph
@@ -104,6 +191,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -149,6 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -194,6 +283,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -229,11 +319,12 @@ jobs:
 
   package-x86_64-unknown-linux-gnu:
     name: Package x86_64-unknown-linux-gnu
-    needs: [build-linux, build-macos, build-worker-x64, build-worker-arm64, release-notices]
+    needs: [verify-version, build-linux, build-macos, build-worker-x64, build-worker-arm64, release-notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -255,7 +346,7 @@ jobs:
       - name: Package archive
         shell: bash
         run: |
-          name="brokk-mjolnir-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu"
+          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
           mkdir "$name"
           cp "native/mj" "$name/"
           cp "native/mj-voice-worker" "$name/"
@@ -288,6 +379,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -323,11 +415,12 @@ jobs:
 
   package-aarch64-unknown-linux-gnu:
     name: Package aarch64-unknown-linux-gnu
-    needs: [build-linux-arm64, build-macos, build-worker-x64, build-worker-arm64, release-notices]
+    needs: [verify-version, build-linux-arm64, build-macos, build-worker-x64, build-worker-arm64, release-notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -349,7 +442,7 @@ jobs:
       - name: Package archive
         shell: bash
         run: |
-          name="brokk-mjolnir-${GITHUB_REF_NAME}-aarch64-unknown-linux-gnu"
+          name="brokk-mjolnir-${RELEASE_TAG}-aarch64-unknown-linux-gnu"
           mkdir "$name"
           cp "native/mj" "$name/"
           cp "native/mj-voice-worker" "$name/"
@@ -392,6 +485,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -424,11 +518,12 @@ jobs:
   # per-architecture, because the registry rejects the larger tarball.
   package-x86_64-apple-darwin:
     name: Package x86_64-apple-darwin
-    needs: [build-macos, build-worker-x64, build-worker-arm64, release-notices]
+    needs: [verify-version, build-macos, build-worker-x64, build-worker-arm64, release-notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -449,7 +544,7 @@ jobs:
 
       - name: Package archive
         run: |
-          name="brokk-mjolnir-${GITHUB_REF_NAME}-x86_64-apple-darwin"
+          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-apple-darwin"
           mkdir "$name"
           cp "native/mj" "$name/"
           cp "native/mj-worker" "$name/"
@@ -477,11 +572,12 @@ jobs:
 
   package-aarch64-apple-darwin:
     name: Package aarch64-apple-darwin
-    needs: [build-macos, build-worker-x64, build-worker-arm64, release-notices]
+    needs: [verify-version, build-macos, build-worker-x64, build-worker-arm64, release-notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -502,7 +598,7 @@ jobs:
 
       - name: Package archive
         run: |
-          name="brokk-mjolnir-${GITHUB_REF_NAME}-aarch64-apple-darwin"
+          name="brokk-mjolnir-${RELEASE_TAG}-aarch64-apple-darwin"
           mkdir "$name"
           cp "native/mj" "$name/"
           cp "native/mj-worker" "$name/"
@@ -538,6 +634,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -563,11 +660,12 @@ jobs:
 
   package-x86_64-pc-windows-msvc:
     name: Package x86_64-pc-windows-msvc
-    needs: [build-windows, build-worker-x64, build-worker-arm64, release-notices]
+    needs: [verify-version, build-windows, build-worker-x64, build-worker-arm64, release-notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -591,7 +689,7 @@ jobs:
       - name: Package archive
         shell: bash
         run: |
-          name="brokk-mjolnir-${GITHUB_REF_NAME}-x86_64-pc-windows-msvc"
+          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-pc-windows-msvc"
           mkdir "$name"
           cp "native/mj.exe" "$name/"
           cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
@@ -615,6 +713,18 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [ci, verify-version, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, publish-daemon-image]
+    # A backfill skips CI and reuses its daemon image; only there may those
+    # two jobs be skipped rather than succeed.
+    if: >-
+      !cancelled() &&
+      needs.verify-version.result == 'success' &&
+      needs.package-x86_64-unknown-linux-gnu.result == 'success' &&
+      needs.package-aarch64-unknown-linux-gnu.result == 'success' &&
+      needs.package-x86_64-apple-darwin.result == 'success' &&
+      needs.package-aarch64-apple-darwin.result == 'success' &&
+      needs.package-x86_64-pc-windows-msvc.result == 'success' &&
+      ((inputs.backfill_tag && needs.ci.result == 'skipped' && needs.publish-daemon-image.result == 'skipped') ||
+      (!inputs.backfill_tag && needs.ci.result == 'success' && needs.publish-daemon-image.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -622,6 +732,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
       - name: Download all artifacts
@@ -635,7 +746,7 @@ jobs:
       # multi-arch manifest list beside them so a host can pin the exact image.
       - name: Stage the release image reference
         env:
-          IMAGE_DIGEST: ${{ needs.publish-daemon-image.outputs.digest }}
+          IMAGE_DIGEST: ${{ inputs.backfill_tag && needs.verify-version.outputs.backfill_image_digest || needs.publish-daemon-image.outputs.digest }}
           VERSION: ${{ needs.verify-version.outputs.version }}
         run: |
           set -euo pipefail
@@ -645,11 +756,13 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           # Immutable releases require every asset to be attached while the
           # release is still a draft. Publishing happens in the next step.
           draft: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          previous_tag: ${{ needs.verify-version.outputs.backfill_previous_tag }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           files: |
             daemon-image.txt
             artifacts/brokk-mjolnir-*.tar.gz
@@ -657,10 +770,18 @@ jobs:
             artifacts/brokk-mjolnir-*.zip
             artifacts/brokk-mjolnir-*.zip.sha256
 
+      # Publishing makes a release latest unless told otherwise. A backfill is
+      # older than the latest release and must never replace it.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+        run: |
+          if [ -n "$BACKFILL_TAG" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --latest=false
+          else
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi
 
       # Events created with GITHUB_TOKEN do not start workflows, while crates.io
       # rejects trusted-publishing requests from the workflow_run event. An
@@ -670,15 +791,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh workflow run publish.yml \
-            --ref "$GITHUB_REF_NAME" \
-            --raw-field release_tag="$GITHUB_REF_NAME" \
+            --ref "$RELEASE_TAG" \
+            --raw-field release_tag="$RELEASE_TAG" \
             --raw-field publish=true
 
       - name: Announce release on Discord
+        if: ${{ !inputs.backfill_tag }}
         continue-on-error: true
         env:
           DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: bash scripts/announce-discord-release.sh

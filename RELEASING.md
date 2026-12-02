@@ -78,6 +78,29 @@ the meantime), and starts `release.yml` on the tag, so the result is an
 ordinary release on every channel. Manual dispatches of `nightly.yml` never
 release.
 
+## Backfill an unpublished release
+
+A tag whose release run failed stays unpublished. To publish such a tag as it
+is, without running CI, dispatch the release workflow on master:
+
+```sh
+gh workflow run release.yml --ref master -f backfill_tag=vX.Y.Z
+```
+
+The backfill builds and packages the tag's commit and reuses the
+`daemon:<version>` image that the failed run pushed. It stops if that image was
+built from another commit, or if the tag is already published. It never marks
+the release latest, so the installers and the update check keep offering the
+newest release. It publishes the crates, which does not change the default
+crates.io version, but skips npm, where any publication moves a dist-tag, and
+the Discord announcement. When the tag's own notices script is broken, add
+`-f notices_script_ref=<ref>` to run the script from a commit that handles the
+tag's tree. Master's script handled v2.78.0 and v2.79.0, the first tags that
+embed the React web UI; earlier tags need their own script.
+
+Run backfills one at a time: each one builds both macOS targets, and the
+organization's macOS runners are shared and capped.
+
 ## Recovery and optional channels
 
 Rerun failed workflow jobs for the same tag. Registry jobs skip versions already
