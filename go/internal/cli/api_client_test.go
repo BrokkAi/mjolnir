@@ -124,9 +124,27 @@ func serveAPI(t *testing.T, versionHeader *string) (string, *seenRequests) {
 	})
 	mux.HandleFunc("GET /api/v1/sessions/{session_id}/diff", func(w http.ResponseWriter, r *http.Request) {
 		recordAuthorization(seen, r)
-		query := r.URL.Query()
-		if query.Get("json") == "true" {
-			seen.push("base=" + query.Get("base"))
+		// axum's Query<Vec<(String, String)>>: every pair, in order.
+		var query [][2]string
+		for _, pair := range strings.Split(r.URL.RawQuery, "&") {
+			if pair == "" {
+				continue
+			}
+			key, value, _ := strings.Cut(pair, "=")
+			decodedKey, err := url.QueryUnescape(key)
+			if err != nil {
+				t.Errorf("decode query key %q: %v", key, err)
+			}
+			decodedValue, err := url.QueryUnescape(value)
+			if err != nil {
+				t.Errorf("decode query value %q: %v", value, err)
+			}
+			query = append(query, [2]string{decodedKey, decodedValue})
+		}
+		if slices.Contains(query, [2]string{"json", "true"}) {
+			for _, pair := range query {
+				seen.push(pair[0] + "=" + pair[1])
+			}
 			writeTestJSON(t, w, http.StatusOK, map[string]any{
 				"diff": "+task work\n", "base": strings.Repeat("a", 40), "head": strings.Repeat("c", 40),
 				"head_descends_from_base": false,
@@ -144,7 +162,7 @@ func TestDiffMetadataRequestsEncodeTheRevisionAndPreserveResolvedCommits(t *test
 	url, seen := serveAPI(t, pointer("1"))
 	client, err := newAPIClient(url, "secret-token")
 	check(t, err)
-	body, err := client.diff(t.Context(), "session-1", pointer("HEAD@{1}"), true)
+	body, err := client.diff(t.Context(), "session-1", pointer("HEAD@{1}"), []string{"-leading", "src/file & notes"}, true)
 	check(t, err)
 	var diff checkpoint.SessionDiff
 	check(t, json.Unmarshal([]byte(body), &diff))
@@ -157,7 +175,13 @@ func TestDiffMetadataRequestsEncodeTheRevisionAndPreserveResolvedCommits(t *test
 	if !reflect.DeepEqual(diff, expected) {
 		t.Fatalf("diff = %#v, want %#v", diff, expected)
 	}
-	if got := seen.snapshot(); !slices.Equal(got, []string{"Bearer secret-token", "base=HEAD@{1}"}) {
+	if got := seen.snapshot(); !slices.Equal(got, []string{
+		"Bearer secret-token",
+		"base=HEAD@{1}",
+		"json=true",
+		"path=-leading",
+		"path=src/file & notes",
+	}) {
 		t.Fatalf("seen = %q", got)
 	}
 
@@ -218,7 +242,7 @@ func TestEveryCallCarriesTheBearerTokenAndReadsTheTypedResponse(t *testing.T) {
 	}
 
 	// A refusal reaches the caller as the reason the API gave it.
-	_, err = client.diff(t.Context(), "session-1", nil, false)
+	_, err = client.diff(t.Context(), "session-1", nil, []string{}, false)
 	if err == nil || !strings.Contains(err.Error(), "no session base recorded") {
 		t.Fatalf("unexpected error: %v", err)
 	}

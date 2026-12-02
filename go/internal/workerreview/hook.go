@@ -101,7 +101,7 @@ documentation_only_push() {
     *[!0]*) return 1 ;;
   esac
   [ ! -s "$tmp.bases" ] || return 1
-  empty_tree=$(git hash-object -w -t tree --stdin < /dev/null) || return 1
+  empty_tree=$(git hash-object -t tree --stdin < /dev/null) || return 1
   documentation_only "$empty_tree" "$1"
 }
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then

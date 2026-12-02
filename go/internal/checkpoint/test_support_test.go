@@ -33,6 +33,15 @@ func gitLine(repository string, arguments ...string) string {
 	return strings.TrimSpace(string(git(repository, arguments...)))
 }
 
+// fixtureTreeWithEdit records a one-file edit as a fixture tree and
+// restores the clean fixture index.
+func fixtureTreeWithEdit(repository, path string) string {
+	git(repository, "add", "--", path)
+	tree := gitLine(repository, "write-tree")
+	git(repository, "read-tree", "HEAD")
+	return tree
+}
+
 // git231 is Git 2.31, which does not support NUL-delimited worktree lists.
 type git231 struct{}
 

@@ -296,8 +296,8 @@ type workerCommandSubagentMcp struct {
 	reviewServer bool
 }
 
-// workerCommandDiff prints a unified diff of the session's work in one
-// repository.
+// workerCommandDiff summarizes changes or prints a patch for selected paths
+// in a session checkout.
 type workerCommandDiff struct {
 	repository string
 	// base is the commit the session started from, when the controller
@@ -306,6 +306,10 @@ type workerCommandDiff struct {
 	// branch is the session branch, whose reflog names the commit it was
 	// created at.
 	branch *string
+	// paths are tracked checkout-relative paths to diff.
+	paths []string
+	// patch exports the unified patch of all tracked changes.
+	patch bool
 	// json includes the resolved base and HEAD commit in JSON output.
 	json bool
 }
@@ -828,7 +832,14 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			OrchestratorsEnabled: false,
 		})
 	case workerCommandDiff:
-		result, failure := checkpoint.SessionDiffDetails(checkpoint.SystemGit{}, command.repository, command.base, command.branch)
+		if command.patch {
+			patch, failure := checkpoint.SessionDiffPatch(checkpoint.SystemGit{}, command.repository, command.base, command.branch)
+			if failure != nil {
+				return exportError(failure)
+			}
+			return writeStdout([]byte(patch))
+		}
+		result, failure := checkpoint.SessionDiffDetails(checkpoint.SystemGit{}, command.repository, command.base, command.branch, command.paths)
 		if failure != nil {
 			return exportError(failure)
 		}

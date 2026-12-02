@@ -519,7 +519,7 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	respondArguments.bind(respondCmd, func() error { return done(commandRespond{respondArguments})() })
 
 	var diffArguments diffArgs
-	diffCmd := subcommand("diff", "Print a unified diff of a session's work")
+	diffCmd := subcommand("diff", "Summarize a session's changes or print the diff for selected paths")
 	add(diffCmd)
 	diffArguments.bind(diffCmd, func() error { return done(commandDiff{diffArguments})() })
 

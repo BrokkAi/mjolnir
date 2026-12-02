@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -2002,12 +2003,10 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 			head := gitLine(origin, "rev-parse", "HEAD")
 			source := cloneRepository(t, directory, origin, "source")
 			archiveWriteFile(t, filepath.Join(source, "tracked"), []byte("baseline only\n"))
-			tree, err := CaptureWorktreeTree(SystemGit{}, source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := fixtureTreeWithEdit(source, "tracked")
 			git(source, "checkout", "--", "tracked")
 			point := tree
+			var err error
 			if tagged {
 				point, err = RecordReviewPoint(SystemGit{}, source, &ReviewPoint{
 					Tree: tree, Head: archiveRef(head), Session: archiveRef("moving"),
@@ -2794,93 +2793,60 @@ func TestRemoteWorkspaceRestoreKeepsPublishedHistoryPushURLsAndDirtyState(t *tes
 	}
 }
 
-// largeText is enough text that the capture's patch crosses the 64 KiB pipe
-// buffer a child's stdout is drained through, which is where truncation and
-// deadlock bugs in the Git plumbing would show up.
-func largeText(marker string, lines int) string {
-	var text strings.Builder
-	for line := range lines {
-		fmt.Fprintf(&text, "%s line %d with enough text to make the patch large\n", marker, line)
-	}
-	return text.String()
-}
-
-func TestReviewCaptureSeesTrackedModifiedAndUntrackedChangesWithoutTouchingTheIndex(t *testing.T) {
-	repository := t.TempDir()
-	initializeRepository(t, repository)
-	commitFile(t, repository, "tracked.txt", []byte(largeText("base", 800)), "base")
-
-	baseline, err := CaptureWorktreeTree(SystemGit{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusBefore := git(repository, "status", "--porcelain")
-
-	archiveWriteFile(t, filepath.Join(repository, "tracked.txt"), []byte(largeText("changed", 800)))
-	archiveWriteFile(t, filepath.Join(repository, "untracked.txt"), []byte(largeText("added", 800)))
-	archiveWriteFile(t, filepath.Join(repository, "staged.txt"), []byte(largeText("staged", 800)))
-	git(repository, "add", "staged.txt")
-
-	current, err := CaptureWorktreeTree(SystemGit{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if baseline == current {
-		t.Fatal("the capture must follow the working tree")
-	}
-
-	patch, err := DiffBetweenTrees(SystemGit{}, repository, &baseline, current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(patch) <= 64*1024 {
-		t.Fatalf("the fixture must exceed one pipe buffer, got %d bytes", len(patch))
-	}
-	for _, text := range []string{"tracked.txt", "untracked.txt", "staged.txt", "+changed line 799"} {
-		if !strings.Contains(patch, text) {
-			t.Fatalf("%q missing from the patch", text)
+func objectFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	var collect func(directory string)
+	collect = func(directory string) {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			path := filepath.Join(directory, entry.Name())
+			if entry.IsDir() {
+				collect(path)
+			} else {
+				files = append(files, path)
+			}
 		}
 	}
-
-	statusAfter := git(repository, "status", "--porcelain")
-	if len(statusBefore) != 0 {
-		t.Fatalf("the repository starts clean: %s", statusBefore)
-	}
-	if !strings.Contains(string(statusAfter), "A  staged.txt") {
-		t.Fatalf("capture leaves the real index exactly as the user left it: %s", statusAfter)
-	}
-	// A capture is consumed by the review that took it, so it is not pinned:
-	// Mjolnir leaves no ref of its own in a user's repository beyond the one
-	// baseline a running session depends on.
-	if refs := git(repository, "for-each-ref", "refs/hel"); len(refs) != 0 {
-		t.Fatalf("a capture must not write a ref into the user's repository: %s", refs)
-	}
-	entries, err := os.ReadDir(filepath.Join(repository, ".git"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "hel-review-index-") {
-			t.Fatalf("the scratch index is removed after the capture: %s", entry.Name())
-		}
-	}
+	collect(filepath.Join(root, ".git", "objects"))
+	slices.Sort(files)
+	return files
 }
 
-func TestReviewCaptureWithoutABaselineDiffsAgainstTheEmptyTree(t *testing.T) {
-	repository := t.TempDir()
-	initializeRepository(t, repository)
-	commitFile(t, repository, "tracked.txt", []byte("base\n"), "base")
+func TestEmptyTreeIDDiffsWithoutWritingAnObjectInEitherGitObjectFormat(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		root := t.TempDir()
+		git(root, "init", "-q", "--object-format="+format)
+		git(root, "config", "user.name", "Mjolnir Test")
+		git(root, "config", "user.email", "test@example.com")
+		commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
 
-	current, err := CaptureWorktreeTree(SystemGit{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch, err := DiffBetweenTrees(SystemGit{}, repository, nil, current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(patch, "new file mode") || !strings.Contains(patch, "+base") {
-		t.Fatalf("an absent baseline renders the whole capture as additions: %s", patch)
+		current := gitLine(root, "rev-parse", "HEAD^{tree}")
+		before := objectFiles(t, root)
+		empty, err := EmptyTreeID(SystemGit{}, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch, err := DiffBetweenTrees(SystemGit{}, root, nil, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(patch, "new file mode") || !strings.Contains(patch, "+base") {
+			t.Fatalf("%s", patch)
+		}
+		numstat, err := NumstatBetweenTrees(SystemGit{}, root, empty, current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(numstat) != "1\t0\ttracked.txt\x00" {
+			t.Fatalf("numstat = %q", numstat)
+		}
+		if after := objectFiles(t, root); !slices.Equal(after, before) {
+			t.Fatalf("%s: objects %q, before %q", format, after, before)
+		}
 	}
 }
 
@@ -2897,11 +2863,11 @@ func TestASessionDiffShowsTrackedAndUntrackedWorkAgainstTheRecordedBase(t *testi
 	commitFile(t, repository, "tracked.txt", []byte("changed\n"), "work")
 	archiveWriteFile(t, filepath.Join(repository, "untracked.txt"), []byte("new\n"))
 
-	details, err := SessionDiffDetails(SystemGit{}, repository, nil, nil)
+	details, err := SessionDiffDetails(SystemGit{}, repository, nil, nil, []string{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(details.Diff, "+changed") || !strings.Contains(details.Diff, "untracked.txt") {
+	if !strings.Contains(details.Diff, "tracked.txt |") || !strings.Contains(details.Diff, "untracked.txt (untracked)") {
 		t.Fatalf("the diff covers committed and untracked work: %s", details.Diff)
 	}
 	if details.HeadDescendsFromBase == nil || !*details.HeadDescendsFromBase {
@@ -2915,7 +2881,7 @@ func TestASessionDiffShowsTrackedAndUntrackedWorkAgainstTheRecordedBase(t *testi
 	if gitLine(repository, "rev-parse", "HEAD") == base {
 		t.Fatal("HEAD did not move")
 	}
-	rewritten, err := SessionDiffDetails(SystemGit{}, repository, nil, nil)
+	rewritten, err := SessionDiffDetails(SystemGit{}, repository, nil, nil, []string{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2924,32 +2890,128 @@ func TestASessionDiffShowsTrackedAndUntrackedWorkAgainstTheRecordedBase(t *testi
 	}
 }
 
-// A session working in a subdirectory of its checkout is asked for its diff
-// from that subdirectory, and its work is the whole checkout's, as its
-// checkpoint is.
-//
-// Hard-won: c4322938: subdirectory diffs omitted tracked and untracked work elsewhere in the checkout.
-func TestASessionDiffFromASubdirectoryCoversTheWholeCheckout(t *testing.T) {
+// Hard-won: #1083: mj diff hashed untracked files into the user's .git/objects
+func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *testing.T) {
 	root := t.TempDir()
 	initializeRepository(t, root)
-	commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
-	if err := os.Mkdir(filepath.Join(root, "docs"), 0o777); err != nil {
+	text := "-tracked.txt"
+	special := "literal[1].txt"
+	if runtime.GOOS != "windows" {
+		special = ":(glob)literal[1].txt"
+	}
+	commitFile(t, root, text, []byte("base\n"), "base")
+	commitFile(t, root, special, []byte("second\n"), "second")
+	commitFile(t, root, "blob.dat", []byte("\x00before"), "binary")
+	commitFile(t, root, ".gitignore", []byte("ignored.txt\n"), "ignore")
+	// Allow a textconv cache in the repository; diff must not run the driver.
+	commitFile(t, root, ".gitattributes", []byte("-tracked.txt diff=example\n"), "attributes")
+	git(root, "config", "diff.example.textconv", "echo converted")
+	git(root, "config", "diff.example.cachetextconv", "true")
+	git(root, "config", "diff.autoRefreshIndex", "true")
+	if err := os.Chtimes(filepath.Join(root, ".gitignore"), time.Time{}, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	commitFile(t, root, filepath.Join("docs", "guide.md"), []byte("guide\n"), "docs")
-	base := gitLine(root, "rev-parse", "HEAD")
-	archiveWriteFile(t, filepath.Join(root, "tracked.txt"), []byte("edited at the root\n"))
-	archiveWriteFile(t, filepath.Join(root, "notes.txt"), []byte("untracked at the root\n"))
-	archiveWriteFile(t, filepath.Join(root, "docs", "draft.md"), []byte("untracked in docs\n"))
+	docs := filepath.Join(root, "docs")
+	if err := os.Mkdir(docs, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	archiveWriteFile(t, filepath.Join(docs, "draft.md"), []byte("untracked in docs\n"))
+	archiveWriteFile(t, filepath.Join(root, "ignored.txt"), []byte("ignored\n"))
+	for number := 500; number >= 0; number-- {
+		archiveWriteFile(t, filepath.Join(root, fmt.Sprintf("note-%03d.txt", number)), []byte("untracked\n"))
+	}
+	var edited strings.Builder
+	for i := range 2500 {
+		fmt.Fprintf(&edited, "edited line %04d from the root even when invoked in docs\n", i)
+	}
+	archiveWriteFile(t, filepath.Join(root, text), []byte(edited.String()))
+	archiveWriteFile(t, filepath.Join(root, special), []byte("changes to a literal special path\n"))
+	archiveWriteFile(t, filepath.Join(root, "blob.dat"), []byte("\x00after"))
+	before := objectFiles(t, root)
+	index := archiveReadFile(t, filepath.Join(root, ".git", "index"))
 
-	details, err := SessionDiffDetails(SystemGit{}, filepath.Join(root, "docs"), &base, nil)
+	summary, err := SessionDiffDetails(SystemGit{}, docs, archiveRef("HEAD"), nil, []string{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"+edited at the root", "+untracked at the root", "+untracked in docs"} {
-		if !strings.Contains(details.Diff, line) {
-			t.Fatalf("%s missing: %s", line, details.Diff)
+	if summary.UntrackedTotal == nil || *summary.UntrackedTotal != 502 {
+		t.Fatalf("untracked total %v", summary.UntrackedTotal)
+	}
+	if len(summary.UntrackedFiles) != 500 {
+		t.Fatalf("%d untracked files listed", len(summary.UntrackedFiles))
+	}
+	if first := summary.UntrackedFiles[0]; first != "docs/draft.md" {
+		t.Fatalf("first untracked %q", first)
+	}
+	if last := summary.UntrackedFiles[len(summary.UntrackedFiles)-1]; last != "note-498.txt" {
+		t.Fatalf("last untracked %q", last)
+	}
+	for _, line := range []string{"docs/draft.md (untracked)", "... and 2 more untracked files", "3 files changed"} {
+		if !strings.Contains(summary.Diff, line) {
+			t.Fatalf("%s missing: %s", line, summary.Diff)
 		}
+	}
+	if strings.Contains(summary.Diff, "ignored.txt") {
+		t.Fatalf("ignored file listed: %s", summary.Diff)
+	}
+	files := slices.Clone(summary.TrackedFiles)
+	byPath := func(a, b DiffStatFile) int { return strings.Compare(a.Path, b.Path) }
+	slices.SortFunc(files, byPath)
+	expectedFiles := []DiffStatFile{
+		{Path: text, Insertions: archiveRef[uint64](2500), Deletions: archiveRef[uint64](1), Binary: false},
+		{Path: special, Insertions: archiveRef[uint64](1), Deletions: archiveRef[uint64](1), Binary: false},
+		{Path: "blob.dat", Insertions: nil, Deletions: nil, Binary: true},
+	}
+	slices.SortFunc(expectedFiles, byPath)
+	if !reflect.DeepEqual(files, expectedFiles) {
+		t.Fatalf("tracked files %+v", files)
+	}
+
+	patch, err := SessionDiffDetails(SystemGit{}, docs, archiveRef("HEAD"), nil, []string{text, special, "blob.dat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := git(root, "-c", "diff.autoRefreshIndex=false", "--literal-pathspecs", "diff", "--binary",
+		"--no-ext-diff", "--no-textconv", "HEAD", "--", text, special, "blob.dat")
+	if len(expected) <= 64*1024 {
+		t.Fatalf("the patch must exceed one pipe buffer, got %d bytes", len(expected))
+	}
+	if !bytes.Equal([]byte(patch.Diff), expected) {
+		t.Fatalf("patch differs from git diff:\n%s", patch.Diff)
+	}
+	if !strings.Contains(patch.Diff, "GIT binary patch") {
+		t.Fatalf("no binary patch: %s", patch.Diff)
+	}
+	if patch.UntrackedTotal != nil {
+		t.Fatalf("untracked total %v", *patch.UntrackedTotal)
+	}
+	if len(patch.TrackedFiles) != 0 || len(patch.UntrackedFiles) != 0 {
+		t.Fatalf("patch carries a summary: %+v %+v", patch.TrackedFiles, patch.UntrackedFiles)
+	}
+
+	exported, err := SessionDiffPatch(SystemGit{}, docs, archiveRef("HEAD"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exported != patch.Diff {
+		t.Fatal("the exported patch differs from the selected-path patch")
+	}
+
+	for _, requested := range [][]string{{"docs/draft.md", text}, {""}} {
+		_, err := SessionDiffDetails(SystemGit{}, docs, archiveRef("HEAD"), nil, requested)
+		if _, ok := err.(SessionExportErrorRefused); !ok {
+			t.Fatalf("%q: %#v", requested, err)
+		}
+		if requested[0] != "" {
+			archiveAssertErrorContains(t, err, "docs/draft.md")
+			archiveAssertErrorContains(t, err, "mj fetch")
+		}
+	}
+	if after := objectFiles(t, root); !slices.Equal(after, before) {
+		t.Fatal("the diff wrote objects into the repository")
+	}
+	if got := archiveReadFile(t, filepath.Join(root, ".git", "index")); !bytes.Equal(got, index) {
+		t.Fatal("the diff rewrote the real index")
 	}
 }
 
@@ -2971,7 +3033,7 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 	archiveWriteFile(t, filepath.Join(root, "untracked.txt"), []byte("untracked work\n"))
 
 	// A symbolic revision is resolved, not merely echoed into metadata.
-	chosen, err := SessionDiffDetails(SystemGit{}, root, archiveRef("HEAD^"), nil)
+	chosen, err := SessionDiffDetails(SystemGit{}, root, archiveRef("HEAD^"), nil, []string{"task.txt", "staged.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2981,7 +3043,7 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 	if chosen.HeadDescendsFromBase == nil || !*chosen.HeadDescendsFromBase {
 		t.Fatalf("head descends from base: %v", chosen.HeadDescendsFromBase)
 	}
-	for _, line := range []string{"+committed task", "+unstaged work", "+staged work", "+untracked work"} {
+	for _, line := range []string{"+committed task", "+unstaged work", "+staged work"} {
 		if !strings.Contains(chosen.Diff, line) {
 			t.Fatalf("%s missing: %s", line, chosen.Diff)
 		}
@@ -2989,7 +3051,7 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 	if strings.Contains(chosen.Diff, "unrelated.txt") {
 		t.Fatalf("unrelated history in the diff: %s", chosen.Diff)
 	}
-	defaultDiff, err := SessionDiffDetails(SystemGit{}, root, nil, nil)
+	defaultDiff, err := SessionDiffDetails(SystemGit{}, root, nil, nil, []string{"unrelated.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3012,7 +3074,7 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 	}
 
 	for _, invalid := range []string{"missing-base", "--all", "", "HEAD^{tree}"} {
-		_, err := SessionDiffDetails(SystemGit{}, root, &invalid, nil)
+		_, err := SessionDiffDetails(SystemGit{}, root, &invalid, nil, []string{})
 		if _, ok := err.(SessionExportErrorRefused); !ok {
 			t.Fatalf("%q: %#v", invalid, err)
 		}
@@ -3027,7 +3089,7 @@ func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 	git(repository, "checkout", "-q", "-b", "mj/session-1")
 	commitFile(t, repository, "tracked.txt", []byte("changed\n"), "work")
 
-	patch, err := SessionDiffText(SystemGit{}, repository, nil, archiveRef("mj/session-1"))
+	patch, err := SessionDiffText(SystemGit{}, repository, nil, archiveRef("mj/session-1"), []string{"tracked.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3036,7 +3098,7 @@ func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 	}
 
 	// The same repository with no base and no branch cannot answer at all.
-	_, failure := SessionDiffText(SystemGit{}, repository, nil, nil)
+	_, failure := SessionDiffText(SystemGit{}, repository, nil, nil, []string{})
 	if failure == nil {
 		t.Fatal("a diff without a base succeeded")
 	}
@@ -3111,124 +3173,6 @@ func TestAMissingSessionFileRefusalNamesTheDirectoryItSearched(t *testing.T) {
 }
 
 // Hard-won: c61f0d6fe: Git 2.25 echoed --path-format=absolute, so the capture started from HEAD instead of the real index.
-func TestReviewCapturePreservesTrackedIgnoredFilesAndStagedDeletions(t *testing.T) {
-	repository := t.TempDir()
-	initializeRepository(t, repository)
-	for _, name := range []string{"unchanged", "modified", "deleted", "staged-deleted", "cached-deleted"} {
-		commitFile(t, repository, name, []byte("base\n"), name)
-	}
-	commitFile(t, repository, ".gitignore",
-		[]byte("unchanged\nmodified\ndeleted\nstaged-deleted\ncached-deleted\nnew-ignored\nforced\n"),
-		"ignore tracked files")
-	indexPath := filepath.Join(repository, ".git", "index")
-	indexBeforeIgnoredCapture := archiveReadFile(t, indexPath)
-	baselineTree, err := CaptureWorktreeTree(git231{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	archiveWriteFile(t, filepath.Join(repository, "new-ignored"), []byte("ignored\n"))
-	ignoredOnlyTree, err := CaptureWorktreeTree(git231{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if baselineTree != ignoredOnlyTree {
-		t.Fatal("a new ignored file does not change the captured review tree")
-	}
-	if !bytes.Equal(archiveReadFile(t, indexPath), indexBeforeIgnoredCapture) {
-		t.Fatal("the ignored-file capture leaves the real index unchanged")
-	}
-
-	archiveWriteFile(t, filepath.Join(repository, "modified"), []byte("changed\n"))
-	if err := os.Remove(filepath.Join(repository, "deleted")); err != nil {
-		t.Fatal(err)
-	}
-	git(repository, "rm", "staged-deleted")
-	git(repository, "rm", "--cached", "cached-deleted")
-	archiveWriteFile(t, filepath.Join(repository, "forced"), []byte("forced\n"))
-	git(repository, "add", "-f", "forced")
-	index := archiveReadFile(t, indexPath)
-	tree, err := CaptureWorktreeTree(git231{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for path, want := range map[string]string{"unchanged": "base\n", "modified": "changed\n", "forced": "forced\n"} {
-		if got := git(repository, "show", tree+":"+path); string(got) != want {
-			t.Fatalf("%s = %q", path, got)
-		}
-	}
-	files := gitLine(repository, "ls-tree", "--name-only", tree)
-	for _, absent := range []string{"deleted", "staged-deleted", "cached-deleted", "new-ignored"} {
-		if slices.Contains(strings.Split(files, "\n"), absent) {
-			t.Fatalf("%s: %s", absent, files)
-		}
-	}
-	if !bytes.Equal(archiveReadFile(t, indexPath), index) {
-		t.Fatal("the capture changed the real index")
-	}
-}
-
-func TestReviewCaptureUsesLinkedWorktreeIndexAndBootstrapsMissingIndex(t *testing.T) {
-	root := t.TempDir()
-	repository := filepath.Join(root, "repo")
-	if err := os.Mkdir(repository, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	initializeRepository(t, repository)
-	commitFile(t, repository, "tracked", []byte("base\n"), "base")
-	commitFile(t, repository, ".gitignore", []byte("tracked\n"), "ignore")
-	linked := filepath.Join(root, "linked")
-	git(repository, "worktree", "add", "--detach", linked)
-	archiveWriteFile(t, filepath.Join(linked, "tracked"), []byte("linked\n"))
-	index := gitLine(linked, "rev-parse", "--path-format=absolute", "--git-path", "index")
-	before := archiveReadFile(t, index)
-	tree, err := CaptureWorktreeTree(SystemGit{}, linked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := git(linked, "show", tree+":tracked"); string(got) != "linked\n" {
-		t.Fatalf("tracked = %q", got)
-	}
-	if !bytes.Equal(archiveReadFile(t, index), before) {
-		t.Fatal("the capture changed the linked worktree's index")
-	}
-	if err := os.Remove(index); err != nil {
-		t.Fatal(err)
-	}
-	again, err := CaptureWorktreeTree(SystemGit{}, linked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again != tree {
-		t.Fatalf("tree %s, want %s", again, tree)
-	}
-	archiveAssertNotExists(t, index)
-}
-
-func TestReviewCaptureHandlesUnbornRepositoriesAndRejectsCorruptIndexes(t *testing.T) {
-	repository := t.TempDir()
-	initializeRepository(t, repository)
-	archiveWriteFile(t, filepath.Join(repository, ".gitignore"), []byte("ignored\n"))
-	archiveWriteFile(t, filepath.Join(repository, "ignored"), []byte("ignored\n"))
-	archiveWriteFile(t, filepath.Join(repository, "new"), []byte("new\n"))
-	tree, err := CaptureWorktreeTree(SystemGit{}, repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := strings.Split(gitLine(repository, "ls-tree", "--name-only", tree), "\n")
-	if !slices.Contains(files, "new") || slices.Contains(files, "ignored") {
-		t.Fatalf("files %q", files)
-	}
-	index := filepath.Join(repository, ".git", "index")
-	archiveAssertNotExists(t, index)
-	archiveWriteFile(t, index, []byte("corrupt index"))
-	if _, err := CaptureWorktreeTree(SystemGit{}, repository); err == nil {
-		t.Fatal("a corrupt index was captured")
-	}
-	if got := archiveReadFile(t, index); string(got) != "corrupt index" {
-		t.Fatalf("index = %q", got)
-	}
-}
-
 func TestArchiveRoundTripPreservesClearBoundaryAndRequiresContextSchema(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "cleared.hel.zip")

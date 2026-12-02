@@ -30,7 +30,7 @@ Commands:
   fetch              Copy a file, or a directory as a zip archive, from a session's target into this machine's temporary directory and print where it landed
   elicitations       List structured input requests from a session
   respond            Respond to a structured input request
-  diff               Print a unified diff of a session's work
+  diff               Summarize a session's changes or print the diff for selected paths
   export             Get a session's work out as a patch, a pushed branch, or a git bundle
   sessions           List the sessions the daemon holds
   suspend            Save a recovery copy and release the environment for later Resume

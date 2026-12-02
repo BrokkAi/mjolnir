@@ -199,29 +199,45 @@ func operationCollect(runner GitCommandRunner, repository string) (*collectedOpe
 	if err != nil {
 		return nil, err
 	}
-	conflicts, err := unmergedPaths(listed)
-	if err != nil {
-		return nil, err
-	}
 	var unmerged []core.SavedUnmergedEntry
-	for _, path := range conflicts {
-		relative, err := core.FromGitBytes([]byte(path.path))
+	// `git ls-files --unmerged -z` emits one mode/object/stage and path
+	// record per index entry, ordered by path and stage.
+	for _, record := range bytes.Split(listed, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(record, '\t')
+		if tab < 0 {
+			return nil, errors.New("an unmerged index entry has no path")
+		}
+		fields, err := gitDecodeUTF8(record[:tab])
+		if err != nil {
+			return nil, fmt.Errorf("decode an unmerged entry: %w", err)
+		}
+		parts := strings.Split(fields, " ")
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("malformed unmerged index entry %s", gitRustDebugString(fields))
+		}
+		stage, err := gitParseUint(parts[2], 8)
+		if err != nil {
+			return nil, fmt.Errorf("parse an unmerged entry's stage: %w", err)
+		}
+		if stage < 1 || stage > 3 {
+			return nil, fmt.Errorf("unexpected index stage %d", stage)
+		}
+		path, err := core.FromGitBytes(record[tab+1:])
 		if err != nil {
 			return nil, err
 		}
-		if err := validateWorktreeRelativePath(relative); err != nil {
+		if err := validateWorktreeRelativePath(path); err != nil {
 			return nil, err
 		}
-		for index, stage := range path.stages {
-			if stage != nil {
-				unmerged = append(unmerged, core.SavedUnmergedEntry{
-					Path:   relative,
-					Stage:  uint8(index + 1),
-					Mode:   stage.mode,
-					Object: stage.object,
-				})
-			}
-		}
+		unmerged = append(unmerged, core.SavedUnmergedEntry{
+			Path:   path,
+			Stage:  uint8(stage),
+			Mode:   parts[0],
+			Object: parts[1],
+		})
 	}
 	names := slices.Concat(stateFiles[:], stateDirectories[:])
 	locations, err := gitPaths(runner, repository, names)

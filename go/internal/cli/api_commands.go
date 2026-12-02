@@ -939,6 +939,10 @@ type diffArgs struct {
 	base *string
 	// json prints the response as JSON instead of text.
 	json bool
+	// paths: without paths, print a diffstat and list untracked files. With
+	// paths, print a unified diff of the selected tracked files relative to
+	// the checkout root. Use `mj fetch` to read untracked files.
+	paths []string
 }
 
 // bind declares the diff options on cmd.
@@ -947,6 +951,8 @@ func (args *diffArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("session", sessionIDHelp, storeString(&args.session), required())
 	meta.option("base", "Compare against this Git commit or revision instead of the launch base", storeOptional(&args.base))
 	meta.flag(&args.json, "json", jsonHelp)
+	meta.positional("paths", "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files",
+		appendString(&args.paths), multiple(), withValueName("PATH"))
 	leaf(cmd, run)
 }
 
@@ -2480,7 +2486,7 @@ func diff(ctx context.Context, args diffArgs) error {
 	}
 	// The metadata form is always requested: the plain form prints only the
 	// patch, but the divergence warning comes from the same answer.
-	body, err := api.diff(ctx, args.session, args.base, true)
+	body, err := api.diff(ctx, args.session, args.base, args.paths, true)
 	if err != nil {
 		return err
 	}

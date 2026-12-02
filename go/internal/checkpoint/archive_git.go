@@ -856,44 +856,6 @@ func (s *scratchIndex) writeTree(runner GitCommandRunner, repository string) (st
 	return tree, nil
 }
 
-// CapturePaths records `start` plus the current content of `paths` as a Git
-// tree object and returns its id. `start` is the commit or tree to begin
-// from, or nil for an unborn branch, which has no tree to start from.
-//
-// This is deliberately proportional to `paths` and not to the working tree.
-// The scratch index is built with `read-tree`, so it has no stat cache and
-// `git add` reads exactly the paths it is given: every other tracked file is
-// carried over from `start` without being opened, and an untracked file that
-// is not named is simply not in the tree. A capture of the whole working
-// tree would instead hash every untracked file in it, which in a large
-// workspace is hundreds of thousands of files and object writes.
-//
-// After this call `git status` reports exactly what it reported before.
-// `git add -A` with a pathspec records a deletion as a deletion, and honours
-// the ignore rules, which is what makes two captures comparable as "what the
-// agent changed".
-func CapturePaths(runner GitCommandRunner, repository string, start *string, paths []string) (string, error) {
-	scratch, err := scratchIndexCreate(runner, repository)
-	if err != nil {
-		return "", err
-	}
-	defer scratch.close()
-	from := "--empty"
-	if start != nil {
-		from = *start
-	}
-	if _, err := scratch.run(runner, repository, []string{"read-tree", from}, nil, "initialize the scratch index"); err != nil {
-		return "", err
-	}
-	if len(paths) > 0 {
-		arguments := append([]string{"add", "-A", "--"}, paths...)
-		if _, err := scratch.run(runner, repository, arguments, nil, "stage the changed paths into a scratch index"); err != nil {
-			return "", err
-		}
-	}
-	return scratch.writeTree(runner, repository)
-}
-
 // ReviewPoint is the tree a review point names, the commit HEAD was at when
 // it was taken, where that sits in HEAD's reflog, the turn's commits no
 // review has seen yet, and the session that took it.
@@ -1216,431 +1178,6 @@ func TreeWithoutPaths(runner GitCommandRunner, repository string, tree string, p
 	return scratch.writeTree(runner, repository)
 }
 
-// MergeConflicts is what MergeTrees records where both sides changed the
-// same lines.
-type MergeConflicts int
-
-const (
-	// MergeConflictsMark writes conflict markers holding both sides.
-	MergeConflictsMark MergeConflicts = iota
-	// MergeConflictsKeepOurs keeps the `ours` side's lines.
-	MergeConflictsKeepOurs
-)
-
-// MergeTrees three-way merges `theirs` into `ours` from their common
-// `ancestor` (nil for histories with no common ancestor) and returns the
-// resulting tree.
-//
-// This is Git's resolve strategy run in a scratch index, and it works on any
-// Git a worker may have; `git merge-tree --write-tree` needs Git 2.38.
-// `read-tree -m` settles every path only one side changed. A path both sides
-// changed as regular files is merged with `git merge-file`, which settles
-// lines where the changes overlap as `conflicts` says. Any other path both
-// sides changed, and a file `merge-file` cannot merge such as a binary one,
-// keeps `ours`. There is no rename detection: a file `theirs` renamed while
-// `ours` changed it ends up under both names.
-func MergeTrees(
-	runner GitCommandRunner,
-	repository string,
-	ancestor *string,
-	ours string,
-	theirs string,
-	conflicts MergeConflicts,
-) (string, error) {
-	var base string
-	if ancestor != nil {
-		base = *ancestor
-	} else {
-		empty, err := EmptyTreeID(runner, repository)
-		if err != nil {
-			return "", err
-		}
-		base = empty
-	}
-	scratch, err := scratchIndexCreate(runner, repository)
-	if err != nil {
-		return "", err
-	}
-	defer scratch.close()
-	if _, err := scratch.run(runner, repository, []string{"read-tree", "-m", "-i", "--aggressive", base, ours, theirs}, nil,
-		"merge the trees into a scratch index"); err != nil {
-		return "", err
-	}
-	listed, err := scratch.run(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil,
-		"list the paths both sides changed")
-	if err != nil {
-		return "", err
-	}
-	unmerged, err := unmergedPaths(listed)
-	if err != nil {
-		return "", err
-	}
-	if len(unmerged) > 0 {
-		resolutions, err := resolveConflicts(runner, repository, unmerged, conflicts)
-		if err != nil {
-			return "", err
-		}
-		if _, err := scratch.run(runner, repository, []string{"update-index", "-z", "--index-info"}, resolutions,
-			"record the resolved paths"); err != nil {
-			return "", err
-		}
-	}
-	return scratch.writeTree(runner, repository)
-}
-
-// indexEntry is one index entry: its mode and object id.
-type indexEntry struct {
-	mode   string
-	object string
-}
-
-func (e *indexEntry) isRegularFile() bool {
-	return e.mode == "100644" || e.mode == "100755"
-}
-
-// unmergedPath is a path `read-tree -m` left unmerged, with its ancestor,
-// ours and theirs entries (index stages 1, 2 and 3); a side without the path
-// has a nil entry.
-type unmergedPath struct {
-	// path holds the raw bytes Git printed.
-	path   string
-	stages [3]*indexEntry
-}
-
-func (p *unmergedPath) ours() *indexEntry {
-	return p.stages[1]
-}
-
-// contentMerge returns the ancestor, ours and theirs entries when both sides
-// changed the path as regular files, which is the one kind of conflict
-// merged by content. The ancestor is nil unless it is a regular file too.
-func (p *unmergedPath) contentMerge() (ancestor *indexEntry, ours *indexEntry, theirs *indexEntry, ok bool) {
-	ancestor, ours, theirs = p.stages[0], p.stages[1], p.stages[2]
-	if ours == nil || theirs == nil || !ours.isRegularFile() || !theirs.isRegularFile() {
-		return nil, nil, nil, false
-	}
-	if ancestor != nil && !ancestor.isRegularFile() {
-		ancestor = nil
-	}
-	return ancestor, ours, theirs, true
-}
-
-// indexInfo is the `update-index -z --index-info` record that settles this
-// path at `entry`, or removes it when entry is nil.
-func (p *unmergedPath) indexInfo(entry *indexEntry) []byte {
-	var record []byte
-	if entry != nil {
-		record = fmt.Appendf(nil, "%s %s\t", entry.mode, entry.object)
-	} else {
-		// Mode 0 removes every stage of the path. Git checks the object id
-		// only for the repository's id length, which any stage shows.
-		length := 40
-		if index := slices.IndexFunc(p.stages[:], func(stage *indexEntry) bool { return stage != nil }); index >= 0 {
-			length = len(p.stages[index].object)
-		}
-		record = fmt.Appendf(nil, "0 %s\t", strings.Repeat("0", length))
-	}
-	record = append(record, p.path...)
-	return append(record, 0)
-}
-
-// unmergedPaths reads `git ls-files --unmerged -z`:
-// `<mode> <object> <stage>\t<path>\0`, one record per stage, grouped by path.
-func unmergedPaths(output []byte) ([]unmergedPath, error) {
-	var paths []unmergedPath
-	for _, record := range bytes.Split(output, []byte{0}) {
-		if len(record) == 0 {
-			continue
-		}
-		tab := bytes.IndexByte(record, '\t')
-		if tab < 0 {
-			return nil, errors.New("an unmerged index entry has no path")
-		}
-		fields, err := gitDecodeUTF8(record[:tab])
-		if err != nil {
-			return nil, fmt.Errorf("decode an unmerged entry: %w", err)
-		}
-		parts := strings.Split(fields, " ")
-		if len(parts) != 3 {
-			return nil, fmt.Errorf("malformed unmerged index entry %s", gitRustDebugString(fields))
-		}
-		stage, err := gitParseUint(parts[2], 64)
-		if err != nil {
-			return nil, fmt.Errorf("parse an unmerged entry's stage: %w", err)
-		}
-		if stage < 1 || stage > 3 {
-			return nil, fmt.Errorf("unexpected index stage %d", stage)
-		}
-		path := string(record[tab+1:])
-		if len(paths) == 0 || paths[len(paths)-1].path != path {
-			paths = append(paths, unmergedPath{path: path})
-		}
-		paths[len(paths)-1].stages[stage-1] = &indexEntry{mode: parts[0], object: parts[1]}
-	}
-	return paths, nil
-}
-
-// resolveConflicts settles every unmerged path and returns the
-// `update-index -z --index-info` input that records the results.
-func resolveConflicts(runner GitCommandRunner, repository string, conflicts []unmergedPath, lines MergeConflicts) ([]byte, error) {
-	var objects []string
-	for index := range conflicts {
-		ancestor, ours, theirs, ok := conflicts[index].contentMerge()
-		if !ok {
-			continue
-		}
-		if ancestor != nil {
-			objects = append(objects, ancestor.object)
-		}
-		objects = append(objects, ours.object, theirs.object)
-	}
-	blobs, err := readBlobs(runner, repository, objects)
-	if err != nil {
-		return nil, err
-	}
-	files, err := os.MkdirTemp("", ".tmp")
-	if err != nil {
-		return nil, fmt.Errorf("create a directory for merging conflicted files: %w", err)
-	}
-	defer os.RemoveAll(files)
-	type mergedFile struct {
-		conflict *unmergedPath
-		mode     string
-		file     string
-	}
-	var indexInfo []byte
-	var merged []mergedFile
-	for number := range conflicts {
-		conflict := &conflicts[number]
-		mode, file, ok := "", "", false
-		if ancestor, ours, theirs, content := conflict.contentMerge(); content {
-			mode, file, ok, err = mergeFile(runner, repository, filepath.Join(files, strconv.Itoa(number)),
-				ancestor, ours, theirs, blobs, lines)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if ok {
-			merged = append(merged, mergedFile{conflict: conflict, mode: mode, file: file})
-		} else {
-			indexInfo = append(indexInfo, conflict.indexInfo(conflict.ours())...)
-		}
-	}
-	if len(merged) == 0 {
-		return indexInfo, nil
-	}
-	var list []byte
-	for _, file := range merged {
-		list = append(list, file.file...)
-		list = append(list, '\n')
-	}
-	ids, err := gitBytes(runner, repository, []string{"hash-object", "-w", "--no-filters", "--stdin-paths"}, list,
-		"store the merged files")
-	if err != nil {
-		return nil, err
-	}
-	text, err := gitDecodeUTF8(ids)
-	if err != nil {
-		return nil, fmt.Errorf("decode the merged file ids: %w", err)
-	}
-	objectIDs := gitLines(text)
-	if len(objectIDs) != len(merged) {
-		return nil, fmt.Errorf("git hash-object stored %d of %d merged files", len(objectIDs), len(merged))
-	}
-	for index, file := range merged {
-		entry := indexEntry{mode: file.mode, object: objectIDs[index]}
-		indexInfo = append(indexInfo, file.conflict.indexInfo(&entry)...)
-	}
-	return indexInfo, nil
-}
-
-// mergeFile merges one file's three versions with `git merge-file` and
-// returns the merged file and its mode, or merged false when Git cannot
-// merge it, such as a binary file. The versions are written next to `stem`.
-func mergeFile(
-	runner GitCommandRunner,
-	repository string,
-	stem string,
-	ancestor *indexEntry,
-	ours *indexEntry,
-	theirs *indexEntry,
-	blobs map[string][]byte,
-	conflicts MergeConflicts,
-) (mode string, file string, merged bool, err error) {
-	write := func(side string, entry *indexEntry) (string, error) {
-		path := stem + "." + side
-		var content []byte
-		if entry != nil {
-			blob, ok := blobs[entry.object]
-			if !ok {
-				return "", fmt.Errorf("blob %s was not read", entry.object)
-			}
-			content = blob
-		}
-		if err := os.WriteFile(path, content, 0o666); err != nil {
-			return "", fmt.Errorf("write %s: %w", path, err)
-		}
-		return path, nil
-	}
-	current, err := write("ours", ours)
-	if err != nil {
-		return "", "", false, err
-	}
-	arguments := []string{"merge-file", "-q"}
-	if conflicts == MergeConflictsKeepOurs {
-		arguments = append(arguments, "--ours")
-	}
-	arguments = append(arguments, "-L", "reviewed", "-L", "ancestor", "-L", "merged in")
-	ancestorPath, err := write("ancestor", ancestor)
-	if err != nil {
-		return "", "", false, err
-	}
-	theirsPath, err := write("theirs", theirs)
-	if err != nil {
-		return "", "", false, err
-	}
-	arguments = append(arguments, current, ancestorPath, theirsPath)
-	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
-	if err != nil {
-		return "", "", false, err
-	}
-	// The status is the number of conflicts, capped at 127; anything else is
-	// an error and leaves the file unmerged.
-	if output.Status < 0 || output.Status > 127 {
-		return "", "", false, nil
-	}
-	// A mode only one side changed takes that side's mode.
-	mode = ours.mode
-	if ancestor != nil && ancestor.mode == ours.mode {
-		mode = theirs.mode
-	}
-	return mode, current, true, nil
-}
-
-// readBlobs reads blobs in one `git cat-file --batch`, keyed by object id.
-func readBlobs(runner GitCommandRunner, repository string, objects []string) (map[string][]byte, error) {
-	objects = slices.Clone(objects)
-	slices.Sort(objects)
-	objects = slices.Compact(objects)
-	blobs := map[string][]byte{}
-	if len(objects) == 0 {
-		return blobs, nil
-	}
-	var request strings.Builder
-	for _, object := range objects {
-		request.WriteString(object)
-		request.WriteByte('\n')
-	}
-	output, err := gitBytes(runner, repository, []string{"cat-file", "--batch"}, []byte(request.String()),
-		"read the conflicted files")
-	if err != nil {
-		return nil, err
-	}
-	// Each answer is `<id> <type> <size>\n<content>\n`, in request order.
-	rest := output
-	for _, object := range objects {
-		end := bytes.IndexByte(rest, '\n')
-		if end < 0 {
-			return nil, errors.New("git cat-file --batch ended early")
-		}
-		header, err := gitDecodeUTF8(rest[:end])
-		if err != nil {
-			return nil, fmt.Errorf("decode a cat-file header: %w", err)
-		}
-		size, err := gitParseUint(header[strings.LastIndexByte(header, ' ')+1:], 64)
-		if err != nil {
-			return nil, fmt.Errorf("git cat-file could not read %s: %s", object, header)
-		}
-		if size > uint64(len(rest)-end-1) {
-			return nil, errors.New("git cat-file --batch output is truncated")
-		}
-		blobs[object] = bytes.Clone(rest[end+1 : end+1+int(size)])
-		if next := end + 2 + int(size); next <= len(rest) {
-			rest = rest[next:]
-		} else {
-			rest = nil
-		}
-	}
-	return blobs, nil
-}
-
-// CaptureWorktreeTree records the working tree, tracked and untracked alike,
-// as a Git tree object and returns its id.
-//
-// The staging runs against a scratch index file named by `GIT_INDEX_FILE`,
-// so the repository's real index, working tree and HEAD are untouched: after
-// this call `git status` reports exactly what it reported before. Untracked
-// ignored files stay out, because `git add -A` honours the ignore rules,
-// which is what makes two captures comparable as "what the agent changed".
-func CaptureWorktreeTree(runner GitCommandRunner, repository string) (string, error) {
-	scratch, err := scratchIndexCreate(runner, repository)
-	if err != nil {
-		return "", err
-	}
-	defer scratch.close()
-	locations, err := gitPaths(runner, repository, []string{"index"})
-	if err != nil {
-		return "", fmt.Errorf("locate the real Git index: %w", err)
-	}
-	if len(locations) == 0 {
-		return "", errors.New("Git omitted the real index location")
-	}
-	realIndex := locations[len(locations)-1][1]
-	missing, err := gitCopyFile(realIndex, scratch.path)
-	switch {
-	case missing:
-		head, err := runGit(runner, repository, []string{"rev-parse", "--verify", "--quiet", "HEAD"}, nil)
-		if err != nil {
-			return "", err
-		}
-		if head.Status != 0 && head.Status != 1 {
-			return "", gitFailure("resolve capture HEAD", &head)
-		}
-		base := "--empty"
-		if head.Status == 0 {
-			base = "HEAD"
-		}
-		if _, err := scratch.run(runner, repository, []string{"read-tree", base}, nil, "initialize the scratch index"); err != nil {
-			return "", err
-		}
-	case err != nil:
-		return "", fmt.Errorf("copy the real Git index for capture: %w", err)
-	}
-	// `:/` names the whole working tree even when `repository` is a
-	// subdirectory of its checkout; `.` would stage only that subdirectory.
-	if _, err := scratch.run(runner, repository, []string{"add", "-A", "--", ":/"}, nil,
-		"stage the working tree into a scratch index"); err != nil {
-		return "", err
-	}
-	return scratch.writeTree(runner, repository)
-}
-
-// gitCopyFile is Rust's `fs::copy`: the contents and permissions of source
-// written to destination. missing reports that source does not exist.
-func gitCopyFile(source string, destination string) (missing bool, err error) {
-	input, err := os.Open(source)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, err
-	}
-	if err != nil {
-		return false, err
-	}
-	defer input.Close()
-	info, err := input.Stat()
-	if err != nil {
-		return false, err
-	}
-	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
-	if err != nil {
-		return errors.Is(err, fs.ErrNotExist), err
-	}
-	if _, err := io.Copy(output, input); err != nil {
-		_ = output.Close()
-		return false, err
-	}
-	return false, output.Close()
-}
-
 // PinReviewTree points `reference` at `tree` so the capture survives garbage
 // collection.
 //
@@ -1667,7 +1204,7 @@ func RecordOverriddenTree(runner GitCommandRunner, repository string, tree strin
 // from Git rather than hardcoded so a SHA-256 repository works as well as a
 // SHA-1 one.
 func EmptyTreeID(runner GitCommandRunner, repository string) (string, error) {
-	output, err := runner.Run(repository, &GitCommand{Arguments: []string{"mktree"}})
+	output, err := runner.Run(repository, &GitCommand{Arguments: []string{"hash-object", "-t", "tree", "--stdin"}})
 	if err != nil {
 		return "", err
 	}
@@ -4120,24 +3657,41 @@ func (e SessionExportErrorRefused) Error() string { return string(e) }
 func (e SessionExportErrorFailed) Error() string  { return e.Err.Error() }
 func (e SessionExportErrorFailed) Unwrap() error  { return e.Err }
 
-// SessionDiff is the work a session did in one repository, as a unified
-// diff.
-//
-// The comparison is the session's base commit against the working tree,
-// tracked and untracked alike, so a caller sees what the agent produced
-// whether or not it committed. The base is resolved in the order the caller
-// can trust: an explicit base, then the immutable base a managed network
-// workspace records, then the commit the session branch was created at.
+// SessionDiff is a summary or selected-file patch against the session's
+// resolved base.
 type SessionDiff struct {
 	Diff string `json:"diff"`
 	Base string `json:"base"`
 	Head string `json:"head"`
 	// HeadDescendsFromBase reports whether the base is an ancestor of HEAD.
-	// false means the session rewrote history the base was on, so the diff
-	// carries changes the session did not make. nil is an older worker whose
-	// JSON predates this field (serde default; written as null).
-	HeadDescendsFromBase *bool `json:"head_descends_from_base"`
+	// Older workers omit this field (serde default; written as null).
+	HeadDescendsFromBase *bool          `json:"head_descends_from_base"`
+	TrackedFiles         []DiffStatFile `json:"tracked_files,omitempty"`
+	UntrackedFiles       []string       `json:"untracked_files,omitempty"`
+	UntrackedTotal       *uint64        `json:"untracked_total,omitempty"`
 }
+
+type DiffStatFile struct {
+	Path       string  `json:"path"`
+	Insertions *uint64 `json:"insertions"`
+	Deletions  *uint64 `json:"deletions"`
+	Binary     bool    `json:"binary"`
+}
+
+// UnmarshalJSON requires the fields serde requires.
+func (f *DiffStatFile) UnmarshalJSON(data []byte) error {
+	type plain DiffStatFile
+	if err := gitRequireJSONFields(data, "path", "binary"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(f))
+}
+
+const untrackedDiffstatLimit = 500
+
+// sessionDiffConfig keeps diff read-only: Git normally writes refreshed stat
+// metadata to the real index during diff.
+var sessionDiffConfig = [2]string{"-c", "diff.autoRefreshIndex=false"}
 
 // UnmarshalJSON requires the fields serde requires.
 func (d *SessionDiff) UnmarshalJSON(data []byte) error {
@@ -4165,18 +3719,45 @@ func gitRequireJSONFields(data []byte, names ...string) error {
 
 // SessionDiffText is Rust's `session_diff`, renamed because Go cannot name
 // a function after the SessionDiff type: the diff alone.
-func SessionDiffText(runner GitCommandRunner, repository string, base *string, branch *string) (string, SessionExportError) {
-	details, err := SessionDiffDetails(runner, repository, base, branch)
+func SessionDiffText(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (string, SessionExportError) {
+	details, err := SessionDiffDetails(runner, repository, base, branch, paths)
 	if err != nil {
 		return "", err
 	}
 	return details.Diff, nil
 }
 
-func SessionDiffDetails(runner GitCommandRunner, repository string, base *string, branch *string) (SessionDiff, SessionExportError) {
+func SessionDiffDetails(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (SessionDiff, SessionExportError) {
+	if paths == nil {
+		paths = []string{}
+	}
+	return sessionDiffWithMode(runner, repository, base, branch, paths)
+}
+
+// SessionDiffPatch exports a unified patch of all tracked changes in the
+// checkout.
+func SessionDiffPatch(runner GitCommandRunner, repository string, base *string, branch *string) (string, SessionExportError) {
+	details, err := sessionDiffWithMode(runner, repository, base, branch, nil)
+	if err != nil {
+		return "", err
+	}
+	return details.Diff, nil
+}
+
+// sessionDiffWithMode: nil paths select the whole-checkout patch used by
+// export; empty paths the summary.
+func sessionDiffWithMode(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (SessionDiff, SessionExportError) {
 	failed := func(err error) (SessionDiff, SessionExportError) {
 		return SessionDiff{}, SessionExportErrorFailed{Err: err}
 	}
+	if slices.Contains(paths, "") {
+		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
+	}
+	checkout, err := locateCheckout(runner, repository)
+	if err != nil {
+		return failed(err)
+	}
+	repository = checkout.topLevel
 	var requested string
 	if base != nil {
 		requested = strings.TrimSpace(*base)
@@ -4241,19 +3822,150 @@ func SessionDiffDetails(runner GitCommandRunner, repository string, base *string
 	default:
 		return failed(gitFailure("compare the session base with HEAD", &ancestry))
 	}
-	baseTree, err := gitText(runner, repository, []string{"rev-parse", resolvedBase + "^{tree}"})
-	if err != nil {
-		return failed(fmt.Errorf("resolve the session base tree: %w", err))
+	result := SessionDiff{Base: resolvedBase, Head: head, HeadDescendsFromBase: &descends}
+	switch {
+	case paths == nil:
+		if result.Diff, err = sessionPatch(runner, repository, result.Base, nil); err != nil {
+			return failed(err)
+		}
+	case len(paths) == 0:
+		if err := summarizeSessionDiff(runner, repository, &result); err != nil {
+			return failed(err)
+		}
+	default:
+		arguments := append([]string{"--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--"}, paths...)
+		listed, err := gitBytesOwned(runner, repository, arguments, "check selected paths for untracked files")
+		if err != nil {
+			return failed(err)
+		}
+		var untracked []string
+		for _, path := range nulRecords(listed) {
+			untracked = append(untracked, gitRustDebugString(path))
+		}
+		if len(untracked) > 0 {
+			return SessionDiff{}, SessionExportErrorRefused(fmt.Sprintf(
+				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
+				strings.Join(untracked, ", ")))
+		}
+		if result.Diff, err = sessionPatch(runner, repository, result.Base, paths); err != nil {
+			return failed(err)
+		}
 	}
-	current, err := CaptureWorktreeTree(runner, repository)
-	if err != nil {
-		return failed(err)
+	return result, nil
+}
+
+// sessionPatch is the patch of the given paths, or of the whole checkout
+// when paths is nil.
+func sessionPatch(runner GitCommandRunner, repository string, base string, paths []string) (string, error) {
+	arguments := slices.Clone(sessionDiffConfig[:])
+	if paths != nil {
+		arguments = append(arguments, "--literal-pathspecs")
 	}
-	diff, err := DiffBetweenTrees(runner, repository, &baseTree, current)
-	if err != nil {
-		return failed(err)
+	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, "--")
+	if paths != nil {
+		arguments = append(arguments, paths...)
+	} else {
+		arguments = append(arguments, ":/")
 	}
-	return SessionDiff{Diff: diff, Base: resolvedBase, Head: head, HeadDescendsFromBase: &descends}, nil
+	patch, err := gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
+	if err != nil {
+		return "", err
+	}
+	return core.LossyUTF8(patch), nil
+}
+
+// nulRecords are the non-empty NUL-separated records, each read as lossy
+// UTF-8.
+func nulRecords(output []byte) []string {
+	var records []string
+	for _, entry := range bytes.Split(output, []byte{0}) {
+		if len(entry) > 0 {
+			records = append(records, core.LossyUTF8(entry))
+		}
+	}
+	return records
+}
+
+func summarizeSessionDiff(runner GitCommandRunner, repository string, result *SessionDiff) error {
+	// Keep stat and numstat aligned. Disabling renames gives each old/new
+	// name its own row and each row a single literal path.
+	// Textconv can write cached conversions into the object store.
+	diff := func(flags []string, action string) ([]byte, error) {
+		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
+			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", result.Base, "--", ":/"})
+		return gitBytesOwned(runner, repository, arguments, action)
+	}
+	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")
+	if err != nil {
+		return err
+	}
+	numstat, err := diff([]string{"--numstat", "-z"}, "count tracked session changes")
+	if err != nil {
+		return err
+	}
+	tracked := []DiffStatFile{}
+	for _, entry := range nulRecords(numstat) {
+		fields := strings.SplitN(entry, "\t", 3)
+		if len(fields) < 1 {
+			return errors.New("missing Git numstat insertions")
+		}
+		if len(fields) < 2 {
+			return errors.New("missing Git numstat deletions")
+		}
+		if len(fields) < 3 {
+			return errors.New("missing Git numstat path")
+		}
+		insertions, deletions := fields[0], fields[1]
+		file := DiffStatFile{Path: fields[2], Binary: insertions == "-" && deletions == "-"}
+		if !file.Binary {
+			added, err := gitParseUint(insertions, 64)
+			if err != nil {
+				return err
+			}
+			removed, err := gitParseUint(deletions, 64)
+			if err != nil {
+				return err
+			}
+			file.Insertions, file.Deletions = &added, &removed
+		}
+		tracked = append(tracked, file)
+	}
+	result.TrackedFiles = tracked
+
+	listed, err := gitBytes(runner, repository,
+		[]string{"ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"}, nil,
+		"list untracked session files")
+	if err != nil {
+		return err
+	}
+	untracked := nulRecords(listed)
+	total := uint64(len(untracked))
+	slices.Sort(untracked)
+	if len(untracked) > untrackedDiffstatLimit {
+		untracked = untracked[:untrackedDiffstatLimit]
+	}
+	result.UntrackedTotal = &total
+	result.UntrackedFiles = untracked
+	result.Diff = core.LossyUTF8(stat)
+	if total > 0 {
+		var text strings.Builder
+		text.WriteString(result.Diff)
+		if result.Diff != "" {
+			text.WriteByte('\n')
+		}
+		text.WriteString("Untracked files (use `mj fetch` to read):\n")
+		for _, path := range result.UntrackedFiles {
+			if strings.ContainsFunc(path, unicode.IsControl) {
+				path = gitRustDebugString(path)
+			}
+			fmt.Fprintf(&text, "  %s (untracked)\n", path)
+		}
+		if remaining := total - uint64(len(result.UntrackedFiles)); remaining > 0 {
+			fmt.Fprintf(&text, "  ... and %d more untracked files\n", remaining)
+		}
+		result.Diff = text.String()
+	}
+	return nil
 }
 
 // branchCreationCommit is the commit a branch was created at, read from its

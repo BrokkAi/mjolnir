@@ -134,8 +134,21 @@ func TestHookExemptsDocumentationRootsButNotReplacingCodeWithThem(t *testing.T) 
 	testsGit(root, "checkout", "--orphan", "documentation")
 	testsGit(root, "rm", "-rf", ".")
 	hookTestCommitFile(t, root, "README.md", []byte("An independent documentation history\n"))
+	emptyTree := testsGit(root, "hash-object", "-t", "tree", "/dev/null")
+	prefix, suffix := emptyTree[:2], emptyTree[2:]
+	emptyObject := filepath.Join(root, ".git", "objects", prefix, suffix)
+	exists := func() bool {
+		_, err := os.Stat(emptyObject)
+		return err == nil
+	}
+	if exists() {
+		t.Fatal("the fixture has no stored empty tree")
+	}
 	if status := hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status; status != 0 {
 		t.Fatal(status)
+	}
+	if exists() {
+		t.Fatal("the hook need not store the empty tree")
 	}
 	// Another published branch is no license to delete the destination's code.
 	if hookTestPush(t, root, true, "+HEAD:refs/heads/main").Status == 0 {

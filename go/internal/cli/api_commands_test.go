@@ -1570,12 +1570,15 @@ func TestTheSessionDrivingSubcommandsParseTheirSelectors(t *testing.T) {
 		t.Errorf("resume = %+v", resume.args)
 	}
 
-	diff, ok := mustParse(t, "diff", "--session", "s1", "--base", "HEAD~2", "--json").(commandDiff)
+	diff, ok := mustParse(t, "diff", "--session", "s1", "--base", "HEAD~2", "--json", "--", "-name", "docs/path with spaces.md").(commandDiff)
 	if !ok {
 		t.Fatal("expected the diff subcommand")
 	}
 	if diff.args.base == nil || *diff.args.base != "HEAD~2" || !diff.args.json {
 		t.Errorf("diff = %+v", diff.args)
+	}
+	if !slices.Equal(diff.args.paths, []string{"-name", "docs/path with spaces.md"}) {
+		t.Errorf("diff paths = %q", diff.args.paths)
 	}
 
 	for _, entry := range []struct {

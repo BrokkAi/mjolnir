@@ -767,11 +767,16 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				flag(flags, &subagentMcp.reviewServer, "review_server",
 					"Serve the before-push review tools as `mj-review` instead of the delegation tools", false)
 			}, func() workerCommand { return subagentMcp }),
-		leaf("diff", "Print a unified diff of the session's work in one repository", false,
+		leaf("diff", "Summarize changes or print a patch for selected paths in a session checkout", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &diff.repository, "repository", "")
 				optionalText(flags, &diff.base, "base", "The commit the session started from, when the controller recorded one")
 				optionalText(flags, &diff.branch, "branch", "The session branch, whose reflog names the commit it was created at")
+				repeated(flags, &diff.paths, "paths", "path", "Tracked checkout-relative paths to diff", false)
+				addClapArg(flags, clapTrueValue{&diff.patch}, clapArgSpec{
+					id: "patch", long: "patch", help: "Export the unified patch of all tracked changes", action: clapSetTrue,
+					conflictsWith: []string{"paths", "json"},
+				})
 				flag(flags, &diff.json, "json", "Include the resolved base and HEAD commit in JSON output", false)
 			}, func() workerCommand { return diff }),
 		leaf("read-file", "Write one file from the session workspace to standard output", false,

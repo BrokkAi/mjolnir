@@ -494,7 +494,7 @@ func TestRawCheckpointRestoresReviewRefsAndDeclaresTheNewSchema(t *testing.T) {
 	baseline := "refs/mj/review-baseline"
 	start := "refs/mj/session-start/" + checkpointSha256Hex(session) + "/" + checkpointSha256Hex(baseline)
 	checkpointWriteFile(t, filepath.Join(source, "README.md"), []byte("review baseline\n"))
-	tree := checkpointMust(CaptureWorktreeTree(SystemGit{}, source))(t)
+	tree := fixtureTreeWithEdit(source, "README.md")
 	point := checkpointMust(RecordReviewPoint(SystemGit{}, source, &ReviewPoint{
 		Tree:    tree,
 		Head:    &head,

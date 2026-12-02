@@ -895,13 +895,16 @@ func (c *apiClient) usageReport(ctx context.Context, query *core.SessionUsageQue
 	return apiDecode[core.SessionUsageReport](response)
 }
 
-func (c *apiClient) diff(ctx context.Context, sessionID string, base *string, asJSON bool) (string, error) {
+func (c *apiClient) diff(ctx context.Context, sessionID string, base *string, paths []string, asJSON bool) (string, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID+"/diff"))
 	if base != nil {
 		request.withQuery([2]string{"base", *base})
 	}
 	if asJSON {
 		request.withQuery([2]string{"json", "true"})
+	}
+	for _, path := range paths {
+		request.withQuery([2]string{"path", path})
 	}
 	response, err := c.send(ctx, request.withTimeout(exportTimeout))
 	if err != nil {
