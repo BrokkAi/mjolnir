@@ -2886,7 +2886,7 @@ func (c *HostContainerCapacity) Refuses(allocation SessionResourceAllocation, me
 }
 
 // RefusalMessage is why Refuses refused, for the person.
-func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocation) string {
+func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocation, reason string) string {
 	if !c.Complete {
 		return "a live container on this host has no recorded RAM size, so Mjolnir cannot work out the RAM left safely"
 	}
@@ -2894,8 +2894,8 @@ func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocat
 	if container, ok := allocation.(SessionResourceAllocationContainer); ok {
 		requested = container.MemoryBytes
 	}
-	return fmt.Sprintf("this session asks for %s GiB of RAM, but this host has %s GiB left after its reserve and live containers. RAM is a hard limit on this host, so Mjolnir does not overcommit it: Apple containers do not give freed memory back to macOS, and Nitro sandboxes take theirs from the memory pool the host reserved at boot. Suspend or stop a session on this host, or choose less RAM. Mjolnir does not stop sessions automatically",
-		FloorGibTenths(requested), FloorGibTenths(c.Remaining.MemoryBytes))
+	return fmt.Sprintf("this session asks for %s GiB of RAM, but this host has %s GiB left after its reserve and live containers. Mjolnir enforces this host's RAM budget because %s. Suspend or stop a session on this host, or choose less RAM. Mjolnir does not stop sessions automatically",
+		FloorGibTenths(requested), FloorGibTenths(c.Remaining.MemoryBytes), reason)
 }
 
 // OvercommitWarning is the one-sentence warning a launch surface shows when

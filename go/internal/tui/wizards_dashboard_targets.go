@@ -445,10 +445,10 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 	targetID := nthKey(targets, wizard.Target())
 	_, usesRemaining := wizard.RememberContainerSize()
 	capacity := d.hostContainerCapacity(targetID)
-	// Remaining capacity is advisory except for Apple container RAM. Editors
-	// still cap values at the physical host totals. Only a new session is
-	// refused here: a resumed or moved session may already be counted in
-	// the projection, and the daemon excludes it when deciding.
+	// Remaining capacity is advisory except where RAM has a hard limit.
+	// Editors still cap values at the physical host totals. Only a new
+	// session is refused here: a resumed or moved session may already be
+	// counted in the projection, and the daemon excludes it when deciding.
 	var limits *HostLimits
 	if capacity != nil {
 		limits = &HostLimits{Cpus: capacity.Total.Cpus, MemoryBytes: capacity.Total.MemoryBytes}
@@ -457,18 +457,24 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 	}
 	value, err := wizard.ResourceEditor().allocation(limits, usesRemaining)
 	allocation, failure := wizard.SizingMut()
-	switch {
-	case err == nil && usesRemaining && capacity != nil &&
-		capacity.Refuses(value, core.ContainerMemoryIsHardLimit(targets[targetID])):
-		message := capacity.RefusalMessage(value)
-		*failure = &message
-		*allocation = nil
-	case err == nil:
-		*allocation = value
-		*failure = nil
-	default:
+	if err != nil {
 		*allocation = nil
 		message := err.Error()
 		*failure = &message
+		return
+	}
+	*failure = nil
+	if capacity != nil && usesRemaining {
+		if template, ok := targets[targetID]; ok {
+			if reason, hard := core.ContainerMemoryHardLimitReason(template); hard && capacity.Refuses(value, true) {
+				message := capacity.RefusalMessage(value, reason.Explanation())
+				*failure = &message
+			}
+		}
+	}
+	if *failure == nil {
+		*allocation = value
+	} else {
+		*allocation = nil
 	}
 }

@@ -5,8 +5,12 @@ package client
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -29,6 +33,123 @@ func TestSubagentsPageExposesFourCategoryLists(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths %v", paths)
+	}
+}
+
+func TestRuntimeRAMBudgetRoundTripsOverridesAndPrunesDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	var config core.Config
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+		"version": %d,
+		"machines": {"remote": {"kind": "ssh", "host": "example.test"}},
+		"targets": {
+			"docker": {"kind": "docker", "machine": "remote"},
+			"podman": {"kind": "podman"},
+			"apple": {"kind": "apple-container"},
+			"nitro": {"kind": "nitro", "machine": "remote", "memory_hard_limit": true},
+			"bare": {"kind": "bare"}
+		}
+	}`, core.ConfigVersion)), &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	runtimes := []struct {
+		id       string
+		standard bool
+	}{{"docker", false}, {"podman", false}, {"apple", true}}
+	rows := func(page SettingsPage) []SettingsRow {
+		var rows []SettingsRow
+		for _, group := range page.Groups {
+			rows = append(rows, group.Rows...)
+		}
+		return rows
+	}
+	for _, useOverrides := range []bool{true, false} {
+		loaded, err := core.ConfigLoadFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, draft := DraftOpen(&loaded)
+		for _, runtime := range runtimes {
+			row := []string{"targets", runtime.id, "memory_hard_limit"}
+			page, err := RenderPage(draft, row[:2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(rows(page), func(item SettingsRow) bool { return slices.Equal(item.Path, row) })
+			if index < 0 {
+				t.Fatalf("%s has no memory_hard_limit row", runtime.id)
+			}
+			checked := runtime.standard
+			if !useOverrides {
+				checked = !runtime.standard
+			}
+			if control := rows(page)[index].Control; control != (SettingsControlCheckbox{Checked: checked}) {
+				t.Fatalf("%s control = %#v, want checked %v", runtime.id, control, checked)
+			}
+			if _, err := Toggle(&draft, row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"nitro", "bare"} {
+			page, err := RenderPage(draft, []string{"targets", id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(rows(page), func(row SettingsRow) bool {
+				return len(row.Path) > 0 && row.Path[len(row.Path)-1] == "memory_hard_limit"
+			}) {
+				t.Fatalf("%s offers memory_hard_limit", id)
+			}
+		}
+		updated, err := ConfigFromDraft(draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updatedBytes, err := json.Marshal(updated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := core.NewStateState()
+		if _, err := SaveAt(path, settingsDisplay(original), string(updatedBytes), &state); err != nil {
+			t.Fatal(err)
+		}
+
+		reloaded, err := core.ConfigLoadFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, runtime := range runtimes {
+			target := reloaded.Targets[runtime.id]
+			container := target.Container()
+			if container == nil {
+				t.Fatalf("%s has no container", runtime.id)
+			}
+			limit := container.MemoryHardLimit
+			if useOverrides {
+				if limit == nil || *limit != !runtime.standard {
+					t.Fatalf("%s memory_hard_limit = %v, want %v", runtime.id, limit, !runtime.standard)
+				}
+			} else if limit != nil {
+				t.Fatalf("%s memory_hard_limit = %v, want none", runtime.id, *limit)
+			}
+			if hard := core.ContainerMemoryIsHardLimit(target); hard != (runtime.standard != useOverrides) {
+				t.Fatalf("%s hard limit = %v", runtime.id, hard)
+			}
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if useOverrides {
+			want = 4
+		}
+		if count := strings.Count(string(body), "memory_hard_limit"); count != want {
+			t.Fatalf("memory_hard_limit appears %d times, want %d:\n%s", count, want, body)
+		}
 	}
 }
 

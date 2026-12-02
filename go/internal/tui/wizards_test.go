@@ -3299,18 +3299,6 @@ func TestNewSessionDefaultsToTheLatestSizeOnItsHostAndClampsToCapacity(t *testin
 
 func wizardWithCapacity(template core.TargetTemplate, remaining core.HostContainerSize) *DashboardState {
 	configuration := config()
-	podman, ok := configuration.Targets["podman"].(core.TargetTemplateLocalPodman)
-	if !ok {
-		panic("podman fixture target")
-	}
-	switch template.(type) {
-	case core.TargetTemplateLocalPodman:
-		template = core.TargetTemplateLocalPodman{ContainerTemplate: podman.ContainerTemplate}
-	case core.TargetTemplateAppleContainer:
-		template = core.TargetTemplateAppleContainer{ContainerTemplate: podman.ContainerTemplate}
-	default:
-		panic("unexpected test target")
-	}
 	configuration.Targets["podman"] = template
 	dashboard := wzNewDashboard(configuration, core.NewStateState())
 	setContainerCapacityForTargets(dashboard, []string{"podman"},
@@ -3366,17 +3354,33 @@ func TestAppleContainerCpuOvercommitDoesNotWarnAndCanSubmit(t *testing.T) {
 	}
 }
 
-func TestAppleContainerRamOvercommitBlocksSubmission(t *testing.T) {
-	dashboard := wizardWithCapacity(wzAppleContainerTarget(), core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
-	wizard := newWizard(dashboard)
-	if wizard.resourceAllocation != nil {
-		t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
-	}
-	if wizard.sizingError == nil || !strings.Contains(*wizard.sizingError, "RAM is a hard limit on this host") {
-		t.Fatalf("error %v", wizard.sizingError)
-	}
-	if targetAdvanceEnabled(dashboard, wizard) {
-		t.Fatal("a RAM overcommit cannot advance")
+func TestHardRamOvercommitBlocksSubmissionWithTheTargetsReason(t *testing.T) {
+	container := *config().Targets["podman"].Container()
+	apple := core.TargetTemplateAppleContainer{ContainerTemplate: *config().Targets["podman"].Container()}
+	hardLimit := true
+	container.MemoryHardLimit = &hardLimit
+	docker := core.TargetTemplateLocalDocker{ContainerTemplate: container}
+	for _, c := range []struct {
+		target core.TargetTemplate
+		reason string
+	}{
+		{apple, "Apple containers do not give freed memory back to macOS"},
+		{docker, "this target is configured to enforce RAM limits"},
+	} {
+		dashboard := wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
+		wizard := newWizard(dashboard)
+		if wizard.resourceAllocation != nil {
+			t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
+		}
+		if wizard.sizingError == nil {
+			t.Fatal("a hard RAM overcommit reported no error")
+		}
+		if message := *wizard.sizingError; !strings.Contains(message, c.reason) {
+			t.Fatal(message)
+		}
+		if targetAdvanceEnabled(dashboard, wizard) {
+			t.Fatal("a RAM overcommit cannot advance")
+		}
 	}
 }
 

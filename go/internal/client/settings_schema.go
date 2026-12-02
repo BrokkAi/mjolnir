@@ -240,7 +240,20 @@ func targetDefaults(kind string) any {
 		fields.Set("environment", jsonvalue.Object{})
 		fields.Set("workspace_storage", jsonvalue.Object{{Key: "kind", Value: "podman-volume"}})
 	}
+	if hardLimit, ok := targetMemoryHardLimitDefault(kind); ok {
+		fields.Set("memory_hard_limit", hardLimit)
+	}
 	return fields
+}
+
+func targetMemoryHardLimitDefault(kind string) (bool, bool) {
+	switch kind {
+	case "podman", "docker":
+		return false, true
+	case "apple-container":
+		return true, true
+	}
+	return false, false
 }
 
 // Expand inserts omitted optional fields, preserving all stored values.
@@ -444,6 +457,7 @@ var settingsLabels = map[string]string{
 	"cpus":                               "CPU limit",
 	"memory":                             "Memory limit",
 	"workspace_storage":                  "Workspace storage",
+	"memory_hard_limit":                  "Enforce host RAM budget",
 	"host":                               "SSH host",
 	"user":                               "SSH username",
 	"ssh_user":                           "SSH username",
@@ -1080,6 +1094,8 @@ func Help(path []string) string {
 // own.
 func SpecificHelp(path []string) (string, bool) {
 	switch {
+	case settingsPathIs(path, "targets", "*", "memory_hard_limit"):
+		return "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.", true
 	case settingsPathIs(path, "github", "watch", "use_gpu"):
 		return "Automatically use a GPU only when it runs faster than the CPU. Turn off for CPU-only GitHub relevance scoring. Device failures select CPU and report a notice.", true
 	case settingsPathIs(path, "guardian"):

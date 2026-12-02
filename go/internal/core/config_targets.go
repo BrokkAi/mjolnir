@@ -649,8 +649,8 @@ func isDefaultImage(image string) bool { return image == DefaultSessionImage }
 // beside `kind` and `machine`. A target table flattens ContainerTemplate into
 // a tagged enum, where serde cannot refuse unknown keys, so the loader
 // compares the table against this list to name the keys it ignores (R4-6).
-var containerTemplateKeys = [8]string{
-	"image", "pull_policy", "platform", "cpus", "memory", "environment", "workspace_storage", "build_cache",
+var containerTemplateKeys = [9]string{
+	"image", "pull_policy", "platform", "cpus", "memory", "memory_hard_limit", "environment", "workspace_storage", "build_cache",
 }
 
 type ContainerTemplate struct {
@@ -659,6 +659,9 @@ type ContainerTemplate struct {
 	Platform   *string         `json:"platform,omitempty" toml:"platform,omitempty"`
 	CPUs       *string         `json:"cpus,omitempty" toml:"cpus,omitempty"`
 	Memory     *string         `json:"memory,omitempty" toml:"memory,omitempty"`
+	// MemoryHardLimit is the target's RAM admission setting, when it has one;
+	// see ContainerMemoryHardLimitReason.
+	MemoryHardLimit *bool `json:"memory_hard_limit,omitempty" toml:"memory_hard_limit,omitempty"`
 	// Environment is the environment inside the container. An entry may name
 	// a secret instead of holding it; see Environment.
 	Environment      Environment            `json:"environment" toml:"environment"`
@@ -691,6 +694,7 @@ func (c ContainerTemplate) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(c.Platform == nil, "platform", c.Platform)
 	object.fieldUnless(c.CPUs == nil, "cpus", c.CPUs)
 	object.fieldUnless(c.Memory == nil, "memory", c.Memory)
+	object.fieldUnless(c.MemoryHardLimit == nil, "memory_hard_limit", c.MemoryHardLimit)
 	object.fieldUnless(c.Environment.IsEmpty(), "environment", c.Environment)
 	object.fieldUnless(podmanWorkspaceStorageIsDefault(c.WorkspaceStorage), "workspace_storage", c.WorkspaceStorage)
 	object.fieldUnless(isDefaultTargetBuildCache(c.BuildCache), "build_cache", c.BuildCache)
@@ -711,6 +715,9 @@ func (c *ContainerTemplate) UnmarshalJSON(data []byte) error {
 		"platform":    func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.Platform) },
 		"cpus":        func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.CPUs) },
 		"memory":      func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.Memory) },
+		"memory_hard_limit": func(raw json.RawMessage) error {
+			return json.Unmarshal(raw, &value.MemoryHardLimit)
+		},
 		"environment": func(raw json.RawMessage) error { return json.Unmarshal(raw, &value.Environment) },
 		"workspace_storage": func(raw json.RawMessage) (err error) {
 			value.WorkspaceStorage, err = UnmarshalPodmanWorkspaceStorageJSON(raw)
@@ -965,10 +972,9 @@ type TargetTemplate interface {
 	// WithoutLaunchOnlySettings is a copy without the settings that only
 	// matter when a session is launched.
 	//
-	// Build cache settings are resolved once while a session is provisioned
-	// and stored on its record, so an active session does not depend on
-	// them. Comparing templates without them lets setup edit a machine's
-	// build cache while sessions are running.
+	// Build cache settings are captured at provisioning. RAM admission
+	// policy is consulted for future launches. Both may be edited while a
+	// session is running.
 	WithoutLaunchOnlySettings() TargetTemplate
 	ExecutionPolicy() ExecutionPolicy
 	// PermissionMode is the approval behavior of a target that runs the
@@ -1143,6 +1149,7 @@ func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
 	}
 	stripped := *container
 	stripped.BuildCache = nil
+	stripped.MemoryHardLimit = nil
 	return t.withContainer(stripped)
 }
 
@@ -1246,6 +1253,10 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 		if !podmanWorkspaceStorageIsDefault(t.ContainerTemplate.WorkspaceStorage) {
 			return errors.New("target template " + debugString(id) +
 				" workspace storage is only supported by Podman; a Nitro sandbox always uses a volume")
+		}
+		if limit := t.ContainerTemplate.MemoryHardLimit; limit != nil && !*limit {
+			return errors.New("target template " + debugString(id) +
+				" cannot disable memory_hard_limit; Nitro sandboxes use a fixed memory pool reserved at boot")
 		}
 		return nil
 	}
@@ -1410,21 +1421,51 @@ func IsContainerTarget(template TargetTemplate) bool {
 	return template.Container() != nil
 }
 
-// ContainerMemoryIsHardLimit reports whether a container's RAM size is a hard
-// admission limit on its host.
-//
-// Apple's `container` runs each session in its own VM, and the macOS
-// Virtualization framework does not return memory the guest frees, so a
-// long-lived session's footprint grows toward its configured size. A Nitro
-// sandbox takes its memory from a pool reserved at boot, which cannot be
-// overcommitted. Every other runtime's limit is a cgroup ceiling that an idle
-// container does not use, so its host may be overcommitted with a warning.
-func ContainerMemoryIsHardLimit(template TargetTemplate) bool {
-	switch template.(type) {
-	case TargetTemplateAppleContainer, TargetTemplateSshAppleContainer, TargetTemplateSshNitro:
-		return true
+type MemoryHardLimitReason int
+
+const (
+	MemoryHardLimitReasonAppleContainer MemoryHardLimitReason = iota
+	MemoryHardLimitReasonNitroPool
+	MemoryHardLimitReasonTargetSetting
+)
+
+func (r MemoryHardLimitReason) Explanation() string {
+	switch r {
+	case MemoryHardLimitReasonAppleContainer:
+		return "Apple containers do not give freed memory back to macOS"
+	case MemoryHardLimitReasonNitroPool:
+		return "Nitro sandboxes take their memory from the memory pool the host reserved at boot"
+	case MemoryHardLimitReasonTargetSetting:
+		return "this target is configured to enforce RAM limits"
 	}
-	return false
+	panic(fmt.Sprintf("unknown memory hard limit reason %d", int(r)))
+}
+
+// ContainerMemoryHardLimitReason is why a target refuses to overcommit host
+// RAM, if it does.
+func ContainerMemoryHardLimitReason(template TargetTemplate) (MemoryHardLimitReason, bool) {
+	switch template.(type) {
+	case TargetTemplateSshNitro:
+		return MemoryHardLimitReasonNitroPool, true
+	case TargetTemplateAppleContainer, TargetTemplateSshAppleContainer:
+		if limit := template.Container().MemoryHardLimit; limit == nil || *limit {
+			return MemoryHardLimitReasonAppleContainer, true
+		}
+		return 0, false
+	case TargetTemplateLocalPodman, TargetTemplateSshPodman, TargetTemplateLocalDocker, TargetTemplateSshDocker:
+		if limit := template.Container().MemoryHardLimit; limit != nil && *limit {
+			return MemoryHardLimitReasonTargetSetting, true
+		}
+		return 0, false
+	case TargetTemplateLocalBare, TargetTemplateSshBare, TargetTemplateAwsEc2:
+		return 0, false
+	}
+	panic(fmt.Sprintf("unknown target template %T", template))
+}
+
+func ContainerMemoryIsHardLimit(template TargetTemplate) bool {
+	_, hard := ContainerMemoryHardLimitReason(template)
+	return hard
 }
 
 // MountHistoryHost is the host name that prompt-history mounts on template
