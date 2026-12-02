@@ -48,8 +48,8 @@ func CreateIntentIsStale(session *core.SessionRecord) bool {
 
 // CreateEnd is how a session's creation stands, read from durable state
 // alone: the intent row says whether it is unfinished, the record says how it
-// ended. The row is read first. It is removed in the transaction that writes
-// the final state, so a missing row means the record already shows the end.
+// ended. Both reads share one SQLite snapshot so a lagging CommittedState
+// cache cannot pair a settled intent with a stale Provisioning record.
 type CreateEnd interface {
 	isCreateEnd()
 }
@@ -72,19 +72,24 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer connection.Close()
+	snapshot, err := connection.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer snapshot.Rollback()
 	var unfinished bool
-	err = connection.QueryRow(
+	err = snapshot.QueryRow(
 		"SELECT EXISTS(SELECT 1 FROM session_create_intents WHERE session_id = ?1)",
 		sessionID,
 	).Scan(&unfinished)
-	connection.Close()
 	if err != nil {
 		return nil, err
 	}
 	if unfinished {
 		return CreateEndUnfinished{}, nil
 	}
-	record, err := LoadSessionRecord(sessionID)
+	record, err := loadSessionWith(snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
