@@ -351,9 +351,6 @@ func (r *DurableRelay) InstallPromptContext(text string) error {
 	default:
 		next.PendingPromptContext = &core.PendingPromptContext{Text: text}
 	}
-	if err := core.EnsureSerializedBudget(next, core.RelaySnapshotByteBudget, "relay snapshot with pending prompt context"); err != nil {
-		return err
-	}
 	return r.commitSnapshot(next)
 }
 

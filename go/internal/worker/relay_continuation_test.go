@@ -555,8 +555,16 @@ func TestHandbackReminderAdmissionIsDurableAndDeduplicated(t *testing.T) {
 	request := continuationHandbackRequest(t, relay)
 	accepted := continuationAccepted(t, relay, "handback-reminder-test", request)
 	want := []acpschema.ContentBlock{relayTextBlock(core.SubagentHandbackReminderText)}
-	if active := relay.snapshot.ActivePrompt; active == nil || !reflect.DeepEqual(active.Prompt, want) {
-		t.Fatalf("active prompt = %#v", active)
+	active := relay.snapshot.ActivePrompt
+	if active == nil {
+		t.Fatal("no active prompt")
+	}
+	dispatch, ok := relay.snapshot.Dispatches[active.CommandID]
+	if !ok {
+		t.Fatalf("active prompt %s has no dispatch", active.CommandID)
+	}
+	if got, ok := core.RelayCommandPromptBlocks(dispatch.Command); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("active prompt = %#v", got)
 	}
 	for _, message := range relay.snapshot.AssessmentContext.Messages {
 		if message.Text == core.SubagentHandbackReminderText {

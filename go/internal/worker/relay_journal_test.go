@@ -1797,42 +1797,37 @@ func TestRestoredRelayRejectsAnInvalidCanonicalFrontier(t *testing.T) {
 // Hard-won: 50a0277d2: terminal bodies made a worker's own snapshot impossible to reopen.
 func TestOversizedLegacyTerminalLedgerOpensAndPersistsCompactly(t *testing.T) {
 	temp := t.TempDir()
-	snapshot := core.NewRelaySnapshot(session)
-	withMeta := func(meta string) core.RelayCommand {
-		command := prompt(strings.Repeat("x", 25*1024)).(core.RelayCommandPrompt)
-		var object jsonvalue.Object
-		if err := json.Unmarshal([]byte(meta), &object); err != nil {
-			t.Fatal(err)
-		}
-		command.Prompt[0].Text.Meta = object
-		return command
-	}
-	command := withMeta(`{"z":{"b":2,"a":1},"a":0}`)
-	for index := uint64(0); index < 330; index++ {
+	snapshot := journalTestSnapshotValue(t)
+	command := prompt(strings.Repeat("x", 25*1024))
+	commandValue := journalTestValue(t, command)
+	handled := journalTestMember(t, snapshot, "handled_commands")
+	dispatches := journalTestMember(t, snapshot, "dispatches")
+	for index := int64(0); index < 330; index++ {
 		id := fmt.Sprintf("legacy-%d", index)
-		terminal := index*2 + 2
-		snapshot.HandledCommands[id] = core.HandledRelayCommand{
-			Command:         command,
-			AcceptedOrdinal: index*2 + 1,
-			TerminalOrdinal: &terminal,
-			Outcome:         journalTestEndTurn(),
-		}
-		snapshot.Dispatches[id] = core.RelayDispatchRecord{Command: command, State: core.RelayDispatchStateCompleted}
+		handled.Set(id, jsonvalue.Object{
+			{Key: "command", Value: commandValue},
+			{Key: "accepted_ordinal", Value: index*2 + 1},
+			{Key: "terminal_ordinal", Value: index*2 + 2},
+		})
+		dispatches.Set(id, jsonvalue.Object{
+			{Key: "command", Value: commandValue},
+			{Key: "state", Value: "completed"},
+		})
 	}
-	snapshot.FormatVersion = 19
-	snapshot.LatestOrdinal = 660
-	snapshot.LatestDigest = strings.Repeat("a", 64)
-	snapshot.AcknowledgedThrough = snapshot.LatestOrdinal
-	snapshot.AcknowledgedDigest = snapshot.LatestDigest
-	snapshot.RecoveryFloorOrdinal = snapshot.LatestOrdinal
-	snapshot.RecoveryFloorDigest = snapshot.LatestDigest
-	// Serializing without the optional identity produces the actual shipped
-	// shape.
+	snapshot.Set("handled_commands", handled)
+	snapshot.Set("dispatches", dispatches)
+	snapshot.Set("format_version", int64(19))
+	for _, field := range []string{"latest_ordinal", "acknowledged_through", "recovery_floor_ordinal"} {
+		snapshot.Set(field, int64(660))
+	}
+	for _, field := range []string{"latest_digest", "acknowledged_digest", "recovery_floor_digest"} {
+		snapshot.Set(field, strings.Repeat("a", 64))
+	}
 	legacy, err := workerRuntimeMarshalPretty(snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(legacy) <= core.RelaySnapshotByteBudget {
+	if len(legacy) <= 16*1024*1024 {
 		t.Fatalf("legacy snapshot is only %d bytes", len(legacy))
 	}
 	path := filepath.Join(temp, core.RelayStateFile)
@@ -1845,21 +1840,204 @@ func TestOversizedLegacyTerminalLedgerOpensAndPersistsCompactly(t *testing.T) {
 		t.Fatalf("%d dispatches kept", len(relay.snapshot.Dispatches))
 	}
 	for id, handled := range relay.snapshot.HandledCommands {
-		if handled.Command != nil {
-			t.Fatalf("receipt %s kept its command body", id)
+		if handled.TerminalIdentity == nil {
+			t.Fatalf("receipt %s has no terminal identity", id)
 		}
 	}
-	reordered := withMeta(`{"a":0,"z":{"a":1,"b":2}}`)
-	if !relayCommandEqual(command, reordered) {
-		t.Fatal("reordered metadata is not the same command")
-	}
-	if accepted := submitRelay(relay, "legacy-329", reordered); accepted != 659 {
+	if accepted := submitRelay(relay, "legacy-329", command); accepted != 659 {
 		t.Fatalf("legacy retry accepted at %d", accepted)
 	}
 	if relay.LatestOrdinal() != 660 {
 		t.Fatalf("latest ordinal %d", relay.LatestOrdinal())
 	}
 	journalTestOpen(t, temp, session, "1.0.0")
+}
+
+// journalTestValue is serde_json::to_value: value as an order-preserving
+// JSON value.
+func journalTestValue(t *testing.T, value any) any {
+	t.Helper()
+	parsed, err := jsonvalue.Parse([]byte(journalTestJSON(t, value)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
+// journalTestMember is object[key] as an object, copied so the caller can
+// change it and set it back.
+func journalTestMember(t *testing.T, object jsonvalue.Object, key string) jsonvalue.Object {
+	t.Helper()
+	value, ok := object.Get(key)
+	if !ok {
+		t.Fatalf("no %s member", key)
+	}
+	member, ok := value.(jsonvalue.Object)
+	if !ok {
+		t.Fatalf("%s is %T, not an object", key, value)
+	}
+	return member.Clone()
+}
+
+func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(temp, core.RelayStateFile)
+	relay := journalTestOpen(t, temp, session, "test")
+	// An otherwise unchanged open still commits the migration.
+	var idle jsonvalue.Object
+	if err := json.Unmarshal(journalTestReadFile(t, path), &idle); err != nil {
+		t.Fatal(err)
+	}
+	idle.Set("format_version", int64(29))
+	journalTestWriteFile(t, path, []byte(journalTestJSON(t, idle)))
+	relay = journalTestOpen(t, temp, session, "test")
+	if version := persistedRelaySnapshot(t, temp).FormatVersion; version != 30 {
+		t.Fatalf("persisted format version %d", version)
+	}
+
+	withMeta := func(meta string) core.RelayCommand {
+		command := prompt("uncompacted terminal body").(core.RelayCommandPrompt)
+		var object jsonvalue.Object
+		if err := json.Unmarshal([]byte(meta), &object); err != nil {
+			t.Fatal(err)
+		}
+		command.Prompt[0].Text.Meta = object
+		return command
+	}
+	old := withMeta(`{"z":{"b":2,"a":1},"a":0}`)
+	oldOrdinal := submitRelay(relay, "legacy-terminal", old)
+	journalTestClaim(t, relay)
+	finishPrompt(relay, "legacy-terminal")
+	compacted := prompt("compacted terminal body")
+	compactedOrdinal := submitRelay(relay, "compact-terminal", compacted)
+	journalTestClaim(t, relay)
+	finishPrompt(relay, "compact-terminal")
+
+	active := prompt("active payload lives in dispatch")
+	activeOrdinal := submitRelay(relay, "active-prompt", active)
+	queued := prompt("queued payload lives in dispatch")
+	queuedOrdinal := submitRelay(relay, "queued-prompt", queued)
+	config := core.RelayCommandSetConfig{Key: "model", Value: "sonnet"}
+	configOrdinal := submitRelay(relay, "queued-config", config)
+	legacy, ok := journalTestValue(t, relay.snapshot).(jsonvalue.Object)
+	if !ok {
+		t.Fatal("the snapshot is not an object")
+	}
+	activePrompt := journalTestMember(t, legacy, "active_prompt")
+	if id, _ := activePrompt.Get("command_id"); id != "active-prompt" {
+		t.Fatalf("active prompt %v", id)
+	}
+	legacy.Set("format_version", int64(29))
+	// Write the replaced fields literally, using the legacy flattened queue
+	// layout.
+	activePrompt.Set("prompt", journalTestValue(t, journalTestPromptBlocks(t, active)))
+	legacy.Set("active_prompt", activePrompt)
+	queuedValue, _ := legacy.Get("queued_prompts")
+	queuedPrompts := slices.Clone(queuedValue.([]any))
+	head := queuedPrompts[0].(jsonvalue.Object).Clone()
+	head.Set("prompt", journalTestValue(t, journalTestPromptBlocks(t, queued)))
+	queuedPrompts[0] = head
+	next := queuedPrompts[1].(jsonvalue.Object).Clone()
+	next.Set("key", "model")
+	next.Set("value", "sonnet")
+	queuedPrompts[1] = next
+	legacy.Set("queued_prompts", queuedPrompts)
+	handled := journalTestMember(t, legacy, "handled_commands")
+	for _, entry := range []struct {
+		id      string
+		command core.RelayCommand
+	}{
+		{"active-prompt", active},
+		{"queued-prompt", queued},
+		{"queued-config", config},
+		{"legacy-terminal", old},
+	} {
+		receipt := journalTestMember(t, handled, entry.id)
+		receipt.Set("command", journalTestValue(t, entry.command))
+		handled.Set(entry.id, receipt)
+	}
+	legacyTerminal := journalTestMember(t, handled, "legacy-terminal")
+	legacyTerminal.Delete("terminal_identity")
+	handled.Set("legacy-terminal", legacyTerminal)
+	legacy.Set("handled_commands", handled)
+	// A legacy terminal receipt can have a body even with no dispatch.
+	if _, dispatched := journalTestMember(t, legacy, "dispatches").Get("legacy-terminal"); dispatched {
+		t.Fatal("the legacy terminal command is still dispatched")
+	}
+	tailOrdinal := journalTestRecord(t, relay, core.RelayObservationWarning{
+		Message: "journal record after the legacy snapshot",
+	})
+	journalTestWriteFile(t, path, []byte(journalTestJSON(t, legacy)))
+
+	relay = journalTestOpen(t, temp, session, "test")
+	if relay.LatestOrdinal() != tailOrdinal {
+		t.Fatalf("latest ordinal %d, want %d", relay.LatestOrdinal(), tailOrdinal)
+	}
+	if ids := queuedCommandIDs(relay); !slices.Equal(ids, []string{"queued-prompt", "queued-config"}) {
+		t.Fatalf("queued %q", ids)
+	}
+	var stored jsonvalue.Object
+	if err := json.Unmarshal(journalTestReadFile(t, path), &stored); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := persistedRelaySnapshot(t, temp)
+	if snapshot.FormatVersion != 30 {
+		t.Fatalf("format version %d", snapshot.FormatVersion)
+	}
+	if snapshot.LatestOrdinal != tailOrdinal {
+		t.Fatalf("persisted latest ordinal %d, want %d", snapshot.LatestOrdinal, tailOrdinal)
+	}
+	if snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != "active-prompt" {
+		t.Fatalf("active prompt %+v", snapshot.ActivePrompt)
+	}
+	if _, kept := journalTestMember(t, stored, "active_prompt").Get("prompt"); kept {
+		t.Fatal("the active prompt kept its body")
+	}
+	storedQueue, _ := stored.Get("queued_prompts")
+	storedPrompts := storedQueue.([]any)
+	if _, kept := storedPrompts[0].(jsonvalue.Object).Get("prompt"); kept {
+		t.Fatal("the queued prompt kept its body")
+	}
+	for _, key := range []string{"key", "value"} {
+		if _, kept := storedPrompts[1].(jsonvalue.Object).Get(key); kept {
+			t.Fatalf("the queued configuration change kept its %s", key)
+		}
+	}
+	storedHandled := journalTestMember(t, stored, "handled_commands")
+	for _, member := range storedHandled {
+		if _, kept := member.Value.(jsonvalue.Object).Get("command"); kept {
+			t.Fatalf("receipt %s kept its command", member.Key)
+		}
+	}
+	if len(snapshot.Dispatches) != 3 {
+		t.Fatalf("%d dispatches", len(snapshot.Dispatches))
+	}
+	if !relayCommandEqual(snapshot.Dispatches["active-prompt"].Command, active) {
+		t.Fatalf("active dispatch %#v", snapshot.Dispatches["active-prompt"].Command)
+	}
+	if !relayCommandEqual(snapshot.Dispatches["queued-prompt"].Command, queued) {
+		t.Fatalf("queued dispatch %#v", snapshot.Dispatches["queued-prompt"].Command)
+	}
+
+	reordered := withMeta(`{"a":0,"z":{"a":1,"b":2}}`)
+	for _, retry := range []struct {
+		id      string
+		command core.RelayCommand
+		ordinal uint64
+	}{
+		{"legacy-terminal", reordered, oldOrdinal},
+		{"compact-terminal", compacted, compactedOrdinal},
+		{"active-prompt", active, activeOrdinal},
+		{"queued-prompt", queued, queuedOrdinal},
+		{"queued-config", config, configOrdinal},
+	} {
+		if accepted := submitRelay(relay, retry.id, retry.command); accepted != retry.ordinal {
+			t.Fatalf("%s retry accepted at %d, want %d", retry.id, accepted, retry.ordinal)
+		}
+	}
+	if relay.LatestOrdinal() != tailOrdinal {
+		t.Fatalf("latest ordinal %d, want %d", relay.LatestOrdinal(), tailOrdinal)
+	}
 }
 
 // Hard-won: 1c150431b: a never-delivered request vanished from the recovery prompt.
@@ -2133,7 +2311,7 @@ func TestRestartContinuationPreservesOrdinaryUserWorkAlongsideANativeGoal(t *tes
 }
 
 // Hard-won: 1c150431b: recovery discarded requests never persisted by the harness.
-func TestRestartContinuationMovesAMaximumRequestWhenTheDurableQueueIsNearFull(t *testing.T) {
+func TestRestartContinuationMovesAMaximumRequestWithMoreThan16MibQueued(t *testing.T) {
 	temp := t.TempDir()
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	overhead := len(journalTestJSON(t, prompt("")))
@@ -2143,21 +2321,14 @@ func TestRestartContinuationMovesAMaximumRequestWhenTheDurableQueueIsNearFull(t 
 	}
 	submitRelay(relay, "maximum-request", original)
 	journalTestClaim(t, relay)
-	// Each queued request is represented in receipt, dispatch, and queue.
-	// Fill until one additional admitted-size payload would exceed the
-	// snapshot's documented budget; moving the current turn must still fit.
-	queued := 0
-	for {
-		if _, _, err := relay.submitCommand(fmt.Sprintf("queued-large-request-%d", queued), original); err != nil {
-			break
-		}
-		queued++
+	queued := 17
+	for index := range queued {
+		submitRelay(relay, fmt.Sprintf("queued-large-request-%d", index), original)
 	}
-	if queued == 0 {
-		t.Fatal("nothing was queued")
-	}
-	if size := len(journalTestJSON(t, relay.snapshot)); size <= core.RelaySnapshotByteBudget-3*core.RelayCommandByteBudget {
-		t.Fatalf("snapshot is only %d bytes", size)
+	if info, err := os.Stat(filepath.Join(temp, core.RelayStateFile)); err != nil {
+		t.Fatal(err)
+	} else if info.Size() <= 16*1024*1024 {
+		t.Fatalf("relay state is only %d bytes", info.Size())
 	}
 	// Claim is durable, but ACP never received this request.
 	for range 3 {
@@ -2300,57 +2471,6 @@ func TestRemovingAQueuedRestartContinuationReleasesItsMailboxContext(t *testing.
 	if len(relay.snapshot.QueuedPrompts) != 0 || len(relay.snapshot.MailboxPromptContexts) != 0 {
 		t.Fatalf("queued %+v, contexts %v", relay.snapshot.QueuedPrompts, relay.snapshot.MailboxPromptContexts)
 	}
-}
-
-// Hard-won: d2f26b4c6: recovery metadata could exceed a completely full snapshot.
-func TestRestartContinuationReportsQueueExhaustionWithoutWedgingOpen(t *testing.T) {
-	temp := t.TempDir()
-	relay := journalTestOpen(t, temp, session, "test")
-	large := prompt(strings.Repeat("x", core.RelayCommandByteBudget-len(journalTestJSON(t, prompt("")))))
-	submitRelay(relay, "interrupted-full", large)
-	journalTestClaim(t, relay)
-	for n := 0; ; n++ {
-		if _, _, err := relay.submitCommand(fmt.Sprintf("queued-full-%d", n), large); err != nil {
-			break
-		}
-	}
-	projectedSize := func(length int) int {
-		commandID := "fill-remainder"
-		event := journalTestSignedEvent(t, core.RelayEvent{
-			Format:       core.RelayEventFormatV2,
-			Ordinal:      relay.LatestOrdinal() + 1,
-			RecordedAtMs: core.EpochMillis(),
-			CommandID:    &commandID,
-			Observation: core.RelayObservationCommandQueued{
-				CommandID:   "fill-remainder",
-				Command:     prompt(strings.Repeat("z", length)),
-				CreatedAtMs: core.EpochMillis(),
-			},
-		})
-		snapshot := relay.snapshot.Clone()
-		if err := core.ApplyRelayEvent(&snapshot, &event); err != nil {
-			t.Fatal(err)
-		}
-		return len(journalTestJSON(t, snapshot))
-	}
-	remaining := core.RelaySnapshotByteBudget - projectedSize(0)
-	// The accepted command is stored in receipt, dispatch, and queue.
-	submitRelay(relay, "fill-remainder", prompt(strings.Repeat("z", remaining/3)))
-	if slack := core.RelaySnapshotByteBudget - len(journalTestJSON(t, relay.snapshot)); slack >= 3 {
-		t.Fatalf("the snapshot still has %d bytes free", slack)
-	}
-	relay = journalTestOpen(t, temp, session, "test")
-	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
-		warning, ok := observation.(core.RelayObservationWarning)
-		return ok && strings.Contains(warning.Message, "could not be resumed automatically") &&
-			strings.Contains(warning.Message, "queue is full")
-	}) {
-		t.Fatal("queue exhaustion was not reported")
-	}
-	if journalTestHasRestartContinuation(relay) {
-		t.Fatal("a continuation was recorded despite the full queue")
-	}
-	journalTestOpen(t, temp, session, "test")
 }
 
 // Hard-won: 1d399ac64: a transfer rejected by the operational-state budget wedged recovery.

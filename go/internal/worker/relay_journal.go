@@ -127,9 +127,6 @@ func persistRelaySnapshot(root string, snapshot *core.RelaySnapshot) error {
 	if err != nil {
 		return err
 	}
-	if err := core.EnsureByteBudget(len(body), core.RelaySnapshotByteBudget, "relay snapshot"); err != nil {
-		return err
-	}
 	return core.AtomicWriteExisting(filepath.Join(root, core.RelayStateFile), body)
 }
 
@@ -787,15 +784,24 @@ const (
 )
 
 func (r *DurableRelay) appendRelayEvent(commandID *string, observation core.RelayObservation) (uint64, error) {
-	if r.journalAppendFailure != nil {
-		return 0, fmt.Errorf("relay journal appends disabled after failed rollback: %s", *r.journalAppendFailure)
-	}
-	// Every journal write passes here, so this is the one place that decides
-	// whether a ready checkpoint barrier's hold survives it. What waited is
-	// journaled first, which also keeps arrival order.
-	if err := r.endCheckpointHoldFor(commandID, observation); err != nil {
+	if err := r.prepareJournalAppend(commandID, observation); err != nil {
 		return 0, err
 	}
+	return r.appendRelayEventAfterCheckpointHold(commandID, observation)
+}
+
+func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.RelayObservation) error {
+	if r.journalAppendFailure != nil {
+		return fmt.Errorf("relay journal appends disabled after failed rollback: %s", *r.journalAppendFailure)
+	}
+	// If this event ends the hold, deferred writes must be recorded first.
+	return r.endCheckpointHoldFor(commandID, observation)
+}
+
+// appendRelayEventAfterCheckpointHold journals one event. Budget failures
+// here precede journal commit. A submit ends any hold separately so deferred
+// writes cannot be mistaken for its own rejection.
+func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, observation core.RelayObservation) (uint64, error) {
 	if r.snapshot.LatestOrdinal == math.MaxUint64 {
 		return 0, errors.New("relay event ordinal exhausted")
 	}
@@ -836,16 +842,13 @@ func (r *DurableRelay) appendRelayEvent(commandID *string, observation core.Rela
 	}
 	encoded = append(encoded, '\n')
 	// A transcript observation leaves everything but the frontier alone, so
-	// only a state-moving event pays for the staged snapshot copy and the two
-	// budget serializations that validate it.
+	// only a state-moving event stages the snapshot and checks its wire
+	// projection.
 	stageSnapshot := r.stagesSnapshot(event.Observation)
 	var staged *core.RelaySnapshot
 	if stageSnapshot {
 		nextSnapshot := r.snapshot.Clone()
 		if err := core.ApplyRelayEvent(&nextSnapshot, &event); err != nil {
-			return 0, err
-		}
-		if err := core.EnsureSerializedBudget(nextSnapshot, core.RelaySnapshotByteBudget, "relay snapshot"); err != nil {
 			return 0, err
 		}
 		if err := core.EnsureSerializedBudget(nextSnapshot.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {

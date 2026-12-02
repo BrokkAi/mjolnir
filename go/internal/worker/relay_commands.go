@@ -212,20 +212,21 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 	}
 	if len(r.snapshot.QueuedPrompts) > 0 {
 		head := r.snapshot.QueuedPrompts[0]
+		dispatch, dispatched := r.snapshot.Dispatches[head.CommandID]
 		canSteer := false
-		if payload, isPrompt := head.Payload.(core.StoredQueuedRelayPayloadPrompt); isPrompt {
-			var deliverable bool
-			switch r.steeringDeliveryMode {
-			case SteeringDeliveryModeAcp, SteeringDeliveryModeAcpWithMailbox:
-				deliverable = r.steeringSupported == nil || *r.steeringSupported
-			case SteeringDeliveryModeHookPostToolBatch:
-				_, deliverable = core.SteeringTextContext(payload.Prompt)
-			case SteeringDeliveryModeHookTurnEnd:
-				deliverable = false
+		if dispatched && dispatch.State == core.RelayDispatchStateQueued {
+			if prompt, isPrompt := core.RelayCommandPromptBlocks(dispatch.Command); isPrompt {
+				var deliverable bool
+				switch r.steeringDeliveryMode {
+				case SteeringDeliveryModeAcp, SteeringDeliveryModeAcpWithMailbox:
+					deliverable = r.steeringSupported == nil || *r.steeringSupported
+				case SteeringDeliveryModeHookPostToolBatch:
+					_, deliverable = core.SteeringTextContext(prompt)
+				case SteeringDeliveryModeHookTurnEnd:
+					deliverable = false
+				}
+				canSteer = !core.PromptIsSlashCommand(prompt) && deliverable
 			}
-			dispatch, dispatched := r.snapshot.Dispatches[head.CommandID]
-			canSteer = !core.PromptIsSlashCommand(payload.Prompt) && deliverable &&
-				dispatched && dispatch.State == core.RelayDispatchStateQueued
 		}
 		if canSteer {
 			primary = core.TurnControlAction{
@@ -233,10 +234,18 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 				Command: core.RelayCommandSteer{ActivePromptID: active.CommandID, QueuedPromptID: head.CommandID},
 			}
 		} else {
-			if _, isConfig := head.Payload.(core.StoredQueuedRelayPayloadSetConfig); isConfig {
+			var headCommand core.RelayCommand
+			if dispatched {
+				headCommand = dispatch.Command
+			}
+			if _, isConfig := headCommand.(core.RelayCommandSetConfig); isConfig {
 				var settings []string
 				for _, queued := range r.snapshot.QueuedPrompts {
-					config, ok := queued.Payload.(core.StoredQueuedRelayPayloadSetConfig)
+					queuedDispatch, ok := r.snapshot.Dispatches[queued.CommandID]
+					if !ok {
+						break
+					}
+					config, ok := queuedDispatch.Command.(core.RelayCommandSetConfig)
 					if !ok {
 						break
 					}
@@ -421,7 +430,7 @@ func (r *DurableRelay) discardHeldMoveCommands(operationID, expectedStoreID stri
 		}
 	}
 	for _, commandID := range commandIDs {
-		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.StoredQueuedRelayCommand) bool {
+		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == commandID
 		}) {
 			if _, err := r.RecordCommandRejected(commandID, core.OutcomeReasonAdmissionRejected, "Discarded by in-place move"); err != nil {
@@ -589,7 +598,11 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 	}
 	if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
-		matches, err := handled.MatchesCommand(command)
+		var liveCommand core.RelayCommand
+		if dispatch, live := r.snapshot.Dispatches[commandID]; live {
+			liveCommand = dispatch.Command
+		}
+		matches, err := handled.MatchesCommand(liveCommand, command)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -766,7 +779,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 	}
 	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok &&
-		!slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.StoredQueuedRelayCommand) bool {
+		!slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == remove.QueuedCommandID
 		}) {
 		return invalidRequest("unknown queued prompt")
@@ -920,13 +933,21 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			return invalidState("assessment context frontier changed or evidence is invalid")
 		}
 	}
-	acceptedOrdinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandQueued{
+	observation := core.RelayObservationCommandQueued{
 		CommandID:     commandID,
 		Command:       command,
 		CreatedAtMs:   core.EpochMillis(),
 		InsertAtFront: insertAtFront,
-	})
+	}
+	if err := r.prepareJournalAppend(&commandID, observation); err != nil {
+		return nil, nil, err
+	}
+	acceptedOrdinal, err := r.appendRelayEventAfterCheckpointHold(&commandID, observation)
 	if err != nil {
+		var budget *core.RelayBudgetExceeded
+		if errors.As(err, &budget) {
+			return invalidState("The session queue is full. Wait for queued prompts to run or remove queued input, then try again.")
+		}
 		return nil, nil, err
 	}
 
@@ -1062,7 +1083,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	removedCommandIDs := []string{}
 	switch command := command.(type) {
 	case core.RelayCommandRemoveQueuedPrompt:
-		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.StoredQueuedRelayCommand) bool {
+		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == command.QueuedCommandID
 		}) {
 			removedCommandIDs = append(removedCommandIDs, command.QueuedCommandID)
@@ -1294,10 +1315,12 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 		case core.RelayCommandCancel, core.RelayCommandSteer:
 			if r.steeringDeliveryMode.usesAcp() && len(next.QueuedPrompts) > 0 {
 				queued := next.QueuedPrompts[0]
-				if payload, isPrompt := queued.Payload.(core.StoredQueuedRelayPayloadPrompt); isPrompt {
-					steeringPrompt = &core.ClaimedSteeringPrompt{
-						QueuedCommandID: queued.CommandID,
-						Prompt:          slices.Clone(payload.Prompt),
+				if target, ok := next.Dispatches[queued.CommandID]; ok {
+					if prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command); isPrompt {
+						steeringPrompt = &core.ClaimedSteeringPrompt{
+							QueuedCommandID: queued.CommandID,
+							Prompt:          slices.Clone(prompt),
+						}
 					}
 				}
 			}
@@ -2232,8 +2255,8 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return 0, false, nil
 	}
-	var recovery *core.StoredQueuedRelayCommand
-	if index := slices.IndexFunc(r.snapshot.QueuedPrompts, func(queued core.StoredQueuedRelayCommand) bool {
+	var recovery *core.QueuedRelayPrompt
+	if index := slices.IndexFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 		return core.IsRestartContinuation(queued.CommandID)
 	}); index >= 0 {
 		queued := r.snapshot.QueuedPrompts[index]
@@ -2379,11 +2402,15 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 	if queued.CommandID != operation.QueuedPromptID {
 		return core.MailboxHookSteering{}, "", false
 	}
-	payload, isPrompt := queued.Payload.(core.StoredQueuedRelayPayloadPrompt)
+	target, ok := r.snapshot.Dispatches[queued.CommandID]
+	if !ok {
+		return core.MailboxHookSteering{}, "", false
+	}
+	prompt, isPrompt := core.RelayCommandPromptBlocks(target.Command)
 	if !isPrompt {
 		return core.MailboxHookSteering{}, "", false
 	}
-	text, ok := core.SteeringTextContext(payload.Prompt)
+	text, ok := core.SteeringTextContext(prompt)
 	if !ok {
 		return core.MailboxHookSteering{}, "", false
 	}

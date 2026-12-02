@@ -4,8 +4,8 @@
 // the snapshot they fold into. ApplyRelayEvent is the single place that turns
 // one more event into the next snapshot; everything else here is either a
 // type that shape describes, or the byte-budget/truncation and digest
-// machinery that keeps events and snapshots bounded and verifiable. Nothing
-// in this module touches the filesystem.
+// machinery that keeps wire events verifiable and within budget. Nothing in
+// this module touches the filesystem.
 //
 // This file holds the command, event and snapshot types. The machinery that
 // works on them is split by responsibility: relay_snapshot_budget.go holds the
@@ -502,96 +502,6 @@ func (r UserShellResult) PromptContext() string {
 		"<user_shell_command>\n<command>%s</command>\n<result>%s</result>\n</user_shell_command>",
 		escaped(r.Command), result.String(),
 	)
-}
-
-// StoredQueuedRelayCommand is one entry of the durable command queue. Prompts
-// and configuration changes share the queue so they run in the order the
-// user submitted them.
-//
-// The payload is untagged and flattened so entries written before
-// configuration changes could be queued still load: they carry a prompt
-// field and nothing else.
-type StoredQueuedRelayCommand struct {
-	CommandID   string
-	Payload     StoredQueuedRelayPayload
-	CreatedAtMs int64
-}
-
-// MarshalJSON writes command_id, the flattened payload fields, then
-// created_at_ms.
-func (c StoredQueuedRelayCommand) MarshalJSON() ([]byte, error) {
-	switch payload := c.Payload.(type) {
-	case StoredQueuedRelayPayloadPrompt:
-		return relayMarshalJSON(struct {
-			CommandID   string                   `json:"command_id"`
-			Prompt      []acpschema.ContentBlock `json:"prompt"`
-			CreatedAtMs int64                    `json:"created_at_ms"`
-		}{c.CommandID, payload.Prompt, c.CreatedAtMs})
-	case StoredQueuedRelayPayloadSetConfig:
-		return relayMarshalJSON(struct {
-			CommandID   string `json:"command_id"`
-			Key         string `json:"key"`
-			Value       string `json:"value"`
-			CreatedAtMs int64  `json:"created_at_ms"`
-		}{c.CommandID, payload.Key, payload.Value, c.CreatedAtMs})
-	}
-	return nil, fmt.Errorf("stored queued relay command %s has no payload", c.CommandID)
-}
-
-// UnmarshalJSON reads the flattened payload as the first untagged variant
-// whose fields are present: a prompt, then a configuration change.
-func (c *StoredQueuedRelayCommand) UnmarshalJSON(data []byte) error {
-	var wire struct {
-		CommandID   *string                   `json:"command_id"`
-		Prompt      *[]acpschema.ContentBlock `json:"prompt"`
-		Key         *string                   `json:"key"`
-		Value       *string                   `json:"value"`
-		CreatedAtMs *int64                    `json:"created_at_ms"`
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	if wire.CommandID == nil {
-		return errors.New("missing field `command_id`")
-	}
-	if wire.CreatedAtMs == nil {
-		return errors.New("missing field `created_at_ms`")
-	}
-	switch {
-	case wire.Prompt != nil:
-		c.Payload = StoredQueuedRelayPayloadPrompt{Prompt: *wire.Prompt}
-	case wire.Key != nil && wire.Value != nil:
-		c.Payload = StoredQueuedRelayPayloadSetConfig{Key: *wire.Key, Value: *wire.Value}
-	default:
-		return errors.New("data did not match any variant of untagged enum StoredQueuedRelayPayload")
-	}
-	c.CommandID, c.CreatedAtMs = *wire.CommandID, *wire.CreatedAtMs
-	return nil
-}
-
-// StoredQueuedRelayPayload is the untagged payload of a queue entry; it is
-// only ever serialized flattened into StoredQueuedRelayCommand.
-type StoredQueuedRelayPayload interface {
-	isStoredQueuedRelayPayload()
-}
-
-type StoredQueuedRelayPayloadPrompt struct {
-	Prompt []acpschema.ContentBlock `json:"prompt"`
-}
-
-type StoredQueuedRelayPayloadSetConfig struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
-
-func (StoredQueuedRelayPayloadPrompt) isStoredQueuedRelayPayload()    {}
-func (StoredQueuedRelayPayloadSetConfig) isStoredQueuedRelayPayload() {}
-
-type StoredActiveRelayPrompt struct {
-	CommandID   string                   `json:"command_id"`
-	Prompt      []acpschema.ContentBlock `json:"prompt"`
-	CreatedAtMs int64                    `json:"created_at_ms"`
-	StartedAtMs int64                    `json:"started_at_ms"`
 }
 
 type RelayExecutionState string
@@ -1337,7 +1247,6 @@ func (c *HarnessTurnCancel) UnmarshalJSON(data []byte) error {
 }
 
 type HandledRelayCommand struct {
-	Command          RelayCommand                  `json:"command,omitempty"`
 	TerminalIdentity *TerminalRelayCommandIdentity `json:"terminal_identity,omitempty"`
 	AcceptedOrdinal  uint64                        `json:"accepted_ordinal"`
 	TerminalOrdinal  *uint64                       `json:"terminal_ordinal"`
@@ -1345,7 +1254,10 @@ type HandledRelayCommand struct {
 	Failure          *string                       `json:"failure,omitempty"`
 }
 
-// UnmarshalJSON decodes Command and Outcome through their variant tables.
+// UnmarshalJSON reads Rust's StoredCommandReceipt and converts it (serde
+// try_from): Outcome decodes through its variant table, and a terminal
+// receipt from before revision 30, which kept a copy of its command, gets
+// the identity that command implies.
 func (h *HandledRelayCommand) UnmarshalJSON(data []byte) error {
 	type plain HandledRelayCommand
 	aux := struct {
@@ -1356,13 +1268,14 @@ func (h *HandledRelayCommand) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	h.Command, h.Outcome = nil, nil
+	h.Outcome = nil
+	var command RelayCommand
 	if len(aux.Command) > 0 && string(aux.Command) != "null" {
-		command, err := UnmarshalRelayCommandJSON(aux.Command)
+		decoded, err := UnmarshalRelayCommandJSON(aux.Command)
 		if err != nil {
 			return err
 		}
-		h.Command = command
+		command = decoded
 	}
 	if len(aux.Outcome) > 0 && string(aux.Outcome) != "null" {
 		outcome, err := UnmarshalRelayCommandOutcomeJSON(aux.Outcome)
@@ -1370,6 +1283,13 @@ func (h *HandledRelayCommand) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		h.Outcome = outcome
+	}
+	if h.TerminalIdentity == nil && h.TerminalOrdinal != nil && command != nil {
+		identity, err := terminalRelayCommandIdentityFromCommand(command)
+		if err != nil {
+			return err
+		}
+		h.TerminalIdentity = &identity
 	}
 	return nil
 }
@@ -1385,13 +1305,14 @@ type TerminalRelayCommandIdentity struct {
 }
 
 // MatchesCommand: mailbox keys preserve event identity across
-// plain-text/structured retries.
-func (h *HandledRelayCommand) MatchesCommand(command RelayCommand) (bool, error) {
-	if h.Command != nil {
-		if RelayCommandsEqual(h.Command, command) {
+// plain-text/structured retries. liveCommand is the command's dispatch
+// payload while it is live, nil once it has been compacted.
+func (h *HandledRelayCommand) MatchesCommand(liveCommand RelayCommand, command RelayCommand) (bool, error) {
+	if liveCommand != nil {
+		if RelayCommandsEqual(liveCommand, command) {
 			return true, nil
 		}
-		original, isDelivery := h.Command.(RelayCommandDeliverMailboxEvent)
+		original, isDelivery := liveCommand.(RelayCommandDeliverMailboxEvent)
 		retry, retryIsDelivery := command.(RelayCommandDeliverMailboxEvent)
 		return isDelivery && retryIsDelivery && original.Event.Key == retry.Event.Key, nil
 	}
@@ -1601,8 +1522,8 @@ type RelaySnapshot struct {
 	Modes                       *acpschema.SessionModeState     `json:"modes,omitempty"`
 	AvailableCommands           []acpschema.AvailableCommand    `json:"available_commands"`
 	Config                      map[string]string               `json:"config"`
-	ActivePrompt                *StoredActiveRelayPrompt        `json:"active_prompt"`
-	QueuedPrompts               []StoredQueuedRelayCommand      `json:"queued_prompts"`
+	ActivePrompt                *ActiveRelayPrompt              `json:"active_prompt"`
+	QueuedPrompts               []QueuedRelayPrompt             `json:"queued_prompts"`
 	PendingPromptContext        *PendingPromptContext           `json:"pending_prompt_context,omitempty"`
 	PendingUserShellContexts    []PendingUserShellContext       `json:"pending_user_shell_contexts,omitempty"`
 	// Events waiting for a hook, prompt, or idle wake to claim them.
@@ -1739,7 +1660,7 @@ func NewRelaySnapshot(sessionID string) RelaySnapshot {
 		ConfigOptions:       []acpschema.SessionConfigOption{},
 		AvailableCommands:   []acpschema.AvailableCommand{},
 		Config:              map[string]string{},
-		QueuedPrompts:       []StoredQueuedRelayCommand{},
+		QueuedPrompts:       []QueuedRelayPrompt{},
 		HandledCommands:     map[string]HandledRelayCommand{},
 		Dispatches:          map[string]RelayDispatchRecord{},
 	}
@@ -1840,16 +1761,10 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 	}
 	var activePrompt *ActiveRelayPrompt
 	if s.ActivePrompt != nil {
-		activePrompt = &ActiveRelayPrompt{
-			CommandID:   s.ActivePrompt.CommandID,
-			CreatedAtMs: s.ActivePrompt.CreatedAtMs,
-			StartedAtMs: s.ActivePrompt.StartedAtMs,
-		}
+		active := *s.ActivePrompt
+		activePrompt = &active
 	}
-	queuedPrompts := make([]QueuedRelayPrompt, 0, len(s.QueuedPrompts))
-	for _, prompt := range s.QueuedPrompts {
-		queuedPrompts = append(queuedPrompts, QueuedRelayPrompt{CommandID: prompt.CommandID, CreatedAtMs: prompt.CreatedAtMs})
-	}
+	queuedPrompts := append([]QueuedRelayPrompt{}, s.QueuedPrompts...)
 	activeUserShells := []ActiveUserShell{}
 	for _, key := range slices.Sorted(maps.Keys(s.ActiveUserShells)) {
 		activeUserShells = append(activeUserShells, s.ActiveUserShells[key])

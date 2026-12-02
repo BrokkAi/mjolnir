@@ -381,32 +381,6 @@ func TestV1EventsRoundTripByteIdenticallyAndV2OmitsTheChain(t *testing.T) {
 	}
 }
 
-func TestQueueEntriesWrittenBeforeConfigChangesStillLoad(t *testing.T) {
-	stored := snapshotTestDecode[core.StoredQueuedRelayCommand](t,
-		`{"command_id":"queued-1","prompt":[{"type":"text","text":"hello"}],"created_at_ms":7}`)
-	if _, isPrompt := stored.Payload.(core.StoredQueuedRelayPayloadPrompt); !isPrompt {
-		t.Fatalf("payload = %#v", stored.Payload)
-	}
-
-	config := core.StoredQueuedRelayCommand{
-		CommandID:   "queued-2",
-		Payload:     core.StoredQueuedRelayPayloadSetConfig{Key: "model", Value: "sonnet"},
-		CreatedAtMs: 8,
-	}
-	encoded := journalTestJSON(t, config)
-	value := snapshotTestDecode[jsonvalue.Object](t, encoded)
-	if key, _ := value.Get("key"); key != "model" {
-		t.Fatalf("encoded key = %v", key)
-	}
-	decoded := snapshotTestDecode[core.StoredQueuedRelayCommand](t, encoded)
-	if journalTestJSON(t, decoded) != encoded {
-		t.Fatalf("round trip = %+v", decoded)
-	}
-	if _, setsConfig := decoded.Payload.(core.StoredQueuedRelayPayloadSetConfig); !setsConfig {
-		t.Fatalf("payload = %#v", decoded.Payload)
-	}
-}
-
 func TestOversizedCommandsAreRejectedBeforeJournaling(t *testing.T) {
 	temp := t.TempDir()
 	relay := journalTestOpen(t, temp, session, "1.0.0")

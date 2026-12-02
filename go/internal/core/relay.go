@@ -76,11 +76,6 @@ const RelayEventEnvelopeReserve = 8 * 1024
 // are candidates.
 const RelayTruncationFloor = 4 * 1024
 
-// RelaySnapshotByteBudget: the private snapshot also has a hard ceiling so
-// repeated accepted commands cannot grow the durable state file without bound
-// between checkpoints.
-const RelaySnapshotByteBudget = 16 * 1024 * 1024
-
 // RelayRetryIDRetention is the number of completed command IDs and delivered
 // mailbox keys retained for lost-ACK retries.
 const RelayRetryIDRetention = 512
@@ -294,7 +289,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 27 is breaking: older writers cannot preserve notification entries or replay their commands.
 // Revision 28 is breaking: older writers lose command pins and native-use evidence.
 // Revision 29 is breaking: older writers drop an active in-place move dispatch hold.
-const RelayStateVersion uint32 = 29
+// Revision 30 is breaking: the dispatch is the only stored live command payload.
+const RelayStateVersion uint32 = 30
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

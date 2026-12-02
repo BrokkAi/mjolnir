@@ -5358,7 +5358,7 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 	rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "ORIGINAL REQUEST")
 	rtMust(relay.RecordCommandCompleted("cancel-command", core.RelayCommandOutcomeSteered{QueuedCommandID: "queued-prompt"}))
-	if relay.snapshot.HandledCommands["queued-prompt"].Command != nil {
+	if identity := relay.snapshot.HandledCommands["queued-prompt"].TerminalIdentity; identity == nil || !identity.Prompt {
 		t.Fatal("the delivered prompt is compacted")
 	}
 	if _, ok := relay.snapshot.Dispatches["queued-prompt"]; ok {

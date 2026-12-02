@@ -213,14 +213,18 @@ func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) 
 	if queued.CommandID != steering.QueuedPromptID {
 		return nil, errors.New("hook steer prompt is not at the queue head")
 	}
-	prompt, isPrompt := queued.Payload.(StoredQueuedRelayPayloadPrompt)
+	var prompt []acpschema.ContentBlock
+	isPrompt := false
+	if target, ok := snapshot.Dispatches[queued.CommandID]; ok {
+		prompt, isPrompt = RelayCommandPromptBlocks(target.Command)
+	}
 	if !isPrompt {
 		return nil, errors.New("hook steer target is not a prompt")
 	}
-	if _, ok := SteeringTextContext(prompt.Prompt); !ok {
+	if _, ok := SteeringTextContext(prompt); !ok {
 		return nil, errors.New("hook steer prompt cannot be represented as text context")
 	}
-	return slices.Clone(prompt.Prompt), nil
+	return slices.Clone(prompt), nil
 }
 
 // setDispatchState updates one dispatch record, which a Go map holds by
@@ -303,7 +307,7 @@ func ApplyRelayEvent(snapshot *RelaySnapshot, event *RelayEvent) error {
 	}
 	if steering := snapshot.Steering; steering != nil &&
 		(steering.HoldsQueue() || steering.Status == SteeringStatusFailed) &&
-		!slices.ContainsFunc(snapshot.QueuedPrompts, func(queued StoredQueuedRelayCommand) bool {
+		!slices.ContainsFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 			return queued.CommandID == steering.QueuedPromptID
 		}) {
 		resolved := *steering
@@ -424,14 +428,16 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 		if !ok {
 			return fmt.Errorf("retry assessment for unknown command %s", observation.CommandID)
 		}
-		if !(handled.Command != nil && RelayCommandKindOf(handled.Command) == RelayCommandKindPrompt) &&
+		dispatch, live := snapshot.Dispatches[observation.CommandID]
+		if !(live && RelayCommandKindOf(dispatch.Command) == RelayCommandKindPrompt) &&
 			!(handled.TerminalIdentity != nil && handled.TerminalIdentity.Prompt) {
 			return errors.New("retry assessment requires a prompt command")
 		}
 		superseded := false
-		for _, other := range snapshot.HandledCommands {
+		for id, other := range snapshot.HandledCommands {
+			otherDispatch, otherLive := snapshot.Dispatches[id]
 			if other.AcceptedOrdinal > handled.AcceptedOrdinal &&
-				((other.Command != nil && cancelsCapacityRetry(other.Command)) ||
+				((otherLive && cancelsCapacityRetry(otherDispatch.Command)) ||
 					(other.TerminalIdentity != nil && other.TerminalIdentity.CancelsCapacityRetry)) {
 				superseded = true
 			}
@@ -761,7 +767,7 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 	if err := snapshot.ValidateNotificationCommand(command); err != nil {
 		return err
 	}
-	prompt, isPrompt := RelayCommandPromptBlocks(command)
+	_, isPrompt := RelayCommandPromptBlocks(command)
 	if isPrompt {
 		snapshot.LatestPromptAcceptedOrdinal = &ordinal
 	}
@@ -965,20 +971,13 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 			snapshot.CapacityRetry = nil
 		}
 	}
-	snapshot.HandledCommands[commandID] = HandledRelayCommand{Command: command, AcceptedOrdinal: ordinal}
+	snapshot.HandledCommands[commandID] = HandledRelayCommand{AcceptedOrdinal: ordinal}
 	snapshot.Dispatches[commandID] = RelayDispatchRecord{Command: command, State: RelayDispatchStateQueued}
 	// Prompts and configuration changes share one FIFO queue so they reach
 	// the agent in the order the user submitted them.
-	var payload StoredQueuedRelayPayload
-	if isPrompt {
-		payload = StoredQueuedRelayPayloadPrompt{Prompt: slices.Clone(prompt)}
-	} else if setConfig, ok := command.(RelayCommandSetConfig); ok {
-		payload = StoredQueuedRelayPayloadSetConfig{Key: setConfig.Key, Value: setConfig.Value}
-	}
-	if payload != nil {
-		entry := StoredQueuedRelayCommand{
+	if RelayCommandIsQueueEntry(command) {
+		entry := QueuedRelayPrompt{
 			CommandID:   commandID,
-			Payload:     payload,
 			CreatedAtMs: queued.CreatedAtMs,
 		}
 		if queued.InsertAtFront {
@@ -1028,7 +1027,7 @@ func isPromptCommand(command RelayCommand) bool {
 }
 
 func queuedIndex(snapshot *RelaySnapshot, commandID string) int {
-	return slices.IndexFunc(snapshot.QueuedPrompts, func(queued StoredQueuedRelayCommand) bool {
+	return slices.IndexFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return queued.CommandID == commandID
 	})
 }
@@ -1050,10 +1049,6 @@ func applyCommandStarted(snapshot *RelaySnapshot, started *RelayObservationComma
 		}
 		queued := snapshot.QueuedPrompts[index]
 		snapshot.QueuedPrompts = slices.Delete(snapshot.QueuedPrompts, index, index+1)
-		prompt, isPrompt := queued.Payload.(StoredQueuedRelayPayloadPrompt)
-		if !isPrompt {
-			return fmt.Errorf("queued command %s is not a prompt", commandID)
-		}
 		snapshot.Execution = RelayExecutionStateRunning
 		// New input supersedes the finished turn the liveness describes once
 		// it runs, not while it is only queued: a queued prompt that is
@@ -1061,9 +1056,8 @@ func applyCommandStarted(snapshot *RelaySnapshot, started *RelayObservationComma
 		snapshot.WorkLiveness = nil
 		startedAtMs := started.StartedAtMs
 		snapshot.ActivityTurnStartedAtMs = &startedAtMs
-		snapshot.ActivePrompt = &StoredActiveRelayPrompt{
+		snapshot.ActivePrompt = &ActiveRelayPrompt{
 			CommandID:   queued.CommandID,
-			Prompt:      prompt.Prompt,
 			CreatedAtMs: queued.CreatedAtMs,
 			StartedAtMs: started.StartedAtMs,
 		}
@@ -1405,7 +1399,7 @@ func applySteered(snapshot *RelaySnapshot, commandID, queuedCommandID string, is
 		return errors.New("steered prompt is no longer queued")
 	}
 	queued := snapshot.QueuedPrompts[0]
-	if _, isPrompt := queued.Payload.(StoredQueuedRelayPayloadPrompt); queued.CommandID != queuedCommandID || !isPrompt {
+	if queued.CommandID != queuedCommandID {
 		return errors.New("steered prompt is not the queued prompt head")
 	}
 	target, ok := snapshot.Dispatches[queuedCommandID]
@@ -1528,7 +1522,7 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 	}) {
 		return fmt.Errorf("terminated command %s is not in the ledger", commandID)
 	}
-	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued StoredQueuedRelayCommand) bool {
+	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return queued.CommandID == commandID
 	})
 	mailboxContext, hasMailboxContext := snapshot.MailboxPromptContexts[commandID]
@@ -1587,21 +1581,18 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 		return fmt.Errorf("invalid interrupted prompt recovery %s", recoveryID)
 	}
 	acceptedOrdinal := snapshot.HandledCommands[commandID].AcceptedOrdinal
-	// Release every stored copy of the old execution payload before
-	// installing its replacement. No journal prefix or snapshot can contain
-	// two accepted copies, even at the snapshot byte limit.
+	// Release the old dispatch before installing its replacement. No
+	// journal prefix or snapshot can contain two accepted turns.
 	if _, err := snapshot.CompactTerminalCommands(); err != nil {
 		return err
 	}
-	prompt, ok := RelayCommandPromptBlocks(command)
-	if !ok {
+	if _, ok := RelayCommandPromptBlocks(command); !ok {
 		return errors.New("recovery command is not a prompt")
 	}
-	snapshot.HandledCommands[recoveryID] = HandledRelayCommand{Command: command, AcceptedOrdinal: acceptedOrdinal}
+	snapshot.HandledCommands[recoveryID] = HandledRelayCommand{AcceptedOrdinal: acceptedOrdinal}
 	snapshot.Dispatches[recoveryID] = RelayDispatchRecord{Command: command, State: RelayDispatchStateQueued}
-	snapshot.QueuedPrompts = slices.Insert(snapshot.QueuedPrompts, 0, StoredQueuedRelayCommand{
+	snapshot.QueuedPrompts = slices.Insert(snapshot.QueuedPrompts, 0, QueuedRelayPrompt{
 		CommandID:   recoveryID,
-		Payload:     StoredQueuedRelayPayloadPrompt{Prompt: slices.Clone(prompt)},
 		CreatedAtMs: event.RecordedAtMs,
 	})
 	if hasMailboxContext {
@@ -1867,42 +1858,48 @@ func recordCatalogueMode(snapshot *RelaySnapshot) {
 }
 
 // CompactTerminalCommands drops execution payloads only after every side
-// effect of a terminal event. Also upgrades legacy receipts when a stored
-// snapshot is opened.
+// effect of a terminal event.
 func (s *RelaySnapshot) CompactTerminalCommands() (bool, error) {
 	changed := false
 	for _, id := range slices.Sorted(maps.Keys(s.HandledCommands)) {
 		handled := s.HandledCommands[id]
-		if handled.TerminalOrdinal == nil {
+		dispatch, live := s.Dispatches[id]
+		if handled.TerminalOrdinal == nil || !live {
 			continue
 		}
-		if command := handled.Command; command != nil {
-			digest, err := relayCommandDigest(command)
+		if handled.TerminalIdentity == nil {
+			identity, err := terminalRelayCommandIdentityFromCommand(dispatch.Command)
 			if err != nil {
 				return changed, err
 			}
-			var mailboxEventKey *string
-			if delivery, ok := command.(RelayCommandDeliverMailboxEvent); ok {
-				key := delivery.Event.Key
-				mailboxEventKey = &key
-			}
-			handled.TerminalIdentity = &TerminalRelayCommandIdentity{
-				Digest:               digest,
-				MailboxEventKey:      mailboxEventKey,
-				Prompt:               RelayCommandKindOf(command) == RelayCommandKindPrompt,
-				CancelsCapacityRetry: cancelsCapacityRetry(command),
-				ReleasesHistory:      ReleasesHistory(command),
-			}
-			handled.Command = nil
+			handled.TerminalIdentity = &identity
 			s.HandledCommands[id] = handled
-			changed = true
 		}
-		if _, ok := s.Dispatches[id]; ok {
-			delete(s.Dispatches, id)
-			changed = true
-		}
+		delete(s.Dispatches, id)
+		changed = true
 	}
 	return changed, nil
+}
+
+// terminalRelayCommandIdentityFromCommand is
+// TerminalRelayCommandIdentity::from_command.
+func terminalRelayCommandIdentityFromCommand(command RelayCommand) (TerminalRelayCommandIdentity, error) {
+	digest, err := relayCommandDigest(command)
+	if err != nil {
+		return TerminalRelayCommandIdentity{}, err
+	}
+	var mailboxEventKey *string
+	if delivery, ok := command.(RelayCommandDeliverMailboxEvent); ok {
+		key := delivery.Event.Key
+		mailboxEventKey = &key
+	}
+	return TerminalRelayCommandIdentity{
+		Digest:               digest,
+		MailboxEventKey:      mailboxEventKey,
+		Prompt:               RelayCommandKindOf(command) == RelayCommandKindPrompt,
+		CancelsCapacityRetry: cancelsCapacityRetry(command),
+		ReleasesHistory:      ReleasesHistory(command),
+	}, nil
 }
 
 // ReleasesHistory: legacy archive completions also retry collection of an
@@ -1937,7 +1934,7 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 		// mailbox context it holds (a restart continuation inherits one).
 		delete(snapshot.MailboxPromptContexts, commandID)
 	}
-	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued StoredQueuedRelayCommand) bool {
+	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return slices.Contains(removedCommandIDs, queued.CommandID)
 	})
 	return nil
