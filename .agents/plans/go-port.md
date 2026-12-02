@@ -152,6 +152,8 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: the worker's bounded channels (`boundedChannel[T]`, `go/internal/worker/worker_runtime_channels.go`, since 701b3784d; the ACP command channel and the runtime event channel) emulate Rust's `reserve()` with a reservation count under a mutex, which makes the record-then-send of form answers and guardian reviews ordered by construction. Two weaker points remain: a sender waiting for room rechecks every 10 ms (`boundedChannelRecheck`) because the coordinator reads the Go channel without signalling senders, where Rust wakes the waiter when room frees; and there is no "receiver gone" signal in production, so a sender learns that the coordinator stopped only when its own context ends, where Rust's reserve fails at once. Neither affects order or what is recorded. Fix both by having the receive side signal (a condition or a closed channel) when it takes an item or stops.
 
+- Observation: some `mj` help golden files under `go/internal/cli/testdata/help*/` are now written by hand in clap's layout, because no Rust binary at the replayed commit was at hand: `mj diff` (e11c3ac72) and `mj import antigravity`, `opencode` and `dsh` with their aliases (8bd63d96f). The earlier ones were captured from the Rust `mj`. At the next scenario-suite run, build the Rust `mj` at the replayed commit, capture every help page again, and replace any hand-written file that differs.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
