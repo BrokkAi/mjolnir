@@ -418,6 +418,157 @@ func nativeTestCount(t *testing.T, conn *sql.Conn, query string, arguments ...an
 	return count
 }
 
+// nativeTestTranscriptsEqual is ClaudeTranscript's derived equality.
+func nativeTestTranscriptsEqual(left, right *ClaudeTranscript) bool {
+	return left.Cwd == right.Cwd && slices.Equal(left.EditedPaths, right.EditedPaths) &&
+		transcriptItemsEqual(left.items, right.items) && optionalInt64Equal(left.lastActivityAtMs, right.lastActivityAtMs)
+}
+
+func TestOpencodeImportValidatesCapturedSnapshotAgainstPreview(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "app")
+	importTestInitializeRepository(t, cwd, "app")
+	home := filepath.Join(root, "opencode")
+	database := filepath.Join(home, checkpoint.OpencodeDatabase)
+	importTestMkdir(t, filepath.Dir(database))
+	conn := nativeTestOpenSQLite(t, database)
+	for _, statement := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA wal_autocheckpoint=OFF",
+		`CREATE TABLE session_v2 (
+             id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER,
+             time_updated INTEGER, parent_id TEXT
+         )`,
+		`CREATE TABLE session_message (
+             id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER,
+             seq INTEGER, data TEXT
+         )`,
+	} {
+		nativeTestExec(t, conn, statement)
+	}
+	id := "selected"
+	other := "unrelated"
+	for _, sid := range []string{id, other} {
+		nativeTestExec(t, conn, "INSERT INTO session_v2 VALUES (?1, ?2, 'OpenCode', 1794272400000, 1794272400000, NULL)", sid, cwd)
+	}
+	addMessage := func(conn *sql.Conn, sid, message string, seq int64) {
+		t.Helper()
+		nativeTestExec(t, conn, "INSERT INTO session_message VALUES (?1, ?2, 'user', 1794272400000 + ?3, ?3, ?4)",
+			message, sid, seq, nativeTestJSON(t, map[string]any{"text": message}))
+	}
+	addMessage(conn, id, "preview", 1)
+
+	harness := core.HarnessKindOpenCode
+	located, err := LocateNativeSession(harness, home, ClaudeSessionSelectionNativeSessionID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := located.SourcePath
+	config := nativeTestConfig()
+	archiveDirectory := filepath.Join(root, "archives")
+	request := func(transcript *ClaudeTranscript) NativeImportRequest {
+		return NativeImportRequest{
+			Harness:          harness,
+			HarnessHome:      home,
+			NativeSessionID:  id,
+			SourcePath:       sourcePath,
+			Transcript:       transcript,
+			BundleID:         "app",
+			ArchiveDirectory: archiveDirectory,
+		}
+	}
+	state := core.NewStateState()
+	importNeedsSessionwiki(t)
+	preview, err := ReadNativeTranscript(harness, sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addMessage(conn, id, "before capture", 2)
+	_, err = ImportNativeSession(&config, &state, request(&preview), nil)
+	if err == nil || !strings.Contains(err.Error(), "native session changed") {
+		t.Fatalf("import of a session changed since its preview: %v", err)
+	}
+	if state.Sessions.Len() != 0 {
+		t.Fatal("the refused import registered a session")
+	}
+	if entries, err := os.ReadDir(archiveDirectory); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused import left %d entries (%v)", len(entries), err)
+	}
+
+	preview, err = ReadNativeTranscript(harness, sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addMessage(conn, other, "unrelated write", 1)
+	var cancelled atomic.Bool
+	control := ImportControl{
+		Cancelled: &cancelled,
+		Progress: func(progress ImportArchiveProgress) {
+			if _, writing := progress.(ImportArchiveProgressWritingArchive); writing {
+				live := nativeTestOpenSQLite(t, database)
+				addMessage(live, id, "after capture", 3)
+			}
+		},
+		IncludeUntracked: true,
+	}
+	imported, err := ImportNativeSession(&config, &state, request(&preview), &control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Sessions.Get(imported.SessionID); !ok {
+		t.Fatal("the import registered no session")
+	}
+	current, err := ReadNativeTranscript(harness, sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nativeTestTranscriptsEqual(&current, &preview) {
+		t.Fatal("the write after capture did not reach the live session")
+	}
+	archive, err := checkpoint.ReadArchiveVerified(imported.ArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(archive.Manifest.Payloads, func(payload core.PayloadDescriptor) bool {
+		return payload.Role.Kind == core.PayloadRoleNativeArtifact && importComparePaths(payload.Role.RelativePath, checkpoint.OpencodeDatabase) == 0
+	})
+	if index < 0 {
+		t.Fatal("the archive holds no OpenCode database")
+	}
+	payload, err := archive.Payload(&archive.Manifest.Payloads[index])
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedDB := filepath.Join(root, "archived.db")
+	importTestWrite(t, archivedDB, string(payload))
+	archivedKey := archivedDB + "\x1f" + id
+	archivedTranscript, err := ReadNativeTranscript(harness, archivedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nativeTestTranscriptsEqual(&archivedTranscript, &preview) {
+		t.Fatal("the archived session differs from the confirmed preview")
+	}
+	archived := nativeTestOpenSQLite(t, archivedDB)
+	rows, err := archived.QueryContext(context.Background(), "SELECT id FROM session_message ORDER BY seq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var messageIDs []string
+	for rows.Next() {
+		var messageID string
+		if err := rows.Scan(&messageID); err != nil {
+			t.Fatal(err)
+		}
+		messageIDs = append(messageIDs, messageID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	importTestEqual(t, messageIDs, []string{"preview", "before capture"})
+}
+
 func TestAntigravityImportRecoversWorkspaceFromLogWhenSummaryHasNone(t *testing.T) {
 	directory := t.TempDir()
 	home := filepath.Join(directory, "agy")

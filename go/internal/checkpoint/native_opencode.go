@@ -20,9 +20,9 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// opencodeDatabase is OpenCode's database within a session home (Rust's
+// OpencodeDatabase is OpenCode's database within a session home (Rust's
 // `DATABASE`, which native_scan re-exports as `OPENCODE_DATABASE`).
-const opencodeDatabase = ".data/opencode/opencode.db"
+const OpencodeDatabase = ".data/opencode/opencode.db"
 
 // OpencodeDatabaseKey splits SessionWiki's shared SQLite key into its
 // physical file and literal ID; false when path is not such a key.

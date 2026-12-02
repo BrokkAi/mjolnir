@@ -282,7 +282,7 @@ func CollectImportNativeArtifacts(harness core.HarnessKind, home string, session
 			return nil, err
 		}
 		return []core.NativeArtifact{{
-			RelativePath: opencodeDatabase,
+			RelativePath: OpencodeDatabase,
 			Data:         core.NativeArtifactDataBytes(data),
 			Mode:         0o600,
 		}}, nil
@@ -717,14 +717,14 @@ func isDshSessionRecord(relativePath string, sessionID string) bool {
 	return checkpointPathEqual(relativePath, core.Join("sessions", sessionID+".json"))
 }
 
-// opencodeDatabase, OpenCode's database within a session home, is in
-// native_opencode.go.
+// OpencodeDatabase, OpenCode's database within a session home, is in
+// native_opencode.go (Rust re-exports it here as OPENCODE_DATABASE).
 
 // isOpencodeNativeArtifact: OpenCode keeps every session of a data directory
-// in one SQLite database, opencodeDatabase. A session home has exactly one
+// in one SQLite database, OpencodeDatabase. A session home has exactly one
 // data directory, so the database is the session's native state.
 func isOpencodeNativeArtifact(relativePath string) bool {
-	return checkpointPathEqual(relativePath, opencodeDatabase)
+	return checkpointPathEqual(relativePath, OpencodeDatabase)
 }
 
 // antigravityConversations is where agy keeps one SQLite database per
