@@ -81,6 +81,12 @@ func SessionHostFromTargetTemplate(template core.TargetTemplate) SessionHost {
 	}
 }
 
+func targetOverrides(targetEnvironment map[string]string) bool {
+	_, ownProfile := targetEnvironment["AWS_PROFILE"]
+	_, ownDefaultProfile := targetEnvironment["AWS_DEFAULT_PROFILE"]
+	return hasCredentialSource(targetEnvironment) || ownProfile || ownDefaultProfile
+}
+
 // CredentialsWithheld is why a session on this profile and host does not
 // receive AWS credentials from the controller. One definition of the
 // question, used by launch, the sync and `mj doctor`. Explicit credentials
@@ -130,9 +136,7 @@ func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targ
 	case SessionHostEc2:
 		return CredentialsWithheldEc2, true
 	}
-	_, ownProfile := targetEnvironment["AWS_PROFILE"]
-	_, ownDefaultProfile := targetEnvironment["AWS_DEFAULT_PROFILE"]
-	if hasCredentialSource(targetEnvironment) || ownProfile || ownDefaultProfile {
+	if targetOverrides(targetEnvironment) {
 		return CredentialsWithheldTargetEnvironment, true
 	}
 	if hasCredentialSource(profile.Environment.Resolved()) {
@@ -159,10 +163,9 @@ func IsBedrock(profile *core.HarnessProfile) bool {
 
 // unreadableProvider is why the profile's Codex configuration cannot be
 // read, when a role is configured and it cannot. Unreadable is unknown, not
-// "not Bedrock": the worker still runs the configuration it was staged with,
-// so a profile with a role is treated as Bedrock until its configuration can
-// be read, and an error is reported rather than the session's AWS
-// credentials left unmanaged.
+// "not Bedrock": the worker still runs the configuration it was staged with.
+// A fresh launch reports the selection error, and legacy sync keeps the
+// session managed for withdrawal.
 func unreadableProvider(profile *core.HarnessProfile) (string, bool) {
 	if profile.AWS == nil || profile.Kind != core.HarnessKindCodex {
 		return "", false
@@ -203,88 +206,79 @@ func Source(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, ta
 	return &source, nil
 }
 
-// SyncSource is Source for the credential sync.
-//
-// A profile without a role is the unscoped path, unchanged from before role
-// scoping: the same source launch builds, resolved when the targets are
-// built.
-//
-// A profile with a role is the role-scoped path. Every session of the
-// profile that Mjolnir may have staged credentials into is managed, whether
-// or not it still receives any: a role configured for a profile means no
-// session of it keeps host credentials, so the sync withdraws what does not
-// match the role's scope, and Mints says whether it also mints. The source
-// carries a pointer to the harness configuration that may select the host's
-// AWS profile; the mint reads it when it runs (Resolve), because an edit to
-// that file does not rebuild the targets, and a file that cannot be read
-// fails that cycle closed. Raw local and EC2 sessions have no credentials of
-// Mjolnir's to withdraw.
-func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string) (*core.AwsCredentialSource, error) {
-	if profile.AWS == nil {
+// SourceForStagedProfile rebuilds a launch using the AWS profile already
+// installed on the worker.
+func SourceForStagedProfile(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string) (*core.AwsCredentialSource, error) {
+	if stagedAwsProfile == nil {
 		return Source(profile, backend, targetEnvironment)
+	}
+	if SessionHostFromTargetLocator(backend) != SessionHostIsolated {
+		return nil, nil
+	}
+	source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile)
+	if !source.Mints {
+		return nil, nil
+	}
+	return &source, nil
+}
+
+// SyncSource is the credential sync's source. A configured role keeps the
+// session managed for withdrawal, even when explicit credentials take
+// precedence or the legacy selection is unreadable.
+func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string) (*core.AwsCredentialSource, error) {
+	if profile.AWS == nil {
+		return SourceForStagedProfile(profile, backend, targetEnvironment, stagedAwsProfile)
 	}
 	host := SessionHostFromTargetLocator(backend)
 	if host != SessionHostIsolated {
 		return nil, nil
 	}
-	source := baseSource(profile)
-	_, withheld := CredentialsWithheldFor(profile, host, targetEnvironment)
-	source.Mints = !withheld
-	return &source, nil
+	if stagedAwsProfile != nil {
+		source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile)
+		return &source, nil
+	}
+	if _, withheld := CredentialsWithheldFor(profile, host, targetEnvironment); !withheld {
+		if source, err := SelectedSource(profile); err == nil {
+			return &source, nil
+		}
+	}
+	return &core.AwsCredentialSource{
+		Environment: awsProfileEnvironment(profile),
+		Role:        awsCloneRole(profile.AWS),
+		Mints:       false,
+	}, nil
 }
 
-// Resolve is the source with the AWS profile the harness's configuration
-// selects, read now. The role-scoped mint calls this each time. An error
-// means the configuration cannot be read: nothing can be minted for that
-// attempt.
-func Resolve(source *core.AwsCredentialSource) (core.AwsCredentialSource, error) {
-	resolved := cloneAwsCredentialSource(source)
-	// Codex can select its AWS profile inside the provider table.
-	if resolved.Selection == nil {
-		return resolved, nil
+func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string) core.AwsCredentialSource {
+	environment := awsProfileEnvironment(profile)
+	mints := !targetOverrides(targetEnvironment) && !hasCredentialSource(environment)
+	delete(environment, "AWS_DEFAULT_PROFILE")
+	environment["AWS_PROFILE"] = pinned
+	return core.AwsCredentialSource{
+		Environment: environment,
+		Role:        awsCloneRole(profile.AWS),
+		Mints:       mints,
 	}
-	config, err := core.EffectiveConfig(resolved.Selection.Home, resolved.Selection.Overlay)
-	if err != nil {
-		return core.AwsCredentialSource{}, err
-	}
-	if config == nil {
-		return resolved, nil
-	}
-	document, err := awsParseTOMLValue(*config)
-	if err != nil {
-		return core.AwsCredentialSource{}, fmt.Errorf("read Codex AWS profile selection: %w", err)
-	}
-	provider, ok := document["model_provider"].(string)
-	if !ok {
-		return resolved, nil
-	}
-	providers, _ := document["model_providers"].(map[string]any)
-	table, _ := providers[provider].(map[string]any)
-	aws, _ := table["aws"].(map[string]any)
-	if selected, ok := aws["profile"].(string); ok {
-		resolved.Environment["AWS_PROFILE"] = selected
-	}
-	return resolved, nil
 }
 
-// cloneAwsCredentialSource is Rust's derived Clone: a source whose
-// environment, role and selection the copy owns.
-func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredentialSource {
-	clone := *source
-	clone.Environment = maps.Clone(source.Environment)
-	if clone.Environment == nil {
-		clone.Environment = map[string]string{}
+// awsProfileEnvironment is `profile.environment.resolved().clone()`: a
+// copy the source owns.
+func awsProfileEnvironment(profile *core.HarnessProfile) map[string]string {
+	environment := maps.Clone(profile.Environment.Resolved())
+	if environment == nil {
+		environment = map[string]string{}
 	}
-	if source.Role != nil {
-		role := *source.Role
-		role.SessionPolicyARNs = slices.Clone(source.Role.SessionPolicyARNs)
-		clone.Role = &role
+	return environment
+}
+
+// awsCloneRole is `profile.aws.clone()`.
+func awsCloneRole(role *core.AwsRoleConfig) *core.AwsRoleConfig {
+	if role == nil {
+		return nil
 	}
-	if source.Selection != nil {
-		selection := *source.Selection
-		clone.Selection = &selection
-	}
-	return clone
+	clone := *role
+	clone.SessionPolicyARNs = slices.Clone(role.SessionPolicyARNs)
+	return &clone
 }
 
 // awsParseTOMLValue is `toml::from_str::<toml::Value>`: the document as
@@ -302,28 +296,11 @@ func awsParseTOMLValue(text string) (map[string]any, error) {
 	return document, nil
 }
 
-// SelectedSource is the environment the AWS CLI runs in to resolve this
-// profile's identity on the controller host: the profile's own environment
-// with the AWS profile it selects, read now. Callers have already decided
-// that the profile receives synced credentials.
+// SelectedSource resolves the host identity used by the AWS CLI for fresh
+// staging. Callers have already decided that the profile receives synced
+// credentials.
 func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, error) {
-	base := baseSource(profile)
-	source, err := Resolve(&base)
-	if err != nil {
-		return core.AwsCredentialSource{}, err
-	}
-	// Resolved, so nothing is left to read later.
-	source.Selection = nil
-	return source, nil
-}
-
-// baseSource is the profile's own environment with the AWS profile it
-// names, before the harness's configuration is consulted.
-func baseSource(profile *core.HarnessProfile) core.AwsCredentialSource {
-	environment := maps.Clone(profile.Environment.Resolved())
-	if environment == nil {
-		environment = map[string]string{}
-	}
+	environment := awsProfileEnvironment(profile)
 	selected, ok := environment["AWS_PROFILE"]
 	if !ok {
 		selected, ok = environment["AWS_DEFAULT_PROFILE"]
@@ -337,22 +314,33 @@ func baseSource(profile *core.HarnessProfile) core.AwsCredentialSource {
 	if !ok {
 		selected = "default"
 	}
-	environment["AWS_PROFILE"] = selected
-	source := core.AwsCredentialSource{Environment: environment, Mints: true}
-	if profile.AWS != nil {
-		role := *profile.AWS
-		role.SessionPolicyARNs = slices.Clone(profile.AWS.SessionPolicyARNs)
-		source.Role = &role
-	}
 	if profile.Kind == core.HarnessKindCodex {
-		selection := core.AwsProfileSelection{Home: profile.Home}
-		if profile.CodexProfile != nil {
-			overlay := *profile.CodexProfile
-			selection.Overlay = &overlay
+		config, err := core.EffectiveConfig(profile.Home, profile.CodexProfile)
+		if err != nil {
+			return core.AwsCredentialSource{}, err
 		}
-		source.Selection = &selection
+		if config != nil {
+			document, err := awsParseTOMLValue(*config)
+			if err != nil {
+				return core.AwsCredentialSource{}, fmt.Errorf("read Codex AWS profile selection: %w", err)
+			}
+			if provider, ok := document["model_provider"].(string); ok {
+				providers, _ := document["model_providers"].(map[string]any)
+				table, _ := providers[provider].(map[string]any)
+				aws, _ := table["aws"].(map[string]any)
+				if selectedProfile, ok := aws["profile"].(string); ok {
+					selected = selectedProfile
+				}
+			}
+		}
 	}
-	return source
+	delete(environment, "AWS_DEFAULT_PROFILE")
+	environment["AWS_PROFILE"] = selected
+	return core.AwsCredentialSource{
+		Environment: environment,
+		Role:        awsCloneRole(profile.AWS),
+		Mints:       true,
+	}, nil
 }
 
 func Export(source *core.AwsCredentialSource, executor core.CommandExecutor) (core.AwsCredentials, error) {

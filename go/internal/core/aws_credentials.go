@@ -119,12 +119,6 @@ type AwsCredentialSource struct {
 	// still withdrawn; role-scoped credentials it already holds stay until
 	// they expire.
 	Mints bool
-	// Selection is where the harness's own configuration may name the AWS
-	// profile the role-scoped mint runs as (Codex's provider table). Only the
-	// pointer is part of the source and of the sync target's identity; the
-	// file is read each time a credential is minted, because an edit to it
-	// does not rebuild the target.
-	Selection *AwsProfileSelection
 }
 
 // Equal compares sources by value, as Rust's PartialEq does.
@@ -144,14 +138,6 @@ func (s AwsCredentialSource) String() string {
 
 // GoString keeps %#v from printing the environment's values.
 func (s AwsCredentialSource) GoString() string { return s.String() }
-
-// AwsProfileSelection is the configuration file that may select the AWS
-// profile.
-type AwsProfileSelection struct {
-	Home string
-	// Overlay is the Codex profile overlay the profile runs with, if any.
-	Overlay *string
-}
 
 // AwsCredentials is an AWS CLI `process` export plus the selected profile
 // name. All but the profile are secrets: String and GoString never print

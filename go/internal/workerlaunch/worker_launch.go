@@ -45,7 +45,7 @@ func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessio
 	if err != nil {
 		return nil, err
 	}
-	return targets.SyncSource(profile, &backend, environment)
+	return targets.SyncSource(profile, &backend, environment, state.Sessions.Index(sessionID).StagedAwsProfile)
 }
 
 // AwsRoleNotice is a notice for the person when the profile's
@@ -119,35 +119,46 @@ func WorkerPlacement(ctx context.Context, config *core.Config, state *core.State
 	return backend, workerRoot, nil
 }
 
-// PrepareWorkerFiles installs a new worker's files. ctx must carry the
-// session's worker permit (Rust: worker_lifecycle::require).
-func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) error {
-	_, err := PrepareWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, workerstaging.WorkerFilePreparationInstall, history)
-	return err
+// StagedWorkerProfile is the AWS profile and login identity staged for a
+// worker. Login is nil unless a profile refresh copied a login; AwsProfile
+// is nil when no AWS credentials were staged.
+type StagedWorkerProfile struct {
+	Login      core.LoginFingerprint
+	AwsProfile *string
 }
 
-// PrepareWorkerFilesFor stages the worker's files for preparation and
-// prepares the installed managed harness. Returns the login identity when
-// refreshing the profile for an existing worker; nil otherwise.
-func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (core.LoginFingerprint, error) {
-	launch, stagedLogin, err := StageWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, preparation, history)
+// PrepareWorkerFiles installs a new worker's files and returns the AWS
+// profile staged for it (nil when none). ctx must carry the session's worker
+// permit (Rust: worker_lifecycle::require).
+func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*string, error) {
+	profile, err := PrepareWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, workerstaging.WorkerFilePreparationInstall, history)
 	if err != nil {
 		return nil, err
 	}
+	return profile.AwsProfile, nil
+}
+
+// PrepareWorkerFilesFor stages the worker's files for preparation and
+// prepares the installed managed harness. Returns the AWS profile and login
+// identity staged for the worker.
+func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (StagedWorkerProfile, error) {
+	launch, stagedProfile, err := StageWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, preparation, history)
+	if err != nil {
+		return StagedWorkerProfile{}, err
+	}
 	if launch != nil {
 		if err := workerstaging.PrepareInstalledManagedHarness(executor, backend, workerRoot, launch); err != nil {
-			return nil, err
+			return StagedWorkerProfile{}, err
 		}
 	}
-	return stagedLogin, nil
+	return stagedProfile, nil
 }
 
 // StageWorkerFilesFor returns the pending harness preflight (the launch
 // configuration, nil when there is none) so a new checkout can finish first,
-// and the login identity when refreshing the profile for an existing worker
-// (nil otherwise). ctx must carry the session's worker permit (Rust:
-// worker_lifecycle::require).
-func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (*core.WorkerLaunchConfig, core.LoginFingerprint, error) {
+// and the AWS profile and login identity staged for the worker. ctx must
+// carry the session's worker permit (Rust: worker_lifecycle::require).
+func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (*core.WorkerLaunchConfig, StagedWorkerProfile, error) {
 	panic("unported: mj-worker-launch/src/worker_launch.rs stage_worker_files_for")
 }
 
@@ -201,6 +212,12 @@ func WorkerRecoveryPlan(ctx context.Context, config *core.Config, state *core.St
 // relaunched child keeps its parent's workspace.
 func SessionLaunchConfig(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	panic("unported: mj-worker-launch/src/worker_launch.rs session_launch_config")
+}
+
+// sessionLaunchConfigWithSource is SessionLaunchConfig with the AWS
+// credential source already resolved (nil when the session receives none).
+func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	panic("unported: mj-worker-launch/src/worker_launch.rs session_launch_config_with_source")
 }
 
 // CurrentWorkerLaunchConfig is the session's launch config under its stored

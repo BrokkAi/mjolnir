@@ -4415,6 +4415,42 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 155 is breaking: older daemons restage sessions without updating
+	// staged_aws_profile, leaving it out of sync with aws-config and AWS_PROFILE.
+	// The restart intent carries that selection until the worker is ready.
+	if version < 155 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if has, err := tableHasColumn(transaction, "sessions", "staged_aws_profile"); err != nil {
+				return err
+			} else if !has {
+				if _, err := transaction.Exec(`ALTER TABLE sessions ADD COLUMN staged_aws_profile TEXT;`); err != nil {
+					return err
+				}
+			}
+			if has, err := tableHasColumn(transaction, "worker_restart_intents", "staged_aws_profile"); err != nil {
+				return err
+			} else if !has {
+				if _, err := transaction.Exec(`ALTER TABLE worker_restart_intents ADD COLUMN staged_aws_profile TEXT;`); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility
+                 SET minimum_compatible_version = 155 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (155, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=155;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

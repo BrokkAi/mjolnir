@@ -26,10 +26,8 @@ import (
 
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
-// changing this contract. Revision 153 is breaking because it publishes
-// references to cold transcript bodies. Older readers cannot resolve them and
-// older writers cannot clear them.
-const minimumCompatibleVersion int64 = 153
+// changing this contract.
+const minimumCompatibleVersion int64 = 155
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1594,6 +1592,50 @@ func TestAccountingMigrationPreservesUsageAndChangesItsDeletionOwner(t *testing.
 	}
 }
 
+func TestRevision155PersistsStagedAwsProfileAndRefusesRevision154(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	pinned := session("pinned", "project")
+	schemaTestSaveSession(t, path, pinned)
+	stampSchemaVersion(t, path, 154)
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, `ALTER TABLE sessions DROP COLUMN staged_aws_profile;
+                            ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(154))
+	if schemaTestHasColumn(t, previous, "sessions", "staged_aws_profile") {
+		t.Fatal("sessions.staged_aws_profile survived the rewind")
+	}
+	if schemaTestHasColumn(t, previous, "worker_restart_intents", "staged_aws_profile") {
+		t.Fatal("worker_restart_intents.staged_aws_profile survived the rewind")
+	}
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(154), minimumCompatibleVersion)
+	load := func() *string {
+		t.Helper()
+		record, err := loadSessionWith(upgraded, pinned.ID)
+		schemaTestMust(t, err)
+		if record == nil {
+			t.Fatal("the pinned session is missing")
+		}
+		return record.StagedAwsProfile
+	}
+	if got := load(); got != nil {
+		t.Fatalf("staged profile %q after the upgrade, want None", *got)
+	}
+	team := "team"
+	pinned.StagedAwsProfile = &team
+	schemaTestSaveSession(t, path, pinned)
+	if got := load(); got == nil || *got != "team" {
+		t.Fatalf("staged profile %v, want Some(team)", got)
+	}
+}
+
 func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1634,8 +1676,8 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 	schemaTestMust(t, previous.Close())
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, schemaVersion, 153)
-	schemaTestIncompatible(t, state.ensureSupportedBy(152), 153)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(152), minimumCompatibleVersion)
 	for i, c := range cases {
 		position := int64(i + 1)
 		var body, kind string
@@ -1683,8 +1725,8 @@ func TestRevision154OnlyRetiresExactDuplicateLegacyDrafts(t *testing.T) {
 	schemaTestMust(t, previous.Close())
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, 154, 153)
-	schemaTestMust(t, state.ensureSupportedBy(153))
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(minimumCompatibleVersion))
 	rows, err := upgraded.Query("SELECT draft_id FROM detached_drafts ORDER BY draft_id")
 	schemaTestMust(t, err)
 	defer rows.Close()
@@ -2468,7 +2510,8 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 	}
 	// Committing or failing for good settles it with the same write.
 	created.State = core.SessionStateRunning
-	schemaTestMust(t, markSessionWorkerConnectedTo(path, "created", nil, "now"))
+	_, err := markSessionWorkerConnectedTo(path, "created", nil, "now", false)
+	schemaTestMust(t, err)
 	if found := intents(path); len(found) != 0 {
 		t.Fatalf("intents %v", found)
 	}
@@ -3388,9 +3431,6 @@ func schemaTestPragma(t testing.TB, connection *Connection, name string) int64 {
 }
 
 func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *testing.T) {
-	if schemaVersion < 155 {
-		t.Skip("needs schema revision 155 (staged_aws_profile) from rust e818721b6, not yet ported in go/internal/store")
-	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestWriter(t, path)
