@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -1175,6 +1176,127 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	_ = client.CloseWrite()
 	if err, joinErr := handler.Join(context.Background()); err != nil || joinErr != nil {
 		t.Fatalf("handler: %v %v", err, joinErr)
+	}
+}
+
+// Hard-won: #1672: in-place Move restarted the harness without the session Git setup
+func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	launch := launchConfig(root)
+	launch.Cwd = root
+	launch.Harness = core.HarnessKindClaude
+	launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": root}
+	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	gitInclude := filepath.Join(root, "image-gitconfig")
+	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
+	durable, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	guard.Unlock()
+
+	startupConfig := launch
+	startupConfig.Environment = maps.Clone(launch.Environment)
+	startupConfig.TargetEnvironment = maps.Clone(launch.TargetEnvironment)
+	initializeLaunchEnvironment(&startupConfig, root)
+	if err := enforceExecutionPolicy(&startupConfig); err != nil {
+		t.Fatal(err)
+	}
+	status := core.NewWatch(preparationSnapshot{})
+	startup, err := prepareHarnessEnvironment(context.Background(), root, &startupConfig, relay, status, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startup.launch.Release()
+	expected := startup.launch.Spec.Environment
+	if !slices.Contains(filepath.SplitList(expected["PATH"]), filepath.Join(root, "bin")) {
+		t.Fatalf("PATH %q lacks %s", expected["PATH"], filepath.Join(root, "bin"))
+	}
+	if expected["GIT_CONFIG_GLOBAL"] != filepath.Join(root, "gitconfig") {
+		t.Fatalf("GIT_CONFIG_GLOBAL = %q", expected["GIT_CONFIG_GLOBAL"])
+	}
+	gitconfigIncludes := func() bool {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(root, "gitconfig"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(body), gitInclude)
+	}
+	if !gitconfigIncludes() {
+		t.Fatal("the session gitconfig does not include the image's")
+	}
+	tokenPath := filepath.Join(root, "github-token")
+	// The daemon may have refreshed the original container token since
+	// startup.
+	if _, err := core.WriteGithubToken(tokenPath, []byte("refreshed-test-token")); err != nil {
+		t.Fatal(err)
+	}
+	tokenBefore, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	guard = relay.Lock()
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	commands := newCommandChannel(1)
+	type reloaded struct {
+		spec, shell map[string]string
+	}
+	reload := core.Spawn(func() reloaded {
+		command := <-commands.receiver()
+		request, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
+		}
+		request.Resolved <- nil
+		if request.SupervisorSpec == nil {
+			panic("the replacement harness launch has no supervisor spec")
+		}
+		if request.Leases != nil {
+			request.Leases.Release()
+		}
+		return reloaded{spec: request.SupervisorSpec.Spec.Environment, shell: request.Environment}
+	})
+	response := restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+		RequestID:       "reload",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestRestartHarnessInPlace{
+			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
+		},
+	}, commands, relay, credentials, root)
+	if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
+		t.Fatalf("response = %#v", response.Body)
+	}
+	environments, err := reload.Join(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
+		want, wantOK := expected[name]
+		if got, ok := environments.spec[name]; ok != wantOK || got != want {
+			t.Errorf("supervisor %s = %q, want %q", name, got, want)
+		}
+		if got, ok := environments.shell[name]; ok != wantOK || got != want {
+			t.Errorf("shell %s = %q, want %q", name, got, want)
+		}
+	}
+	if !gitconfigIncludes() {
+		t.Fatal("the restart dropped the image's gitconfig include")
+	}
+	if tokenAfter, err := os.ReadFile(tokenPath); err != nil || !reflect.DeepEqual(tokenAfter, tokenBefore) {
+		t.Fatalf("token = %q (%v), want %q", tokenAfter, err, tokenBefore)
 	}
 }
 

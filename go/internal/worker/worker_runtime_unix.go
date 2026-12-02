@@ -159,16 +159,14 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
-	root                    string
-	config                  core.WorkerLaunchConfig
-	relay                   *RelayCell
-	restarting              bool
-	sessionGitConfigInclude *string
-	credentials             credentialEndpointResult
-	kimiTaskHome            *kimiHome
-	antigravityTaskHome     *kimiHome
-	resumeSession           *string
-	nativeSessionHistory    NativeSessionHistory
+	root                 string
+	config               core.WorkerLaunchConfig
+	relay                *RelayCell
+	restarting           bool
+	kimiTaskHome         *kimiHome
+	antigravityTaskHome  *kimiHome
+	resumeSession        *string
+	nativeSessionHistory NativeSessionHistory
 	// capture is what a sub-agent's worker observes at the end of each turn.
 	capture *WorkObserver
 }
@@ -667,9 +665,13 @@ func (c cancelPreparationOnDrop) Close() { c() }
 
 // preparationStep publishes a new preparation step and records its startup
 // breadcrumb within the step's budget. ctx is the preparation's cancellation
-// token.
+// token. Without a status (an in-place restart of a running worker) it only
+// returns the step's budget.
 func preparationStep(ctx context.Context, root string, status *core.Watch[preparationSnapshot], step string, timeout time.Duration) (preparationStepBudget, error) {
 	budget := newPreparationStepBudget(step, timeout)
+	if status == nil {
+		return budget, nil
+	}
 	snapshot := status.Borrow()
 	snapshot.state = core.HarnessPreparationPreparing{Step: step, SinceMs: time.Now().UnixMilli()}
 	snapshot.stepDeadline = budget.deadline
@@ -985,10 +987,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	var sessionGitConfigInclude *string
-	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
-		sessionGitConfigInclude = &include
-	}
 	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
 	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
 		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)
@@ -996,24 +994,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return errors.New("the worker's Fastino key was already initialized")
 		}
 	}
-	targetEnvironment := maps.Clone(config.TargetEnvironment)
-	if targetEnvironment == nil {
-		targetEnvironment = map[string]string{}
-	}
-	maps.Copy(targetEnvironment, config.Environment)
-	delete(targetEnvironment, core.FastinoKeyEnvironment)
-	delete(targetEnvironment, core.SessionGitConfigIncludePath)
-	config.Environment = targetEnvironment
 	startupDirectory, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 	root = resolveRelativeWorkerRoot(root, startupDirectory)
-	resolveRelativeHarnessHome(&config, startupDirectory)
-	if config.NoGithubCredentials {
-		core.RemoveGithubAuthenticationEnvironment(config.Environment)
-		core.RemoveGithubAuthenticationEnvironment(config.TargetEnvironment)
-	}
+	initializeLaunchEnvironment(&config, startupDirectory)
 	checkpointOnly := config.RunMode == core.WorkerRunModeCheckpointOnly
 	RecordStartupStep(root, "policy")
 	if !checkpointOnly {
@@ -1367,17 +1353,15 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 
 	preparationSetup := harnessPreparationSetup{
-		root:                    root,
-		config:                  config,
-		relay:                   relay,
-		restarting:              restarting,
-		sessionGitConfigInclude: sessionGitConfigInclude,
-		credentials:             credentials,
-		kimiTaskHome:            kimiTaskHome,
-		antigravityTaskHome:     antigravityTaskHome,
-		resumeSession:           resumeSession,
-		nativeSessionHistory:    nativeSessionHistory,
-		capture:                 capture,
+		root:                 root,
+		config:               config,
+		relay:                relay,
+		restarting:           restarting,
+		kimiTaskHome:         kimiTaskHome,
+		antigravityTaskHome:  antigravityTaskHome,
+		resumeSession:        resumeSession,
+		nativeSessionHistory: nativeSessionHistory,
+		capture:              capture,
 	}
 	prepTask := core.Spawn(func() preparationOutcome {
 		return superviseHarnessPreparation(preparationContext, preparationCancel, preparationSetup, dispatchWake, preparationStatus)
@@ -1860,6 +1844,20 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		}
 		config.Environment = maps.Clone(environment)
 		applied = true
+		if status == nil {
+			// The running worker already owns any install in progress.
+			// Resolve the same mise runtime and PATH without starting
+			// another install.
+			mise, err := harnessinstall.EnsureMiseRuntime(ctx, environment)
+			if err != nil {
+				return nil, err
+			}
+			if err := projectToolsApplyEnvironment(environment, roots, &mise); err != nil {
+				return nil, err
+			}
+			config.Environment = environment
+			return nil, nil
+		}
 		snapshot := status.Borrow()
 		snapshot.state = core.HarnessPreparationPreparing{Step: "Install project tools", SinceMs: time.Now().UnixMilli()}
 		// Planning has no bound of its own; its threads get a local step's.
@@ -1923,32 +1921,74 @@ func retainChangedEnvironment(environment, explicit, base map[string]string) {
 	}
 }
 
-// prepareAndStartHarness prepares the session's harness and starts its
-// bridge. ctx and cancel are the preparation's cancellation token.
-func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *core.Watch[preparationSnapshot]) (*runningHarness, error) {
-	root := setup.root
-	config := setup.config
+// initializeLaunchEnvironment merges the target environment under the
+// launch environment without the worker's own directives, resolves a
+// relative harness home and drops GitHub authentication when the launch has
+// none. Startup and an in-place restart share it.
+func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirectory string) {
+	// The config owns its maps, as Rust's does; the caller's stay untouched.
+	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
+	environment := maps.Clone(config.TargetEnvironment)
+	if environment == nil {
+		environment = map[string]string{}
+	}
+	maps.Copy(environment, config.Environment)
+	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
+		delete(environment, directive)
+	}
+	config.Environment = environment
+	resolveRelativeHarnessHome(config, startupDirectory)
+	if config.NoGithubCredentials {
+		core.RemoveGithubAuthenticationEnvironment(config.Environment)
+		core.RemoveGithubAuthenticationEnvironment(config.TargetEnvironment)
+	}
+}
+
+// preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
+// launch.
+type preparedHarnessEnvironment struct {
+	launch                       *PreparedHarnessLaunch
+	profileRegistration          bool
+	managedSubagent              bool
+	subagentRole                 *core.SubagentMcpRole
+	boundaryMailboxHookAvailable bool
+	mailboxDeliveryMode          *core.MailboxDeliveryMode
+	projectToolsInstall          *projectToolsInstall
+}
+
+// prepareHarnessEnvironment builds the process environment and its
+// worker-owned files for every primary harness launch, including a
+// replacement of the bridge in a running worker (status nil). ctx is the
+// preparation's cancellation token. The returned launch owns its runtime
+// leases.
+func prepareHarnessEnvironment(
+	ctx context.Context,
+	root string,
+	config *core.WorkerLaunchConfig,
+	relay *RelayCell,
+	status *core.Watch[preparationSnapshot],
+	recordLaunchBaseline bool,
+) (*preparedHarnessEnvironment, error) {
 	config.Environment = maps.Clone(config.Environment)
 	if config.Environment == nil {
 		config.Environment = map[string]string{}
 	}
-	relay := setup.relay
-	credentials := setup.credentials
 	projectToolsRoots, err := projectToolsTakeRoots(config.Environment)
 	if err != nil {
 		return nil, err
 	}
 	managedSubagent := config.IsManagedSubagent()
+	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
 	reviewTools := config.ReviewTools()
 	var subagentRole *core.SubagentMcpRole
 	if role, ok := config.SubagentMCPRole(); ok {
 		subagentRole = &role
 	}
 	credentialHome := func() (string, error) {
-		if credentials.err != nil {
-			return "", errors.New(credentials.err.Error())
+		if credentialsErr != nil {
+			return "", errors.New(credentialsErr.Error())
 		}
-		return credentials.endpoint.Home, nil
+		return credentialsEndpoint.Home, nil
 	}
 	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", localPreparationStepTimeout)
 	if err != nil {
@@ -1975,7 +2015,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	if config.Harness == core.HarnessKindOpenCode {
 		// Retained launch files can predate the explicit OpenCode config pin.
-		endpoint, err := credentialEndpoint(&config)
+		endpoint, err := credentialEndpoint(config)
 		if err != nil {
 			return nil, errors.New(err.Error())
 		}
@@ -1994,14 +2034,17 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		return nil, err
 	}
 	noGithubCredentials := config.NoGithubCredentials
-	gitConfigInclude := setup.sessionGitConfigInclude
+	var gitConfigInclude *string
+	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
+		gitConfigInclude = &include
+	}
 	explicitEnvironment := maps.Clone(config.Environment)
 	delete(explicitEnvironment, core.SessionManagedSubagentEnv)
 	delete(explicitEnvironment, core.SessionRawLaunchRecordEnv)
 	delete(explicitEnvironment, core.SessionMessageMCPEnv)
 	// Credential sync installs the session's slopcop login in its harness
 	// home.
-	slopcopEndpoint, slopcopErr := credentialEndpoint(&config)
+	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
 	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (map[string]string, error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
@@ -2062,7 +2105,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		}
 	}
 
-	if recordRawLaunch && !setup.restarting {
+	if recordRawLaunch && recordLaunchBaseline {
 		budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 		if err != nil {
 			return nil, err
@@ -2194,7 +2237,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			return claudeProfile{registered, mailboxHookAvailable}, nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("prepare Claude profile: %w", err)
 		}
 		boundaryMailboxHookAvailable = configured.mailboxHookAvailable
 		profileRegistration = configured.registered
@@ -2215,7 +2258,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			return configureAntigravityMailboxHook(root, sessionID, home)
 		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("prepare Antigravity profile: %w", err)
 		}
 		boundaryMailboxHookAvailable = available
 		mode := core.MailboxDeliveryModeTurnBoundary
@@ -2277,21 +2320,12 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		}
 		profileRegistration = true
 	}
-	{
-		guard := relay.Lock()
-		guard.SetSteeringDeliveryMode(config.Harness, boundaryMailboxHookAvailable)
-		// Resolved before the harness starts, so no hook can drain earlier.
-		if mailboxDeliveryMode != nil {
-			guard.SetMailboxDeliveryMode(*mailboxDeliveryMode)
-		}
-		guard.Unlock()
-	}
-	if config.PreparesReview() {
+	if status != nil && config.PreparesReview() {
 		budget, err := preparationStep(ctx, root, status, "review-gate", localPreparationStepTimeout)
 		if err != nil {
 			return nil, err
 		}
-		launch := config
+		launch := *config
 		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("review gate preparation cancelled")
@@ -2316,7 +2350,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	projectToolsApplied := false
 	var projectToolsPlanned *projectToolsInstall
 	if projectToolsRoots != nil {
-		projectToolsApplied, projectToolsPlanned, err = prepareProjectTools(ctx, root, *projectToolsRoots, &config, baseEnvironment, status, relay)
+		projectToolsApplied, projectToolsPlanned, err = prepareProjectTools(ctx, root, *projectToolsRoots, config, baseEnvironment, status, relay)
 		if err != nil {
 			return nil, err
 		}
@@ -2349,7 +2383,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		return nil, err
 	}
 	preparedHarness, err := boundedPreparationStep(ctx, &harnessBudget, func(ctx context.Context) (*PreparedHarnessLaunch, error) {
-		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(&config))
+		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
 		if err != nil {
 			return nil, err
 		}
@@ -2362,14 +2396,6 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	if err != nil {
 		return nil, err
 	}
-	// The preparation owns the runtime leases until the running harness
-	// takes them; every failure below releases them.
-	leasesTaken := false
-	defer func() {
-		if !leasesTaken {
-			preparedHarness.Release()
-		}
-	}()
 	if projectToolsRoots != nil && projectToolsApplied {
 		if err := projectToolsApplyEnvironment(preparedHarness.environment, *projectToolsRoots, nil); err != nil {
 			guard := relay.Lock()
@@ -2378,6 +2404,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			})
 			guard.Unlock()
 			if recordErr != nil {
+				preparedHarness.Release()
 				return nil, recordErr
 			}
 		}
@@ -2388,6 +2415,49 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			preparedHarness.Spec.Environment = map[string]string{}
 		}
 		maps.Copy(preparedHarness.Spec.Environment, preparedHarness.environment)
+	}
+	return &preparedHarnessEnvironment{
+		launch:                       preparedHarness,
+		profileRegistration:          profileRegistration,
+		managedSubagent:              managedSubagent,
+		subagentRole:                 subagentRole,
+		boundaryMailboxHookAvailable: boundaryMailboxHookAvailable,
+		mailboxDeliveryMode:          mailboxDeliveryMode,
+		projectToolsInstall:          projectToolsPlanned,
+	}, nil
+}
+
+// prepareAndStartHarness prepares the session's harness and starts its
+// bridge. ctx and cancel are the preparation's cancellation token.
+func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *core.Watch[preparationSnapshot]) (*runningHarness, error) {
+	root := setup.root
+	config := setup.config
+	relay := setup.relay
+	environment, err := prepareHarnessEnvironment(ctx, root, &config, relay, status, !setup.restarting)
+	if err != nil {
+		return nil, err
+	}
+	preparedHarness := environment.launch
+	profileRegistration := environment.profileRegistration
+	managedSubagent := environment.managedSubagent
+	subagentRole := environment.subagentRole
+	projectToolsPlanned := environment.projectToolsInstall
+	// The preparation owns the runtime leases until the running harness
+	// takes them; every failure below releases them.
+	leasesTaken := false
+	defer func() {
+		if !leasesTaken {
+			preparedHarness.Release()
+		}
+	}()
+	{
+		guard := relay.Lock()
+		guard.SetSteeringDeliveryMode(config.Harness, environment.boundaryMailboxHookAvailable)
+		// Resolved before the harness starts, so no hook can drain earlier.
+		if environment.mailboxDeliveryMode != nil {
+			guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)
+		}
+		guard.Unlock()
 	}
 	var managedCacheRoot *string
 	if preparedHarness.managed != nil {
@@ -3456,29 +3526,6 @@ func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
 	return HarnessTurnPolicyDisabled
 }
 
-// inPlaceRestartStep runs a blocking preparation step for an in-place
-// harness restart within localPreparationStepTimeout; timedOut reports a
-// step that did not finish in time.
-func inPlaceRestartStep[T any](ctx context.Context, work func() (T, error)) (value T, err error, timedOut bool) {
-	stepCtx, stop := context.WithTimeout(ctx, localPreparationStepTimeout)
-	defer stop()
-	type outcome struct {
-		value T
-		err   error
-	}
-	result, joinErr := core.SpawnBlocking(func() outcome {
-		value, err := work()
-		return outcome{value: value, err: err}
-	}).Join(stepCtx)
-	if joinErr != nil {
-		if stepCtx.Err() != nil && ctx.Err() == nil {
-			return value, nil, true
-		}
-		return value, joinErr, false
-	}
-	return result.value, result.err, false
-}
-
 // restartHarnessInPlaceResponse answers RestartHarnessInPlace: it restarts
 // only the harness bridge under the updated launch configuration while the
 // in-place move hold of the operation holds dispatch.
@@ -3515,71 +3562,25 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	launchConfig := request.LaunchConfig
 	persistedLaunchConfig := request.LaunchConfig
-	// Apply the same target_environment merge, policy enforcement,
-	// staged-home env, and $MJ_KEEP_DIR setup as initial startup
-	// (RunDaemonOwned / PrepareManagedHarness) so managed harness discovery
-	// sees the target's XDG_CACHE_HOME/PATH and the restarted bridge keeps
-	// $MJ_KEEP_DIR.
-	mergedEnvironment := maps.Clone(launchConfig.TargetEnvironment)
-	if mergedEnvironment == nil {
-		mergedEnvironment = map[string]string{}
+	startupDirectory, err := os.Getwd()
+	if err != nil {
+		return answer(compactionError(core.RelayErrorCodeInvalidState, fmt.Sprintf("resolve worker startup directory: %v", err)))
 	}
-	strip := func(environment map[string]string) {
-		delete(environment, core.SessionNitroMbxEnv)
-		delete(environment, core.SessionGitConfigIncludePath)
-		delete(environment, core.FastinoKeyEnvironment)
-	}
-	strip(mergedEnvironment)
-	maps.Copy(mergedEnvironment, launchConfig.Environment)
-	strip(mergedEnvironment)
-	launchConfig.Environment = mergedEnvironment
-	launchConfig.TargetEnvironment = maps.Clone(launchConfig.TargetEnvironment)
-	if startupDirectory, err := os.Getwd(); err == nil {
-		resolveRelativeHarnessHome(&launchConfig, startupDirectory)
-	}
-	if launchConfig.NoGithubCredentials {
-		core.RemoveGithubAuthenticationEnvironment(launchConfig.Environment)
-		core.RemoveGithubAuthenticationEnvironment(launchConfig.TargetEnvironment)
-	}
+	initializeLaunchEnvironment(&launchConfig, startupDirectory)
 	if err := enforceExecutionPolicy(&launchConfig); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("enforce execution policy for in-place harness restart: %v", err)))
 	}
-	if launchConfig.Harness == core.HarnessKindOpenCode {
-		if endpoint, err := credentialEndpoint(&launchConfig); err == nil {
-			launchConfig.Harness.ConfigureStagedHomeEnvironment(endpoint.Home, launchConfig.Environment)
-		}
-	}
-	keepCwd, keepSessionID := launchConfig.Cwd, launchConfig.SessionID
-	keepEnvironment := maps.Clone(launchConfig.Environment)
-	_, keepErr, keepTimedOut := inPlaceRestartStep(ctx, func() (string, error) {
-		return core.InstallSessionKeepDir(keepCwd, keepSessionID, keepEnvironment)
-	})
-	switch {
-	case keepTimedOut:
-		slog.Warn("session keep directory preparation timed out during in-place harness restart",
-			"session_id", launchConfig.SessionID, "cwd", launchConfig.Cwd, "timeout", localPreparationStepTimeout)
-	case keepErr != nil:
-		slog.Warn("could not prepare the session keep directory during in-place harness restart",
-			"session_id", launchConfig.SessionID, "cwd", launchConfig.Cwd, "error", keepErr)
-	default:
-		launchConfig.Environment = keepEnvironment
-	}
-	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
-	prepared, err := PrepareHarnessLaunch(ctx, launchConfig.Harness, launchConfig.HarnessRuntime, launchConfig.ExecutionPolicy, primarySupervisorSpec(&launchConfig))
+	environment, err := prepareHarnessEnvironment(ctx, relayRoot, &launchConfig, relay, nil, false)
 	if err != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("prepare updated harness launch: %v", err)))
 	}
-	if err := freezeNodeEntrypoints(ctx, relayRoot, prepared); err != nil {
-		prepared.Release()
-		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("freeze updated harness entrypoints: %v", err)))
-	}
+	prepared := environment.launch
+	boundaryMailboxHookAvailable := environment.boundaryMailboxHookAvailable
+	updatedMailboxDeliveryMode := environment.mailboxDeliveryMode
+	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
 	additionalDirectories := acpAdditionalDirectories(&launchConfig)
 	extendWritableDirectories(launchConfig.Harness, prepared.environment, &additionalDirectories)
-	for _, name := range []string{core.SessionGitConfigIncludePath, core.SessionManagedSubagentEnv,
-		core.SessionRawLaunchRecordEnv, core.SessionMessageMCPEnv, core.SessionProjectToolsRoots} {
-		delete(prepared.environment, name)
-	}
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness
@@ -3587,83 +3588,6 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	if updatedHarness == core.HarnessKindClaude {
 		if path, ok := core.ClaudeOauthLoginPath(launchConfig.Environment); ok {
 			updatedClaudeLoginPath = &path
-		}
-	}
-	boundaryMailboxHookAvailable := false
-	var updatedMailboxDeliveryMode *core.MailboxDeliveryMode
-	if updatedEndpointErr == nil {
-		hookSessionID, hookHome := launchConfig.SessionID, updatedEndpoint.Home
-		verifyHook := func(name string, configure func(string, string, string) (bool, error)) bool {
-			available, err, timedOut := inPlaceRestartStep(ctx, func() (bool, error) {
-				return configure(relayRoot, hookSessionID, hookHome)
-			})
-			switch {
-			case timedOut:
-				slog.Warn(name+" mailbox hook verification timed out during in-place harness restart",
-					"session_id", launchConfig.SessionID)
-				return false
-			case err != nil:
-				slog.Warn("could not verify "+name+" mailbox hook during in-place harness restart",
-					"session_id", launchConfig.SessionID, "error", err)
-				return false
-			}
-			return available
-		}
-		switch updatedHarness {
-		case core.HarnessKindClaude:
-			var role *core.SubagentMcpRole
-			if subagentRole, ok := launchConfig.SubagentMCPRole(); ok {
-				role = &subagentRole
-			}
-			oracle, orchestratorsEnabled := launchConfig.Oracle, launchConfig.OrchestratorsEnabled
-			subtleSubagents := launchConfig.SubtleSubagents
-			reviewTools := launchConfig.ReviewTools()
-			// profileErr is the preparation's own error; the step's error
-			// is the task's (Rust's JoinError).
-			type claudeProfile struct {
-				available  bool
-				profileErr error
-			}
-			profile, taskErr, timedOut := inPlaceRestartStep(ctx, func() (claudeProfile, error) {
-				// An in-place profile switch replaces these files with the
-				// destination profile. Restore the worker-owned servers and
-				// permissions before Claude reads them.
-				if _, err := configureClaudeSubagentMCP(relayRoot, hookSessionID, hookHome, role, oracle, orchestratorsEnabled, subtleSubagents, reviewTools); err != nil {
-					return claudeProfile{profileErr: err}, nil
-				}
-				available, err := configureClaudeMailboxHook(relayRoot, hookSessionID, hookHome)
-				return claudeProfile{available: available, profileErr: err}, nil
-			})
-			switch {
-			case timedOut:
-				prepared.Release()
-				return answer(compactionError(core.RelayErrorCodeInternal,
-					"Claude profile preparation timed out during in-place harness restart"))
-			case taskErr != nil:
-				prepared.Release()
-				return answer(compactionError(core.RelayErrorCodeInternal,
-					fmt.Sprintf("Claude profile task failed during in-place harness restart: %v", taskErr)))
-			case profile.profileErr != nil:
-				prepared.Release()
-				return answer(compactionError(core.RelayErrorCodeInternal,
-					fmt.Sprintf("prepare Claude profile for in-place harness restart: %v", profile.profileErr)))
-			}
-			boundaryMailboxHookAvailable = profile.available
-		case core.HarnessKindAntigravity:
-			boundaryMailboxHookAvailable = verifyHook("Antigravity", configureAntigravityMailboxHook)
-			mode := core.MailboxDeliveryModeTurnBoundary
-			if boundaryMailboxHookAvailable {
-				mode = core.MailboxDeliveryModeToolBoundary
-			}
-			updatedMailboxDeliveryMode = &mode
-		case core.HarnessKindCodex:
-			provider, err, timedOut := inPlaceRestartStep(ctx, func() (*core.CodexProvider, error) {
-				return core.ReadCodexProvider(hookHome, nil)
-			})
-			if err == nil && !timedOut {
-				mode := core.MailboxDeliveryModeForCodexProvider(provider)
-				updatedMailboxDeliveryMode = &mode
-			}
 		}
 	}
 	resolved := make(chan error, 1)
