@@ -10,9 +10,9 @@
 // *core.JoinHandle, aborted through the cancel function of the context its
 // task runs under; a watch channel is a *core.Watch; a TaskTracker is a
 // *sync.WaitGroup. The ACP command channel and the dispatch wake channel are
-// commandChannel and dispatchWakeChannel below, because their senders must
-// see a receiver that is gone, and dispatch must reserve command capacity
-// before it claims durable work.
+// commandChannel (worker_runtime_channels.go) and dispatchWakeChannel below,
+// because their senders must see a receiver that is gone, and dispatch must
+// reserve command capacity before it claims durable work.
 
 //go:build unix
 
@@ -264,7 +264,7 @@ type acpPreparationSetup struct {
 type preparedAcpSetup struct {
 	commandsTx          *commandChannel
 	commandsRx          <-chan CommandRequest
-	eventsTx            chan<- core.RuntimeEvent
+	eventsTx            *runtimeEventQueue
 	eventsRx            <-chan core.RuntimeEvent
 	userShells          *UserShellRegistry
 	reviewer            *reviewCapture
@@ -341,7 +341,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	relay := setup.relay
 	root := setup.root
 	commands := newCommandChannel(acpCommandChannelCapacity)
-	events := make(chan core.RuntimeEvent, acpEventChannelCapacity)
+	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	guard := relay.Lock()
 	state := guard.OperationalState()
@@ -487,7 +487,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		commandsTx:          commands,
 		commandsRx:          commands.receiver(),
 		eventsTx:            events,
-		eventsRx:            events,
+		eventsRx:            events.receiver(),
 		userShells:          userShells,
 		reviewer:            reviewer,
 		subagents:           subagents,
@@ -3355,186 +3355,15 @@ func (w *dispatchWakeChannel) closeReceiver() {
 // this runtime and the ACP runtime receives from receiver(). Dispatch
 // reserves capacity before it claims durable work, so out-of-band senders
 // (compaction, elicitation answers) compete for the same slots instead of
-// stealing one a claim already counted on. A command counts against the
-// capacity until the receiver takes it.
-//
-// out is a Go channel buffered to the capacity, so the receiver frees a
-// slot in the same step that takes a command. Every sender decides under mu,
-// keeping len(out)+reserved within the capacity, so a reserved slot is
-// always free when its permit sends.
-type commandChannel struct {
-	mu       sync.Mutex
-	capacity int
-	// reserved counts outstanding permits.
-	reserved int
-	// changed is closed and replaced whenever a permit is released or the
-	// receiver closes.
-	changed chan struct{}
-	// out holds the accepted commands not yet taken by the receiver.
-	out chan CommandRequest
-	// closed is closed when the receiver is gone.
-	closed    chan struct{}
-	closeOnce sync.Once
-}
+// stealing one a claim already counted on.
+type commandChannel = boundedChannel[CommandRequest]
 
 // commandPermit is one reserved slot of a commandChannel (Rust:
-// mpsc::Permit). Exactly one of send or release must be called.
-type commandPermit struct {
-	channel *commandChannel
-}
-
-var (
-	// errCommandChannelFull is Rust's TrySendError::Full.
-	errCommandChannelFull = errors.New("no available capacity")
-	// errCommandChannelClosed is Rust's TrySendError::Closed and SendError.
-	errCommandChannelClosed = errors.New("channel closed")
-)
-
-// commandChannelRecheck is how often a sender waiting for room looks again.
-// The receiver takes commands straight from the Go channel and tells no one,
-// so a full channel is looked at again on this interval as well as on every
-// permit release.
-const commandChannelRecheck = 10 * time.Millisecond
+// mpsc::Permit).
+type commandPermit = boundedPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
-	if capacity <= 0 {
-		panic("mpsc bounded channel requires buffer > 0")
-	}
-	return &commandChannel{
-		capacity: capacity,
-		changed:  make(chan struct{}),
-		out:      make(chan CommandRequest, capacity),
-		closed:   make(chan struct{}),
-	}
-}
-
-// receiver is the receiving side, which the ACP runtime drains.
-func (c *commandChannel) receiver() <-chan CommandRequest { return c.out }
-
-// isClosedLocked is whether the receiver is gone.
-func (c *commandChannel) isClosedLocked() bool {
-	select {
-	case <-c.closed:
-		return true
-	default:
-		return false
-	}
-}
-
-// notifyLocked wakes everyone waiting for a change.
-func (c *commandChannel) notifyLocked() {
-	close(c.changed)
-	c.changed = make(chan struct{})
-}
-
-// availableLocked is the capacity neither queued nor reserved.
-func (c *commandChannel) availableLocked() int {
-	return c.capacity - len(c.out) - c.reserved
-}
-
-// closeReceiver is Rust's drop of the receiver: queued commands are dropped
-// and later sends fail.
-func (c *commandChannel) closeReceiver() {
-	c.closeOnce.Do(func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		close(c.closed)
-		for {
-			select {
-			case <-c.out:
-				continue
-			default:
-			}
-			break
-		}
-		c.notifyLocked()
-	})
-}
-
-// availableCapacity is how many commands can be sent without waiting (Rust:
-// Sender::capacity).
-func (c *commandChannel) availableCapacity() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return max(c.availableLocked(), 0)
-}
-
-// tryReserve reserves one slot; false when the channel is full or closed.
-func (c *commandChannel) tryReserve() (commandPermit, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.isClosedLocked() || c.availableLocked() <= 0 {
-		return commandPermit{}, false
-	}
-	c.reserved++
-	return commandPermit{channel: c}, true
-}
-
-// trySend sends without waiting: errCommandChannelFull or
-// errCommandChannelClosed when it cannot.
-func (c *commandChannel) trySend(request CommandRequest) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.isClosedLocked() {
-		return errCommandChannelClosed
-	}
-	if c.availableLocked() <= 0 {
-		return errCommandChannelFull
-	}
-	c.out <- request
-	return nil
-}
-
-// send waits for a slot; errCommandChannelClosed once the receiver is gone.
-func (c *commandChannel) send(ctx context.Context, request CommandRequest) error {
-	for {
-		c.mu.Lock()
-		if c.isClosedLocked() {
-			c.mu.Unlock()
-			return errCommandChannelClosed
-		}
-		if c.availableLocked() > 0 {
-			c.out <- request
-			c.mu.Unlock()
-			return nil
-		}
-		changed := c.changed
-		c.mu.Unlock()
-		recheck := time.NewTimer(commandChannelRecheck)
-		select {
-		case <-changed:
-		case <-c.closed:
-		case <-recheck.C:
-		case <-ctx.Done():
-			recheck.Stop()
-			return ctx.Err()
-		}
-		recheck.Stop()
-	}
-}
-
-// send queues request in the reserved slot.
-func (p commandPermit) send(request CommandRequest) {
-	c := p.channel
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reserved--
-	if c.isClosedLocked() {
-		// Rust's Permit::send to a dropped receiver drops the value.
-		c.notifyLocked()
-		return
-	}
-	// The reservation kept this slot free, so the send cannot wait.
-	c.out <- request
-}
-
-// release gives the reserved slot back unused.
-func (p commandPermit) release() {
-	c := p.channel
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reserved--
-	c.notifyLocked()
+	return newBoundedChannel[CommandRequest](capacity)
 }
 
 // inPlaceHarnessRestartGuard holds the relay's in-place restart reservation

@@ -32,8 +32,9 @@ func TestUserShellRestoresGithubWrapperAfterLoginProfile(t *testing.T) {
 		"GITHUB_TOKEN":  "also-stale",
 		githubCLIBinEnv: bin,
 	}
-	events := make(chan core.RuntimeEvent, 16)
-	shells := NewUserShellRegistry(cwd, environment, events)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
+	shells := NewUserShellRegistry(cwd, environment, eventsQueue)
 	defer shells.Close()
 	if err := shells.Start(
 		"shell-github-path",
@@ -64,8 +65,9 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cwd, "marker-file"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	events := make(chan core.RuntimeEvent, 16)
-	shells := NewUserShellRegistry(cwd, map[string]string{"PATH": bin}, events)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
+	shells := NewUserShellRegistry(cwd, map[string]string{"PATH": bin}, eventsQueue)
 	defer shells.Close()
 	if err := shells.Start("shell-ls", "ls -a"); err != nil {
 		t.Fatal(err)
@@ -81,8 +83,9 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 
 func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 	cwd := t.TempDir()
-	events := make(chan core.RuntimeEvent, 64)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
 	defer shells.Close()
 	if err := shells.Start(
 		"inherited-pipes",
@@ -117,8 +120,8 @@ func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 
 func TestCoordinatorDropRetainsShellCleanupUntilProcessesStop(t *testing.T) {
 	cwd := t.TempDir()
-	events := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, events)
+	eventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
 	completion := shells.completionTracker()
 	if err := shells.Start("coordinator-drop", "sleep 60 & wait"); err != nil {
 		t.Fatal(err)

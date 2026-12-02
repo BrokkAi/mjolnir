@@ -19,6 +19,50 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func TestRemoteEndpointJSONWorksWithOldAndNewDiscoveryClients(t *testing.T) {
+	old := map[string]any{
+		"protocol_version": 1,
+		"build_version":    "2.0.0",
+		"control_address":  "127.0.0.1:8787",
+		"token":            "control",
+		"instance_id":      "started",
+	}
+	encoded, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var endpoint DaemonEndpoint
+	if err := json.Unmarshal(encoded, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.APIAddress != nil || endpoint.APIToken != nil {
+		t.Fatalf("an old endpoint decoded with an HTTP API: %v %v", endpoint.APIAddress, endpoint.APIToken)
+	}
+	old["api_address"] = "[::1]:8788"
+	old["api_token"] = "api"
+	if encoded, err = json.Marshal(old); err != nil {
+		t.Fatal(err)
+	}
+	endpoint = DaemonEndpoint{}
+	if err := json.Unmarshal(encoded, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip map[string]any
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip["api_address"] != "[::1]:8788" {
+		t.Fatalf("api_address %v", roundTrip["api_address"])
+	}
+	if roundTrip["api_token"] != "api" {
+		t.Fatalf("api_token %v", roundTrip["api_token"])
+	}
+}
+
 func TestDetectsLogOptionsWithoutMatchingOptionValues(t *testing.T) {
 	for _, row := range []struct {
 		args     []string
@@ -212,6 +256,17 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	if lease.Endpoint.InstanceID != endpoint.InstanceID {
 		t.Fatal("the tunnel reaches another daemon")
 	}
+	url, token, ok := lease.APIEndpoint()
+	if !ok {
+		t.Fatal("the remote publishes its HTTP API")
+	}
+	if lease.LocalAPIAddr.Port() == lease.LocalAddr.Port() {
+		t.Fatal("the control and HTTP forwards share a local port")
+	}
+	http, err := NewHttpDaemonClient(url, token)
+	must(err)
+	_, err = HttpGetJSON[any](ctx, http, "/api/v1/options")
+	must(err)
 	must(lease.Terminate(ctx))
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)

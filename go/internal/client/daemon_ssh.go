@@ -215,12 +215,22 @@ func sshLines(text string) []string {
 // SshLease is process-private transport ownership. Closing the lease stops
 // and reaps SSH; it never stops the remote daemon.
 type SshLease struct {
-	LocalAddr netip.AddrPort
-	Endpoint  DaemonEndpoint
-	child     *core.SupervisedChild
+	LocalAddr    netip.AddrPort
+	LocalAPIAddr *netip.AddrPort
+	Endpoint     DaemonEndpoint
+	child        *core.SupervisedChild
 	// clientLog is the Windows ssh client log (redirectClientLog); empty
 	// elsewhere.
 	clientLog string
+}
+
+// APIEndpoint is the forwarded HTTP API's base URL and bearer token, ok
+// false when the remote daemon publishes none.
+func (l *SshLease) APIEndpoint() (baseURL, token string, ok bool) {
+	if l.LocalAPIAddr == nil || l.Endpoint.APIToken == nil || *l.Endpoint.APIToken == "" {
+		return "", "", false
+	}
+	return "http://" + l.LocalAPIAddr.String(), *l.Endpoint.APIToken, true
 }
 
 // Metadata is the credentials for the forwarded connection, never persisted
@@ -342,6 +352,21 @@ func openWithPort(
 			"-o", "BatchMode=yes",
 		)
 		forward := []string{"-L", fmt.Sprintf("127.0.0.1:%d:%s", localAddr.Port(), forwardDestination(endpoint.ControlAddress))}
+		var localAPIAddr *netip.AddrPort
+		if endpoint.APIAddress != nil && endpoint.APIToken != nil && *endpoint.APIToken != "" {
+			apiPort, err := port()
+			if err != nil {
+				removeClientLog(clientLog)
+				return nil, err
+			}
+			if apiPort == localAddr.Port() {
+				removeClientLog(clientLog)
+				return nil, errors.New("SSH control and HTTP forwards need distinct local ports")
+			}
+			forward = append(forward, "-L", fmt.Sprintf("127.0.0.1:%d:%s", apiPort, forwardDestination(*endpoint.APIAddress)))
+			address := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), apiPort)
+			localAPIAddr = &address
+		}
 		if runtime.GOOS == "windows" {
 			args = append(append(args, forward...), placement.SSHArgs...)
 		} else {
@@ -353,7 +378,7 @@ func openWithPort(
 			removeClientLog(clientLog)
 			return nil, err
 		}
-		lease := &SshLease{LocalAddr: localAddr, Endpoint: endpoint, child: child, clientLog: clientLog}
+		lease := &SshLease{LocalAddr: localAddr, LocalAPIAddr: localAPIAddr, Endpoint: endpoint, child: child, clientLog: clientLog}
 		fresh, exited, err := sshTunnelReady(ctx, placement, remoteInstance, intent, lease)
 		if err != nil {
 			lease.Close()
@@ -486,7 +511,9 @@ func sshProbeUntilReady(
 			if err != nil {
 				return nil, err
 			}
-			if fresh.InstanceID != lease.Endpoint.InstanceID || fresh.ControlAddress != lease.Endpoint.ControlAddress {
+			if fresh.InstanceID != lease.Endpoint.InstanceID || fresh.ControlAddress != lease.Endpoint.ControlAddress ||
+				!sshOptionEqual(fresh.APIAddress, lease.Endpoint.APIAddress) ||
+				!sshOptionEqual(fresh.APIToken, lease.Endpoint.APIToken) {
 				return &fresh, nil
 			}
 			delay = min(delay*2, maxProbeDelay)
@@ -543,4 +570,12 @@ func proveStream(ctx context.Context, stream net.Conn, token string) (bool, erro
 		return false, nil
 	}
 	return hmac.Equal(IdentityProof(token, nonce).Sum(nil), proof.Mac), nil
+}
+
+// sshOptionEqual is Rust's Option PartialEq.
+func sshOptionEqual[T comparable](left, right *T) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }

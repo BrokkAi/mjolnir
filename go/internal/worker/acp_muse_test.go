@@ -20,11 +20,12 @@ import (
 
 // museRuntime runs the ACP runtime as Rust's `spawn(run(spec, receiver,
 // sender))` does and returns its command and event channels and its result.
-func museRuntime(spec LaunchSpec) (chan CommandRequest, chan core.RuntimeEvent, <-chan error) {
+func museRuntime(spec LaunchSpec) (chan CommandRequest, <-chan core.RuntimeEvent, <-chan error) {
 	commands := make(chan CommandRequest, 16)
-	events := make(chan core.RuntimeEvent, 128)
+	eventsQueue := newRuntimeEventQueue(128)
+	events := eventsQueue.receiver()
 	result := make(chan error, 1)
-	go func() { result <- Run(spec, commands, events) }()
+	go func() { result <- Run(spec, commands, eventsQueue) }()
 	return commands, events, result
 }
 

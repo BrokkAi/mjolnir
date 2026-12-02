@@ -125,7 +125,11 @@ func testContainerSpec(mounts []string) *containerSpec {
 // The container is its own machine: a private network and PID namespace,
 // one data volume, and no implicit host home or path.
 func TestADaemonContainerSharesNothingButItsVolume(t *testing.T) {
-	args := testContainerSpec([]string{"/srv/project"}).runCommand()
+	spec := testContainerSpec([]string{"/srv/project"})
+	if spec.nameWithAPIPort(containerAPIPort) == spec.nameWithAPIPort(8789) {
+		t.Fatal("the container name does not depend on the HTTP API port")
+	}
+	args := spec.runCommand()
 	has := func(wanted string) bool {
 		for _, arg := range args {
 			if arg == wanted {
@@ -135,6 +139,9 @@ func TestADaemonContainerSharesNothingButItsVolume(t *testing.T) {
 		return false
 	}
 	if !has("--publish=127.0.0.1::8787") {
+		t.Fatalf("args = %q", args)
+	}
+	if !has("--publish=127.0.0.1::8788") {
 		t.Fatalf("args = %q", args)
 	}
 	if !has("--volume=mj-instance-data:/var/lib/mjolnir") {

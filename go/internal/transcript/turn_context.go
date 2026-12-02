@@ -476,21 +476,19 @@ func (c *TurnContext) SetTrustedUserInputs(durable []core.TrustedUserInput) {
 	history.liveIDs = nil
 }
 
-// RecordPendingTrustedUserInput records the answer, then enqueues its echo
-// with publish. Rust publishes under the lock into a channel slot reserved
-// beforehand; a Go channel has no reserved slot, and a send under the lock
-// could wait on the relay coordinator, which takes this lock. publish runs
-// after the record and outside the lock instead: the echo still cannot
-// arrive before the answer it matches.
+// RecordPendingTrustedUserInput records the answer and enqueues its echo in
+// the same order. publish runs under the lock, so it must only send into a
+// channel slot already reserved: a send that waits for the relay
+// coordinator, which takes this lock, would deadlock.
 func (c *TurnContext) RecordPendingTrustedUserInput(elicitationID string, input core.TrustedUserInput, publish func()) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	history := &c.state.trustedUserInputs
 	input.ID = fmt.Sprintf("pending:%d:%s", history.nextPendingID, elicitationID)
 	history.nextPendingID++
 	history.pending = append(history.pending, input)
 	retained := core.TrustedUserInputsRetainedCount(history.pending)
 	history.pending = slices.Clone(history.pending[len(history.pending)-retained:])
-	c.mu.Unlock()
 	publish()
 }
 

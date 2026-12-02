@@ -9,8 +9,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
@@ -18,7 +16,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +26,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 		Env:             [][2]string{{"SESSION_SETTING", "explicit"}},
 		Cwd:             cwd,
 		OutputByteLimit: 4096,
-	}, events)
+	}, eventsQueue)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +44,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if !ok || snapshot.Output != "unset|unset|explicit" {
 		t.Fatalf("output = %q", snapshot.Output)
 	}
-	registry.Shutdown(context.Background(), events)
+	registry.Shutdown(context.Background(), eventsQueue)
 }
 
 // A harness restart or worker replacement opens a new ACP connection with a
@@ -56,7 +54,7 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 // before the restart.
 // Hard-won: 69fc70a7: terminal IDs were reused across Kimi connection restarts.
 func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +71,7 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := func(registry *TerminalRegistry) string {
-		id, err := registry.Create(spawn(), events)
+		id, err := registry.Create(spawn(), eventsQueue)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,6 +84,6 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	if first == second || first == restarted || second == restarted {
 		t.Fatalf("ids repeat: %s %s %s", first, second, restarted)
 	}
-	beforeRestart.Shutdown(context.Background(), events)
-	afterRestart.Shutdown(context.Background(), events)
+	beforeRestart.Shutdown(context.Background(), eventsQueue)
+	afterRestart.Shutdown(context.Background(), eventsQueue)
 }
