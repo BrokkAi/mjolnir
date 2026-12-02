@@ -212,8 +212,9 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	exists := func(id string) bool {
 		t.Helper()
 		row := dtMust(LoadSessionRecord(id)) != nil
-		_, err := os.Stat(filepath.Join(core.DataDir(), "tool-details", id+".mjtd"))
-		if file := err == nil; row != file {
+		// Rust's `is_file`: follows symlinks and accepts only a regular file.
+		info, err := os.Stat(filepath.Join(core.DataDir(), "tool-details", id+".mjtd"))
+		if file := err == nil && info.Mode().IsRegular(); row != file {
 			t.Fatalf("%s: row %v, tool details %v", id, row, file)
 		}
 		return row
