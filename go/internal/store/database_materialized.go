@@ -500,6 +500,37 @@ func LoadMaterializedTurnOutcome(sessionID string) (*MaterializedTurnState, erro
 	return loadMaterializedTurnOutcomeFrom(DatabasePath(), sessionID)
 }
 
+// MaterializedTurnWithQueue is a session's turn state and the command IDs
+// queued behind it, in order (Rust returns them as a pair).
+type MaterializedTurnWithQueue struct {
+	State            MaterializedTurnState
+	QueuedCommandIDs []string
+}
+
+// LoadMaterializedTurnWithQueue reads the turn and its queued continuations
+// from the same committed projection. Nil when the session has no
+// projection row.
+func LoadMaterializedTurnWithQueue(sessionID string) (*MaterializedTurnWithQueue, error) {
+	return loadMaterializedTurnWithQueueFrom(DatabasePath(), sessionID)
+}
+
+func loadMaterializedTurnWithQueueFrom(path string, sessionID string) (*MaterializedTurnWithQueue, error) {
+	connection, done, err := openReadSnapshot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	state, err := readMaterializedTurnState(connection, sessionID)
+	if err != nil || state == nil {
+		return nil, err
+	}
+	queuedCommandIDs, err := readMaterializedQueuedCommandIDs(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &MaterializedTurnWithQueue{State: *state, QueuedCommandIDs: queuedCommandIDs}, nil
+}
+
 // LoadPromptAcceptance reconciles a replayed input after the worker has
 // collected its command ledger. Queued, active and historical turns are read
 // from one projection transaction.
@@ -2150,6 +2181,11 @@ func readMaterializedTranscript(connection Queryer, sessionID string, limit *int
 	// every caller wants the transcript in the order it was written.
 	slices.Reverse(items)
 	return items, nil
+}
+
+func readMaterializedQueuedCommandIDs(connection Queryer, sessionID string) ([]string, error) {
+	return committedStrings(connection,
+		"SELECT command_id FROM materialized_queued_prompts WHERE session_id = ?1 ORDER BY ordinal", sessionID)
 }
 
 func readMaterializedQueuedPrompts(connection Queryer, sessionID string) ([]core.MaterializedQueuedPrompt, error) {

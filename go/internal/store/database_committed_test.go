@@ -183,12 +183,92 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	if running.Turns.GetShared("second") != second {
 		t.Fatal("the other session's turn must stay shared")
 	}
+	reason := core.OutcomeReasonWorkerRestarted
+	interrupted := core.MaterializedTurnOutcome{
+		CommandID:         "prompt-first",
+		AcceptedOrdinal:   dtPtr[uint64](1),
+		TurnStartPosition: dtPtr[uint64](2),
+		CompletedOrdinal:  3,
+		CompletedAtMs:     11,
+		Outcome: core.TurnOutcomeKindInterrupted{
+			Reason:  &reason,
+			Message: "worker restarted",
+		},
+	}
+	continuation := core.RestartContinuationID(interrupted.CommandID)
+	interruptedJSON, err := serializeTurnOutcome(&interrupted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := committedExecute(owner.writer, "record interruption", func(connection *Connection) error {
+		_, err := connection.Exec(`UPDATE materialized_sessions
+                     SET execution_state='idle', running_started_at_ms=NULL, last_turn_outcome_json=?1
+                     WHERE session_id='first'`, interruptedJSON)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeQueue := committedSnapshot(t, owner.writer)
+	if err := committedExecute(owner.writer, "queue continuation only", func(connection *Connection) error {
+		_, err := connection.Exec(`INSERT INTO materialized_queued_prompts
+                     (session_id, ordinal, command_id, content_json, queued_at_ms, accepted_ordinal)
+                     VALUES ('first', 0, ?1, '[]', 11, 1)`, continuation)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queued := committedSnapshot(t, owner.writer)
+	if !reflect.DeepEqual(queued.Turns.Index("first").State, beforeQueue.Turns.Index("first").State) {
+		t.Fatal("a queue-only change must leave the turn state alone")
+	}
+	if ids := queued.Turns.Index("first").QueuedCommandIDs; !reflect.DeepEqual(ids, []string{continuation}) {
+		t.Fatalf("queued command ids = %v", ids)
+	}
+	if !(*queued.WaitRevisions.Index("first") > *beforeQueue.WaitRevisions.Index("first")) {
+		t.Fatal("a queue-only change must advance the session's wait revision")
+	}
+	if !reflect.DeepEqual(queued.WaitRevisions.GetShared("second"), beforeQueue.WaitRevisions.GetShared("second")) {
+		t.Fatal("the other session's wait revision must not move")
+	}
+
 	if err := owner.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
+	stored, err := loadMaterializedTurnWithQueueFrom(path, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := &MaterializedTurnWithQueue{
+		State: MaterializedTurnState{
+			Execution:       core.MaterializedExecutionStateIdle{},
+			ActiveTurn:      nil,
+			LastTurnOutcome: &interrupted,
+		},
+		QueuedCommandIDs: []string{continuation},
+	}
+	if !reflect.DeepEqual(stored, expected) {
+		t.Fatalf("stored turn with queue = %+v, want %+v", stored, expected)
+	}
 	owner = committedTestWriter(t, path)
-	if !reflect.DeepEqual(committedSnapshot(t, owner.writer).Turns, running.Turns) {
+	reopened := committedSnapshot(t, owner.writer)
+	if !reflect.DeepEqual(reopened.Turns, queued.Turns) {
 		t.Fatal("a restarted writer must publish the same turns")
+	}
+	if err := committedExecute(owner.writer, "drop continuation only", func(connection *Connection) error {
+		_, err := connection.Exec("DELETE FROM materialized_queued_prompts WHERE session_id='first'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dropped := committedSnapshot(t, owner.writer)
+	if !reflect.DeepEqual(dropped.Turns, beforeQueue.Turns) {
+		t.Fatal("dropping the queue must restore the earlier turns")
+	}
+	if reflect.DeepEqual(dropped.WaitRevisions.GetShared("first"), reopened.WaitRevisions.GetShared("first")) {
+		t.Fatal("dropping the queue must advance the session's wait revision")
+	}
+	if !reflect.DeepEqual(dropped.WaitRevisions.GetShared("second"), reopened.WaitRevisions.GetShared("second")) {
+		t.Fatal("the other session's wait revision must not move")
 	}
 	if err := committedExecute(owner.writer, "delete projection", func(connection *Connection) error {
 		_, err := connection.Exec("DELETE FROM materialized_sessions WHERE session_id='first'")

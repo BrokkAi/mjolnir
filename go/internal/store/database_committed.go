@@ -170,6 +170,7 @@ var observedTables = [][3]string{
 	{"startup_steps", "startup", "session_id"},
 	{"subagent_handbacks", "report", "child_session_id"},
 	{"materialized_sessions", "turn", "session_id"},
+	{"materialized_queued_prompts", "turn", "session_id"},
 	{"api_events", "turn", "session_id"},
 }
 
@@ -232,7 +233,7 @@ func observeConnection(connection *Connection, path string) error {
 			switch {
 			case table == "api_events":
 				condition = " WHEN json_extract(NEW.body, '$.type') IN ('input_required', 'input_resolved')"
-			case kind == "turn" && trigger.event == "UPDATE":
+			case table == "materialized_sessions" && trigger.event == "UPDATE":
 				condition = ` WHEN OLD.session_id IS NOT NEW.session_id
                    OR OLD.execution_state IS NOT NEW.execution_state
                    OR OLD.running_started_at_ms IS NOT NEW.running_started_at_ms
@@ -281,7 +282,8 @@ type CommittedState struct {
 }
 
 type CommittedTurn struct {
-	State MaterializedTurnState
+	State            MaterializedTurnState
+	QueuedCommandIDs []string
 	// FailedMessage is read once when a failed turn changes, never on each
 	// observation.
 	FailedMessage    *string
@@ -294,6 +296,7 @@ func (t *CommittedTurn) Equal(other *CommittedTurn) bool {
 		return t == other
 	}
 	return reflect.DeepEqual(t.State, other.State) &&
+		slices.Equal(t.QueuedCommandIDs, other.QueuedCommandIDs) &&
 		committedOptionalEqual(t.FailedMessage, other.FailedMessage) &&
 		maps.Equal(t.PendingFormTimes, other.PendingFormTimes)
 }
@@ -383,8 +386,13 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		}
 		pendingFormTimes[request] = raised
 	}
+	queuedCommandIDs, err := readMaterializedQueuedCommandIDs(connection, id)
+	if err != nil {
+		return nil, err
+	}
 	return &CommittedTurn{
 		State:            *state,
+		QueuedCommandIDs: queuedCommandIDs,
 		FailedMessage:    failedMessage,
 		PendingFormTimes: pendingFormTimes,
 	}, nil
