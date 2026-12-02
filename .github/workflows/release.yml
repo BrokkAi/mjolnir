@@ -75,6 +75,11 @@ jobs:
           node-version: 24
       - name: Install license report tool
         run: cargo install --locked cargo-about --version 0.9.1 --features cli
+      # The supplemental notices read each bundled web package's license file
+      # from the locked install. Nothing is built, so no install scripts run.
+      - name: Install the web UI's locked packages
+        working-directory: web
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Generate notices for the tagged dependency graph
         run: |
           cargo fetch --locked

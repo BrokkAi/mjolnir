@@ -1,4 +1,4 @@
-Copyright (c) 2014, Indian Type Foundry (info@indiantypefoundry.com).
+Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
