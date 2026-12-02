@@ -5254,6 +5254,13 @@ fn a_subagent_the_worker_reports_as_running_counts_as_working_for_its_parent() {
         "the child's own row reads it as working"
     );
     assert_eq!(dashboard.working_subagent_count_for(&parent), 1);
+
+    // Nested working descendants (e.g. under an orchestrator) are included, matching the dashboard row.
+    let mut verdict = dashboard.verdict(&parent);
+    verdict.working_children = 2;
+    verdict.working_descendants = 9;
+    dashboard.session_verdicts.insert(parent.clone(), verdict);
+    assert_eq!(dashboard.working_subagent_count_for(&parent), 9);
 }
 
 #[tokio::test]

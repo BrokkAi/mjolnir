@@ -30,7 +30,7 @@ impl DashboardState {
     }
 
     pub fn working_subagent_count_for(&self, parent: &str) -> usize {
-        self.verdict(parent).working_children
+        self.verdict(parent).working_descendants
     }
 
     pub fn subagent_count_for(&self, parent: &str) -> usize {
