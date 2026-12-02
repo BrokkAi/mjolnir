@@ -739,6 +739,7 @@ func usageReportModelCosts(session *core.SessionUsageEstimate) []usageReportMode
 
 // Store integration: Claude records the alias a turn selected; the
 // profile's discovered model list says which model that alias runs.
+// Hard-won: 22d16e7e7: live Usage by session could not price Fable 5.2 turns.
 func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage-report.sqlite")
 	const now int64 = 86_400_000
@@ -765,6 +766,7 @@ func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 	for seq, turn := range []struct{ session, model string }{
 		{"aliases", "opus"},
 		{"aliases", "fable"},
+		{"aliases", "claude-fable-5-2"},
 		{"unresolved", "default"},
 	} {
 		usageReportInsertTurn(t, connection, turn.session, int64(seq), now, turn.model, "", usage)
@@ -784,13 +786,20 @@ func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 	// `fable` matches the listed Fable 5.1 the way the bridge does.
 	expected := []usageReportModelCost{
 		{"claude-fable-5-1", core.KnownCost(152_500_000_000)}, // $10 + $5 + $0.25
+		{"claude-fable-5-2", core.KnownCost(122_000_000_000)}, // $8 + $4 + $0.20
 		{"claude-opus-5-5", core.KnownCost(62_000_000_000)},   // $4 + $2 + $0.20
 	}
 	if got := usageReportModelCosts(&aliases); !slices.Equal(got, expected) {
 		t.Fatalf("alias models = %+v", got)
 	}
-	if aliases.CostUsdTicks != core.KnownCost(214_500_000_000) {
+	if aliases.CostUsdTicks != core.KnownCost(336_500_000_000) {
 		t.Fatalf("aliases cost = %+v", aliases.CostUsdTicks)
+	}
+	if len(report.Hours) == 0 {
+		t.Fatal("the report has no hours")
+	}
+	if known := report.Hours[len(report.Hours)-1].KnownCostUsdTicks; known != 336_500_000_000 {
+		t.Fatalf("last hour known cost = %d", known)
 	}
 	// `default` names no versioned model, so its cost is unknown.
 	if model := unresolved.Models[0].Model; model == nil || *model != "default" {
