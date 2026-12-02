@@ -1493,8 +1493,8 @@ type DashboardState struct {
 	// the details dropdown.
 	capacityDisksAreas []*uv.Rectangle
 	quotaSelection     QuotaRow
-	// quotaExpanded is a sorted set of expanded pools.
-	quotaExpanded []PoolKey
+	// quotaExpanded is the set of expanded groups, in Rust's BTreeSet order.
+	quotaExpanded []QuotaGroup
 	// newWizardExpandedProviders are the provider groups retained across
 	// openings of the new-session picker.
 	newWizardExpandedProviders map[core.QuotaProvider]struct{}

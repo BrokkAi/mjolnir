@@ -36,7 +36,7 @@ func TestRefillMinimumCellsNeverShrinkTheAvailableFill(t *testing.T) {
 	if total != 20 {
 		t.Fatalf("%v sums to %d", widths, total)
 	}
-	// 97% of 20 cells; refills that cannot fit go under the bar.
+	// 97% of 20 cells; refill segments cannot shrink the available fill.
 	if widths[0] < 19 {
 		t.Fatalf("%v", widths)
 	}
@@ -117,17 +117,17 @@ func captureQuotas(output *strings.Builder, label string, dashboard *DashboardSt
 	}
 }
 
-// quotasAllPoolKeys is every pool of the dashboard's quota, as the sorted set of
-// expanded pools holds them.
-func quotasAllPoolKeys(dashboard *DashboardState) []PoolKey {
-	var keys []PoolKey
+// quotasAllPoolGroups is every pool of the dashboard's quota, as the sorted
+// set of expanded groups holds them.
+func quotasAllPoolGroups(dashboard *DashboardState) []QuotaGroup {
+	var groups []QuotaGroup
 	for _, provider := range dashboard.quotaPools() {
 		for _, pool := range provider.Pools {
-			keys = append(keys, pool.Key)
+			groups = append(groups, QuotaGroupPool{Key: pool.Key})
 		}
 	}
-	slices.SortFunc(keys, PoolKey.compare)
-	return slices.CompactFunc(keys, func(a, b PoolKey) bool { return a == b })
+	slices.SortFunc(groups, compareQuotaGroups)
+	return slices.Compact(groups)
 }
 
 // quotasRowIndex is the index of the first quota row matching match; it
@@ -163,7 +163,7 @@ func TestIndexedAccentMarksFilledCellsApartFromSpentOnes(t *testing.T) {
 			if _, _, _, rgb := accent.RGB(); rgb {
 				t.Fatal("the accent is not RGB")
 			}
-			spans, _ := poolBar(&pool, 20, now, accent, map[string]struct{}{})
+			spans := poolBar(&pool, 20, now, accent, map[string]struct{}{})
 			find := func(glyph string) chat.Span {
 				index := slices.IndexFunc(spans, func(span chat.Span) bool { return strings.Contains(span.Content, glyph) })
 				if index < 0 {
@@ -190,6 +190,145 @@ func quotasFirstRune(text string) (rune, bool) {
 		return character, true
 	}
 	return 0, false
+}
+
+// quotasLinesText is the Quota pane's lines at width, joined by newlines.
+func quotasLinesText(dashboard *DashboardState, width int, now uint64) string {
+	lines := quotaLines(dashboard, width, now, true, fixtureClock).lines
+	text := make([]string, len(lines))
+	for i, line := range lines {
+		text[i] = line.String()
+	}
+	return strings.Join(text, "\n")
+}
+
+// quotasEditReport changes the dashboard's report for id in place, as Rust's
+// `dashboard.quotas.get_mut(id).unwrap()` does.
+func quotasEditReport(t *testing.T, dashboard *DashboardState, id string, edit func(quota *client.ProfileQuota)) {
+	t.Helper()
+	quota, ok := dashboard.quotas[id]
+	if !ok {
+		t.Fatalf("no report for %s", id)
+	}
+	quota.Windows = slices.Clone(quota.Windows)
+	edit(&quota)
+	dashboard.quotas[id] = quota
+}
+
+func TestCollapsedQuotaPoolHidesNarrowRefillsBankedProfilesAndNotes(t *testing.T) {
+	dashboard, now := quotaFixture(t)
+	ids := []string{"claude2", "claude5", "claude6", "claude7", "claude-aws", "claude-login"}
+	quotasRetainProfiles(dashboard, func(id string) bool { return slices.Contains(ids, id) })
+	quotasEditReport(t, dashboard, "claude2", func(quota *client.ProfileQuota) {
+		reset := int64(now) - 1
+		quota.Windows[0].ResetsAtEpochSeconds = &reset
+	})
+	quotasEditReport(t, dashboard, "claude5", func(banked *client.ProfileQuota) {
+		remaining := uint8(100)
+		banked.Windows[1].RemainingPercent = &remaining
+		extra := "Booster balance"
+		banked.Extra = &extra
+	})
+	quotasEditReport(t, dashboard, "claude7", func(quota *client.ProfileQuota) {
+		remaining := uint8(99)
+		quota.Windows[0].RemainingPercent = &remaining
+	})
+
+	render := func() string { return quotasLinesText(dashboard, 22, now) }
+	collapsed := render()
+	for _, id := range ids {
+		if strings.Contains(collapsed, id) {
+			t.Fatalf("%s shows while collapsed:\n%s", id, collapsed)
+		}
+	}
+	if !strings.Contains(collapsed, "2 profiles not reporting") {
+		t.Fatalf("%s", collapsed)
+	}
+	if rows := dashboard.quotaRows(); len(rows) != 1 {
+		t.Fatalf("rows %#v", rows)
+	}
+	dashboard.toggleQuotaPool()
+	expanded := render()
+	for _, label := range []string{"claude2", "claude5", "claude-aws", "claude-login", "Booster balance", "pay-per-use"} {
+		if !strings.Contains(expanded, label) {
+			t.Fatalf("%s missing:\n%s", label, expanded)
+		}
+	}
+	if count := strings.Count(expanded, "Booster balance"); count != 1 {
+		t.Fatalf("Booster balance %d times:\n%s", count, expanded)
+	}
+	dashboard.quotaSelection = QuotaRowProfile{ID: "claude-login"}
+	dashboard.toggleQuotaPool()
+	if _, ok := dashboard.selectedQuotaRow().(QuotaRowPool); !ok {
+		t.Fatalf("selected %#v", dashboard.selectedQuotaRow())
+	}
+	if again := render(); again != collapsed {
+		t.Fatalf("%s\n!=\n%s", again, collapsed)
+	}
+}
+
+func TestProviderTextQuotaHeaderTogglesWithKeyboardAndWrappedMouseHit(t *testing.T) {
+	dashboard, now := quotaFixture(t)
+	quotasRetainProfiles(dashboard, func(id string) bool { return id == "claude5" || id == "dsh" })
+	unreadable := dashboard.quotas["claude-login"]
+	unreadable.Windows = slices.Clone(unreadable.Windows)
+	unreadable.ProfileID = "claude5"
+	extra := "Log in again to check usage"
+	unreadable.Extra = &extra
+	reading, ok := dashboard.quotas["claude5"]
+	if !ok {
+		t.Fatal("claude5's reading")
+	}
+	dashboard.quotas["claude5"] = unreadable
+	var header QuotaRow = QuotaRowProviderText{Provider: core.QuotaProviderAnthropic{}}
+	dashboard.quotaSelection = header
+
+	hasClaude5 := func() bool {
+		return slices.Contains(dashboard.quotaRows(), QuotaRow(QuotaRowProfile{ID: "claude5"}))
+	}
+	dashboard.handleDashboardKey(key(tea.KeyEnter))
+	if !hasClaude5() {
+		t.Fatalf("rows %#v", dashboard.quotaRows())
+	}
+	if row := dashboard.selectedQuotaRow(); row != header {
+		t.Fatalf("selected %#v", row)
+	}
+	var output strings.Builder
+	captureQuotas(&output, "wrapped status", dashboard, now, 30, 22)
+	var headerAreas []uv.Rectangle
+	for _, area := range dashboard.quotaPoolAreas {
+		if area.First == header {
+			headerAreas = append(headerAreas, area.Second)
+		}
+	}
+	if len(headerAreas) < 2 {
+		t.Fatalf("header areas %#v", headerAreas)
+	}
+	continuation := headerAreas[1]
+	if !slices.ContainsFunc(dashboard.quotaRowAreas, func(area client.DaemonPair[string, uv.Rectangle]) bool {
+		return area.First == "claude5" && area.Second == continuation
+	}) {
+		t.Fatalf("row areas %#v", dashboard.quotaRowAreas)
+	}
+	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, continuation.Min))
+	if hasClaude5() {
+		t.Fatalf("rows %#v", dashboard.quotaRows())
+	}
+	if row := dashboard.selectedQuotaRow(); row != header {
+		t.Fatalf("selected %#v", row)
+	}
+	if rows := dashboard.quotaRows(); len(rows) != 2 {
+		t.Fatalf("rows %#v", rows)
+	}
+
+	dashboard.ApplyQuota(reading)
+	if pool, ok := dashboard.selectedQuotaRow().(QuotaRowPool); !ok || pool.Key.Provider != (core.QuotaProviderAnthropic{}) {
+		t.Fatalf("selected %#v", dashboard.selectedQuotaRow())
+	}
+	dashboard.ApplyQuota(unreadable)
+	if row := dashboard.selectedQuotaRow(); row != header {
+		t.Fatalf("selected %#v", row)
+	}
 }
 
 // Hard-won: db4dc77c9: refresh reordered pool lanes and stranded selection on another profile.
@@ -259,7 +398,7 @@ func TestQuotaLaneSelectionSurvivesRefreshByIdentity(t *testing.T) {
 	if row := dashboard.selectedQuotaRow(); row != (QuotaRowPool{Key: poolKey}) {
 		t.Fatalf("selected %#v", row)
 	}
-	if slices.Contains(dashboard.quotaExpanded, poolKey) {
+	if slices.Contains(dashboard.quotaExpanded, QuotaGroup(QuotaGroupPool{Key: poolKey})) {
 		t.Fatal("Enter on a lane collapses its pool")
 	}
 }
@@ -399,7 +538,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				}
 				captureQuotas(&output, name+" narrow expanded", dashboard, now, 60, 15)
 				captureQuotas(&output, name+" narrow expanded full Anthropic", dashboard, now, 60, 40)
-				dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+				dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 				dashboard.setSelectionFor(FocusQuota, 0)
 				captureQuotas(&output, name+" all periods and status labels", dashboard, now, 132, 68)
 				dashboard.quotaExpanded = nil
@@ -521,7 +660,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		if dashboard.quotaScroll != first+1 {
 			t.Fatalf("scroll %d, want %d", dashboard.quotaScroll, first+1)
 		}
-		dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+		dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 		moonshot := quotasRowIndex(t, dashboard, quotasLaneOf("kimi"))
 		dashboard.setSelectionFor(FocusQuota, moonshot)
 		captureQuotas(&output, "Month and 5H with booster notice", dashboard, now, 100, 12)
@@ -556,7 +695,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			stale.RefreshedAtEpochSeconds = now - 3600
 		})
 		dashboard.SetQuotas(maps.Clone(dashboard.quotas))
-		dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+		dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 		dashboard.setSelectionFor(FocusQuota, 0)
 		captureQuotas(&output, "Week and Month pools, and a reset due without a reading", dashboard, now, 100, 20)
 		// Judge staleness on the fixture's clock, not the wall clock.
@@ -643,7 +782,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				unknown.Used = nil
 				report.Windows = []client.QuotaWindow{unknown, shortFallback}
 			})
-			dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+			dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 			dashboard.setSelectionFor(FocusQuota, 0)
 			captureQuotas(&output, quotasSymbolsName(symbols)+" unreadable week and exhausted overlapping windows", dashboard, now, 132, 34)
 		})
@@ -699,7 +838,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 					}
 				}
 			})
-			dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+			dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 			dashboard.setSelectionFor(FocusQuota, 0)
 			captureQuotas(&output, quotasSymbolsName(symbols)+" month limit blocks week lane; stale five-hour keeps week marker", dashboard, now, 100, 20)
 		})
@@ -730,7 +869,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				})
 			}
 			dashboard.toggleQuotaPool()
-			captureQuotas(&output, quotasSymbolsName(symbols)+" reset at cell start and banked fallback", dashboard, now, 60, 36)
+			captureQuotas(&output, quotasSymbolsName(symbols)+" reset at cell start and banked balance", dashboard, now, 60, 36)
 		})
 	}
 	// Hard-won: quota review: one-cell and omitted segments looked spent at 40%.
@@ -787,7 +926,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			idle.Windows = nil
 			idle.Extra = text(client.IdleLabel)
 		})
-		dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+		dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 		dashboard.setSelectionFor(FocusQuota, 0)
 		captureQuotas(&output, "idle Muse with and without a weekly reading", dashboard, now, 100, 10)
 	})
@@ -807,7 +946,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			argon.ModelScope = text(core.AntigravityQuotaPoolArgon.ReportedScope(true))
 			separate.Windows = append(separate.Windows, argon)
 		})
-		dashboard.quotaExpanded = quotasAllPoolKeys(dashboard)
+		dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
 		dashboard.setSelectionFor(FocusQuota, 0)
 		captureQuotas(&output, "Antigravity with and without a separate Argon pool", dashboard, now, 132, 16)
 	})

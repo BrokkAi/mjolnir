@@ -932,6 +932,13 @@ func (d *DashboardState) beginProfileRename() {
 				}
 			}
 		}
+	case QuotaRowProviderText:
+		for _, provider := range d.quotaPools() {
+			if provider.Provider == row.Provider && len(provider.Text) == 1 {
+				oldID, found = provider.Text[0].ID, true
+				break
+			}
+		}
 	}
 	if !found {
 		d.beginSettingsSection("profiles", nil)

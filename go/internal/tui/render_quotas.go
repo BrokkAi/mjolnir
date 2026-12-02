@@ -506,24 +506,9 @@ func chronoFormat(t time.Time, format string) string {
 	return out.String()
 }
 
-// overdueEntry is the line naming a profile whose reset passed without a
-// new reading. Its banked resets are a separate balance and stay known.
-func overdueEntry(member *PoolMember, ascii bool) string {
-	entry := member.ID + " reset due, awaiting reading"
-	if member.Banked != nil && *member.Banked > 0 {
-		mark := "⟲"
-		if ascii {
-			mark = "B"
-		}
-		entry += fmt.Sprintf(" %s%d banked", mark, *member.Banked)
-	}
-	return entry
-}
-
 // poolBar is a pool's bar at width cells: the available share, then one
-// refill segment per member that is not full, and the labels that did not
-// fit on the bar, for the lines under it.
-func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshing map[string]struct{}) ([]chat.Span, []string) {
+// refill segment per member that is not full.
+func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshing map[string]struct{}) []chat.Span {
 	isRefreshing := func(id string) bool {
 		_, ok := refreshing[id]
 		return ok
@@ -546,13 +531,7 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 	}
 	weight := pool.reportedWeight()
 	if weight == 0 {
-		var overdue []string
-		for m := range pool.Members {
-			if pool.Members[m].AwaitingReading {
-				overdue = append(overdue, overdueEntry(&pool.Members[m], chat.ASCII()))
-			}
-		}
-		return []chat.Span{chat.RawSpan(strings.Repeat(" ", max(width-suffixWidth, 0))), suffix()}, overdue
+		return []chat.Span{chat.RawSpan(strings.Repeat(" ", max(width-suffixWidth, 0))), suffix()}
 	}
 	type refill struct {
 		member   *PoolMember
@@ -662,9 +641,8 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 			spans = append(spans, divider(accent))
 		}
 	}
-	var fallback []string
 	for index, refill := range refills {
-		member, capacity := refill.member, refill.capacity
+		member := refill.member
 		cells := widths[index+1]
 		memberRefreshing := isRefreshing(member.ID)
 		status := resetLabel(member.Reset, member.ResetText, now)
@@ -700,25 +678,8 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 			if banked != nil {
 				if fullLabel := shortStatus + " " + *banked; labelWidth(fullLabel) <= labelBudget {
 					label = fullLabel
-				} else {
-					fallback = append(fallback, fmt.Sprintf("%s %s banked", member.ID, *banked))
 				}
 			}
-		} else {
-			entry := member.ID
-			if capacity > 0 {
-				share := capacity / weight
-				amount := "<1"
-				if share >= 1 {
-					amount = fmt.Sprintf("%.0f", share)
-				}
-				entry += fmt.Sprintf(" +%s%%", amount)
-			}
-			entry += " " + status
-			if banked != nil {
-				entry += " " + *banked
-			}
-			fallback = append(fallback, entry)
 		}
 		if cells == 0 {
 			continue
@@ -741,21 +702,7 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 	if !inline {
 		spans = append(spans, suffix())
 	}
-	// A profile whose reset passed without a new reading adds nothing to the
-	// bar; name it so the pane says which profile is waiting.
-	for m := range pool.Members {
-		if pool.Members[m].AwaitingReading {
-			fallback = append(fallback, overdueEntry(&pool.Members[m], ascii))
-		}
-	}
-	// A full profile has no refill chunk, but its banked resets still
-	// matter.
-	for _, member := range pool.reportedMembers() {
-		if member.Remaining >= 100 && !isRefreshing(member.ID) && member.Banked != nil && *member.Banked > 0 {
-			fallback = append(fallback, fmt.Sprintf("%s %s%d banked", member.ID, bankedMark(ascii), *member.Banked))
-		}
-	}
-	return spans, fallback
+	return spans
 }
 
 // lane is one member's 24-hour timeline at cells cells: when it is usable,
@@ -923,34 +870,19 @@ func wrapNote(text string, width int) []string {
 	return rows
 }
 
-// refillLines lays labels out under a bar, joined while they fit on a row
-// and wrapped when one alone does not.
-func refillLines(labels []string, width int) []chat.Line {
-	var lines []chat.Line
-	row := ""
-	separator := chat.ThemeGlyphs().FooterSeparator
-	width = max(width-2, 0)
-	for _, label := range labels {
-		if row != "" {
-			joined := row + separator + label
-			if chat.RawSpan(joined).Width() <= width {
-				row = joined
-				continue
-			}
-			lines = append(lines, chat.StyledLine("  "+row, chat.Muted()))
-		}
-		row = label
-		if chat.RawSpan(row).Width() > width {
-			for _, text := range wrapNote(row, width) {
-				lines = append(lines, chat.StyledLine("  "+text, chat.Muted()))
-			}
-			row = ""
-		}
+// quotaGroupPrefix is the marker of an expandable row: `>` when selected,
+// `-` when expanded and `+` when collapsed.
+func quotaGroupPrefix(selected, expanded bool) string {
+	switch {
+	case selected && expanded:
+		return ">- "
+	case selected:
+		return ">+ "
+	case expanded:
+		return " - "
+	default:
+		return " + "
 	}
-	if row != "" {
-		lines = append(lines, chat.StyledLine("  "+row, chat.Muted()))
-	}
-	return lines
 }
 
 // QuotaLines is what quotaLines lays out: the pane's lines, the line each
@@ -997,28 +929,39 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool, 
 		laid.lines = append(laid.lines, chat.StyledLine(
 			strings.ToUpper(provider.Provider.DisplayName()),
 			chat.Style{}.Foreground(accent).Bold()))
+		textExpanded := providerTextExpanded(&provider, dashboard.quotaExpanded)
+		if row := provider.textHeader(); row != nil {
+			selected := isSelected(row)
+			summary := providerStatusSummary(&provider, dashboard.quotaRefreshing)
+			for index, text := range wrapNote(summary, max(width-3, 0)) {
+				laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
+				if len(provider.Text) == 1 {
+					laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: provider.Text[0].ID, Line: len(laid.lines)})
+				}
+				prefix := "   "
+				if index == 0 {
+					prefix = quotaGroupPrefix(selected, textExpanded)
+				}
+				style := chat.Muted()
+				if selected {
+					style = chat.Selection(true)
+				}
+				laid.lines = append(laid.lines, chat.StyledLine(prefix+text, style))
+			}
+		}
 		for p := range provider.Pools {
 			pool := &provider.Pools[p]
 			var row QuotaRow = QuotaRowPool{Key: pool.Key}
 			selected := isSelected(row)
 			laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
-			expanded := slices.Contains(dashboard.quotaExpanded, pool.Key)
-			prefix := " "
-			if selected {
-				prefix = ">"
-			}
-			if expanded {
-				prefix += "- "
-			} else {
-				prefix += "+ "
-			}
+			expanded := pool.isExpanded(dashboard.quotaExpanded)
+			prefix := quotaGroupPrefix(selected, expanded)
 			if pool.Label != "" {
 				prefix += pool.Label + " "
 			}
 			barWidth := max(width-utf8.RuneCountInString(prefix), 0)
 			spans := []chat.Span{chat.StyledSpan(prefix, rowStyle(selected))}
-			bar, refillLabels := poolBar(pool, barWidth, now, accent, dashboard.quotaRefreshing)
-			spans = append(spans, bar...)
+			spans = append(spans, poolBar(pool, barWidth, now, accent, dashboard.quotaRefreshing)...)
 			if len(pool.Members) == 1 {
 				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: pool.Members[0].ID, Line: len(laid.lines)})
 			}
@@ -1030,28 +973,6 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool, 
 				}
 				laid.lines = append(laid.lines, chat.StyledLine(
 					fmt.Sprintf("  %d profile%s not reporting", pool.Missing, plural), chat.Muted()))
-			}
-			// Expanded lanes already give each profile's reset and banked
-			// resets; the list only supplies what a collapsed bar cannot
-			// fit.
-			if !expanded {
-				laid.lines = append(laid.lines, refillLines(refillLabels, width)...)
-			}
-			// Warnings (a refused check, unknown windows) stay visible while
-			// collapsed; each line names one member and opens its menu.
-			for m := range pool.Members {
-				member := &pool.Members[m]
-				if member.Note == nil {
-					continue
-				}
-				share := fmt.Sprintf("%d%%", member.Remaining)
-				if member.AwaitingReading {
-					share = "?"
-				}
-				for _, text := range wrapNote(fmt.Sprintf("%s %s · %s", member.ID, share, *member.Note), max(width-2, 0)) {
-					laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: member.ID, Line: len(laid.lines)})
-					laid.lines = append(laid.lines, chat.StyledLine("  "+text, chat.Muted()))
-				}
 			}
 			if !expanded {
 				continue
@@ -1112,11 +1033,11 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool, 
 			}
 		}
 		for _, text := range provider.Text {
-			id, label := text.ID, text.Text
-			if isRefreshing(id) {
-				label = "refreshing" + chat.ThemeGlyphs().Ellipsis
+			if !textExpanded {
+				break
 			}
-			laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: id, Line: len(laid.lines)})
+			id := text.ID
+			label := profileStatus(id, text.Text, dashboard.quotaRefreshing)
 			var row QuotaRow = QuotaRowProfile{ID: id}
 			selected := isSelected(row)
 			for index, wrapped := range wrapNote(id+": "+label, max(width-2, 0)) {

@@ -307,11 +307,13 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 		value: fmt.Sprintf("%d/%d", awaiting, fiveAwaiting),
 	})
 	if d.PaneSize(SupportPaneQuota) != core.PaneSizeMinimized {
-		for _, provider := range providers {
+		showAxis := false
+		for p := range providers {
+			provider := &providers[p]
+			textExpanded := providerTextExpanded(provider, d.quotaExpanded)
 			for _, pool := range provider.Pools {
-				expanded := slices.ContainsFunc(d.quotaExpanded, func(key PoolKey) bool {
-					return key.compare(pool.Key) == 0
-				})
+				expanded := pool.isExpanded(d.quotaExpanded)
+				showAxis = showAxis || expanded
 				// The key only has to tell pools apart; Rust writes the
 				// pool key's Debug form.
 				poolKey := fmt.Sprintf("%#v", pool.Key)
@@ -326,7 +328,7 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 							value: resetDuration(member.FiveHour.ResetsAtEpochSeconds, now),
 						})
 					}
-					if member.Note != nil {
+					if expanded && member.Note != nil {
 						clocks = append(clocks, DisplayedClock{
 							key:   fmt.Sprintf("quota:%s:hold", member.ID),
 							value: *member.Note,
@@ -334,11 +336,22 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 					}
 				}
 			}
-			for _, text := range provider.Text {
-				clocks = append(clocks, DisplayedClock{key: fmt.Sprintf("quota:%s:status", text.ID), value: text.Text})
+			if textExpanded {
+				for _, text := range provider.Text {
+					clocks = append(clocks, DisplayedClock{
+						key:   fmt.Sprintf("quota:%s:status", text.ID),
+						value: profileStatus(text.ID, text.Text, d.quotaRefreshing),
+					})
+				}
+			} else if provider.textHeader() != nil {
+				// As with pools, the key only has to tell providers apart.
+				clocks = append(clocks, DisplayedClock{
+					key:   fmt.Sprintf("quota:%#v:status", provider.Provider),
+					value: providerStatusSummary(provider, d.quotaRefreshing),
+				})
 			}
 		}
-		if len(d.quotaExpanded) > 0 {
+		if showAxis {
 			clocks = append(clocks, DisplayedClock{key: "quota:axis", value: strconv.FormatUint(now/60, 10)})
 		}
 	}
