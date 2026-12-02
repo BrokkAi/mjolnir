@@ -32,11 +32,7 @@ import (
 // through the SessionWiki adapters, while they are not ported.
 func importNeedsSessionwiki(t *testing.T) {
 	t.Helper()
-	adapter, ok := importAdapter(core.HarnessKindClaude)
-	if !ok {
-		return
-	}
-	if _, pending := adapter.(sessionwikiPendingAdapter); pending {
+	if _, pending := importAdapter(core.HarnessKindClaude, nil).(sessionwikiPendingAdapter); pending {
 		t.Skip("needs brokk-sessionwiki (not yet ported)")
 	}
 }

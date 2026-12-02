@@ -7,8 +7,12 @@ package mjimport
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -366,5 +370,260 @@ func nativeTestNothingPublished(t *testing.T, archiveDirectory string) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("published %v", entries)
+	}
+}
+
+// nativeTestJSON is value as serde_json's `json!(...).to_string()` writes
+// it: compact, with object keys sorted.
+func nativeTestJSON(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// nativeTestOpenSQLite opens one connection to the SQLite database at path,
+// creating it, as rusqlite's Connection::open does.
+func nativeTestOpenSQLite(t *testing.T, path string) *sql.Conn {
+	t.Helper()
+	db, err := sql.Open("sqlite", importSQLiteURI(path, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func nativeTestExec(t *testing.T, conn *sql.Conn, query string, arguments ...any) {
+	t.Helper()
+	if _, err := conn.ExecContext(context.Background(), query, arguments...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func nativeTestCount(t *testing.T, conn *sql.Conn, query string, arguments ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := conn.QueryRowContext(context.Background(), query, arguments...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return count
+}
+
+func TestAntigravityDshAndOpencodeImportVerifiedNativeState(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "app")
+	importTestInitializeRepository(t, cwd, "app")
+	rawCwd := cwd + string(filepath.Separator) + "."
+	id := "Literal-Session_ID"
+	edited := "native-marker.txt"
+
+	agy := filepath.Join(root, "agy")
+	agyBrain := filepath.Join(agy, "antigravity-cli/brain", id)
+	importTestMkdir(t, agyBrain)
+	agyLog := filepath.Join(agyBrain, "transcript.jsonl")
+	importTestWrite(t, agyLog, strings.Join([]string{
+		nativeTestJSON(t, map[string]any{"type": "USER_INPUT", "step_index": 1, "cwd": rawCwd, "content": "import my session"}),
+		nativeTestJSON(t, map[string]any{"type": "PLANNER_RESPONSE", "step_index": 2, "content": "I will edit it", "tool_calls": []any{
+			map[string]any{"name": "write_file", "args": map[string]any{"path": edited}},
+		}}),
+		nativeTestJSON(t, map[string]any{"type": "GENERIC", "step_index": 3, "status": "DONE"}),
+	}, "\n"))
+	conversations := filepath.Join(agy, "antigravity-cli/conversations")
+	importTestMkdir(t, conversations)
+	agyDB := filepath.Join(conversations, id+".db")
+	nativeTestExec(t, nativeTestOpenSQLite(t, agyDB), "CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB)")
+	nativeTestOpenSQLite(t, filepath.Join(conversations, "other.db"))
+
+	dsh := filepath.Join(root, "dsh")
+	dshRelative := filepath.Join("sessions", id+".json")
+	importTestMkdir(t, filepath.Join(dsh, "sessions"))
+	importTestWrite(t, filepath.Join(dsh, dshRelative), nativeTestJSON(t, map[string]any{
+		"id": id, "cwd": rawCwd, "title": "Imported DSH",
+		"created_at": "2026-11-10T00:00:00Z", "updated_at": "2026-11-10T00:01:00Z",
+		"config": map[string]any{"model": "deepseek-flash", "mode": "agent", "permission_mode": "ask"},
+		"messages": []any{
+			map[string]any{"role": "user", "content": "import my session"},
+			map[string]any{"role": "assistant", "content": "I will edit it", "tool_calls": []any{
+				map[string]any{"id": "edit", "type": "function", "function": map[string]any{
+					"name": "write_file", "arguments": nativeTestJSON(t, map[string]any{"path": edited}),
+				}},
+			}},
+		},
+	}))
+	importTestWrite(t, filepath.Join(dsh, "sessions/child.json"), nativeTestJSON(t, map[string]any{
+		"id": "child", "cwd": rawCwd, "parent_session_id": id,
+		"messages": []any{map[string]any{"role": "user", "content": strings.Repeat("delegate", 16_000)}},
+	}))
+
+	opencode := filepath.Join(root, "opencode")
+	sqliteRelative := ".data/opencode/opencode.db"
+	db := filepath.Join(opencode, sqliteRelative)
+	importTestMkdir(t, filepath.Dir(db))
+	conn := nativeTestOpenSQLite(t, db)
+	for _, statement := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA wal_autocheckpoint=OFF",
+		"CREATE TABLE session_v2(id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, parent_id TEXT)",
+		"CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, seq INTEGER, data TEXT)",
+		"CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)",
+		"CREATE TABLE migration(id TEXT PRIMARY KEY, time_completed INTEGER)",
+		"INSERT INTO migration VALUES ('20261029002625_session_part', 1)",
+		"CREATE TABLE credential(id TEXT PRIMARY KEY, value TEXT)",
+		"INSERT INTO credential VALUES ('credential', 'unrelated-provider-secret')",
+		"CREATE TABLE private_plugin_config(value TEXT)",
+		"INSERT INTO private_plugin_config VALUES ('unrelated-plugin-data')",
+	} {
+		nativeTestExec(t, conn, statement)
+	}
+	for _, session := range []struct {
+		sid    string
+		parent any
+	}{{id, nil}, {"another", id}} {
+		nativeTestExec(t, conn, "INSERT INTO session_v2 VALUES (?1, ?2, 'Imported OpenCode', 1794272400000, 1794272400000, ?3)", session.sid, rawCwd, session.parent)
+		nativeTestExec(t, conn, "INSERT INTO session_message VALUES (?1, ?2, 'user', 1794272400000, 1, ?3)",
+			session.sid+"-user", session.sid, nativeTestJSON(t, map[string]any{"text": "import my session"}))
+		assistant := session.sid + "-assistant"
+		nativeTestExec(t, conn, `INSERT INTO session_message VALUES (?1, ?2, 'assistant', 1794272399999, 2, '{"content":[{"type":"text","text":"I will edit it"}]}')`,
+			assistant, session.sid)
+		nativeTestExec(t, conn, "INSERT INTO session_part VALUES (?1, ?2, 0, 'tool', ?3)", assistant, session.sid,
+			nativeTestJSON(t, map[string]any{"name": "write", "state": map[string]any{"status": "completed", "input": map[string]any{"filePath": edited}}}))
+	}
+
+	agyLogRelative, _ := importPathStripPrefix(agyLog, agy)
+	agyDBRelative, _ := importPathStripPrefix(agyDB, agy)
+	for _, harness := range []struct {
+		kind      core.HarnessKind
+		home      string
+		artifacts []string
+	}{
+		{core.HarnessKindAntigravity, agy, []string{agyLogRelative, agyDBRelative}},
+		{core.HarnessKindDsh, dsh, []string{dshRelative}},
+		{core.HarnessKindOpenCode, opencode, []string{sqliteRelative}},
+	} {
+		kind, home := harness.kind, harness.home
+		t.Run(string(kind), func(t *testing.T) {
+			cache := NewNativeScanCache()
+			scan := func() []NativeSessionListing {
+				t.Helper()
+				var sessions []NativeSessionListing
+				if err := ScanNativeSessions(kind, home, cache, func(progress SessionScanProgress[NativeSessionListing]) {
+					if progress.Session != nil {
+						sessions = append(sessions, *progress.Session)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return sessions
+			}
+			listings := scan()
+			parsed := cache.ParsedFiles()
+			importTestEqual(t, len(scan()), 1)
+			importTestEqual(t, cache.ParsedFiles(), parsed)
+			importTestEqual(t, len(listings), 1)
+			importTestEqual(t, listings[0].NativeSessionID, id)
+			importTestEqual(t, listings[0].Cwd, rawCwd)
+			if listings[0].UnavailableReason != nil {
+				t.Fatalf("unavailable: %s", *listings[0].UnavailableReason)
+			}
+			located, err := LocateNativeSession(kind, home, ClaudeSessionSelectionLatest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			byID, err := LocateNativeSession(kind, home, ClaudeSessionSelectionNativeSessionID(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			importTestEqual(t, located, byID)
+			nativeID, ok := NativeSessionIDFromPath(kind, located.SourcePath)
+			if !ok || nativeID != id {
+				t.Fatalf("native session id from %s = %q, %t", located.SourcePath, nativeID, ok)
+			}
+			importNeedsSessionwiki(t)
+			transcript, err := ReadNativeTranscript(kind, located.SourcePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			importTestEqual(t, transcript.Cwd, rawCwd)
+			importTestEqual(t, transcript.EditedPaths, []string{edited})
+			importTestEqual(t, transcript.items[0].StableID, "user-import-1")
+			for index := 1; index < len(transcript.items); index++ {
+				if transcript.items[index-1].CreatedAtMs > transcript.items[index].CreatedAtMs {
+					t.Fatalf("items out of order: %#v", transcript.items)
+				}
+			}
+			imported := nativeTestImportFixture(t, &nativeTestFixture{
+				kind:            kind,
+				home:            home,
+				cwd:             cwd,
+				transcript:      transcript,
+				sourcePath:      located.SourcePath,
+				nativeSessionID: located.NativeSessionID,
+			}, root)
+			archive, err := checkpoint.ReadArchiveVerified(imported.ArchivePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !checkpoint.ArchiveHoldsNativeConversation(&archive.Manifest) {
+				t.Fatal("the archive holds no native conversation")
+			}
+			importTestEqual(t, archive.Manifest.Session.NativeSessionID, id)
+			var actual []string
+			for _, payload := range archive.Manifest.Payloads {
+				if payload.Role.Kind == core.PayloadRoleNativeArtifact {
+					actual = append(actual, payload.Role.RelativePath)
+				}
+			}
+			slices.SortFunc(actual, importComparePaths)
+			importTestEqual(t, actual, harness.artifacts)
+			if kind != core.HarnessKindOpenCode {
+				return
+			}
+			restoredHome := filepath.Join(root, "restored-opencode")
+			targetCwd := filepath.Join(root, "relocated-app")
+			importTestMkdir(t, targetCwd)
+			if err := checkpoint.RestoreCheckpoint(&checkpoint.CheckpointRestoreSpec{
+				ArchivePath:           imported.ArchivePath,
+				WorkspaceRoot:         root,
+				RelayRoot:             filepath.Join(root, "restored-opencode-relay"),
+				HarnessHome:           restoredHome,
+				RestoreRepositories:   false,
+				RestoreNative:         true,
+				ReportRoot:            nil,
+				QueuePolicy:           checkpoint.QueueRestorePolicyRestore,
+				PrimaryRepositoryRoot: &targetCwd,
+			}, checkpoint.SystemGit{}); err != nil {
+				t.Fatal(err)
+			}
+			copy := nativeTestOpenSQLite(t, filepath.Join(restoredHome, sqliteRelative))
+			var savedCwd string
+			if err := copy.QueryRowContext(context.Background(), "SELECT directory FROM session_v2 WHERE id = ?1", id).Scan(&savedCwd); err != nil {
+				t.Fatal(err)
+			}
+			importTestEqual(t, savedCwd, targetCwd)
+			for _, table := range []struct {
+				name     string
+				expected int64
+			}{
+				{"session_v2", 1},
+				{"session_message", 2},
+				{"session_part", 1},
+				{"migration", 1},
+				{"credential", 0},
+				{"private_plugin_config", 0},
+			} {
+				if count := nativeTestCount(t, copy, "SELECT count(*) FROM "+table.name); count != table.expected {
+					t.Fatalf("%s: %d rows, want %d", table.name, count, table.expected)
+				}
+			}
+			importTestEqual(t, nativeTestCount(t, conn, "SELECT count(*) FROM session_v2"), int64(2))
+		})
 	}
 }

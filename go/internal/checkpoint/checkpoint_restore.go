@@ -608,7 +608,7 @@ func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *Checkpo
 	if err != nil {
 		return false, err
 	}
-	complete, err := restoredNativeArtifactBytes(harness, relativePath, data, targetCwd, spec.HarnessHome)
+	complete, err := restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relativePath, data, targetCwd, spec.HarnessHome)
 	if err != nil {
 		return false, err
 	}
@@ -682,9 +682,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			if err != nil {
 				return false, err
 			}
-			// Provider relocation rewrites Kimi/Grok/Muse/DSH records and
-			// agy's SQLite database. Claude and Codex transcripts only remap
-			// paths.
+			// Claude and Codex transcripts need only path remapping.
 			if _, relocates := nativeArtifactRelocation(harness, destination); targetCwd == nil || !relocates {
 				if missingOnly {
 					written, err := writeMissingPrivateWith(spec.HarnessHome, destination, descriptor.Mode, copyPayload)
@@ -733,7 +731,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		if err != nil {
 			return false, err
 		}
-		if nativeData, err = restoredNativeArtifactBytes(harness, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
+		if nativeData, err = restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
 			return false, err
 		}
 		if err := validateRelativePath(relocated); err != nil {
@@ -1175,6 +1173,7 @@ const (
 	nativeRelocationMuse nativeRelocation = iota
 	nativeRelocationDsh
 	nativeRelocationAntigravity
+	nativeRelocationOpenCode
 	nativeRelocationGrokSummary
 	nativeRelocationKimiRegistry
 	nativeRelocationKimiIndex
@@ -1197,6 +1196,10 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 		if isSqliteNativeDatabase(harness, path) {
 			return nativeRelocationAntigravity, true
 		}
+	case core.HarnessKindOpenCode:
+		if isSqliteNativeDatabase(harness, path) {
+			return nativeRelocationOpenCode, true
+		}
 	case core.HarnessKindGrok:
 		if isGrokSessionSummary(path) {
 			return nativeRelocationGrokSummary, true
@@ -1214,7 +1217,7 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 	return 0, false
 }
 
-func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
+func restoredNativeArtifactBytes(harness core.HarnessKind, nativeSessionID string, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
 	if targetCwd == nil {
 		return slices.Clone(data), nil
 	}
@@ -1232,6 +1235,12 @@ func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, 
 		relocated, err := Relocate(data, cwd)
 		if err != nil {
 			return nil, fmt.Errorf("relocate Antigravity conversation %s to %s: %w", relativePath, cwd, err)
+		}
+		return relocated, nil
+	case nativeRelocationOpenCode:
+		relocated, err := opencodeRelocate(data, nativeSessionID, cwd)
+		if err != nil {
+			return nil, fmt.Errorf("relocate OpenCode session %s to %s: %w", nativeSessionID, cwd, err)
 		}
 		return relocated, nil
 	case nativeRelocationGrokSummary:
