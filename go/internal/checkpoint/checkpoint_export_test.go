@@ -346,6 +346,163 @@ func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *tes
 	}
 }
 
+func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *testing.T) {
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	origin := filepath.Join(temp, "origin.git")
+	git(repository, "clone", "--bare", ".", origin)
+	git(repository, "remote", "set-url", "origin", origin)
+
+	// Incompressible binary data keeps both the bundle and binary patch
+	// streams larger than a pipe buffer, including after Git compresses them.
+	const size = 2 * 1024 * 1024
+	seed := uint64(1588)
+	data := func() []byte {
+		bytes := make([]byte, size)
+		for index := range bytes {
+			seed ^= seed << 13
+			seed ^= seed >> 7
+			seed ^= seed << 17
+			bytes[index] = byte(seed)
+		}
+		return bytes
+	}
+	committed := data()
+	checkpointWriteFile(t, filepath.Join(repository, "binary"), committed)
+	git(repository, "add", "binary")
+	git(repository, "commit", "-m", "binary history")
+
+	linked := filepath.Join(repository, "linked")
+	git(repository, "worktree", "add", "--detach", "linked")
+	type dirtyState struct{ staged, unstaged, untracked []byte }
+	var dirty []dirtyState
+	for _, worktree := range []string{repository, linked} {
+		state := dirtyState{staged: data(), unstaged: data(), untracked: data()}
+		checkpointWriteFile(t, filepath.Join(worktree, "binary"), state.staged)
+		git(worktree, "add", "binary")
+		checkpointWriteFile(t, filepath.Join(worktree, "binary"), state.unstaged)
+		checkpointWriteFile(t, filepath.Join(worktree, "untracked"), state.untracked)
+		dirty = append(dirty, state)
+	}
+
+	stagePath := filepath.Join(spec.RelayRoot, "checkpoint-stage-stream")
+	captured := checkpointMust(CaptureCheckpoint(&CheckpointCaptureSpec{
+		ProtocolVersion:   CheckpointStagingProtocolVersion,
+		Session:           spec.Session,
+		Target:            spec.Target,
+		Bundle:            spec.Bundle,
+		RelayRoot:         spec.RelayRoot,
+		HarnessHome:       spec.HarnessHome,
+		WorkspaceRoot:     spec.WorkspaceRoot,
+		Repositories:      cloneRepositorySpecs(spec.Repositories),
+		ReportDirectories: nil,
+		AllowEmptyNative:  false,
+		StagePath:         stagePath,
+		RefreshExisting:   false,
+	}, SystemGit{}))(t)
+	var stagedManifest checkpointStageManifest
+	checkpointNoError(t, json.Unmarshal(checkpointReadFile(t, filepath.Join(stagePath, captureCheckpointStageManifest)), &stagedManifest))
+	repositories := checkpointMust(readSealedCheckpointRepositories(stagePath, stagedManifest.Repositories))(t)
+	snapshot := &repositories[0]
+	worktree := &snapshot.LinkedWorktrees[0]
+	var payloadBytes uint64
+	for _, payload := range []stagedPayload{
+		snapshot.CommittedBundle,
+		snapshot.StagedPatch,
+		snapshot.UnstagedPatch,
+		snapshot.UntrackedTar,
+		worktree.StagedPatch,
+		worktree.UnstagedPatch,
+		worktree.UntrackedTar,
+	} {
+		if payload.file == nil {
+			t.Fatal("repository payload was buffered in memory")
+		}
+		path := *payload.file
+		if !checkpointPathStartsWith(path, stagePath) {
+			t.Fatalf("%s is outside the stage %s", path, stagePath)
+		}
+		payloadSize := checkpointMust(repositoryPayloadSize(payload))(t)
+		if payloadSize < size {
+			t.Fatalf("%s contains only %d bytes", path, payloadSize)
+		}
+		payloadBytes += payloadSize
+	}
+	if captured.RepositoryBytes != payloadBytes {
+		t.Fatalf("repository bytes = %d, want %d", captured.RepositoryBytes, payloadBytes)
+	}
+
+	atomicPath := filepath.Join(spec.RelayRoot, "atomic.hel.zip")
+	nativeArtifacts := make([]core.NativeArtifact, 0, len(stagedManifest.NativeArtifacts))
+	for _, artifact := range stagedManifest.NativeArtifacts {
+		nativeArtifacts = append(nativeArtifacts, core.NativeArtifact{
+			RelativePath: artifact.RelativePath,
+			Data:         core.NativeArtifactDataFile(filepath.Join(stagePath, artifact.BodyPath)),
+			Mode:         artifact.Mode,
+		})
+	}
+	atomic := checkpointMust(writeArchiveAtomicWithPayloads(atomicPath, &ArchiveInputOf[stagedPayload]{
+		Session:          stagedManifest.Session,
+		Target:           stagedManifest.Target,
+		Bundle:           stagedManifest.Bundle,
+		CanonicalSession: spec.CanonicalSession,
+		NativeArtifacts:  nativeArtifacts,
+		Repositories:     repositories,
+	}))(t)
+	checkpointMust(PackCheckpoint(&CheckpointPackSpec{
+		ProtocolVersion:  CheckpointStagingProtocolVersion,
+		RelayRoot:        spec.RelayRoot,
+		StagePath:        stagePath,
+		CanonicalSession: spec.CanonicalSession,
+		OutputPath:       spec.OutputPath,
+	}))(t)
+	if checkpointExists(stagePath) {
+		t.Fatal("consumed stage was not removed")
+	}
+	verified := checkpointMust(VerifyArchiveStreaming(spec.OutputPath))(t)
+	if !reflect.DeepEqual(verified.Manifest, atomic.Manifest) {
+		t.Fatalf("packed manifest = %+v, want %+v", verified.Manifest, atomic.Manifest)
+	}
+
+	restoredRoot := filepath.Join(temp, "restored")
+	checkpointNoError(t, os.Mkdir(restoredRoot, 0o777))
+	git(restoredRoot, "clone", origin, "app")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ReportRoot:            nil,
+		ArchivePath:           spec.OutputPath,
+		WorkspaceRoot:         restoredRoot,
+		RelayRoot:             filepath.Join(temp, "restored-relay"),
+		HarnessHome:           filepath.Join(temp, "restored-home"),
+		RestoreRepositories:   true,
+		RestoreNative:         false,
+		QueuePolicy:           QueueRestorePolicyDiscard,
+		PrimaryRepositoryRoot: nil,
+	}, SystemGit{}))
+	for index, name := range []string{"app", "app/linked"} {
+		path := filepath.Join(restoredRoot, name)
+		readGit := func(revision string) []byte {
+			output := checkpointMust(SystemGit{}.Run(path, &GitCommand{Arguments: []string{"show", revision}}))(t)
+			if output.Status != 0 {
+				t.Fatalf("git show %s in %s: status %d", revision, name, output.Status)
+			}
+			return output.Stdout
+		}
+		if !slices.Equal(readGit("HEAD:binary"), committed) {
+			t.Fatalf("%s commit changed", name)
+		}
+		if !slices.Equal(readGit(":binary"), dirty[index].staged) {
+			t.Fatalf("%s index changed", name)
+		}
+		if !slices.Equal(checkpointReadFile(t, filepath.Join(path, "binary")), dirty[index].unstaged) {
+			t.Fatalf("%s edit changed", name)
+		}
+		if !slices.Equal(checkpointReadFile(t, filepath.Join(path, "untracked")), dirty[index].untracked) {
+			t.Fatalf("%s untracked file changed", name)
+		}
+	}
+}
+
 func TestPrestageCatchUpRecapturesNativeHistoryThatChangedBeforeTheBarrier(t *testing.T) {
 	temp := t.TempDir()
 	exportSpec, _ := checkpointFixture(t, temp)

@@ -3,6 +3,7 @@
 package checkpoint
 
 import (
+	"io"
 	"strings"
 	"testing"
 )
@@ -41,4 +42,18 @@ func TestReviewedTreeRefPointsToTheReviewedCommit(t *testing.T) {
 	if recorded != commit {
 		t.Fatalf("recorded %q, want %q", recorded, commit)
 	}
+}
+
+// buildUntrackedTar archives the untracked files named in `nulPaths` in
+// memory (Rust's #[cfg(test)] build_untracked_tar).
+func buildUntrackedTar(
+	repository string,
+	nulPaths []byte,
+	_ UntrackedFiles,
+	linkedWorktrees map[string]struct{},
+	progress func(GitSnapshotProgress) error,
+) ([]byte, error) {
+	return inlinePayloads{}.write(func(output io.Writer) error {
+		return writeUntrackedTar(repository, nulPaths, linkedWorktrees, progress, output)
+	})
 }

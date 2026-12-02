@@ -613,13 +613,13 @@ func TestRemoteWorkspaceCaptureUsesImmutableMarkerBaseAfterOriginMoves(t *testin
 	gitLine(repository, "update-ref", "refs/remotes/origin/main", head)
 
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureRemoteWorkspace}
-	repositories := checkpointMust(collectCheckpointRepositories(spec.WorkspaceRoot, spec.Repositories, SystemGit{}))(t)
+	repositories := checkpointMust(collectCheckpointRepositories(spec.WorkspaceRoot, spec.Repositories, SystemGit{}, temp))(t)
 	snapshot := repositories[0]
 	if !snapshot.Metadata.RemoteWorkspace || snapshot.Metadata.BaseCommit != base || snapshot.Metadata.HeadCommit != head ||
 		!slices.Equal(snapshot.Metadata.PushURLs, []string{pushURL}) {
 		t.Fatalf("metadata = %+v", snapshot.Metadata)
 	}
-	if len(snapshot.CommittedBundle) == 0 {
+	if size := checkpointMust(repositoryPayloadSize(snapshot.CommittedBundle))(t); size == 0 {
 		t.Fatal("the session commit was not bundled")
 	}
 }
