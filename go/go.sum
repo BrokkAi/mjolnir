@@ -1,7 +1,7 @@
 charm.land/bubbletea/v2 v2.1.2 h1:vB3XAcHhLB2gR3HOHpwO3lHB3nbvaowIgL3e5x/DUZo=
 charm.land/bubbletea/v2 v2.1.2/go.mod h1:xWHeyxIX9/wiFU2kgPW04ojOZyTzrWf+8lGjUCaftiU=
-github.com/BrokkAi/acp-go v0.14.0 h1:WwHwqAuBVU0dDzPnvYokN5lW6u6khOo98Vpn5x6vmhM=
-github.com/BrokkAi/acp-go v0.14.0/go.mod h1:XEOtY/gWeVYLaKZrSksRC50Fq7MHXJ8hpDljZGcTERs=
+github.com/BrokkAi/acp-go v0.15.0 h1:SQMzrFMWb+Y8rsG8CVPO/X3vxDnsee+BvQpEAzEus1M=
+github.com/BrokkAi/acp-go v0.15.0/go.mod h1:XEOtY/gWeVYLaKZrSksRC50Fq7MHXJ8hpDljZGcTERs=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/aymanbagabas/go-udiff v0.4.1 h1:OEIrQ8maEeDBXQDoGCbbTTXYJMYRCRO1fnodZ12Gv5o=

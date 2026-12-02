@@ -2050,7 +2050,10 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 	switch event := runtime.(type) {
 	case core.RuntimeEventSessionUpdate:
 		// Rust decodes the stable v1 SessionUpdate, so an update only the
-		// unstable schema knows is invalid here as it is there.
+		// unstable schema knows is invalid here as it is there. Since schema
+		// crate 1.20 that is only cursor_update and prompt_suggestions_update:
+		// plan_update, plan_removed, subagent_update, session_message and
+		// session_message_chunk are stable.
 		var stable schema.SessionUpdate
 		if err := json.Unmarshal(event.Update, &stable); err != nil {
 			slog.Debug("ignoring invalid ACP session update", "error", err)

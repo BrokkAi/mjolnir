@@ -197,7 +197,11 @@ func (s *ChatState) applyAdapter(seq uint64, recordedAtMs *int64, payload json.R
 func (s *ChatState) applySessionUpdateAt(seq uint64, recordedAtMs *int64, update json.RawMessage) {
 	// Rust reads the stable v1 update, so an update only the unstable schema
 	// knows is invalid here as it is there; the transcript reads the unstable
-	// form of the same update.
+	// form of the same update. Since schema crate 1.20 the stable schema has
+	// plan_update, plan_removed, subagent_update, session_message and
+	// session_message_chunk too, so only cursor_update and
+	// prompt_suggestions_update, which no feature Mjolnir enables carries,
+	// are unstable-only.
 	var parsed schema.SessionUpdate
 	if err := json.Unmarshal(update, &parsed); err != nil {
 		slog.Debug("ignoring invalid ACP session update", "error", err)
