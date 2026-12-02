@@ -367,6 +367,33 @@ func attribute(usage *core.TokenUsage, selected core.UsageSelection, groups *usa
 	return nil
 }
 
+func attributedTurnCostTicks(usage *core.TokenUsage, selected core.UsageSelection) (*uint64, error) {
+	var attributed usageGroups
+	if err := attribute(usage, selected, &attributed); err != nil {
+		return nil, err
+	}
+	var sum uint64
+	known := len(attributed) > 0
+	for _, group := range attributed {
+		part, err := estimateModelCost(usage, group.selection.Model, group.totals)
+		if err != nil {
+			return nil, err
+		}
+		if part == nil {
+			known = false
+			continue
+		}
+		if sum > math.MaxUint64-*part {
+			return nil, errors.New("turn cost overflow")
+		}
+		sum += *part
+	}
+	if !known {
+		return nil, nil
+	}
+	return &sum, nil
+}
+
 func sessionSummary(connection Queryer, session string) (core.UsageSummary, error) {
 	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}}
 	var groups usageGroups
@@ -413,28 +440,8 @@ func sessionSummary(connection Queryer, session string) (core.UsageSummary, erro
 			}
 			var estimated *uint64
 			if providerCost == nil {
-				var attributed usageGroups
-				if err := attribute(usage, row.selection, &attributed); err != nil {
+				if estimated, err = attributedTurnCostTicks(usage, row.selection); err != nil {
 					return core.UsageSummary{}, err
-				}
-				var sum uint64
-				known := len(attributed) > 0
-				for _, group := range attributed {
-					part, err := estimateModelCost(usage, group.selection.Model, group.totals)
-					if err != nil {
-						return core.UsageSummary{}, err
-					}
-					if part == nil {
-						known = false
-						continue
-					}
-					if sum > math.MaxUint64-*part {
-						return core.UsageSummary{}, errors.New("turn cost overflow")
-					}
-					sum += *part
-				}
-				if known {
-					estimated = &sum
 				}
 			}
 			var cost *uint64
@@ -729,11 +736,12 @@ func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
 		ticks := usage.ProviderDetails.Cost.UsdTicks
 		return &ticks, nil
 	}
-	totals := map[string]core.UsageCounterTotal{}
-	if err := addCounters(totals, counters(usage)); err != nil {
-		return nil, err
+	var selection core.UsageSelection
+	if model != nil {
+		owned := *model
+		selection.Model = &owned
 	}
-	return estimateModelCost(usage, model, totals)
+	return attributedTurnCostTicks(usage, selection)
 }
 
 func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
@@ -921,13 +929,16 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
             COALESCE(s.last_profile, sc.profile_id),
             COALESCE(sa.category, 'primary'),
             sc.created_at,
-            (SELECT model FROM session_turn_selections
-             WHERE session_id = sc.session_id AND model IS NOT NULL ORDER BY rowid DESC LIMIT 1),
-            (SELECT effort FROM session_turn_selections
-             WHERE session_id = sc.session_id AND effort IS NOT NULL ORDER BY rowid DESC LIMIT 1)
+            sts.model,
+            sts.effort
          FROM session_contexts sc
          LEFT JOIN sessions s ON s.session_id = sc.session_id
          LEFT JOIN subagent_accounting sa ON sa.child_session_id = sc.session_id
+         LEFT JOIN session_turn_selections sts ON sts.rowid = (
+             SELECT rowid FROM session_turn_selections
+             WHERE session_id = sc.session_id AND model IS NOT NULL
+             ORDER BY rowid DESC LIMIT 1
+         )
          WHERE sc.created_at >= ?1
            AND COALESCE(s.last_profile, sc.profile_id) IS NOT NULL
          ORDER BY sc.created_at ASC`, usageRFC3339Seconds(sinceEpochSeconds))

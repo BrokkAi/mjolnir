@@ -630,11 +630,16 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	_, err = connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category)
              VALUES ('new-child', 'new-primary', 'worker', 'subtle')`)
 	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort)
+             VALUES ('new-child', 'first', 'gpt-6.2-sol', 'high'),
+                    ('new-child', 'second', 'gpt-6.2-astra', NULL)`)
+	usageMust(t, err)
 	usageMust(t, connection.Close())
 
+	astra := "gpt-6.2-astra"
 	expected := []RecentPlacementRow{
 		{SessionID: "new-primary", ProfileID: "codex1", Category: "primary", CreatedAtEpochSeconds: base + 10},
-		{SessionID: "new-child", ProfileID: "codex1", Category: "subtle", CreatedAtEpochSeconds: base + 20},
+		{SessionID: "new-child", ProfileID: "codex1", Category: "subtle", Model: &astra, CreatedAtEpochSeconds: base + 20},
 	}
 	rebuilt, err := LoadRecentPlacementsSinceFrom(path, base)
 	usageMust(t, err)
@@ -660,6 +665,8 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
 	const sol = "gpt-6.2-sol"
+	const opus = "claude-opus-5-5"
+	const haiku = "claude-haiku-5-5"
 	type followup struct{ model, effort string }
 	high := "high"
 	cases := []struct {
@@ -669,6 +676,7 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		dollars             uint64
 		partial             bool
 	}{
+		{"claude-breakdown", "stopped", "subtle", nil, nil, 0, false},
 		{"minority", "lost", "reviewer", nil, nil, 0, false},
 		{"destroyed", "stopped", "reviewer", nil, nil, 4, false},
 		{"older", "stopped", "subtle", &high, nil, 9, false},
@@ -689,18 +697,33 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
                  VALUES (?1, 't', 'codex', 'codex', 'local', ?2, ?3)`, c.id, c.state, ts)
 		usageMust(t, err)
+		model := sol
+		if c.id == "claude-breakdown" {
+			model = opus
+		}
 		_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, category)
-                 VALUES (?1, 'turn', ?2, ?3, ?4)`, c.id, sol, c.effort, c.category)
+                 VALUES (?1, 'turn', ?2, ?3, ?4)`, c.id, model, c.effort, c.category)
 		usageMust(t, err)
 		if c.followup != nil {
 			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort)
                      VALUES (?1, 'last', ?2, ?3)`, c.id, c.followup.model, c.followup.effort)
 			usageMust(t, err)
 		}
-		cost := core.ProviderTurnCostFromUsdTicks(c.dollars*core.UsdTicksPerDollar, c.partial)
 		usage := map[string]any{
 			"scope": "turn", "total_tokens": 500_000, "input_tokens": 500_000,
-			"output_tokens": 0, "provider_details": map[string]any{"cost": cost},
+			"output_tokens": 0,
+		}
+		if c.id == "claude-breakdown" {
+			modelUsage := map[string]any{
+				"scope": "turn", "total_tokens": 250_000, "input_tokens": 250_000,
+				"output_tokens": 0,
+			}
+			usage["provider_details"] = map[string]any{
+				"model_usage": map[string]any{opus: modelUsage, haiku: modelUsage},
+			}
+		} else {
+			cost := core.ProviderTurnCostFromUsdTicks(c.dollars*core.UsdTicksPerDollar, c.partial)
+			usage["provider_details"] = map[string]any{"cost": cost}
 		}
 		body := map[string]any{
 			"command_id":        "turn",
@@ -748,6 +771,8 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 	observed, err := LoadCellCostObservationsFrom(path, 2)
 	usageMust(t, err)
 	expected := map[CellCostKey]CellCostObservation{
+		// 250k input tokens each at $4.00/M and $0.10/M.
+		NewCellCostKey("subtle", opus, nil):  {TotalAPIUsd: 1.025, SampleCount: 1},
 		NewCellCostKey("subtle", sol, &high): {TotalAPIUsd: 3.0, SampleCount: 2},
 		NewCellCostKey("reviewer", sol, nil): {TotalAPIUsd: 4.0, SampleCount: 2},
 	}
