@@ -723,7 +723,8 @@ func FailUnavailableStartupGroups(sessionID, err string) error {
 		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2
              WHERE session_id=?1 AND group_id IS NOT NULL AND phase='pending'
                AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=?1
-                 AND state IN ('provisioning','running','disconnected','checkpointing'))`, sessionID, err)
+                 AND state IN ('provisioning','startup-cleanup','running','disconnected',
+                               'checkpointing','closing','destroying','parked'))`, sessionID, err)
 		return struct{}{}, err
 	})
 	return failure
