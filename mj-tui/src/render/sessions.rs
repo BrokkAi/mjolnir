@@ -246,7 +246,7 @@ fn drawn_session_rows_in_range(
                     attention,
                 };
                 let busy = dashboard.session_is_working(&session.id);
-                let working_descendants = dashboard.verdict(&session.id).working_descendants;
+                let working_descendants = dashboard.working_subagent_count_for(&session.id);
                 let spinner = busy.then(|| {
                     mj_chat::spinner::compact_frame(dashboard.config.spinner, animation_ms)
                 });
