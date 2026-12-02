@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,29 +20,65 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func planImplement() core.ElicitationResponse {
+func planAction(action string) core.ElicitationResponse {
 	return core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: map[string]core.ElicitationValue{
-		core.PlanReviewAction: core.ElicitationValueString("implement"),
+		core.PlanReviewAction: core.ElicitationValueString(action),
 	}}
 }
 
-func planPermission(plan string, options []string) map[string]any {
-	offered := []any{}
+func planImplement() core.ElicitationResponse {
+	return planAction("implement")
+}
+
+// bridgePlanRequest is the pinned bridge's plan permission request for
+// harness and the option that rejects it. ok is false for a harness whose
+// plan approval is no permission request (Rust returns None).
+func bridgePlanRequest(t *testing.T, harness core.HarnessKind) (params map[string]any, reject string, ok bool) {
+	t.Helper()
+	// Claude v0.108.0: src/tests/acp-scenarios/__snapshots__/air/exit-plan-approve.jsonl
+	// Codex v1.15.0: src/__tests__/scenarios/data/air/plan-review-permission.jsonl
+	var fixture string
+	switch harness {
+	case core.HarnessKindClaude:
+		fixture, reject = "claude-0.108.0-air.json", "reject"
+	case core.HarnessKindCodex:
+		fixture, reject = "codex-1.15.0-air.json", "revise_plan"
+	default:
+		return nil, "", false
+	}
+	text, err := os.ReadFile(filepath.Join("testdata", "acp", "plan-permissions", fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params = decodeJSONValue(t, text).(map[string]any)
+	params["sessionId"] = "plan-session"
+	return params, reject, true
+}
+
+func planPermission(t *testing.T, plan string, options []string) map[string]any {
+	t.Helper()
+	request, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
+	jsonAt(request, "toolCall", "rawInput").(map[string]any)["plan"] = plan
+	offered := request["options"].([]any)
+	chosen := make([]any, 0, len(options))
 	for _, id := range options {
-		kind := "allow_always"
-		if id == "reject" {
-			kind = "reject_once"
+		var option any
+		for _, candidate := range offered {
+			if jsonAt(candidate, "optionId") == id {
+				option = candidate
+				break
+			}
 		}
-		offered = append(offered, map[string]any{"optionId": id, "name": id, "kind": kind})
+		if option == nil {
+			if id != "exit-plan-clear-bypass" {
+				t.Fatalf("the pinned bridge offers no option %s", id)
+			}
+			option = map[string]any{"optionId": id, "name": "Yes, clear context and bypass permissions", "kind": "allow_always"}
+		}
+		chosen = append(chosen, option)
 	}
-	return map[string]any{
-		"sessionId": "plan-session",
-		"toolCall": map[string]any{
-			"toolCallId": "plan-tool", "kind": "switch_mode", "title": "Ready to code?",
-			"rawInput": map[string]any{"plan": plan, "planFilePath": "/workspace/plan.md"},
-		},
-		"options": offered,
-	}
+	request["options"] = chosen
+	return request
 }
 
 func modeConfig(current string) []any {
@@ -278,7 +316,7 @@ func (p *planProbe) approve(plan string, options []string) (map[string]any, stri
 		p.t.Fatalf("prompt = %v", prompt)
 	}
 	p.send(map[string]any{"jsonrpc": "2.0", "id": "permission-1", "method": "session/request_permission",
-		"params": planPermission(plan, options)})
+		"params": planPermission(p.t, plan, options)})
 	id := p.elicitationRequested().ID
 	if err := p.answer(id); err != nil {
 		p.t.Fatal(err)
@@ -784,72 +822,6 @@ func TestARefusedClaudePlanExitReportsFailureWithoutContinuing(t *testing.T) {
 		}
 	}
 	probe.noMessage()
-}
-
-func TestClaudePlanApprovalSelectsTheDeploymentModeWithoutClearingContext(t *testing.T) {
-	for _, ids := range [][3]string{
-		{"auto", "bypassPermissions", "default"},
-		{"exit-plan-auto", "exit-plan-bypass", "exit-plan-default"},
-	} {
-		for _, reverse := range []bool{false, true} {
-			options := []string{"exit-plan-clear-auto", "exit-plan-clear-bypass", ids[2], ids[0], ids[1]}
-			if reverse {
-				for i, j := 0, len(options)-1; i < j; i, j = i+1, j-1 {
-					options[i], options[j] = options[j], options[i]
-				}
-			}
-			request := decodeAs[schema.RequestPermissionRequest](t, planPermission("Approved plan", options))
-			for _, scenario := range []struct {
-				policy   core.ExecutionPolicy
-				expected string
-			}{
-				{core.ExecutionPolicyConfiguredApprovals, ids[0]},
-				{core.ExecutionPolicyUnconstrained, ids[1]},
-			} {
-				answer, err := policyPlanPermissionAnswer(&request, planImplement(), core.HarnessKindClaude, claudeEnforcement(scenario.policy))
-				if err != nil {
-					t.Fatal(err)
-				}
-				native, ok := answer.(PlanPermissionAnswerNative)
-				if !ok {
-					t.Fatal("offered mode must be selected directly")
-				}
-				if got := jsonAt(toValue(t, native.Value), "outcome", "optionId"); got != scenario.expected {
-					t.Fatalf("selected %v, want %s", got, scenario.expected)
-				}
-			}
-		}
-	}
-}
-
-func TestClaudeMissingAutoIsAnErrorAndMissingBypassRequiresAContinuation(t *testing.T) {
-	request := decodeAs[schema.RequestPermissionRequest](t, planPermission("Plan",
-		[]string{"exit-plan-clear-auto", "default", "acceptEdits", "reject"}))
-	_, err := policyPlanPermissionAnswer(&request, planImplement(), core.HarnessKindClaude,
-		claudeEnforcement(core.ExecutionPolicyConfiguredApprovals))
-	if err == nil || !strings.Contains(err.Error(), "required auto") {
-		t.Fatalf("err = %v", err)
-	}
-	answer, err := policyPlanPermissionAnswer(&request, planImplement(), core.HarnessKindClaude,
-		claudeEnforcement(core.ExecutionPolicyUnconstrained))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := answer.(PlanPermissionAnswerContinueInBypass); !ok {
-		t.Fatalf("answer = %#v", answer)
-	}
-	answer, err = policyPlanPermissionAnswer(&request, core.ElicitationResponse{Action: core.ElicitationResponseDecline},
-		core.HarnessKindClaude, claudeEnforcement(core.ExecutionPolicyUnconstrained))
-	if err != nil {
-		t.Fatal(err)
-	}
-	native, ok := answer.(PlanPermissionAnswerNative)
-	if !ok {
-		t.Fatal("decline is native")
-	}
-	if got := jsonAt(toValue(t, native.Value), "outcome", "optionId"); got != "reject" {
-		t.Fatalf("selected %v", got)
-	}
 }
 
 func TestApprovedPlanWaitsForTurnAndModeAckThenContinuesOnceInSameSession(t *testing.T) {

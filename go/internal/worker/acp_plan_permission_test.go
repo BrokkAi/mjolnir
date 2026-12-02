@@ -143,32 +143,64 @@ func TestUnconstrainedNativeChildToolPermissionsAreAutoApproved(t *testing.T) {
 	}
 }
 
-func TestUnconstrainedPlanPermissionsStillWaitForApprovalForEveryHarness(t *testing.T) {
-	for _, harness := range core.HarnessKindAll {
-		probe := planProbeWithHarness(t, core.ExecutionPolicyUnconstrained, false, harness)
-		probe.send(map[string]any{
-			"jsonrpc": "2.0", "id": "plan-ask", "method": "session/request_permission",
-			"params": planPermission("Implement the parser.", []string{"bypassPermissions", "reject"}),
-		})
-		var request core.ElicitationRequest
-		for found := false; !found; {
-			switch event := probe.event().(type) {
-			case core.RuntimeEventElicitationRequested:
-				request, found = event.Request, true
-			case core.RuntimeEventWarning:
-				t.Fatalf("plan approval must not warn: %s", event.Message)
+func TestPinnedPlanPermissionsWaitForConsentAndSelectExactBridgeOptions(t *testing.T) {
+	for _, scenario := range []struct {
+		harness core.HarnessKind
+		policy  core.ExecutionPolicy
+		approve string
+	}{
+		{core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "exit-plan-auto"},
+		{core.HarnessKindClaude, core.ExecutionPolicyUnconstrained, "exit-plan-bypass"},
+		{core.HarnessKindCodex, core.ExecutionPolicyUnconstrained, "implement_plan"},
+	} {
+		harness := scenario.harness
+		params, reject, ok := bridgePlanRequest(t, harness)
+		if !ok {
+			t.Fatalf("%s has no pinned plan permission request", harness)
+		}
+		// Only rawInput.plan can supply the proposal, even with decoy plan text.
+		jsonAt(params, "toolCall", "rawInput").(map[string]any)["nested"] = map[string]any{"planContent": "A different plan"}
+		meta, ok := params["_meta"].(map[string]any)
+		if !ok {
+			meta = map[string]any{}
+			params["_meta"] = meta
+		}
+		meta["plan"] = "Another plan"
+		probe := planProbeWithHarness(t, scenario.policy, false, harness)
+		for _, step := range []struct{ action, expected string }{
+			{"implement", scenario.approve},
+			{"revise", reject},
+			{"keep_planning", reject},
+			{"exit", reject},
+		} {
+			probe.send(map[string]any{
+				"jsonrpc": "2.0", "id": step.action, "method": "session/request_permission",
+				"params": params,
+			})
+			var request core.ElicitationRequest
+			for found := false; !found; {
+				switch event := probe.event().(type) {
+				case core.RuntimeEventElicitationRequested:
+					request, found = event.Request, true
+				case core.RuntimeEventWarning:
+					t.Fatalf("%s: %s", harness, event.Message)
+				}
 			}
-		}
-		if !strings.HasPrefix(request.ID, "plan-review-") {
-			t.Fatal(request.ID)
-		}
-		probe.noMessage()
-		if err := probe.resolve(request.ID, core.ElicitationResponse{Action: core.ElicitationResponseDecline}); err != nil {
-			t.Fatal(err)
-		}
-		answer := probe.message()
-		if answer["id"] != "plan-ask" || jsonAt(answer, "result", "outcome", "optionId") != "reject" {
-			t.Fatalf("%s: answer = %v", harness, answer)
+			plan, hasPlan := jsonAt(params, "toolCall", "rawInput", "plan").(string)
+			if proposal, ok := core.PlanReviewProposal(&request); !ok || !hasPlan || proposal != plan {
+				t.Fatalf("%s: proposal %q (%v), want %q (%v)", harness, proposal, ok, plan, hasPlan)
+			}
+			probe.noMessage()
+			if err := probe.resolve(request.ID, planAction(step.action)); err != nil {
+				t.Fatal(err)
+			}
+			answer := probe.message()
+			if answer["id"] != step.action {
+				t.Fatalf("%s: answer = %v", harness, answer)
+			}
+			if got := jsonAt(answer, "result", "outcome", "optionId"); got != step.expected {
+				t.Fatalf("%s %s: selected %v, want %s", harness, step.action, got, step.expected)
+			}
 		}
 		probe.close()
 	}
@@ -215,6 +247,10 @@ func TestANonPlanPermissionRequestIsAnsweredByTheUser(t *testing.T) {
 			"toolCall": map[string]any{
 				"toolCallId": "fetch-1", "kind": "fetch",
 				"title": "Fetch https://example.com/docs",
+				"rawInput": map[string]any{"payload": []any{map[string]any{
+					"title": "exit plan mode", "name": "implement this plan",
+					"planFilePath": "/workspace/plan.md", "optionId": "implement_plan",
+				}}},
 			},
 			"options": []any{
 				map[string]any{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
@@ -466,55 +502,29 @@ func TestSkipRejectsOnlyTheToolCallAndCancelCancelsTheTurn(t *testing.T) {
 	probe.close()
 }
 
-// bridgeExitPlanRequest is Claude's ExitPlanMode request exactly as
-// claude-agent-acp 0.84.0 sends it to Mjolnir, an AIR client, when Claude
-// wrote no plan file: the tool call has no kind and the input no plan, so it
-// is not a plan review. The Guardian shape without a plan was captured from a
-// live worker.log. The options are what `buildExitPlanModePermissionOptions`
-// builds, stably sorted by kind (allow once, allow always, reject): the mode
-// the session was in before Plan leads the elevated ones (Auto for Guardian,
-// bypass for YOLO), and a plan text adds a clear-context option for that
-// mode before them.
-func bridgeExitPlanRequest(policy core.ExecutionPolicy, plan bool) map[string]any {
-	options := []any{
-		map[string]any{"optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once"},
-	}
-	if plan {
-		if policy.IsUnconstrained() {
-			options = append(options, map[string]any{"optionId": "exit-plan-clear-bypass", "name": "Yes, clear context (12% used) and bypass permissions", "kind": "allow_always"})
-		} else {
-			options = append(options, map[string]any{"optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always"})
+// bridgeExitPlanRequest derives the planless and YOLO variants of the pinned
+// AIR snapshot.
+func bridgeExitPlanRequest(t *testing.T, policy core.ExecutionPolicy, plan bool) map[string]any {
+	t.Helper()
+	request, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
+	options := request["options"].([]any)
+	if !plan {
+		request["toolCall"].(map[string]any)["rawInput"] = map[string]any{"nested": map[string]any{"plan": "A decoy plan"}}
+		request["options"] = append(options[:1:1], options[2:]...)
+	} else if policy.IsUnconstrained() {
+		options[1] = map[string]any{
+			"optionId": "exit-plan-clear-bypass",
+			"name":     "Yes, clear context and bypass permissions", "kind": "allow_always",
 		}
 	}
-	auto := map[string]any{"optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always"}
-	bypass := map[string]any{"optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always"}
-	if policy.IsUnconstrained() {
-		options = append(options, bypass, auto)
-	} else {
-		options = append(options, auto, bypass)
-	}
-	options = append(options, map[string]any{"optionId": "reject", "name": "No, keep planning", "kind": "reject_once"})
-	rawInput := map[string]any{}
-	if plan {
-		rawInput = map[string]any{"plan": "Add one line."}
-	}
-	return map[string]any{
-		"sessionId": "plan-session",
-		"toolCall": map[string]any{
-			"toolCallId": "toolu_exit_plan",
-			"title":      "Approve Plan",
-			"rawInput":   rawInput,
-		},
-		"options": options,
-		"_meta":   map[string]any{"jetbrains": map[string]any{"air": map[string]any{"version": 1, "permission": map[string]any{"version": 1, "title": "Ready to code?"}}}},
-	}
+	return request
 }
 
 func offeredChoices(t *testing.T, request any, policy core.ExecutionPolicy) [][2]string {
 	t.Helper()
 	decoded := decodeAs[schema.RequestPermissionRequest](t, request)
 	var choices [][2]string
-	for _, choice := range permissionChoices(&decoded, core.HarnessKindClaude, claudeEnforcement(policy)).choices {
+	for _, choice := range permissionChoices(&decoded, planPermissionRecognize(&decoded, core.HarnessKindClaude), claudeEnforcement(policy)).choices {
 		choices = append(choices, [2]string{string(choice.optionID), choice.title})
 	}
 	return choices
@@ -524,10 +534,6 @@ func offeredChoices(t *testing.T, request any, policy core.ExecutionPolicy) [][2
 func TestClaudePlanApprovalOffersYesUnderTheSessionPolicyAndNoBypassInGuardian(t *testing.T) {
 	guardian := core.ExecutionPolicyConfiguredApprovals
 	yolo := core.ExecutionPolicyUnconstrained
-	request := decodeAs[schema.RequestPermissionRequest](t, bridgeExitPlanRequest(guardian, false))
-	if isPlanPermission(&request) {
-		t.Fatal("claude-agent-acp's exit request is not a plan review")
-	}
 	expect := func(got [][2]string, want ...[2]string) {
 		t.Helper()
 		if !reflect.DeepEqual(got, want) {
@@ -536,19 +542,19 @@ func TestClaudePlanApprovalOffersYesUnderTheSessionPolicyAndNoBypassInGuardian(t
 	}
 	// The policy owns the mode, so approving a plan offers only the policy's
 	// own option, with and without clearing the context.
-	expect(offeredChoices(t, bridgeExitPlanRequest(guardian, false), guardian),
+	expect(offeredChoices(t, bridgeExitPlanRequest(t, guardian, false), guardian),
 		[2]string{"exit-plan-auto", "Yes"}, [2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(guardian, true), guardian),
+	expect(offeredChoices(t, bridgeExitPlanRequest(t, guardian, true), guardian),
 		[2]string{"exit-plan-auto", "Yes"}, [2]string{"exit-plan-clear-auto", "Yes, clear context"},
 		[2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(yolo, false), yolo),
+	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, false), yolo),
 		[2]string{"exit-plan-bypass", "Yes"}, [2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(yolo, true), yolo),
+	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, true), yolo),
 		[2]string{"exit-plan-bypass", "Yes"}, [2]string{"exit-plan-clear-bypass", "Yes, clear context"},
 		[2]string{"reject", "No, keep planning"})
 	// Only the policy's clear-context option is on offer: it still rules out
 	// every other mode.
-	clearOnly := bridgeExitPlanRequest(guardian, true)
+	clearOnly := bridgeExitPlanRequest(t, guardian, true)
 	var kept []any
 	for _, option := range clearOnly["options"].([]any) {
 		if option.(map[string]any)["optionId"] != "exit-plan-auto" {
@@ -560,7 +566,7 @@ func TestClaudePlanApprovalOffersYesUnderTheSessionPolicyAndNoBypassInGuardian(t
 		[2]string{"exit-plan-clear-auto", "Yes, clear context"}, [2]string{"reject", "No, keep planning"})
 	// A Guardian session whose bridge led with bypass still gets no option
 	// above its policy.
-	expect(offeredChoices(t, bridgeExitPlanRequest(yolo, true), guardian),
+	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, true), guardian),
 		[2]string{"exit-plan-auto", "Yes"}, [2]string{"reject", "No, keep planning"})
 }
 
@@ -579,7 +585,7 @@ func TestClaudePlanApprovalFormSelectsThePolicyModeAndRefusesHiddenBypass(t *tes
 		probe := newPlanProbe(t, scenario.policy)
 		probe.send(map[string]any{
 			"jsonrpc": "2.0", "id": "exit-plan", "method": "session/request_permission",
-			"params": bridgeExitPlanRequest(scenario.policy, false),
+			"params": bridgeExitPlanRequest(t, scenario.policy, false),
 		})
 		var request core.ElicitationRequest
 		for found := false; !found; {
@@ -589,6 +595,9 @@ func TestClaudePlanApprovalFormSelectsThePolicyModeAndRefusesHiddenBypass(t *tes
 			case core.RuntimeEventWarning:
 				t.Fatalf("plan approval must not warn: %s", event.Message)
 			}
+		}
+		if request.ToolPermission == nil {
+			t.Fatal("the approval is a tool permission form")
 		}
 		selectKind, ok := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
 		if !ok {
@@ -654,9 +663,10 @@ func TestManagedChildrenCancelQuestionsAndKeepApprovalsForAPerson(t *testing.T) 
 						map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"}},
 				},
 			}
-			plan := map[string]any{"jsonrpc": "2.0", "id": "plan", "method": "session/request_permission",
-				"params": planPermission("The proposed plan", []string{"bypassPermissions", "reject"})}
-			approvals := []map[string]any{plan, secret}
+			approvals := []map[string]any{secret}
+			if params, _, ok := bridgePlanRequest(t, harness); ok {
+				approvals = append(approvals, map[string]any{"jsonrpc": "2.0", "id": "plan", "method": "session/request_permission", "params": params})
+			}
 			if policy.IsUnconstrained() {
 				probe.send(toolAsk)
 				if answer := probe.message(); jsonAt(answer, "result", "outcome", "optionId") != "allow" {
@@ -896,8 +906,6 @@ func TestOperatorAwayResolvesQuestionsAlreadyPendingAcrossHarnesses(t *testing.T
 			"options": []any{map[string]any{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
 				map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"}},
 		}}
-		plan := map[string]any{"jsonrpc": "2.0", "id": "plan-pending", "method": "session/request_permission",
-			"params": planPermission("Proposed plan", []string{"bypassPermissions", "reject"})}
 		type asked struct {
 			ask      map[string]any
 			expected any
@@ -905,7 +913,12 @@ func TestOperatorAwayResolvesQuestionsAlreadyPendingAcrossHarnesses(t *testing.T
 		asks := []asked{
 			{question, map[string]any{"action": "decline"}},
 			{tool, rejected},
-			{plan, rejected},
+		}
+		if params, reject, ok := bridgePlanRequest(t, harness); ok {
+			asks = append(asks, asked{
+				map[string]any{"jsonrpc": "2.0", "id": "plan-pending", "method": "session/request_permission", "params": params},
+				map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": reject}},
+			})
 		}
 		if harness == core.HarnessKindGrok {
 			asks = append(asks, asked{
@@ -1004,20 +1017,24 @@ func TestOperatorAwayRefusesOnceThenExposesRepeatsAcrossACPPaths(t *testing.T) {
 		jsonAt(question, "params").(map[string]any)["message"] = "Rephrased: which directory instead?"
 		probe.awayRepeat(cloneJSONObject(t, question), map[string]any{"action": "decline"})
 
-		plan := map[string]any{"jsonrpc": "2.0", "id": "plan", "method": "session/request_permission",
-			"params": planPermission("Proposed plan", []string{"bypassPermissions", "reject"})}
-		if harness == core.HarnessKindGrok {
+		if params, reject, ok := bridgePlanRequest(t, harness); ok {
+			if harness == core.HarnessKindClaude {
+				// The first refusal must count even if Claude used a standard
+				// permission card and sends a plan review on its next attempt.
+				params = bridgeExitPlanRequest(t, core.ExecutionPolicyConfiguredApprovals, false)
+			}
+			plan := map[string]any{"jsonrpc": "2.0", "id": "plan", "method": "session/request_permission", "params": params}
+			rejected := map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": reject}}
+			probe.awayRefusal(cloneJSONObject(t, plan), rejected)
+			jsonAt(plan, "params", "toolCall", "rawInput").(map[string]any)["plan"] = "Entirely rewritten plan"
+			probe.awayRepeat(cloneJSONObject(t, plan), rejected)
+		} else if harness == core.HarnessKindGrok {
 			grok := map[string]any{"jsonrpc": "2.0", "id": "grok-plan", "method": "x.ai/exit_plan_mode",
 				"params": map[string]any{"sessionId": "plan-session", "plan": "First draft"}}
 			probe.awayRefusal(cloneJSONObject(t, grok), map[string]any{"outcome": "cancelled"})
+			jsonAt(grok, "params").(map[string]any)["plan"] = "Entirely rewritten plan"
 			probe.awayRepeat(cloneJSONObject(t, grok), map[string]any{"outcome": "cancelled"})
-			// Both plan transports share the same per-agent refusal memory.
-			probe.awayRepeat(cloneJSONObject(t, plan), rejected)
-		} else {
-			probe.awayRefusal(cloneJSONObject(t, plan), rejected)
 		}
-		jsonAt(plan, "params", "toolCall", "rawInput").(map[string]any)["plan"] = "Entirely rewritten plan"
-		probe.awayRepeat(cloneJSONObject(t, plan), rejected)
 		probe.close()
 	}
 }
@@ -1040,7 +1057,7 @@ func TestOperatorAwayNativeChildrenHaveIndependentRefusalMemory(t *testing.T) {
 		}}
 		probe.awayRefusal(cloneJSONObject(t, question), map[string]any{"action": "decline"})
 		probe.awayRepeat(cloneJSONObject(t, question), map[string]any{"action": "decline"})
-		plan := planPermission("Inspect the repository", []string{"bypassPermissions", "reject"})
+		plan := planPermission(t, "Inspect the repository", []string{"exit-plan-bypass", "reject"})
 		plan["sessionId"] = agent
 		ask := map[string]any{"jsonrpc": "2.0", "id": "plan-" + agent, "method": "session/request_permission", "params": plan}
 		rejected := map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "reject"}}

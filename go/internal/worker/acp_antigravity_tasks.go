@@ -460,6 +460,20 @@ func antigravityValueBool(value any) (bool, error) {
 	return false, errors.New("invalid blob Antigravity boolean")
 }
 
+// asciiLower is Rust's to_ascii_lowercase: only ASCII letters change.
+func asciiLower(text string) string {
+	var lowered strings.Builder
+	lowered.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		lowered.WriteByte(c)
+	}
+	return lowered.String()
+}
+
 func antigravityReadVarint(b []byte, p *int) (uint64, error) {
 	n := uint64(0)
 	for shift := 0; shift < 70; shift += 7 {

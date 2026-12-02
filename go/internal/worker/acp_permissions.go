@@ -4,7 +4,6 @@ package worker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -189,18 +188,17 @@ func claudePolicyMode(enforcement *core.ExecutionEnforcement) string {
 }
 
 // claudePlanOptionMode is the permission mode a Claude plan-approval option
-// continues in, and whether it first clears the context. claude-agent-acp
-// 0.84 names the options `exit-plan-*`; earlier bridges named them by the
-// mode itself.
+// continues in, and whether it first clears the context. These IDs come from
+// claude-agent-acp 0.108.0.
 func claudePlanOptionMode(optionID string) (mode string, clearsContext bool, ok bool) {
 	switch optionID {
-	case "exit-plan-bypass", "bypassPermissions":
+	case "exit-plan-bypass":
 		return "bypassPermissions", false, true
-	case "exit-plan-auto", "auto":
+	case "exit-plan-auto":
 		return "auto", false, true
-	case "exit-plan-accept-edits", "acceptEdits":
+	case "exit-plan-accept-edits":
 		return "acceptEdits", false, true
-	case "exit-plan-default", "default":
+	case "exit-plan-default":
 		return "default", false, true
 	case "exit-plan-clear-bypass":
 		return "bypassPermissions", true, true
@@ -226,15 +224,6 @@ func claudePolicyPlanOption(request *schema.RequestPermissionRequest, enforcemen
 		}
 	}
 	return nil
-}
-
-// isClaudePlanApproval says whether this is Claude's own ExitPlanMode
-// approval in the claude-agent-acp 0.84 shape. Its tool call carries no kind
-// for an AIR client, so the option ids are what identify it.
-func isClaudePlanApproval(request *schema.RequestPermissionRequest, harness core.HarnessKind) bool {
-	return harness == core.HarnessKindClaude && slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
-		return strings.HasPrefix(string(option.OptionID), "exit-plan-")
-	})
 }
 
 // PermissionChoice is one answer a permission form offers, and the harness
@@ -263,15 +252,14 @@ type PermissionAnswers struct {
 // so every surface (terminal, web, `mj respond`, automation) sees and can
 // select the same set.
 //
-// Claude's own plan approval (claude-agent-acp 0.84 `exit-plan-*` options,
-// which reach this form when Claude wrote no plan file) must not change the
-// session's execution policy. The option that continues under that policy
-// becomes a plain "Yes", and no option for another mode is offered. When
-// Claude does not offer the policy's mode, lower modes stay so the plan can
-// still be approved; bypassPermissions is never offered to a Guardian
-// session.
-func permissionChoices(request *schema.RequestPermissionRequest, harness core.HarnessKind, enforcement *core.ExecutionEnforcement) PermissionAnswers {
-	choices := offeredPermissionChoices(request, harness, enforcement)
+// Claude's plan approval form preserves the session's execution policy. The
+// option that continues under that policy becomes a plain "Yes" and hides
+// other modes. When Claude omits the policy's mode, lower modes stay
+// available for approval. Guardian keeps bypassPermissions hidden.
+//
+// A nil planPermission is a request that is no plan approval.
+func permissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement) PermissionAnswers {
+	choices := offeredPermissionChoices(request, planPermission, enforcement)
 	var skip *schema.PermissionOptionId
 	for _, option := range request.Options {
 		offered := slices.ContainsFunc(choices, func(choice PermissionChoice) bool { return choice.optionID == option.OptionID })
@@ -284,8 +272,8 @@ func permissionChoices(request *schema.RequestPermissionRequest, harness core.Ha
 	return PermissionAnswers{choices: choices, skip: skip}
 }
 
-func offeredPermissionChoices(request *schema.RequestPermissionRequest, harness core.HarnessKind, enforcement *core.ExecutionEnforcement) []PermissionChoice {
-	if !isClaudePlanApproval(request, harness) {
+func offeredPermissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement) []PermissionChoice {
+	if planPermission == nil || *planPermission != PlanPermissionClaude {
 		choices := make([]PermissionChoice, 0, len(request.Options))
 		for _, option := range request.Options {
 			choices = append(choices, PermissionChoice{optionID: option.OptionID, title: option.Name})
@@ -327,142 +315,96 @@ func offeredPermissionChoices(request *schema.RequestPermissionRequest, harness 
 	return choices
 }
 
-func policyPlanPermissionAnswer(request *schema.RequestPermissionRequest, response core.ElicitationResponse, harness core.HarnessKind, enforcement *core.ExecutionEnforcement) (PlanPermissionAnswer, error) {
-	if action, _ := core.PlanReviewAnswer(response); harness != core.HarnessKindClaude || action != "implement" {
-		return PlanPermissionAnswerNative{Value: permissionPlanResponse(request, response)}, nil
+const codexImplementPlan = "implement_plan"
+const codexRevisePlan = "revise_plan"
+
+// PlanPermission is the harness whose plan approval a permission request is.
+type PlanPermission int
+
+const (
+	PlanPermissionClaude PlanPermission = iota
+	PlanPermissionCodex
+)
+
+// planPermissionRecognize is the plan approval request is for harness, or
+// nil when it is any other permission request.
+func planPermissionRecognize(request *schema.RequestPermissionRequest, harness core.HarnessKind) *PlanPermission {
+	recognized := func(plan PlanPermission) *PlanPermission { return &plan }
+	switch harness {
+	case core.HarnessKindClaude:
+		// Claude's AIR tool call omits the tool kind. The ExitPlanMode
+		// options identify the approval.
+		if slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
+			_, _, ok := claudePlanOptionMode(string(option.OptionID))
+			return ok
+		}) {
+			return recognized(PlanPermissionClaude)
+		}
+	case core.HarnessKindCodex:
+		if permissionOption(request, codexImplementPlan) != nil && permissionOption(request, codexRevisePlan) != nil {
+			return recognized(PlanPermissionCodex)
+		}
+	}
+	return nil
+}
+
+func (p PlanPermission) answer(request *schema.RequestPermissionRequest, response core.ElicitationResponse, enforcement *core.ExecutionEnforcement) (PlanPermissionAnswer, error) {
+	if action, _ := core.PlanReviewAnswer(response); action != "implement" {
+		return PlanPermissionAnswerNative{Value: p.decline(request)}, nil
+	}
+	if p == PlanPermissionCodex {
+		return PlanPermissionAnswerNative{Value: selectPlanOption(permissionOption(request, codexImplementPlan))}, nil
+	}
+	if option := claudePolicyPlanOption(request, enforcement); option != nil {
+		return PlanPermissionAnswerNative{Value: selectPlanOption(option)}, nil
 	}
 	mode := claudePolicyMode(enforcement)
-	if option := claudePolicyPlanOption(request, enforcement); option != nil {
-		return PlanPermissionAnswerNative{Value: selectedPermissionResponse(option.OptionID)}, nil
-	}
 	if mode == "bypassPermissions" {
 		return PlanPermissionAnswerContinueInBypass{}, nil
 	}
 	return nil, fmt.Errorf("Cannot implement the approved plan: Claude did not offer the required %s mode. Update the Claude bridge, use a model supporting that mode, or choose another Claude permission mode in the profile's settings.", mode)
 }
 
-// nestedStringMatches says whether any string under one of keys, anywhere in
-// value, satisfies predicate. value is a decoded JSON value.
-func nestedStringMatches(value any, keys []string, predicate func(string) bool) bool {
-	switch value := value.(type) {
-	case jsonvalue.Object:
-		for _, member := range value {
-			if text, ok := member.Value.(string); ok && slices.Contains(keys, member.Key) && predicate(text) {
-				return true
+func (p PlanPermission) decline(request *schema.RequestPermissionRequest) schema.RequestPermissionResponse {
+	var option *schema.PermissionOption
+	switch p {
+	case PlanPermissionCodex:
+		option = permissionOption(request, codexRevisePlan)
+	case PlanPermissionClaude:
+		option = permissionOption(request, "reject")
+		for _, kind := range []schema.PermissionOptionKind{schema.PermissionOptionKindRejectOnce, schema.PermissionOptionKindRejectAlways} {
+			if option != nil {
+				break
 			}
-			if nestedStringMatches(member.Value, keys, predicate) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range value {
-			if nestedStringMatches(item, keys, predicate) {
-				return true
+			for i := range request.Options {
+				candidate := &request.Options[i]
+				if _, _, continues := claudePlanOptionMode(string(candidate.OptionID)); candidate.Kind == kind && !continues {
+					option = candidate
+					break
+				}
 			}
 		}
 	}
-	return false
+	return selectPlanOption(option)
 }
 
-func isPlanPermission(request *schema.RequestPermissionRequest) bool {
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return false
-	}
-	value, err := jsonvalue.Parse(encoded)
-	if err != nil {
-		return false
-	}
-	// Claude Code's ExitPlanMode approval arrives as a `switch_mode` tool call
-	// whose rawInput carries the plan text and a `planFilePath`; its title is
-	// "Ready to code?" and its options are generic permission-mode ids
-	// (`default`, `acceptEdits`, `plan`, ...). None of those match a title or
-	// option-id heuristic, so key on the tool kind and the plan payload.
-	if nestedStringMatches(value, []string{"kind"}, func(kind string) bool {
-		return kind == "plan_review" || kind == "switch_mode"
-	}) {
-		return true
-	}
-	if _, ok := core.NestedString(value, []string{"planFilePath", "plan_file_path"}); ok {
-		return true
-	}
-	if nestedStringMatches(value, []string{"title", "name"}, func(name string) bool {
-		normalized := strings.NewReplacer(" ", "", "_", "").Replace(asciiLower(name))
-		return strings.Contains(normalized, "implementthisplan") || strings.Contains(normalized, "exitplanmode")
-	}) {
-		return true
-	}
-	return slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
-		id := asciiLower(string(option.OptionID))
-		return strings.Contains(id, "plan_approve") || strings.Contains(id, "implement_plan") ||
-			strings.Contains(id, "plan_revise") || strings.Contains(id, "reject_and_exit")
-	})
-}
-
-// asciiLower is Rust's to_ascii_lowercase: only ASCII letters change.
-func asciiLower(text string) string {
-	var lowered strings.Builder
-	lowered.Grow(len(text))
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		lowered.WriteByte(c)
-	}
-	return lowered.String()
-}
-
-func permissionPlanResponse(request *schema.RequestPermissionRequest, response core.ElicitationResponse) schema.RequestPermissionResponse {
-	action, _ := core.PlanReviewAnswer(response)
-	var needles []string
-	switch action {
-	case "implement":
-		needles = []string{"implement_plan", "plan_approve", "default", "approve"}
-	case "revise":
-		needles = []string{"plan_revise", "revise"}
-	case "exit":
-		needles = []string{"reject_and_exit", "exit"}
-	}
-	firstOfKind := func(kind schema.PermissionOptionKind) *schema.PermissionOption {
-		for i := range request.Options {
-			if request.Options[i].Kind == kind {
-				return &request.Options[i]
-			}
-		}
-		return nil
-	}
-	var selected *schema.PermissionOption
+// permissionOption is the option request offers under exactly id, or nil.
+func permissionOption(request *schema.RequestPermissionRequest, id string) *schema.PermissionOption {
 	for i := range request.Options {
-		option := &request.Options[i]
-		id := asciiLower(string(option.OptionID))
-		name := asciiLower(option.Name)
-		if slices.ContainsFunc(needles, func(needle string) bool {
-			return strings.Contains(id, needle) || strings.Contains(name, needle)
-		}) {
-			selected = option
-			break
+		if string(request.Options[i].OptionID) == id {
+			return &request.Options[i]
 		}
 	}
-	if selected == nil {
-		// No harness-specific option id matched. Claude's "Ready to code?"
-		// exposes only generic kinds, so fall back by intent: implement takes
-		// an allow option; every decline (revise, keep_planning, exit) takes a
-		// reject option to stay in plan mode rather than cancelling the turn.
-		if action == "implement" {
-			// Prefer the least-privileged approval so an unmatched harness
-			// never silently escalates to a bypass-permissions option.
-			if selected = firstOfKind(schema.PermissionOptionKindAllowOnce); selected == nil {
-				selected = firstOfKind(schema.PermissionOptionKindAllowAlways)
-			}
-		} else if selected = firstOfKind(schema.PermissionOptionKindRejectOnce); selected == nil {
-			selected = firstOfKind(schema.PermissionOptionKindRejectAlways)
-		}
-	}
-	if selected == nil {
+	return nil
+}
+
+// selectPlanOption answers a plan permission request with option, or
+// `cancelled` when the bridge offered none.
+func selectPlanOption(option *schema.PermissionOption) schema.RequestPermissionResponse {
+	if option == nil {
 		return cancelledPermissionResponse()
 	}
-	return selectedPermissionResponse(selected.OptionID)
+	return selectedPermissionResponse(option.OptionID)
 }
 
 // selectedPermissionResponse answers a permission request with the option

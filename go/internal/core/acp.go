@@ -87,7 +87,18 @@ func PlanReviewKeepPlanning() ElicitationResponse {
 }
 
 func NormalizedPlanReview(id string, value any) ElicitationRequest {
-	plan, ok := NestedString(value, []string{"plan", "plan_content", "planContent"})
+	var plan string
+	var ok bool
+	if _, isPermission := agentJSONGet(value, "toolCall"); isPermission {
+		plan, ok = PermissionPlanText(value)
+	} else {
+		// Grok's native plan RPC carries the proposal directly in its params.
+		for _, key := range []string{"plan", "plan_content", "planContent"} {
+			if plan, ok = agentJSONString(value, key); ok {
+				break
+			}
+		}
+	}
 	if !ok {
 		plan = "The agent did not provide plan text in its review request."
 	}
@@ -126,35 +137,13 @@ func NormalizedPlanReview(id string, value any) ElicitationRequest {
 	}
 }
 
-// NestedString finds the first string under any of keys, searching value
-// depth first. value is a decoded JSON value (jsonvalue.Object or
-// map[string]any, []any, ...). A jsonvalue.Object is searched in member
-// order, as serde_json's preserve_order map is; a Go map has no order, so its
-// members are searched in sorted key order.
-func NestedString(value any, keys []string) (string, bool) {
-	if _, isObject := agentJSONMembers(value); isObject {
-		for _, key := range keys {
-			member, _ := agentJSONGet(value, key)
-			if found, ok := member.(string); ok {
-				return found, true
-			}
-		}
-		members, _ := agentJSONMembers(value)
-		for _, member := range members {
-			if found, ok := NestedString(member.Value, keys); ok {
-				return found, true
-			}
-		}
-		return "", false
-	}
-	if items, ok := value.([]any); ok {
-		for _, item := range items {
-			if found, ok := NestedString(item, keys); ok {
-				return found, true
-			}
-		}
-	}
-	return "", false
+// PermissionPlanText is the proposal a plan permission request carries in
+// its declared wire field, `toolCall.rawInput.plan`. request is a decoded
+// JSON value.
+func PermissionPlanText(request any) (string, bool) {
+	plan, _ := agentJSONPointer(request, "toolCall", "rawInput", "plan")
+	text, ok := plan.(string)
+	return text, ok
 }
 
 // agentJSONMembers lists the members of a decoded JSON object, in member

@@ -388,11 +388,10 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	}
 	d.agentOutputCount.mark()
 	spec.StepClock.BeginClientWork()
-	planPermission := isPlanPermission(&request)
-	claudePlanApproval := isClaudePlanApproval(&request, harness)
+	planPermission := planPermissionRecognize(&request, harness)
 	// The worker's policy owns tool approval, including provider asks that
 	// survive full-access mode. Plans still need consent.
-	if policy.IsUnconstrained() && !planPermission && !claudePlanApproval {
+	if policy.IsUnconstrained() && planPermission == nil {
 		response := allowPermissionResponse(&request)
 		if response == nil {
 			message := fmt.Sprintf("%s requested tool permission in YOLO mode without offering an allow response (session %s, tool %s).",
@@ -406,13 +405,15 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
 		return *response, nil
 	}
-	if response := d.ownedMcp.response(&request); response != nil {
-		slog.Debug("automatically approved a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
-			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-		return *response, nil
+	if planPermission == nil {
+		if response := d.ownedMcp.response(&request); response != nil {
+			slog.Debug("automatically approved a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
+				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
+			return *response, nil
+		}
 	}
 	input, _ := permissionToolInput(&request.ToolCall, d.toolContent)
-	if !planPermission && !claudePlanApproval {
+	if planPermission == nil {
 		if response := ghPermissionResponse(&request, input); response != nil {
 			slog.Debug("automatically approved a gh invocation", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
@@ -422,36 +423,35 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	// Review permissions that reached ACP after the existing native and
 	// owned-tool approvals.
 	guardianPreface := ""
-	if !planPermission && !claudePlanApproval && d.guardian != nil {
+	if planPermission == nil && d.guardian != nil {
 		answer, preface, answered, err := d.guardianReview(ctx, &request, input)
 		if answered || err != nil {
 			return answer, err
 		}
 		guardianPreface = preface
 	}
-	// Preserve Muse's Guardian forms; YOLO plans use plan review.
-	preferFormOverPlanReview := harness == core.HarnessKindMuse && !policy.IsUnconstrained()
 	nativeChild := d.isChild(sessionID)
-	if !nativeChild && !preferFormOverPlanReview && planPermission {
-		return d.planReview(ctx, &request)
+	// Claude still needs consent without plan text. In that case the normal
+	// permission card presents its policy-filtered modes.
+	if planPermission != nil && !nativeChild {
+		raw, err := json.Marshal(request)
+		if err != nil {
+			return nil, acpInternalErrorWithoutData()
+		}
+		value, err := jsonvalue.Parse(raw)
+		if err != nil {
+			return nil, acpInternalErrorWithoutData()
+		}
+		if _, planText := core.PermissionPlanText(value); *planPermission == PlanPermissionCodex || planText {
+			return d.planReview(ctx, &request, *planPermission, value)
+		}
 	}
 	// What the call would run with, as streamed by now.
 	input, _ = permissionToolInput(&request.ToolCall, d.toolContent)
-	// A permission request that isPlanPermission did not classify is shown
-	// as a generic permission form below. Log its raw shape so an agent
-	// whose request form we do not yet recognize stays diagnosable from
-	// worker.log.
-	if raw, err := json.Marshal(request); err == nil {
-		slog.Debug("permission request not classified as a plan review; raw payload follows",
-			"target", "acp::plan_diag", "operation", "unclassified_permission_request", "request", string(raw))
-	} else {
-		slog.Debug("permission request not classified as a plan review and could not be serialized",
-			"target", "acp::plan_diag", "operation", "unclassified_permission_request", "error", err)
-	}
 	id := fmt.Sprintf("%s%d", d.permissionIDPrefix, d.permissionReviewIDs.Add(1))
 	// The worker alone decides which answers this form offers, and accepts
 	// only those (see permissionChoices).
-	answers := permissionChoices(&request, harness, d.enforcement)
+	answers := permissionChoices(&request, planPermission, d.enforcement)
 	options := make([]any, 0, len(answers.choices))
 	for _, choice := range answers.choices {
 		options = append(options, jsonvalue.Object{
@@ -510,7 +510,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	}
 	form.ToolPermission = permissionForm
 	var identity AwayRequest
-	if planPermission || claudePlanApproval {
+	if planPermission != nil {
 		identity = AwayRequestPlan{}
 	} else {
 		identity = awayPermissionIdentity(&request, input)
@@ -556,8 +556,8 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	var harnessAnswer schema.RequestPermissionResponse
 	_, away := response.(PendingAnswerOperatorAway)
 	switch {
-	case away && (planPermission || claudePlanApproval):
-		harnessAnswer = permissionPlanResponse(&request, core.ElicitationResponse{Action: core.ElicitationResponseDecline})
+	case ctx.Err() == nil && away && planPermission != nil:
+		harnessAnswer = planPermission.decline(&request)
 	case selected != nil:
 		harnessAnswer = selectedPermissionResponse(*selected)
 	default:
@@ -687,18 +687,9 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 }
 
 // planReview shows a plan permission request as a plan review and answers
-// it as the person decides.
-func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPermissionRequest) (any, error) {
-	spec := d.spec
+// it as the person decides. value is the request as decoded JSON.
+func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
 	id := fmt.Sprintf("plan-review-%d", d.permissionReviewIDs.Add(1))
-	raw, err := json.Marshal(request)
-	if err != nil {
-		return nil, acpInternalErrorWithoutData()
-	}
-	value, err := jsonvalue.Parse(raw)
-	if err != nil {
-		return nil, acpInternalErrorWithoutData()
-	}
 	review := core.NormalizedPlanReview(id, value)
 	approvedPlan, _ := core.PlanReviewProposal(&review)
 	slot, unlock := d.planSlot.Lock()
@@ -734,7 +725,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 		if response == nil {
 			return cancelledPermissionResponse(), nil
 		}
-		selection, err := policyPlanPermissionAnswer(request, response.harnessResponse(), spec.Harness, d.enforcement)
+		selection, err := plan.answer(request, response.harnessResponse(), d.enforcement)
 		if err != nil {
 			return schema.RequestPermissionResponse{}, err
 		}
