@@ -103,9 +103,13 @@ the one writing agent may move it.
      keeps its Go names.
    - Shared formats: relay protocol numbers and frames, store schema and
      migrations, archive and checkpoint formats, config keys and JSON shapes
-     must come out byte for byte as Rust writes them, and be read as strictly
-     as Rust reads them: a field serde requires is required in Go too. Port
-     them exactly.
+     must come out byte for byte as Rust writes them. Port them exactly. A Go
+     decoder must accept everything serde accepts; never make one stricter
+     than Rust. Where the commit you replay adds or changes a type, make its
+     Go decoder require the fields serde requires, as the neighbouring code
+     does. Do not go looking for other decoders that accept malformed input
+     serde rejects: that is a known gap with its own planned fix (see the
+     plan), not part of a replay.
    - A new Rust dependency: use the Go equivalent from the plan's table. Add a
      Go module only when the commit needs one, and name it in your report.
    - Already there: an earlier Go commit may have carried part of this change.
@@ -203,6 +207,9 @@ the batch, compare the Go change with the Rust commit it names
 (`git show <go sha>` against `git show <rust sha>`): is every part of the Rust
 change that lands in ported code present and translated correctly, and is
 each added or changed Go test as strong as its Rust original by the plan's
-"Test fidelity rules"? Report findings by severity with file and line, the
+"Test fidelity rules"? A Go decoder that rejects input serde accepts is a P1.
+One that accepts malformed input serde rejects (a missing required field, a
+`null` where serde wants a value) is the known gap the plan tracks: report it
+as P3 unless the commit under review introduced that type. Report findings by severity with file and line, the
 Rust lines they differ from, and what the fix is. Report nothing you have not
 checked against the Rust source.
