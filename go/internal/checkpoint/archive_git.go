@@ -244,9 +244,15 @@ func (directory filePayloads) git(runner GitCommandRunner, repository string, co
 	}
 	path := file.Name()
 	output, err := func() (GitOutput, error) {
-		defer file.Close()
 		if len(command.Arguments) >= 3 && command.Arguments[0] == "bundle" &&
 			command.Arguments[1] == "create" && command.Arguments[2] == "-" {
+			// git writes the bundle to a lock file and renames it over this
+			// path. Rust's open tempfile handle shares delete access on
+			// Windows (std's default share mode); Go's os handles do not, so
+			// the file is closed first or the rename fails there.
+			if err := file.Close(); err != nil {
+				return GitOutput{}, err
+			}
 			command.Arguments = slices.Clone(command.Arguments)
 			command.Arguments[2] = path
 			output, err := runner.Run(repository, &command)
@@ -258,6 +264,7 @@ func (directory filePayloads) git(runner GitCommandRunner, repository string, co
 			}
 			return output, nil
 		}
+		defer file.Close()
 		return runToFile(runner, repository, &command, file)
 	}()
 	if err == nil && output.Status != 0 {

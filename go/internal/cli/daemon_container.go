@@ -4,9 +4,9 @@
 //
 // The container is the daemon's machine. It has its own filesystem, its own
 // network namespace, and one named volume mounted at containerVolumeMount.
-// The host supplies only three things: the engine command, a published
-// loopback port, and the token. No host directory, network namespace, PID
-// namespace or uid is shared with the container. A host directory the user
+// The host supplies the engine command, published loopback ports, and
+// credentials. No host directory, network namespace, PID namespace or uid is
+// shared with the container. A host directory the user
 // explicitly wants inside a session belongs in `[daemon] mounts`.
 //
 // The container holds a `sleep infinity` placeholder so it can be reused
@@ -71,6 +71,7 @@ const containerVolumeMount = "/var/lib/mjolnir"
 // namespace. The host publishes it on a random loopback port, so containers
 // never collide.
 const containerPort uint16 = 8787
+const containerAPIPort uint16 = 8788
 
 // containerLaunch is a daemon started in its container.
 type containerLaunch struct {
@@ -78,6 +79,8 @@ type containerLaunch struct {
 	containerID   string
 	containerName string
 	metadata      client.DaemonMetadata
+	apiAddress    netip.AddrPort
+	apiToken      string
 }
 
 // containerPlacement is where the configuration puts the daemon on this
@@ -131,7 +134,11 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 	if err := ensureContainerRunning(ctx, program, spec); err != nil {
 		return nil, err
 	}
-	port, err := publishedPort(ctx, program, spec.name)
+	port, err := publishedPort(ctx, program, spec.name, containerPort)
+	if err != nil {
+		return nil, err
+	}
+	apiPort, err := publishedPort(ctx, program, spec.name, containerAPIPort)
 	if err != nil {
 		return nil, err
 	}
@@ -143,19 +150,34 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 		return nil, fmt.Errorf("daemon container %s disappeared before launch", spec.name)
 	}
 	address := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port)
-	var token string
+	apiAddress := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), apiPort)
+	var token, apiToken string
 	if prior := priorUnpublished; prior != nil && prior.Runtime == spec.runtime() &&
 		prior.ContainerID == containerID && prior.Address == address {
 		// Both execs may reach the store lock. Either winner must accept the
-		// published token.
+		// published tokens.
+		if prior.APIToken != nil && prior.APIAddress != nil && *prior.APIAddress == apiAddress &&
+			*prior.APIToken != "" {
+			apiToken = *prior.APIToken
+		} else {
+			if err := removeContainerAPIEndpoint(prior); err != nil {
+				return nil, err
+			}
+			if apiToken, err = randomToken(); err != nil {
+				return nil, err
+			}
+		}
 		token = prior.Token
 	} else {
 		if prior != nil {
-			if err := client.RemoveContainerOwnerIfMatching(prior.Address, prior.Token); err != nil {
+			if err := clearContainerOwner(prior); err != nil {
 				return nil, err
 			}
 		}
 		if token, err = randomToken(); err != nil {
+			return nil, err
+		}
+		if apiToken, err = randomToken(); err != nil {
 			return nil, err
 		}
 	}
@@ -170,10 +192,12 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 		Address:         metadata.Address,
 		Token:           metadata.Token,
 		StartedAt:       metadata.StartedAt,
+		APIAddress:      &apiAddress,
+		APIToken:        &apiToken,
 	}); err != nil {
 		return nil, err
 	}
-	if err := execContainerDaemon(ctx, program, spec, containerID, metadata.Token); err != nil {
+	if err := execContainerDaemon(ctx, program, spec, containerID, metadata.Token, apiToken); err != nil {
 		return nil, err
 	}
 	return &containerLaunch{
@@ -181,6 +205,8 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 		containerID:   containerID,
 		containerName: spec.name,
 		metadata:      metadata,
+		apiAddress:    apiAddress,
+		apiToken:      apiToken,
 	}, nil
 }
 
@@ -703,23 +729,28 @@ func containerSpecForThisHost(engine core.DaemonRuntime, config *core.DaemonConf
 		mounts = append(mounts, mount)
 	}
 	spec := &containerSpec{instance: instance, image: image, engine: engine, volume: volume, mounts: mounts}
+	spec.name = spec.nameWithAPIPort(containerAPIPort)
+	return spec, nil
+}
+
+func (s *containerSpec) nameWithAPIPort(apiPort uint16) string {
 	digest := sha256.New()
-	program, ok := spec.engine.Engine()
+	program, ok := s.engine.Engine()
 	if !ok {
 		program = "host"
 	}
 	digest.Write([]byte(program))
 	digest.Write([]byte{0})
-	digest.Write([]byte(spec.image))
+	digest.Write([]byte(s.image))
 	digest.Write([]byte{0})
-	digest.Write([]byte(spec.volume))
-	for _, mount := range spec.mounts {
+	digest.Write([]byte(s.volume))
+	for _, mount := range s.mounts {
 		digest.Write([]byte{1})
 		digest.Write([]byte(mount))
 	}
+	digest.Write([]byte{byte(apiPort >> 8), byte(apiPort)})
 	hex := core.LowerHex(digest.Sum(nil))
-	spec.name = "mj-daemon-" + spec.instance + "-" + hex[:12]
-	return spec, nil
+	return "mj-daemon-" + s.instance + "-" + hex[:12]
 }
 
 func (s *containerSpec) runCommand() []string {
@@ -731,6 +762,7 @@ func (s *containerSpec) runCommand() []string {
 		// The host picks a free loopback port; the container always listens
 		// on its own fixed port.
 		"--publish=127.0.0.1::" + strconv.Itoa(int(containerPort)),
+		"--publish=127.0.0.1::" + strconv.Itoa(int(containerAPIPort)),
 		"--volume=" + s.volume + ":" + containerVolumeMount,
 		"--workdir=" + containerVolumeMount,
 		"--entrypoint=sleep",
@@ -743,9 +775,9 @@ func (s *containerSpec) runCommand() []string {
 
 // publishedPort is the container engine's published loopback port for the
 // daemon's fixed inside port.
-func publishedPort(ctx context.Context, program, name string) (uint16, error) {
+func publishedPort(ctx context.Context, program, name string, insidePort uint16) (uint16, error) {
 	output, err := containerEngine(ctx, program,
-		[]string{"port", name, strconv.Itoa(int(containerPort)) + "/tcp"}, containerQueryTimeout)
+		[]string{"port", name, strconv.Itoa(int(insidePort)) + "/tcp"}, containerQueryTimeout)
 	if err != nil {
 		return 0, err
 	}
@@ -934,7 +966,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 // filesystem (Rust `exec_daemon`). The token and the data roots are
 // environment, never arguments, and the daemon's output goes to the volume's
 // log.
-func execContainerDaemon(ctx context.Context, program string, spec *containerSpec, id, token string) error {
+func execContainerDaemon(ctx context.Context, program string, spec *containerSpec, id, token, apiToken string) error {
 	script := "exec " + containerImageExecutable + " daemon-wait-exit --exit-dir " + containerVolumeMount +
 		"/data/daemon-exits -- " + containerImageExecutable + " daemon-run >>\"$MJ_DAEMON_LOG\" 2>&1"
 	args := []string{
@@ -948,6 +980,8 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		// The token is copied from this process's environment;
 		// `--env=NAME` keeps its value out of the engine's argument list.
 		"--env=MJ_DAEMON_TOKEN",
+		"--env=MJ_DAEMON_API_LISTEN=0.0.0.0:" + strconv.Itoa(int(containerAPIPort)),
+		"--env=MJ_DAEMON_API_TOKEN",
 		"--env=MJ_DAEMON_CONTAINER=" + spec.name,
 		"--env=MJ_DAEMON_CONTAINER_RUNTIME=" + program,
 		"--env=MJ_DAEMON_LOG=/var/lib/mjolnir/daemon.log",
@@ -956,7 +990,7 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"-c",
 		script,
 	}
-	output, err := containerEngineWithEnv(ctx, program, args, [][2]string{{"MJ_DAEMON_TOKEN", token}}, containerQueryTimeout)
+	output, err := containerEngineWithEnv(ctx, program, args, [][2]string{{"MJ_DAEMON_TOKEN", token}, {"MJ_DAEMON_API_TOKEN", apiToken}}, containerQueryTimeout)
 	if err != nil {
 		return err
 	}

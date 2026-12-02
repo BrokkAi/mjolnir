@@ -57,25 +57,34 @@ func acpFeaturesText(text string) schema.ContentBlock {
 // acpFeaturesRuntime is a running ACP runtime: the command sender, the
 // event receiver, and the runtime's result.
 type acpFeaturesRuntime struct {
-	commands chan CommandRequest
-	events   chan core.RuntimeEvent
-	done     chan error
+	commands   chan CommandRequest
+	eventQueue *runtimeEventQueue
+	events     <-chan core.RuntimeEvent
+	done       chan error
 }
 
 // acpFeaturesStart starts spec as Rust spawns `run(spec, requests,
 // events)`, with an 8-command and 64-event channel.
 func acpFeaturesStart(spec LaunchSpec) *acpFeaturesRuntime {
-	runtime := &acpFeaturesRuntime{
-		commands: make(chan CommandRequest, 8),
-		events:   make(chan core.RuntimeEvent, 64),
-		done:     make(chan error, 1),
-	}
+	runtime := newACPFeaturesRuntime()
 	runtime.startWith(spec)
 	return runtime
 }
 
+// newACPFeaturesRuntime makes the 8-command and 64-event channels of a
+// runtime not yet started.
+func newACPFeaturesRuntime() *acpFeaturesRuntime {
+	runtime := &acpFeaturesRuntime{
+		commands:   make(chan CommandRequest, 8),
+		eventQueue: newRuntimeEventQueue(64),
+		done:       make(chan error, 1),
+	}
+	runtime.events = runtime.eventQueue.receiver()
+	return runtime
+}
+
 func (r *acpFeaturesRuntime) startWith(spec LaunchSpec) {
-	go func() { r.done <- Run(spec, r.commands, r.events) }()
+	go func() { r.done <- Run(spec, r.commands, r.eventQueue) }()
 }
 
 // stop closes the command channel and waits for the runtime to end
@@ -537,11 +546,7 @@ func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *t
 	if !reflect.DeepEqual(restored, accepted) {
 		t.Fatalf("worker startup recovers accepted selectors from its journal: %+v", restored)
 	}
-	next := &acpFeaturesRuntime{
-		commands: make(chan CommandRequest, 8),
-		events:   make(chan core.RuntimeEvent, 64),
-		done:     make(chan error, 1),
-	}
+	next := newACPFeaturesRuntime()
 	// Queue before startup. The fake fails if this prompt sees profile
 	// defaults.
 	sessionConfigPrompt(next.commands, "check-after-worker")
@@ -761,11 +766,7 @@ answered:
 		t.Fatalf("the answer must outlive the worker: %+v", restored)
 	}
 
-	next := &acpFeaturesRuntime{
-		commands: make(chan CommandRequest, 8),
-		events:   make(chan core.RuntimeEvent, 64),
-		done:     make(chan error, 1),
-	}
+	next := newACPFeaturesRuntime()
 	sessionConfigPrompt(next.commands, "after-recovery")
 	next.startWith(sessionConfigLaunch(root, script, restored))
 	for {
@@ -924,11 +925,7 @@ func TestClaudeResumePinsTheSavedModelBeforeCatalogueAndQueuedPrompt(t *testing.
 		Effort: sessionConfigString("medium"),
 	})
 	spec.Harness = core.HarnessKindClaude
-	runtime := &acpFeaturesRuntime{
-		commands: make(chan CommandRequest, 8),
-		events:   make(chan core.RuntimeEvent, 64),
-		done:     make(chan error, 1),
-	}
+	runtime := newACPFeaturesRuntime()
 	sessionConfigPrompt(runtime.commands, "queued-before-startup")
 	runtime.startWith(spec)
 	for turn := 0; turn < 3; turn++ {
@@ -981,10 +978,11 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 		spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{Model: sessionConfigString("opus[1m]")})
 		spec.Harness = core.HarnessKindClaude
 		commands := make(chan CommandRequest, 8)
-		events := make(chan core.RuntimeEvent, 64)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.receiver()
 		sessionConfigPrompt(commands, "must-not-run")
 		done := make(chan error, 1)
-		go func() { done <- Run(spec, commands, events) }()
+		go func() { done <- Run(spec, commands, eventsQueue) }()
 		var runErr error
 		select {
 		case runErr = <-done:
@@ -1321,11 +1319,7 @@ func resumeHaikuThenSwitch(t *testing.T, refuseAuto, switchModel bool) haikuFall
 	spec.Harness = core.HarnessKindClaude
 	spec.ResumeSession = sessionConfigString("missing-session")
 	spec.NativeSessionHistory = NativeSessionHistoryLoadBeforeReplace
-	runtime := &acpFeaturesRuntime{
-		commands: make(chan CommandRequest, 8),
-		events:   make(chan core.RuntimeEvent, 64),
-		done:     make(chan error, 1),
-	}
+	runtime := newACPFeaturesRuntime()
 	sessionConfigPrompt(runtime.commands, "queued-before-startup")
 	runtime.startWith(spec)
 	var resumed haikuFallbackResume

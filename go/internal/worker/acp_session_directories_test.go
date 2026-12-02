@@ -78,11 +78,12 @@ func openSessionWithDirectories(t *testing.T, initialize map[string]any, spec La
 		}
 	}()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 32)
+	eventsQueue := newRuntimeEventQueue(32)
+	events := eventsQueue.receiver()
 	driverDone := make(chan struct{})
 	go func() {
 		defer close(driverDone)
-		_, _ = drive(context.Background(), client.clientTransport(), spec, requests, events, NewShared[*OpenedSession](nil), false)
+		_, _ = drive(context.Background(), client.clientTransport(), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	}()
 	var warnings []string
 	for opened := false; !opened; {

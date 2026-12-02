@@ -66,8 +66,9 @@ func TestOutputKeepsHeadAndTailWithoutUnboundedGrowth(t *testing.T) {
 
 func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
 	cwd := t.TempDir()
-	events := make(chan core.RuntimeEvent, 64)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
 	defer shells.Close()
 	if err := shells.Start(
 		"shell-large-output",

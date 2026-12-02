@@ -66,7 +66,7 @@ func decodeInventory(value any) (Inventory, error) {
 
 // refreshAvailability is only called after the adapter explicitly
 // negotiates this read-only extension.
-func refreshAvailability(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, events chan<- core.RuntimeEvent) error {
+func refreshAvailability(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, events *runtimeEventQueue) error {
 	params := jsonvalue.Object{{Key: "sessionId", Value: string(sessionID)}}
 	answered, drop := acpStartCall[json.RawMessage](ctx, connection, "_session/subagents/availability", params)
 	defer drop()

@@ -59,7 +59,7 @@ type BridgeOwned struct {
 type bridgeDriver struct {
 	spec *LaunchSpec
 	// events is the relay's event FIFO.
-	events chan<- core.RuntimeEvent
+	events *runtimeEventQueue
 	// bridgeCtx ends when the driver ends: the handlers that run on the
 	// connection's reader stop waiting for room in events then, as Rust's
 	// dispatch loop is dropped with its connection.
@@ -154,7 +154,7 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 	}
 }
 
-func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
+func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
 	bridgeCtx, endBridge := context.WithCancel(ctx)
 	defer endBridge()
 	pendingElicitations := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
@@ -663,35 +663,50 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	default:
 		panic(fmt.Sprintf("unknown guardian decision %T", decision))
 	}
+	// Reserve room in the relay's event queue before settling, as Rust does,
+	// so the review is recorded only once its journal entry has a slot:
+	// withdrawal or cancellation while waiting answers `cancelled`, and a
+	// stopped coordinator fails the request, either way with nothing
+	// recorded. Biased as Rust's select: a withdrawal or cancellation
+	// already there wins over the slot.
+	reserveCtx, stopReserve := context.WithCancel(d.taskCtx)
+	stopOnWithdrawal := context.AfterFunc(ticket.withdrawnCtx, stopReserve)
+	stopOnCancel := context.AfterFunc(ctx, stopReserve)
+	journal, reserveErr := d.events.reserve(reserveCtx)
+	stopOnWithdrawal()
+	stopOnCancel()
+	stopReserve()
+	if ticket.withdrawnCtx.Err() != nil || ctx.Err() != nil {
+		if reserveErr == nil {
+			journal.release()
+		}
+		return cancelledPermissionResponse(), "", true, nil
+	}
+	if reserveErr != nil {
+		return nil, "", true, relayEventChannelError()
+	}
 	// Settled under the withdrawal lock: a verdict never follows a cancel the
 	// agent was told of, and the live history records exactly the verdicts
-	// the harness is given. Rust reserves room in the relay's event queue
-	// before settling and journals the review under the same lock; a Go
-	// channel has no permit, so the review is journaled right after. That
-	// send fails only once the relay coordinator has stopped, when the live
-	// history no longer matters. acp-go writes the answer after this handler
-	// returns, so unlike Rust a failed write is not seen here: the review is
-	// recorded once its answer is decided.
+	// the harness is given. The review's journal entry goes into the reserved
+	// slot under the same lock, so a cancel that follows the settle cannot
+	// overtake it. acp-go writes the answer after this handler returns, so
+	// unlike Rust a failed write is not seen here: the review is recorded
+	// once its answer is decided.
 	var result schema.RequestPermissionResponse
 	recorded, tripped := false, false
 	settled = true
 	ticket.settle(func(withdrawn bool) {
 		withdrawn = withdrawn || ctx.Err() != nil
 		if withdrawn {
+			journal.release()
 			result = cancelledPermissionResponse()
 			return
 		}
 		result = response
 		recorded = true
-		tripped = d.guardian.recordSettledReview(review)
+		tripped = d.guardian.recordSettledReview(review, journal)
 	})
-	if !recorded {
-		return result, "", true, nil
-	}
-	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventGuardianReviewed{Review: review}) != nil {
-		return nil, "", true, relayEventChannelError()
-	}
-	if rationale != nil {
+	if recorded && rationale != nil {
 		text := *rationale
 		if tripped {
 			text += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
@@ -1872,7 +1887,7 @@ func promptReturnedWithoutUpdates(stopReason schema.StopReason, updatesBefore, u
 	return stopReason == schema.StopReasonEndTurn && updatesBefore == updatesAfter
 }
 
-func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	// Terminals belong to the connection. However the session ends —
 	// closed, failed, or with its command channel dropped — their process
 	// groups must not outlive it.
@@ -1884,12 +1899,12 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 	return restart, err
 }
 
-func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events chan<- core.RuntimeEvent, terminals *TerminalRegistry, pending *PendingElicitations) error {
+func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *runtimeEventQueue, terminals *TerminalRegistry, pending *PendingElicitations) error {
 	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
 	return reportCancel(ctx, events, cancelID, outcome)
 }
 
-func reportCancel(ctx context.Context, events chan<- core.RuntimeEvent, cancelID string, outcome error) error {
+func reportCancel(ctx context.Context, events *runtimeEventQueue, cancelID string, outcome error) error {
 	if err := outcome; err != nil {
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventCommandRejected{
 			Reason:    core.OutcomeReasonCommandFailed,
@@ -2040,7 +2055,7 @@ func jsonValueDebug(value any) string {
 
 // settleSteer reports a steering request's outcome: the bridge's answer, or
 // the error it failed with.
-func settleSteer(ctx context.Context, events chan<- core.RuntimeEvent, pending PendingSteer, outcome asyncResult[any]) error {
+func settleSteer(ctx context.Context, events *runtimeEventQueue, pending PendingSteer, outcome asyncResult[any]) error {
 	var status *string
 	if outcome.err == nil {
 		status, _ = jsonGetString(outcome.value, "outcome")
@@ -2093,7 +2108,7 @@ func settleSteer(ctx context.Context, events chan<- core.RuntimeEvent, pending P
 // without it within two seconds, delivery is reported as unconfirmed and the
 // queued input is held. pendingSteer is Rust's `&mut Option<PendingSteer>`:
 // it is taken.
-func settleSteerAtTurnEnd(ctx context.Context, events chan<- core.RuntimeEvent, pendingSteer **PendingSteer) error {
+func settleSteerAtTurnEnd(ctx context.Context, events *runtimeEventQueue, pendingSteer **PendingSteer) error {
 	pending := *pendingSteer
 	if pending == nil {
 		return nil
@@ -2187,11 +2202,11 @@ func harnessReportsMissingNativeSession(spec *LaunchSpec, err error) bool {
 
 // recordDelegatedQuestion: the original ACP responder closes the form; no
 // later RPC can cancel a reused id.
-func recordDelegatedQuestion(ctx context.Context, events chan<- core.RuntimeEvent, request core.ElicitationRequest) error {
+func recordDelegatedQuestion(ctx context.Context, events *runtimeEventQueue, request core.ElicitationRequest) error {
 	return recordRefusedQuestion(ctx, events, request, "cancel")
 }
 
-func recordRefusedQuestion(ctx context.Context, events chan<- core.RuntimeEvent, request core.ElicitationRequest, action string) error {
+func recordRefusedQuestion(ctx context.Context, events *runtimeEventQueue, request core.ElicitationRequest, action string) error {
 	elicitationID := request.ID
 	if emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request}) != nil {
 		return relayEventChannelError()

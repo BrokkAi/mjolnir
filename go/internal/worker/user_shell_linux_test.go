@@ -29,8 +29,9 @@ func processIsGone(pid int) bool {
 // Hard-won: c86b2123: descendants holding pipes kept completed commands running.
 func TestUserShellCompletesAtLeaderExitAndStopsADescendantHoldingThePipes(t *testing.T) {
 	cwd := t.TempDir()
-	events := make(chan core.RuntimeEvent, 64)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	shells := NewUserShellRegistry(cwd, map[string]string{}, eventsQueue)
 	defer shells.Close()
 	if err := shells.Start(
 		"held-pipes",

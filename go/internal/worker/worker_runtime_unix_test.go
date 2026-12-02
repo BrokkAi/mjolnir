@@ -567,8 +567,8 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
 	events := make(chan core.RuntimeEvent, 16)
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(root, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(root, map[string]string{}, shellEventsQueue)
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
 		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, dispatchWake, commands, shells, nil, nil, nil)

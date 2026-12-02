@@ -319,12 +319,13 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			spec.TerminalOwner = &owner
 		}
 		requests := make(chan CommandRequest, 8)
-		events := make(chan core.RuntimeEvent, 8)
+		eventsQueue := newRuntimeEventQueue(8)
+		events := eventsQueue.receiver()
 		if queuedPrompt {
 			requests <- CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}}
 		}
 		runtime := make(chan error, 1)
-		go func() { runtime <- Run(spec, requests, events) }()
+		go func() { runtime <- Run(spec, requests, eventsQueue) }()
 		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
@@ -636,9 +637,10 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 			spec.GoalRecovery = context
 			spec.Harness = harness
 			requests := make(chan CommandRequest, 8)
-			events := make(chan core.RuntimeEvent, 2)
+			eventsQueue := newRuntimeEventQueue(2)
+			events := eventsQueue.receiver()
 			runtime := make(chan error, 1)
-			go func() { runtime <- Run(spec, requests, events) }()
+			go func() { runtime <- Run(spec, requests, eventsQueue) }()
 			next := func() core.RuntimeEvent {
 				event, ok := goalNext(t, events, 10*time.Second)
 				if !ok {

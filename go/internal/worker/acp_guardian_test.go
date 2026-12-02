@@ -125,7 +125,7 @@ while True:
 // result), and its turn context.
 type guardianScriptedSession struct {
 	requests chan CommandRequest
-	events   chan core.RuntimeEvent
+	events   <-chan core.RuntimeEvent
 	abort    context.CancelFunc
 	ended    <-chan error
 	context  *transcript.TurnContext
@@ -186,11 +186,12 @@ func startScriptedHarness(
 	turnContext := spec.TurnContext
 	turnContext.SetAuthorizationContext(guardianPersonWrote(instructions))
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 256)
+	eventsQueue := newRuntimeEventQueue(256)
+	events := eventsQueue.receiver()
 	ctx, abort := context.WithCancel(context.Background())
 	t.Cleanup(abort)
 	ended := make(chan error, 1)
-	go func() { ended <- runWithGuardian(ctx, spec, requests, events, endpoint) }()
+	go func() { ended <- runWithGuardian(ctx, spec, requests, eventsQueue, endpoint) }()
 	requests <- CommandRequestPrompt{RequestID: "turn", Prompt: []schema.ContentBlock{acpFeaturesText("tidy up the repository")}}
 	return guardianScriptedSession{requests: requests, events: events, abort: abort, ended: ended, context: turnContext}
 }

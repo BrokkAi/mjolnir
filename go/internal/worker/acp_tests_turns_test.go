@@ -31,7 +31,8 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 	go silentAfterPromptBridge(t, bridgeStream, observed, true)
 	defer bridgeStream.Close()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(200 * time.Millisecond),
 		ToolCall: acpTestsDuration(3_600 * time.Second),
@@ -39,7 +40,7 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 	// The relay records the tool call the bridge announced; the watchdog reads
 	// the same handle, which is the whole of the fix.
 	tools := spec.ToolsInFlight
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	requests <- acpTestsPromptRequest("prompt-1", "build it")
 	var methods []string
@@ -85,13 +86,14 @@ func TestAToolCallThatOutlivesItsBoundEndsTheTurn(t *testing.T) {
 	go silentAfterPromptBridge(t, bridgeStream, observed, true)
 	defer bridgeStream.Close()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(3_600 * time.Second),
 		ToolCall: acpTestsDuration(400 * time.Millisecond),
 	})
 	tools := spec.ToolsInFlight
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	requests <- acpTestsPromptRequest("prompt-1", "build it")
 	var methods []string
@@ -138,12 +140,13 @@ func TestASilentHarnessFailsTheTurnWithAReason(t *testing.T) {
 	go silentAfterPromptBridge(t, bridgeStream, observed, false)
 	defer bridgeStream.Close()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := silentBridgeSpec(core.StallPolicy{
 		Silence:  acpTestsDuration(200 * time.Millisecond),
 		ToolCall: acpTestsDuration(3_600 * time.Second),
 	})
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	requests <- acpTestsPromptRequest("prompt-1", "say something")
 	var methods []string
@@ -209,9 +212,10 @@ func TestTheFirstPromptOfAnOlderOpencodeWaitsForTheToolRegistryAnd226DoesNot(t *
 		spec := reloadFallbackSpec(core.HarnessKindOpenCode)
 		spec.ResumeSession = nil
 		requests := make(chan CommandRequest, 4)
-		events := make(chan core.RuntimeEvent, 64)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.receiver()
 		requests <- acpTestsPromptRequest("first", "first")
-		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 		observe := func(expected string) time.Time {
 			t.Helper()
 			for {
@@ -282,9 +286,10 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	go stalledPromptBridge(t, bridgeStream, observed, complete)
 	defer bridgeStream.Close()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	var methods []string
 	requests <- acpTestsPromptRequest("prompt-1", "go")
@@ -358,9 +363,10 @@ func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	go stalledPromptBridge(t, bridgeStream, observed, complete)
 	defer bridgeStream.Close()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	requests <- acpTestsPromptRequest("prompt-1", "go")
 	for acpTestsReceive(t, observed, 5*time.Second, "the prompt must reach the bridge") != "session/prompt" {
@@ -403,8 +409,9 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	complete := make(chan struct{}, 1)
 	go stalledPromptBridge(t, firstBridge, firstObserved, complete)
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
-	firstDriver := acpTestsStartDrive(acpTestsTransport(firstClient), scriptedSpec(nil), requests, events, NewShared[*OpenedSession](nil), false)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	firstDriver := acpTestsStartDrive(acpTestsTransport(firstClient), scriptedSpec(nil), requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer firstDriver.abort()
 	requests <- acpTestsPromptRequest("prompt-1", "go")
 	var firstMethods []string
@@ -436,7 +443,7 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	secondObserved := make(chan string, 256)
 	go promptEchoingBridge(t, secondBridge, secondObserved)
 	defer secondBridge.Close()
-	secondDriver := acpTestsStartDrive(acpTestsTransport(secondClient), scriptedSpec(acpTestsStringPointer("scripted")), requests, events, NewShared[*OpenedSession](nil), true)
+	secondDriver := acpTestsStartDrive(acpTestsTransport(secondClient), scriptedSpec(acpTestsStringPointer("scripted")), requests, eventsQueue, NewShared[*OpenedSession](nil), true)
 	defer secondDriver.abort()
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventSessionConfigured)

@@ -135,7 +135,7 @@ func discoveryProbe(ctx context.Context, launch LaunchSpec, model *string) (core
 func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string, closeTimeout time.Duration) (core.ProfileConfig, error) {
 	harness := launch.Harness
 	commands := make(chan CommandRequest, 8)
-	updates := make(chan core.RuntimeEvent, 128)
+	updates := newRuntimeEventQueue(128)
 	shutdownContext, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	task := core.Spawn(func() error {
@@ -149,11 +149,11 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 		for {
 			var event core.RuntimeEvent
 			select {
-			case event = <-updates:
+			case event = <-updates.receiver():
 			case <-task.Done():
 				// The runtime has stopped: its last events are still queued.
 				select {
-				case event = <-updates:
+				case event = <-updates.receiver():
 				default:
 					return core.ProfileConfig{}, errors.New("discovery harness stopped before reporting choices")
 				}
@@ -229,7 +229,7 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 					return true, fmt.Errorf("discovery task panicked: %w", err)
 				}
 				return true, result
-			case <-updates:
+			case <-updates.receiver():
 			case <-deadline:
 				return false, nil
 			}

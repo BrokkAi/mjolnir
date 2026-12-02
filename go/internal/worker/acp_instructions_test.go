@@ -70,8 +70,8 @@ func TestGoldenSessionInstructionsByDurableRole(t *testing.T) {
 			ReviewTools:          scenario.role == nil,
 			ProfileRegistration:  false,
 		}
-		events := make(chan core.RuntimeEvent, 256)
-		text, err := compose(context.Background(), &spec, true, events)
+		eventsQueue := newRuntimeEventQueue(256)
+		text, err := compose(context.Background(), &spec, true, eventsQueue)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -25,7 +25,7 @@ import (
 
 // drive runs one bridge's protocol over transport. Tests own their
 // connection registry here; production holds it through process teardown.
-func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
+func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck chan<- error
 	return driveBridge(ctx, transport, spec, requests, events, opened, BridgeSessionOpen{
@@ -36,7 +36,7 @@ func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests
 	})
 }
 
-func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen) (SessionRestart, error) {
+func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen) (SessionRestart, error) {
 	guardian := guardianForLaunch(&spec, nil)
 	terminals, err := NewTerminalRegistry()
 	if err != nil {
@@ -204,7 +204,8 @@ type acpProbe struct {
 	output       io.WriteCloser
 	agentStream  *acpDriveStream
 	commands     chan CommandRequest
-	events       chan core.RuntimeEvent
+	eventQueue   *runtimeEventQueue
+	events       <-chan core.RuntimeEvent
 	driverDone   chan acpProbeOutcome
 	cancel       context.CancelFunc
 }
@@ -228,10 +229,11 @@ func startACPProbe(t *testing.T, spec LaunchSpec, capacity int) *acpProbe {
 		output:       agent.writeHalf(),
 		agentStream:  agent,
 		commands:     make(chan CommandRequest, 16),
-		events:       make(chan core.RuntimeEvent, 128),
+		eventQueue:   newRuntimeEventQueue(128),
 		driverDone:   make(chan acpProbeOutcome, 1),
 		cancel:       cancel,
 	}
+	probe.events = probe.eventQueue.receiver()
 	go func() {
 		defer close(probe.inputClosed)
 		lines := bufio.NewReaderSize(agent.readHalf(), 64*1024)
@@ -246,7 +248,7 @@ func startACPProbe(t *testing.T, spec LaunchSpec, capacity int) *acpProbe {
 		}
 	}()
 	go func() {
-		restart, err := drive(ctx, client.clientTransport(), spec, probe.commands, probe.events, NewShared[*OpenedSession](nil), false)
+		restart, err := drive(ctx, client.clientTransport(), spec, probe.commands, probe.eventQueue, NewShared[*OpenedSession](nil), false)
 		probe.driverDone <- acpProbeOutcome{restart: restart, err: err}
 	}()
 	// Rust's Drop aborts the driver.

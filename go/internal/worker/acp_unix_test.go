@@ -101,12 +101,13 @@ for line in sys.stdin:
 		// A channel that holds one event and is not read at first keeps the
 		// session task waiting on its own sends while the notification
 		// handler runs, which is the order that exposed the race.
-		events := make(chan core.RuntimeEvent, 1)
+		eventsQueue := newRuntimeEventQueue(1)
+		events := eventsQueue.receiver()
 		spec := acpTestsSpec(core.HarnessKindClaude, "python3", temp)
 		spec.Args = []string{script}
 		spec.ResumeSession = acpTestsStringPointer("native")
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
-		runner := acpTestsStartRun(spec, requests, events)
+		runner := acpTestsStartRun(spec, requests, eventsQueue)
 		time.Sleep(500 * time.Millisecond)
 		var trace []string
 		for {
@@ -199,12 +200,13 @@ for line in sys.stdin:
         emit({'jsonrpc':'2.0','id':ident,'result':result})
 `)
 		requests := make(chan CommandRequest, 4)
-		events := make(chan core.RuntimeEvent, 64)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.receiver()
 		spec := acpTestsSpec(harness, "python3", temp)
 		spec.Args = []string{script}
 		spec.ResumeSession = acpTestsStringPointer("native")
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
-		runner := acpTestsStartRun(spec, requests, events)
+		runner := acpTestsStartRun(spec, requests, eventsQueue)
 		defer runner.abort()
 		var updates, beforeLoadResponse []any
 		started, replayCommitted := false, false
@@ -374,12 +376,13 @@ func TestAPromptDoesNotWaitForAStalledLoginObservation(t *testing.T) {
 	prompts := make(chan int, 1)
 	go func() { prompts <- scriptedBridge(t, bridgeStream, filepath.Join(home, "harness-login"), identity) }()
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Harness = core.HarnessKindClaude
 	spec.LoginIdentity = identity
 	spec.Environment["CLAUDE_CONFIG_DIR"] = home
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	requests <- acpTestsPromptRequest("native-work", "work")
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
@@ -484,7 +487,8 @@ for line in sys.stdin:
         break
 `))
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindCodex, "python3", temp)
 	spec.Args = []string{script}
 	if sendPrompt {
@@ -493,7 +497,7 @@ for line in sys.stdin:
 		spec.ResumeSession = acpTestsStringPointer("unused")
 		spec.NativeSessionHistory = NativeSessionHistoryCreatedHereUnused
 	}
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	var opened []acpTestsOpened
 	promptSent := false
@@ -630,7 +634,8 @@ for line in sys.stdin:
 `))
 
 	requests := make(chan CommandRequest, 1)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindCodex, "python3", temp)
 	spec.Args = []string{script}
 	spec.SubagentMCPSocket = &SubagentMcpSocket{
@@ -649,7 +654,7 @@ for line in sys.stdin:
 		RepositoryRoots: map[string]string{},
 		MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 	}
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 
 	var started []bool
@@ -754,7 +759,8 @@ while True:
 `, "__MARKER__", acpTestsPythonPath(t, marker)))
 
 	requests := make(chan CommandRequest, 1)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	profile := filepath.Join(temp, "profile")
 	if err := os.MkdirAll(profile, 0o755); err != nil {
 		t.Fatal(err)
@@ -769,7 +775,7 @@ while True:
 		RepositoryRoots: map[string]string{},
 		MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 	}
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 
 	var started []bool
@@ -860,10 +866,11 @@ while True:
 `, "__INITIALIZES__", acpTestsPythonPath(t, initializes)))
 
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindKimi, "python3", temp)
 	spec.Args = []string{script}
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 
 	var finished []string
@@ -915,7 +922,8 @@ while True:
 
 func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
 	requests := make(chan CommandRequest, 1)
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindKimi, "sh", acpTestsCurrentDir(t))
 	spec.Args = []string{
 		"-c",
@@ -929,7 +937,7 @@ func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
 	// becoming an unbounded one: the assertions are all on the error text,
 	// none on how long the call took, so it can be generous enough for a
 	// machine running other builds.
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	_, err := runner.wait(t, 120*time.Second, "an exited bridge must not leave ACP initialization hanging")
 	if err == nil {
@@ -973,11 +981,12 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 		{"sh", filepath.Join(temp, "missing-checkout")},
 	} {
 		requests := make(chan CommandRequest, 1)
-		events := make(chan core.RuntimeEvent, 16)
+		eventsQueue := newRuntimeEventQueue(16)
+		events := eventsQueue.receiver()
 		spec := acpTestsSpec(core.HarnessKindKimi, launch.bridge, launch.cwd)
 		spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 
-		err := Run(spec, requests, events)
+		err := Run(spec, requests, eventsQueue)
 		if err == nil {
 			t.Fatalf("launching %s in %s must fail", launch.bridge, launch.cwd)
 		}
@@ -1130,11 +1139,12 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 		t.Fatal(err)
 	}
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	// Work the worker queued before the session opened must survive the
 	// replacement and run on the new thread.
 	requests <- acpTestsPromptRequest("queued-prompt", "do the queued work")
-	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, harness, relay.NativeSessionHistory()), requests, events)
+	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, harness, relay.NativeSessionHistory()), requests, eventsQueue)
 	defer runner.abort()
 
 	var warnings []string
@@ -1193,8 +1203,9 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	temp := t.TempDir()
 	script := missingNativeSessionScript(t, temp, missingCodexThreadError())
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
-	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory), requests, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory), requests, eventsQueue)
 	defer runner.abort()
 
 	_, err := runner.wait(t, 10*time.Second, "the runtime must fail rather than hang")
@@ -1246,11 +1257,12 @@ for line in sys.stdin:
 	spec.TerminalOwner = &owner
 	requests := make(chan CommandRequest, 1)
 	close(requests)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	unusedCommands := newCommandChannel(1)
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(temp, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
 	coordinatorContext, stopCoordinator := context.WithCancel(context.Background())
 	defer stopCoordinator()
 	coordinator := make(chan error, 1)
@@ -1262,12 +1274,12 @@ for line in sys.stdin:
 		}()
 		coordinator <- runRelayCoordinatorWithVerdict(coordinatorContext, relay, events, wakes, unusedCommands, shells, nil, nil, nil)
 	}()
-	runner := acpTestsStartRun(spec, requests, events)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	// Join both even if either fails, so the fixture leaves no runtime behind.
 	_, runtimeErr := runner.wait(t, ioTimeout, "the ACP runtime ends with its requests")
 	// The runtime has dropped its event sender.
-	close(events)
+	eventsQueue.closeSenders()
 	coordinatorErr := acpTestsReceive(t, coordinator, ioTimeout, "the coordinator ends with the runtime")
 	if runtimeErr != nil {
 		t.Fatal(runtimeErr)
@@ -1504,7 +1516,8 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 	go clientRequestBridge(t, bridgeStream, scripted, answers)
 
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	toolsInFlight := &core.ToolsInFlight{}
 	if terminalOwner != nil {
 		if owner := terminalOwner.Value(); owner != nil {
@@ -1516,7 +1529,7 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
 	spec.ToolsInFlight = toolsInFlight
 	spec.TerminalOwner = terminalOwner
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 
 	// Drain events so a full channel can never be mistaken for silence, and
 	// keep them so a test can read what the runtime reported.
@@ -2069,8 +2082,9 @@ for line in sys.stdin:
 	}
 
 	requests := make(chan CommandRequest, 8)
-	events := make(chan core.RuntimeEvent, 32)
-	runtime := acpTestsStartRun(spec, requests, events)
+	eventsQueue := newRuntimeEventQueue(32)
+	events := eventsQueue.receiver()
+	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 
 	acpTestsAwaitConfigured(t, events, runtime)
 
@@ -2122,8 +2136,9 @@ for line in sys.stdin:
 	spec.Args = []string{"-u", "-c", bridgeScript("ses-initial")}
 
 	requests := make(chan CommandRequest, 8)
-	events := make(chan core.RuntimeEvent, 32)
-	runtime := acpTestsStartRun(spec, requests, events)
+	eventsQueue := newRuntimeEventQueue(32)
+	events := eventsQueue.receiver()
+	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 
 	acpTestsAwaitConfigured(t, events, runtime)
 

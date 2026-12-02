@@ -837,14 +837,14 @@ func (s *CanonicalSessionSnapshot) Validate() error {
 // bookkeeping advances them without changing what the session contains.
 // LastActivityAtMs is a watermark of the same kind.
 func (s *CanonicalSessionSnapshot) ContentMatches(other *CanonicalSessionSnapshot) bool {
-	return transcriptValuesEqual(s.CommandLedger, other.CommandLedger) &&
-		transcriptValuesEqual(s.AssessmentState, other.AssessmentState) &&
-		transcriptValuesEqual(s.NotificationStack, other.NotificationStack) &&
-		transcriptValuesEqual(s.Transcript, other.Transcript) &&
-		transcriptValuesEqual(s.QueuedPrompts, other.QueuedPrompts) &&
-		transcriptValuesEqual(s.Mailbox, other.Mailbox) &&
-		transcriptValuesEqual(s.NativeUseEvidence, other.NativeUseEvidence) &&
-		transcriptValuesEqual(s.Session.withoutActivityWatermark(), other.Session.withoutActivityWatermark())
+	return TranscriptValuesEqual(s.CommandLedger, other.CommandLedger) &&
+		TranscriptValuesEqual(s.AssessmentState, other.AssessmentState) &&
+		TranscriptValuesEqual(s.NotificationStack, other.NotificationStack) &&
+		TranscriptValuesEqual(s.Transcript, other.Transcript) &&
+		TranscriptValuesEqual(s.QueuedPrompts, other.QueuedPrompts) &&
+		TranscriptValuesEqual(s.Mailbox, other.Mailbox) &&
+		TranscriptValuesEqual(s.NativeUseEvidence, other.NativeUseEvidence) &&
+		TranscriptValuesEqual(s.Session.withoutActivityWatermark(), other.Session.withoutActivityWatermark())
 }
 
 // MarshalJSON writes an empty transcript or queue as [], as serde does.

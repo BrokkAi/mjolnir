@@ -200,7 +200,7 @@ func NewTerminalRegistry() (*TerminalRegistry, error) {
 
 // Create spawns spawn in its own process group and registers it under a
 // fresh terminal id.
-func (r *TerminalRegistry) Create(spawn TerminalSpawn, events chan<- core.RuntimeEvent) (string, error) {
+func (r *TerminalRegistry) Create(spawn TerminalSpawn, events *runtimeEventQueue) (string, error) {
 	return r.createWithID(r.allocateID(), spawn, events)
 }
 
@@ -224,7 +224,7 @@ func (r *TerminalRegistry) allocateID() string {
 
 // createWithID spawns and registers under terminalID, which the caller
 // registered with its relay owner before spawn.
-func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn, events chan<- core.RuntimeEvent) (string, error) {
+func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn, events *runtimeEventQueue) (string, error) {
 	line := ShellLine(spawn.Command, spawn.Args)
 	child, stdout, stderr, err := spawnTerminalShell(line, &spawn)
 	if err != nil {
@@ -328,7 +328,7 @@ func (r *TerminalRegistry) Release(terminalID string) (*core.JoinHandle[struct{}
 // supervisors are then reaped concurrently under one deadline, so teardown
 // costs one reap timeout rather than one per terminal. ctx bounds only the
 // delivery of the failure reports on events.
-func (r *TerminalRegistry) Shutdown(ctx context.Context, events chan<- core.RuntimeEvent) {
+func (r *TerminalRegistry) Shutdown(ctx context.Context, events *runtimeEventQueue) {
 	r.mu.Lock()
 	entries := r.terminals
 	r.terminals = map[string]*terminalEntry{}
@@ -430,7 +430,7 @@ func superviseTerminal(
 	stderr io.ReadCloser,
 	buffer *sharedTerminalBuffer,
 	exit *core.Watch[*TerminalExit],
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 ) {
 	// Both pipes drain concurrently: a child that fills either one stops
 	// running until somebody reads it, and a blocked child never exits.
@@ -505,15 +505,14 @@ func drainPipe(pipe io.Reader, buffer *sharedTerminalBuffer) error {
 }
 
 // terminalReport sends message to the relay as a warning.
-func terminalReport(events chan<- core.RuntimeEvent, message string) {
+func terminalReport(events *runtimeEventQueue, message string) {
 	terminalReportEvent(events, core.RuntimeEventWarning{Message: message})
 }
 
 // terminalReportEvent sends event to the relay coordinator, waiting for room
-// as Rust's bounded channel does. A Go channel cannot tell the sender that
-// its receiver went away, so a supervisor's report waits for the coordinator
-// for as long as the worker runs.
-func terminalReportEvent(events chan<- core.RuntimeEvent, event core.RuntimeEvent) {
+// as Rust's bounded channel does. Once the coordinator stops, the channel's
+// receiver is closed and the report is dropped (logged at debug level).
+func terminalReportEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
 	terminalReportEventWithin(context.Background(), events, event)
 }
 
@@ -521,7 +520,7 @@ func terminalReportEvent(events chan<- core.RuntimeEvent, event core.RuntimeEven
 // ends. A coordinator that already stopped is logged at debug level, not
 // treated as a failure: terminal cleanup must stay cancellation-safe, and
 // the log keeps the first lost report diagnosable.
-func terminalReportEventWithin(ctx context.Context, events chan<- core.RuntimeEvent, event core.RuntimeEvent) {
+func terminalReportEventWithin(ctx context.Context, events *runtimeEventQueue, event core.RuntimeEvent) {
 	if err := emitRuntimeEvent(ctx, events, event); err != nil {
 		slog.Debug("terminal event could not reach the relay coordinator",
 			"operation", "terminal_event", "error", err)

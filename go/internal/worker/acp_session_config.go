@@ -119,7 +119,7 @@ func resolveSessionConfigRecovery(
 	connection *acp.Connection,
 	sessionID schema.SessionId,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	configOptions *[]schema.SessionConfigOption,
 	pending **CommandLoopQuestion,
 	idle bool,
@@ -830,7 +830,7 @@ func reconcileExecutionPolicy(
 	enforcement *core.ExecutionEnforcement,
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 ) error {
 	sync := PolicySyncAlways
 	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == "plan" {
