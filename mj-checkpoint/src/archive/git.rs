@@ -3134,6 +3134,24 @@ fn git_bytes_owned(
     Ok(output.stdout)
 }
 
+pub(crate) fn untracked_paths(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+) -> Result<Vec<PathBuf>> {
+    let bytes = git_bytes(
+        runner,
+        checkout,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        &[],
+        "list untracked files",
+    )?;
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(mj_core::path_input::from_git_bytes)
+        .collect()
+}
+
 /// Index flags that can hide tracked edits from Git's stash machinery.
 pub fn hidden_tracked_paths(
     runner: &dyn GitCommandRunner,

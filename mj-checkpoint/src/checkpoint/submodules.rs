@@ -132,6 +132,28 @@ fn gitlinks(runner: &dyn GitCommandRunner, checkout: &Path) -> Result<BTreeSet<P
     Ok(gitlinks)
 }
 
+/// List names for a retained checkout without inspecting the files or
+/// auditing the Git state of its submodules.
+pub(crate) fn untracked_paths_with_submodules(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = crate::archive::git::untracked_paths(runner, checkout)?;
+    for gitlink in gitlinks(runner, checkout)? {
+        let directory = checkout.join(&gitlink);
+        if directory.join(".git").exists() {
+            paths.extend(
+                untracked_paths_with_submodules(runner, &directory)?
+                    .into_iter()
+                    .map(|path| gitlink.join(path)),
+            );
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Submodule paths that `.gitmodules` registers. Git's own submodule commands
 /// read the file from the working tree, and so does this.
 fn registered_submodule_paths(
@@ -350,18 +372,11 @@ fn inspect_snapshot_checkout(
                 path: named.clone(),
                 commit: head.clone(),
             });
-        for path in submodule_git(
-            runner,
-            &directory,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )?
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        {
-            inspection
-                .untracked
-                .push(named.join(mj_core::path_input::from_git_bytes(path)?));
-        }
+        inspection.untracked.extend(
+            crate::archive::git::untracked_paths(runner, &directory)?
+                .into_iter()
+                .map(|path| named.join(path)),
+        );
         if managed {
             inspection.hidden_tracked_edits.extend(
                 crate::archive::hidden_tracked_paths(runner, &directory)?

@@ -5,7 +5,7 @@ const RAW_NOTICE: &str = "raw checkout is kept; teardown audits are skipped; unt
 
 use crate::archive::git::{
     GitCommand, GitCommandRunner, discover_linked_worktrees, git_bytes, git_failure, git_text,
-    run_git, synthetic_git_commit_identity, synthetic_git_identity,
+    run_git, synthetic_git_commit_identity, synthetic_git_identity, untracked_paths,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -3271,12 +3271,18 @@ pub fn session_inventory(
         );
         let mut inventory = repository_inventory(runner, repository)?;
         if inventory.in_place_only {
-            // Preflight shows what stays in the checkout. Capturing an in-place
-            // snapshot does not need to inspect those files.
-            inventory.untracked = untracked_git_paths(runner, &repository.checkout)?
-                .into_iter()
-                .map(|path| inspect_untracked_path(&repository.checkout, &inventory.checkout, path))
-                .collect::<Result<_>>()?;
+            inventory.untracked =
+                crate::checkpoint::untracked_paths_with_submodules(runner, &repository.checkout)?
+                    .into_iter()
+                    .map(|path| UntrackedPath {
+                        checkout: inventory.checkout.clone(),
+                        path,
+                        // Retained paths only need a display name. Never make
+                        // them depend on a successful stat or use them for consent.
+                        bytes: 0,
+                        identity: FileIdentity::new(String::new()),
+                    })
+                    .collect();
         }
         if inventory.raw {
             // These paths are display-only. Escape non-UTF-8 names before
@@ -3735,44 +3741,6 @@ fn inventory_origin_dependencies(
     Ok(())
 }
 
-fn untracked_git_paths(runner: &dyn GitCommandRunner, checkout: &Path) -> Result<Vec<PathBuf>> {
-    let bytes = git_bytes(
-        runner,
-        checkout,
-        ["ls-files", "--others", "--exclude-standard", "-z"],
-        &[],
-        "list untracked files",
-    )?;
-    bytes
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(mj_core::path_input::from_git_bytes)
-        .collect()
-}
-
-fn inspect_untracked_path(
-    checkout: &Path,
-    key: &CheckoutKey,
-    path: PathBuf,
-) -> Result<UntrackedPath> {
-    let absolute = checkout.join(&path);
-    let metadata =
-        fs::symlink_metadata(&absolute).with_context(|| format!("inspect {}", path.display()))?;
-    let (bytes, identity) = if metadata.is_dir() {
-        // Git collapses an embedded untracked repository to one path.
-        // Consent must cover its files, not just the directory inode.
-        nested_repository_inventory(&absolute)?
-    } else {
-        (metadata.len(), file_identity(&metadata)?)
-    };
-    Ok(UntrackedPath {
-        checkout: key.clone(),
-        identity,
-        path,
-        bytes,
-    })
-}
-
 fn workspace_inventory_scoped(
     runner: &dyn GitCommandRunner,
     checkout: &Path,
@@ -3793,7 +3761,7 @@ fn workspace_inventory_scoped(
         origin_override: Option<&str>,
         history_cutoff: bool,
     ) -> Result<WorkspaceInventory> {
-        let mut paths = untracked_git_paths(runner, checkout)?;
+        let mut paths = untracked_paths(runner, checkout)?;
         let submodules = crate::checkpoint::inspect_snapshot_submodules(
             runner,
             checkout,
@@ -3860,7 +3828,21 @@ fn workspace_inventory_scoped(
             {
                 continue;
             }
-            untracked.push(inspect_untracked_path(checkout, key, path)?);
+            let metadata = fs::symlink_metadata(checkout.join(&path))
+                .with_context(|| format!("inspect {}", path.display()))?;
+            let (bytes, identity) = if metadata.is_dir() {
+                // Git collapses an embedded untracked repository to one path.
+                // Consent must cover its files, not just the directory inode.
+                nested_repository_inventory(&checkout.join(&path))?
+            } else {
+                (metadata.len(), file_identity(&metadata)?)
+            };
+            untracked.push(UntrackedPath {
+                checkout: key.clone(),
+                identity,
+                path,
+                bytes,
+            });
         }
         Ok(WorkspaceInventory {
             notices: Vec::new(),

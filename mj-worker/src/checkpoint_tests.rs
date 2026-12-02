@@ -743,22 +743,50 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     raw_repo.exclude_commits = None;
     raw_repo.keep_dir = None;
     spec.dry_run = false;
+    let module_source = temp.path().join("module-source");
+    let module_source = module_source.to_str().unwrap();
+    git(&["clone", ".", module_source]);
+    git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        module_source,
+        "module",
+    ]);
+    let module_file = Path::new("module").join("scratch.txt");
+    fs::write(repo.join(&module_file), "untracked in submodule\n").unwrap();
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"untracked-\xff");
         fs::write(repo.join(name), "untracked\n").unwrap();
     }
+    struct RemoveAfterListing(PathBuf);
+    impl GitCommandRunner for RemoveAfterListing {
+        fn run(&self, repository: &Path, command: &GitCommand) -> anyhow::Result<GitOutput> {
+            let output = SystemGit.run(repository, command)?;
+            if self.0.parent() == Some(repository)
+                && command.arguments.iter().any(|arg| arg == "--others")
+            {
+                fs::remove_file(&self.0)?;
+            }
+            Ok(output)
+        }
+    }
+    let scratch = repo.join("scratch.txt");
     let result =
-        crate::checkpoint::run_suspend_preflight(&spec, &mj_checkpoint::archive::SystemGit)
+        crate::checkpoint::run_suspend_preflight(&spec, &RemoveAfterListing(scratch.clone()))
             .unwrap();
     assert!(result.raw);
+    assert!(!scratch.exists());
     let json = serde_json::to_value(result).unwrap();
-    assert_eq!(json["untracked"][0]["path"], "scratch.txt");
+    assert_eq!(json["untracked"][0]["path"], module_file.to_str().unwrap());
+    assert_eq!(json["untracked"][1]["path"], "scratch.txt");
     #[cfg(target_os = "linux")]
-    assert_eq!(json["untracked"][1]["path"], r#""untracked-\xFF""#);
+    assert_eq!(json["untracked"][2]["path"], r#""untracked-\xFF""#);
     assert_eq!(
         json["untracked"].as_array().unwrap().len(),
-        1 + usize::from(cfg!(target_os = "linux"))
+        2 + usize::from(cfg!(target_os = "linux"))
     );
 }
