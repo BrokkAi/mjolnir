@@ -349,30 +349,20 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	return dashboard.newWizardProfileLabel(w.profile)
 }
 
-// effectiveExpandedProviders moves an explicitly expanded resolving group to
-// the selected profile's resolved provider. A collapsed group stays collapsed
-// during discovery.
+// effectiveExpandedProviders moves explicitly expanded resolving groups to
+// their resolved providers. A collapsed group stays collapsed during
+// discovery.
 func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[core.QuotaProvider]struct{} {
 	expanded := maps.Clone(w.expandedProviders)
 	if expanded == nil {
 		expanded = map[core.QuotaProvider]struct{}{}
 	}
-	id, ok := dashboard.newWizardProfileID(w.profile)
-	if !ok {
-		return expanded
-	}
-	profile, ok := dashboard.config.Get().Profiles[id]
-	if !ok {
-		return expanded
-	}
-	provider := newWizardProviderForProfile(dashboard, w.profile)
-	if provider == nil {
-		return expanded
-	}
-	resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
-	if _, found := expanded[resolving]; found {
-		delete(expanded, resolving)
-		expanded[provider] = struct{}{}
+	for id, profile := range dashboard.offeredProfiles() {
+		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
+		if _, found := w.expandedProviders[resolving]; found {
+			delete(expanded, resolving)
+			expanded[profileProvider(id, &profile, &dashboard.quotaProviders)] = struct{}{}
+		}
 	}
 	return expanded
 }

@@ -1891,6 +1891,32 @@ func TestNewSessionProfileStepReconcilesWhenProviderDiscoveryCompletes(t *testin
 		t.Fatal("the reconciled picker can advance")
 	}
 
+	// An expanded resolving group also stays open when a different
+	// provider's profile is selected; discovery must reconcile every
+	// expanded group.
+	originalProfile := newWizard(dashboard).profile
+	claude := -1
+	index := 0
+	for id := range dashboard.offeredProfiles() {
+		if id == "claude-1" {
+			claude = index
+			break
+		}
+		index++
+	}
+	if claude < 0 {
+		t.Fatal("claude-1 is not offered")
+	}
+	if mode, ok := dashboard.mode.(ModeNew); ok {
+		mode.SetProfile(claude)
+	}
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "▾ OPENAI")
+	if mode, ok := dashboard.mode.(ModeNew); ok {
+		mode.SetProfile(originalProfile)
+	}
+
 	// A stale focused "(resolving)" header clears back to the selected
 	// profile instead of leaving Next disabled or swallowing Enter.
 	if mode, ok := dashboard.mode.(ModeNew); ok {
