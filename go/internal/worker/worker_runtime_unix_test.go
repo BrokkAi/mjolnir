@@ -640,10 +640,15 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	type supervised struct{ stop preparationStop }
 	result := core.Spawn(func() supervised {
 		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
-			budget, err := preparationStep(ctx, root, status, "acp-setup", 200*time.Millisecond)
-			if err != nil {
-				return struct{}{}, err
-			}
+			// Set the step snapshot and budget directly without running
+			// preparationStep's startup-breadcrumb disk write inside the
+			// 200ms budget, so heavy parallel load cannot expire the step
+			// before the blocked closure is spawned.
+			budget := newPreparationStepBudget("acp-setup", 200*time.Millisecond)
+			snapshot := status.Borrow()
+			snapshot.state = core.HarnessPreparationPreparing{Step: "acp-setup", SinceMs: time.Now().UnixMilli()}
+			snapshot.stepDeadline = budget.deadline
+			status.SendReplace(snapshot)
 			return boundedBlockingPreparationStep(ctx, &budget, func(context.Context) (struct{}, error) {
 				<-releaseBlocking
 				blockingFinished <- struct{}{}

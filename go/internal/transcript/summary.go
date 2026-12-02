@@ -325,6 +325,13 @@ func toolLabel(value jsonvalue.Object) string {
 	return label
 }
 
+func isReviewHandoffSystemItem(stableID string, text string) bool {
+	return strings.HasPrefix(stableID, "system:mailbox:delivered:push-review:") ||
+		(strings.HasPrefix(stableID, "system:mailbox:delivered:") &&
+			strings.Contains(text, "\nReview finished; this is the final result.")) ||
+		strings.HasPrefix(stableID, "system:notice:push-review-override-notice-")
+}
+
 func TranscriptSummaryFromSnapshot(snapshot *core.CanonicalSessionSnapshot) TranscriptSummary {
 	return TranscriptSummaryFromSnapshotKeeping(snapshot, FullToolCalls)
 }
@@ -361,6 +368,11 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
 		case core.CanonicalTranscriptBodyMessage:
 			role, text = SummaryRoleMessage, core.RenderMailboxEvent(body.Event)
+		case core.CanonicalTranscriptBodySystem:
+			if !isReviewHandoffSystemItem(item.StableID, body.Text) {
+				continue
+			}
+			role, text = SummaryRoleMessage, body.Text
 		case core.CanonicalTranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
 		case core.CanonicalTranscriptBodyTool:
@@ -469,6 +481,11 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
 		case core.TranscriptBodyMessage:
 			role, text = SummaryRoleMessage, core.RenderMailboxEvent(body.Event)
+		case core.TranscriptBodySystem:
+			if !isReviewHandoffSystemItem(item.StableID, body.Text) {
+				continue
+			}
+			role, text = SummaryRoleMessage, body.Text
 		case core.TranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
 		case core.TranscriptBodyTool:

@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -91,12 +94,133 @@ func TestDisabledProfilesAreIneligibleForUtilityWork(t *testing.T) {
 	runtime := &UtilityLlmRuntime{}
 
 	_, err := runtime.Resolve(context.Background(), &config)
-	var unavailable *noUtilityModel
+	var unavailable *utilityResolveError
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("error = %v", err)
 	}
+	if unavailable.kind != utilityResolveKindNoUtilityModel {
+		t.Fatalf("kind = %d: %v", unavailable.kind, err)
+	}
 	if !strings.Contains(err.Error(), "no enabled utility model") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// selectionBackend lists one model no utility family knows, or fails model
+// discovery with text that must not leave the daemon.
+type selectionBackend struct {
+	discoveryFailed bool
+}
+
+func (b selectionBackend) ListModels(context.Context) ([]string, error) {
+	if b.discoveryFailed {
+		return nil, errors.New("SECRET_DATA from model discovery")
+	}
+	return []string{"model-outside-supported-families"}, nil
+}
+
+func (selectionBackend) StreamChat(context.Context, anvilclient.StreamChatRequest) (anvilclient.LlmResponse, error) {
+	panic("a failed selection must stop before inference")
+}
+
+func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *testing.T) {
+	const child = "MJ_UTILITY_GUARDIAN_SELECTION_TEST_CHILD"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("utility_llm::tests", "TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	root := t.TempDir()
+	runtime := &UtilityLlmRuntime{backendCache: map[string]cachedBackend{}}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	for _, id := range []string{"exhausted", "unsupported", "broken"} {
+		profile := core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, id))
+		runtime.backendCache[id] = cachedBackend{
+			profile: profile,
+			backend: selectionBackend{discoveryFailed: id == "broken"},
+		}
+		config.Profiles[id] = profile
+	}
+	config.Profiles["unauthenticated"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "unauthenticated"))
+
+	resets := int64(nowSeconds()) + 3600
+	report := client.ProfileQuota{
+		ProfileID: "exhausted",
+		Harness:   core.HarnessKindKimi,
+		Windows: []client.QuotaWindow{{
+			Label:                "Week",
+			RemainingPercent:     percent(0),
+			ResetsAtEpochSeconds: &resets,
+		}},
+		RefreshedAtEpochSeconds: nowSeconds(),
+	}
+	exhausted := config.Profiles["exhausted"]
+	request := quotaRequest("exhausted", &exhausted)
+	if err := store.SaveQuotaReport(request.CacheIdentity(), &report); err != nil {
+		t.Fatal(err)
+	}
+
+	failure := func(kind core.DaemonGuardianFailureKind) *core.DaemonGuardianFailure {
+		return &core.DaemonGuardianFailure{Kind: kind}
+	}
+	profiles := config.Profiles
+	for _, tc := range []struct {
+		ids      []string
+		expected *core.DaemonGuardianFailure
+	}{
+		{[]string{"exhausted", "unsupported", "broken"}, failure(core.DaemonGuardianFailureKindUtilitySelectionFailed)},
+		{[]string{"exhausted", "unauthenticated"}, failure(core.DaemonGuardianFailureKindUtilitySelectionFailed)},
+		{[]string{"unauthenticated"}, nil},
+		{[]string{"exhausted"}, failure(core.DaemonGuardianFailureKindUtilityQuotaExhausted)},
+		{[]string{"unsupported"}, failure(core.DaemonGuardianFailureKindUtilityNoSupportedModel)},
+		{[]string{"broken"}, failure(core.DaemonGuardianFailureKindUtilityDiscoveryFailed)},
+	} {
+		config := config
+		config.Profiles = map[string]core.HarnessProfile{}
+		for _, id := range tc.ids {
+			config.Profiles[id] = profiles[id]
+		}
+		// Each resolve prunes the cache for disabled profiles.
+		selection := &UtilityLlmRuntime{backendCache: maps.Clone(runtime.backendCache)}
+		_, err := selection.Resolve(context.Background(), &config)
+		if err == nil {
+			t.Fatalf("%v: the selection resolved", tc.ids)
+		}
+		if slices.Contains(tc.ids, "broken") && !strings.Contains(err.Error(), "SECRET_DATA") {
+			t.Fatalf("%v: error = %v", tc.ids, err)
+		}
+		outcome := guardianSelectionFailure(err)
+		if tc.expected == nil {
+			if _, fallback := outcome.(GuardianUtilityOutcomeNoUtilityModel); !fallback {
+				t.Fatalf("expected ACP fallback for missing credentials alone, received %#v", outcome)
+			}
+			continue
+		}
+		failed, ok := outcome.(GuardianUtilityOutcomeFailed)
+		if !ok {
+			t.Fatalf("%v: expected a Guardian failure, received %#v", tc.ids, outcome)
+		}
+		if !reflect.DeepEqual(failed.Error, *tc.expected) {
+			t.Fatalf("%v: failure = %q, want %q", tc.ids, failed.Error.AsStr(), tc.expected.AsStr())
+		}
+		encoded, err := json.Marshal(outcome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value any
+		if err := json.Unmarshal(encoded, &value); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"status": "failed", "error": tc.expected.AsStr()}
+		if !reflect.DeepEqual(value, want) {
+			t.Fatalf("%v: outcome = %s", tc.ids, encoded)
+		}
 	}
 }
 

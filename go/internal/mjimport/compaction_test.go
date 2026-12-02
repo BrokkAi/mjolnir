@@ -185,6 +185,126 @@ func TestPriorHandoffSlicesOldHistoryAndKeepsSameTurnWork(t *testing.T) {
 	}
 }
 
+// Hard-won: #1111: harness prompts crowded out work in cross-harness handoffs.
+func TestCompactionOmitsHarnessPromptsAndKeepsTheirWork(t *testing.T) {
+	input := compactionSnapshot([]core.CanonicalTranscriptBody{
+		compactionUser(t, "quota retry boilerplate"),
+		compactionUser(t, "automatic continuation boilerplate"),
+		compactionToolBody(t, "completed", "checked output after continuation"),
+		compactionUser(t, "handback reminder boilerplate"),
+		compactionUser(t, "[HARNESS NOTE: generated control text]"),
+		compactionAgent(t, "verified the retry result"),
+		compactionUser(t, "assignment from parent"),
+		compactionUser(t, "message from peer"),
+		compactionUser(t, "request from human"),
+	})
+	ids := []string{
+		"user:quota-retry-once",
+		"user:auto-continue-once",
+		"tool:read",
+		"handback-reminder-once",
+		"user:legacy-note",
+		"agent:result",
+		"user:subagent-spawn-once",
+		"user:session-message-turn-once",
+		"user:prompt-once",
+	}
+	if len(ids) != len(input.Transcript) {
+		t.Fatalf("%d ids for %d items", len(ids), len(input.Transcript))
+	}
+	for index, id := range ids {
+		input.Transcript[index].StableID = id
+	}
+	prior := PriorCompaction{
+		ThroughPosition:   1,
+		Summary:           "earlier state",
+		RetainedPositions: []uint64{},
+	}
+	budget := CompactionBudgetUniform(64 * 1024)
+	var views []string
+	for _, prior := range []*PriorCompaction{nil, &prior} {
+		backend := &compactionFakeBackend{}
+		handoff := compactionRunSince(t, &input, budget, backend, prior)
+		views = append(views, backend.recorded()...)
+		_, retained, ok := strings.Cut(handoff, transcript.RetainedOpen)
+		if !ok {
+			t.Fatal(handoff)
+		}
+		views = append(views, retained)
+	}
+	views = append(views, RenderRecentSnapshot(&input, budget.HandoffBytes))
+	for _, view := range views {
+		for _, absent := range []string{
+			"quota retry boilerplate",
+			"automatic continuation boilerplate",
+			"handback reminder boilerplate",
+			"[HARNESS NOTE:",
+		} {
+			if strings.Contains(view, absent) {
+				t.Fatal(view)
+			}
+		}
+		for _, present := range []string{
+			"checked output after continuation",
+			"verified the retry result",
+			"assignment from parent",
+			"message from peer",
+			"request from human",
+		} {
+			if !strings.Contains(view, present) {
+				t.Fatalf("missing %s: %s", present, view)
+			}
+		}
+	}
+
+	// A delta containing only harness prompts needs no model request.
+	input.Transcript = input.Transcript[:2]
+	input.EventFrontier = 2
+	backend := &compactionFakeBackend{}
+	handoff := compactionRunSince(t, &input, budget, backend, &prior)
+	if prompts := backend.recorded(); len(prompts) != 0 {
+		t.Fatalf("%d model requests", len(prompts))
+	}
+	if !strings.Contains(handoff, "earlier state") {
+		t.Fatal(handoff)
+	}
+
+	input.Transcript = input.Transcript[:1]
+	input.EventFrontier = 1
+	_, err := compactionTurnsFromSnapshot(&input)
+	if err == nil {
+		t.Fatal("a transcript of harness prompts alone has no turns")
+	}
+	if !strings.Contains(err.Error(), "contains no user turns") {
+		t.Fatal(err)
+	}
+}
+
+// Hard-won: #1111: a review delivered immediately before a move disappeared from the handoff.
+func TestDeliveredReviewReachesTheSummarizerAndRetainedContext(t *testing.T) {
+	input := compactionSnapshot([]core.CanonicalTranscriptBody{
+		compactionUser(t, "Resolve any merge blockers"),
+		compactionAgent(t, "Waiting for the final review"),
+		core.CanonicalTranscriptBodySystem{
+			Text: "Review finished; this is the final result.\nP1: Preserve the migration marker.",
+		},
+	})
+	input.Transcript[2].StableID = "system:mailbox:delivered:push-review:one"
+	backend := &compactionFakeBackend{}
+	handoff := compactionRun(t, &input, CompactionBudgetUniform(64*1024), backend)
+	verdict := "P1: Preserve the migration marker."
+	if prompts := backend.joined(); !strings.Contains(prompts, verdict) {
+		t.Fatal(prompts)
+	}
+	_, retained, ok := strings.Cut(handoff, transcript.RetainedOpen)
+	if !ok {
+		t.Fatal(handoff)
+	}
+	if !strings.Contains(retained, verdict) {
+		t.Fatal(retained)
+	}
+}
+
 func TestPagedPriorStateEntersReductionOnce(t *testing.T) {
 	large := strings.Repeat("delta payload", 8*1024)
 	input := compactionSeededSnapshot(t, []core.CanonicalTranscriptBody{
@@ -757,8 +877,18 @@ func TestPageSummariesThatFitOnePromptReduceInASingleRequest(t *testing.T) {
 	input := compactionExchanges(t, turns)
 	compactionRun(t, &input, CompactionBudgetUniform(32*1024), backend)
 
+	prompts := backend.recorded()
+	// The restriction leaked into handoffs in #1111, including on paged runs.
+	for _, prompt := range prompts {
+		if !strings.Contains(prompt, "Do not inspect or modify the workspace and do not call tools. That restriction applies only to you while writing this summary; never copy it into state_snapshot.") {
+			t.Fatal(prompt)
+		}
+		if !strings.Contains(prompt, "Do not carry forward source-harness tool or MCP availability (or missing-tool workarounds) as current facts; the destination harness has its own tools and system instructions.") {
+			t.Fatal(prompt)
+		}
+	}
 	pages, reductions := 0, 0
-	for _, prompt := range backend.recorded() {
+	for _, prompt := range prompts {
 		if strings.Contains(prompt, "<historical_transcript>") {
 			pages++
 		}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -41,6 +43,52 @@ func summaryDecodeUpdate(t *testing.T, text string) *schema.SessionUpdate {
 		t.Fatalf("decode %s: %v", text, err)
 	}
 	return &update
+}
+
+// Hard-won: #1111: delivered review verdicts and override notices disappeared from handoffs.
+func TestReviewDeliveriesSurviveBothTranscriptProjections(t *testing.T) {
+	reviews := [][2]string{
+		{"system:mailbox:delivered:push-review:one", "Standalone verdict"},
+		{
+			"system:mailbox:delivered:session-message:one",
+			"Batched message\nReview finished; this is the final result.\nBatched verdict",
+		},
+		{"system:notice:push-review-override-notice-one", "Review overridden"},
+	}
+	other := [][2]string{
+		{"system:harness-started", "harness session started"},
+		{"system:notice:effort", "effort set to high"},
+		{"system:notice:quota", "quota notice"},
+		{"system:mailbox:delivered:push-review-partial:one", "Partial review"},
+		{"system:mailbox:delivered:session-message:two", "Unrelated delivery"},
+	}
+	session := core.MaterializedSessionEmpty("summary-test")
+	for index, item := range append(slices.Clone(reviews), other...) {
+		session.Transcript = append(session.Transcript, &core.TranscriptItem{
+			StableID: item[0],
+			Position: uint64(index) + 1,
+			Body:     core.TranscriptBodySystem{Text: item[1]},
+		})
+	}
+	snapshot, err := CanonicalSessionFromMaterialized(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, summary := range []TranscriptSummary{
+		TranscriptSummaryFromSnapshot(&snapshot),
+		TranscriptSummaryFromMaterialized(&session),
+	} {
+		var actual [][2]string
+		for _, entry := range summary.Entries {
+			if entry.Role != SummaryRoleMessage {
+				t.Fatalf("%s has role %v", entry.ID, entry.Role)
+			}
+			actual = append(actual, [2]string{entry.ID, entry.Text})
+		}
+		if !reflect.DeepEqual(actual, reviews) {
+			t.Fatalf("entries %q", actual)
+		}
+	}
 }
 
 func TestLegacyPersistedIndexTitleUsesItsStableFallbackID(t *testing.T) {

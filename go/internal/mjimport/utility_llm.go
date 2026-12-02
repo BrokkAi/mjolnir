@@ -114,13 +114,30 @@ type UtilityProfile struct {
 	Profile *core.HarnessProfile
 }
 
-// noUtilityModel: no enabled profile offers a direct model with local
-// credentials.
-type noUtilityModel struct {
-	message string
+type utilityResolveKind int
+
+const (
+	utilityResolveKindNoUtilityModel utilityResolveKind = iota
+	utilityResolveKindQuotaExhausted
+	utilityResolveKindNoSupportedModel
+	utilityResolveKindDiscoveryFailed
+	utilityResolveKindSelectionFailed
+	utilityResolveKindCancelled
+)
+
+type utilityResolveError struct {
+	kind   utilityResolveKind
+	detail string
 }
 
-func (e *noUtilityModel) Error() string { return e.message }
+func utilityResolveErrorCancelled() error {
+	return &utilityResolveError{
+		kind:   utilityResolveKindCancelled,
+		detail: "utility-model discovery cancelled",
+	}
+}
+
+func (e *utilityResolveError) Error() string { return e.detail }
 
 var sharedUtilityLlmRuntime = sync.OnceValue(func() *UtilityLlmRuntime { return &UtilityLlmRuntime{} })
 
@@ -132,7 +149,6 @@ func UtilityLlmRuntimeShared() *UtilityLlmRuntime {
 // Resolve ranks the enabled profiles that can serve utility inference, best
 // first. ctx is the discovery's cancellation.
 func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([]UtilityCandidate, error) {
-	discoveryCancelled := errors.New("utility-model discovery cancelled")
 	r.retainEnabled(config)
 	var supported []UtilityProfile
 	for id, profile := range config.EnabledProfiles() {
@@ -141,18 +157,27 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, discoveryCancelled
+		return nil, utilityResolveErrorCancelled()
 	}
 	if len(supported) == 0 {
-		return nil, &noUtilityModel{"no enabled utility model is configured; enable or add a direct utility profile"}
+		return nil, &utilityResolveError{
+			kind:   utilityResolveKindNoUtilityModel,
+			detail: "no enabled utility model is configured; enable or add a direct utility profile",
+		}
 	}
 	quotas, ok := runUntilCancelled(ctx, func() map[string]client.ProfileQuota { return r.Quotas(supported) })
 	if !ok {
-		return nil, discoveryCancelled
+		return nil, utilityResolveErrorCancelled()
 	}
 	var candidates []UtilityCandidate
 	var reasons []string
-	var missingCredentials []string
+	var failure *utilityResolveKind
+	recordFailure := func(kind utilityResolveKind) {
+		if failure != nil && *failure != kind {
+			kind = utilityResolveKindSelectionFailed
+		}
+		failure = &kind
+	}
 	for _, entry := range supported {
 		profileID, profile := entry.ID, entry.Profile
 		family, ok := profileUtilityFamily(profile)
@@ -168,20 +193,23 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			return built{backend, err}
 		})
 		if !ok {
-			return nil, discoveryCancelled
+			return nil, utilityResolveErrorCancelled()
 		}
 		if result.err != nil {
+			recordFailure(utilityResolveKindSelectionFailed)
 			reasons = append(reasons, fmt.Sprintf("%s: %v", profileID, result.err))
 			continue
 		}
 		if result.backend == nil {
-			missingCredentials = append(missingCredentials, profileID+": credentials are unavailable")
+			recordFailure(utilityResolveKindNoUtilityModel)
+			reasons = append(reasons, profileID+": credentials are unavailable")
 			continue
 		}
 		quotaClass, quotaScore := UtilityQuotaClassUnknown, uint8(0)
 		if report, ok := quotas[profileID]; ok {
 			quotaClass, quotaScore, ok = ClassifyQuota(&report)
 			if !ok {
+				recordFailure(utilityResolveKindQuotaExhausted)
 				reasons = append(reasons, profileID+": quota is exhausted")
 				continue
 			}
@@ -195,14 +223,16 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			return listed{catalog, err}
 		})
 		if !ok || ctx.Err() != nil {
-			return nil, discoveryCancelled
+			return nil, utilityResolveErrorCancelled()
 		}
 		if listing.err != nil {
+			recordFailure(utilityResolveKindDiscoveryFailed)
 			reasons = append(reasons, fmt.Sprintf("%s: model discovery failed: %v", profileID, listing.err))
 			continue
 		}
 		metadata := newestFamilyModel(family, listing.catalog)
 		if metadata == nil {
+			recordFailure(utilityResolveKindNoSupportedModel)
 			reasons = append(reasons, profileID+": no matching utility model was discovered")
 			continue
 		}
@@ -228,11 +258,14 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 	}
 	slices.SortStableFunc(candidates, func(left, right UtilityCandidate) int { return candidateOrder(&left, &right) })
 	if len(candidates) == 0 {
-		if len(reasons) == 0 && len(missingCredentials) != 0 {
-			return nil, &noUtilityModel{"no usable utility model: " + strings.Join(missingCredentials, "; ")}
+		kind := utilityResolveKindSelectionFailed
+		if failure != nil {
+			kind = *failure
 		}
-		reasons = append(reasons, missingCredentials...)
-		return nil, errors.New("no usable utility model: " + strings.Join(reasons, "; "))
+		return nil, &utilityResolveError{
+			kind:   kind,
+			detail: "no usable utility model: " + strings.Join(reasons, "; "),
+		}
 	}
 	return candidates, nil
 }
@@ -441,7 +474,7 @@ type GuardianUtilityOutcomeNoUtilityModel struct {
 }
 
 type GuardianUtilityOutcomeFailed struct {
-	Error string `json:"error"`
+	Error core.DaemonGuardianFailure `json:"error"`
 }
 
 func (GuardianUtilityOutcomeReviewed) isGuardianUtilityOutcome()       {}
@@ -484,6 +517,26 @@ func guardianUtilityOutcomeJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
+func guardianSelectionFailure(err error) GuardianUtilityOutcome {
+	failure := core.DaemonGuardianFailureKindUtilitySelectionFailed
+	var resolved *utilityResolveError
+	if errors.As(err, &resolved) {
+		switch resolved.kind {
+		case utilityResolveKindNoUtilityModel:
+			return GuardianUtilityOutcomeNoUtilityModel{Reason: resolved.detail}
+		case utilityResolveKindQuotaExhausted:
+			failure = core.DaemonGuardianFailureKindUtilityQuotaExhausted
+		case utilityResolveKindNoSupportedModel:
+			failure = core.DaemonGuardianFailureKindUtilityNoSupportedModel
+		case utilityResolveKindDiscoveryFailed:
+			failure = core.DaemonGuardianFailureKindUtilityDiscoveryFailed
+		case utilityResolveKindSelectionFailed, utilityResolveKindCancelled:
+			failure = core.DaemonGuardianFailureKindUtilitySelectionFailed
+		}
+	}
+	return GuardianUtilityOutcomeFailed{Error: core.DaemonGuardianFailure{Kind: failure}}
+}
+
 // ReviewGuardianWithUtility has the utility model review one permission
 // request. Provider errors can include fragments of the prompt or reply, so
 // a failed inference reports only its kind.
@@ -491,11 +544,7 @@ func ReviewGuardianWithUtility(ctx context.Context, config *core.Config, request
 	started := time.Now()
 	candidates, err := UtilityLlmRuntimeShared().Resolve(ctx, config)
 	if err != nil {
-		var unavailable *noUtilityModel
-		if errors.As(err, &unavailable) {
-			return GuardianUtilityOutcomeNoUtilityModel{Reason: unavailable.Error()}
-		}
-		return GuardianUtilityOutcomeFailed{Error: err.Error()}
+		return guardianSelectionFailure(err)
 	}
 	profileID, model, output, err := InferStructuredWithFailover(
 		ctx,
@@ -507,11 +556,33 @@ func ReviewGuardianWithUtility(ctx context.Context, config *core.Config, request
 	)
 	if err != nil {
 		// Provider errors can include fragments of the prompt or reply.
+		failure := core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindUtilityInference}
 		var requestError *utilityRequestError
 		if errors.As(err, &requestError) {
-			return GuardianUtilityOutcomeFailed{Error: fmt.Sprintf("utility guardian inference failed (%v)", requestError.kind)}
+			var kind core.UtilityInferenceFailure
+			switch requestError.kind {
+			case anvilclient.InferErrorKindInvalidRequest:
+				kind = core.UtilityInferenceFailureInvalidRequest
+			case anvilclient.InferErrorKindCancelled:
+				kind = core.UtilityInferenceFailureCancelled
+			case anvilclient.InferErrorKindAuthentication:
+				kind = core.UtilityInferenceFailureAuthentication
+			case anvilclient.InferErrorKindRateLimited:
+				kind = core.UtilityInferenceFailureRateLimited
+			case anvilclient.InferErrorKindContextLength:
+				kind = core.UtilityInferenceFailureContextLength
+			case anvilclient.InferErrorKindTransport:
+				kind = core.UtilityInferenceFailureTransport
+			case anvilclient.InferErrorKindStructuredOutput:
+				kind = core.UtilityInferenceFailureStructuredOutput
+			case anvilclient.InferErrorKindProvider:
+				kind = core.UtilityInferenceFailureProvider
+			default:
+				panic(fmt.Sprintf("unknown inference error kind %v", requestError.kind))
+			}
+			failure = core.DaemonGuardianFailureUtilityInference(kind)
 		}
-		return GuardianUtilityOutcomeFailed{Error: "utility guardian inference failed"}
+		return GuardianUtilityOutcomeFailed{Error: failure}
 	}
 	var assessment core.Assessment
 	encoded, err := jsonvalue.Marshal(output)
@@ -519,7 +590,7 @@ func ReviewGuardianWithUtility(ctx context.Context, config *core.Config, request
 		err = json.Unmarshal(encoded, &assessment)
 	}
 	if err != nil {
-		return GuardianUtilityOutcomeFailed{Error: "invalid guardian assessment"}
+		return GuardianUtilityOutcomeFailed{Error: core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindInvalidAssessment}}
 	}
 	assessment.Rationale = strings.TrimSpace(assessment.Rationale)
 	assessment.Outcome = assessment.EnforcedOutcome()

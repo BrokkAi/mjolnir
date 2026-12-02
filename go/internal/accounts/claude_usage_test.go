@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -69,13 +70,13 @@ func TestBankedResetsCountUnspentGrantsWithoutRequiringImmediateUse(t *testing.T
 		{"resets_left": 5, "ends_at": "1970-01-01T00:01:40Z"},
 		{"resets_left": 7, "starts_at": "1970-01-01T00:03:20Z"}
 	]}}`)
-	if banked := parseBankedResets(payload, 100); banked == nil || *banked != 3 {
+	if banked := parseBankedResets(slog.Default(), payload, 100); banked == nil || *banked != 3 {
 		t.Fatalf("banked = %v", banked)
 	}
-	if banked := parseBankedResets(claudeParse(t, `{"cedar_ember": {"eligible": false}}`), 100); banked == nil || *banked != 0 {
+	if banked := parseBankedResets(slog.Default(), claudeParse(t, `{"cedar_ember": {"eligible": false}}`), 100); banked == nil || *banked != 0 {
 		t.Fatalf("banked = %v", banked)
 	}
-	if banked := parseBankedResets(claudeParse(t, `{"cedar_ember": {"eligible": true, "grants": []}}`), 100); banked == nil || *banked != 0 {
+	if banked := parseBankedResets(slog.Default(), claudeParse(t, `{"cedar_ember": {"eligible": true, "grants": []}}`), 100); banked == nil || *banked != 0 {
 		t.Fatalf("banked = %v", banked)
 	}
 }
@@ -89,7 +90,7 @@ func TestUnknownResetMetadataDoesNotDiscardClaudeUsage(t *testing.T) {
 		`{"eligible": true, "grants": [{"resets_left": "1"}]}`,
 		`{"eligible": true, "grants": [{"resets_left": 1, "ends_at": "invalid"}]}`,
 	} {
-		report := parseAPIUsage(claudeParse(t, `{"five_hour": {"utilization": 25}, "cedar_ember": `+block+`}`))
+		report := parseAPIUsage(slog.Default(), claudeParse(t, `{"five_hour": {"utilization": 25}, "cedar_ember": `+block+`}`))
 		if report == nil {
 			t.Fatalf("%s: the usage was discarded", block)
 		}
@@ -130,7 +131,7 @@ func TestCliUsageReportsBothWindowsAndTheBindingWeeklyLimit(t *testing.T) {
 }
 
 func TestAPIUsageKeepsAllAndScopedWeeklyWindowsSeparate(t *testing.T) {
-	report := parseAPIUsage(claudeParse(t, `{
+	report := parseAPIUsage(slog.Default(), claudeParse(t, `{
 		"limits": [
 			{"kind": "weekly_all", "percent": 30},
 			{"kind": "weekly_scoped", "scope": {"model": {"display_name": "Fable"}}, "percent": 40},
@@ -145,7 +146,7 @@ func TestAPIUsageKeepsAllAndScopedWeeklyWindowsSeparate(t *testing.T) {
 		t.Fatalf("scoped weeks = %#v", report.ScopedWeeks)
 	}
 
-	legacy := parseAPIUsage(claudeParse(t, `{
+	legacy := parseAPIUsage(slog.Default(), claudeParse(t, `{
 		"seven_day": {"utilization": 25},
 		"seven_day_fable": {"utilization": 100}
 	}`))
@@ -401,7 +402,7 @@ func claudeSetOAuth(credentials jsonvalue.Object, key string, value any) {
 // claudeQueryWith is Rust's test-only `query_with`: the runtime query with
 // the `claude` on PATH as its launcher.
 func claudeQueryWith(ctx context.Context, home string, environment map[string]string, usageEndpoint string, executor core.CommandExecutor) (ClaudeUsageReport, error) {
-	return queryWithRuntime(ctx, home, environment, usageEndpoint, executor, ClaudeLauncherProgram{Value: "claude"})
+	return queryWithRuntime(ctx, slog.Default(), home, environment, usageEndpoint, executor, ClaudeLauncherProgram{Value: "claude"})
 }
 
 func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T) {
@@ -461,7 +462,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 			fmt.Fprintf(response, `{"amount": %d, "currency": "USD"}`, paid.funds)
 		})
 		server := httptest.NewServer(mux)
-		report, err := queryAPI(t.Context(), &http.Client{}, server.URL+"/usage", "test-token", jsonvalue.Object{})
+		report, err := queryAPI(t.Context(), slog.Default(), &http.Client{}, server.URL+"/usage", "test-token", jsonvalue.Object{})
 		server.Close()
 		if err != nil {
 			t.Fatal(err)

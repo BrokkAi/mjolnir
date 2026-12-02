@@ -467,6 +467,8 @@ type tomlEditValue struct {
 	repr   string
 	inline *tomlEditInlineTable
 	decor  tomlEditDecor
+	// start is the byte offset the value was read at in the parsed text.
+	start int
 }
 
 // decoded is the value as TOML reads it.
@@ -1298,25 +1300,25 @@ func (p *tomlEditParser) parseValue() (*tomlEditValue, error) {
 			return nil, err
 		}
 		p.pos = end
-		return &tomlEditValue{kind: tomlEditString, repr: p.text[start:end]}, nil
+		return &tomlEditValue{kind: tomlEditString, repr: p.text[start:end], start: start}, nil
 	case '\'':
 		end, err := p.literalStringEnd(p.pos)
 		if err != nil {
 			return nil, err
 		}
 		p.pos = end
-		return &tomlEditValue{kind: tomlEditString, repr: p.text[start:end]}, nil
+		return &tomlEditValue{kind: tomlEditString, repr: p.text[start:end], start: start}, nil
 	case '[':
 		if err := p.skipArray(); err != nil {
 			return nil, err
 		}
-		return &tomlEditValue{kind: tomlEditArray, repr: p.text[start:p.pos]}, nil
+		return &tomlEditValue{kind: tomlEditArray, repr: p.text[start:p.pos], start: start}, nil
 	case '{':
 		inline, err := p.parseInlineTable()
 		if err != nil {
 			return nil, err
 		}
-		return &tomlEditValue{kind: tomlEditInline, inline: inline}, nil
+		return &tomlEditValue{kind: tomlEditInline, inline: inline, start: start}, nil
 	}
 	end := p.scalarEnd(p.pos)
 	if end == start {
@@ -1328,7 +1330,44 @@ func (p *tomlEditParser) parseValue() (*tomlEditValue, error) {
 	if tomlIntegerRepr(repr) {
 		kind = tomlEditInteger
 	}
-	return &tomlEditValue{kind: kind, repr: repr}, nil
+	return &tomlEditValue{kind: kind, repr: repr, start: start}, nil
+}
+
+// tomlEditValueOffset is the byte offset in text of the value written at
+// path, whose steps are keys (string) and places in an array of tables
+// (int). A table written with a header has no value to point at, and the
+// members of an inline array are not kept apart; neither is found.
+func tomlEditValueOffset(text string, path []any) (int, bool) {
+	document, err := parseTomlEditDocument(text)
+	if err != nil {
+		return 0, false
+	}
+	var item tomlEditItem = document.root
+	for _, step := range path {
+		switch step := step.(type) {
+		case string:
+			table := tomlEditAsTableLike(item)
+			if table == nil {
+				return 0, false
+			}
+			item = table.get(step)
+		case int:
+			tables, ok := item.(*tomlEditArrayOfTables)
+			if !ok || step >= len(tables.tables) {
+				return 0, false
+			}
+			item = tables.tables[step]
+		}
+		if item == nil {
+			return 0, false
+		}
+	}
+	value, ok := item.(*tomlEditValue)
+	if !ok {
+		return 0, false
+	}
+	// The parser reads past a byte order mark.
+	return value.start + len(text) - len(strings.TrimPrefix(text, "\uFEFF")), true
 }
 
 // tomlIntegerRepr is whether a scalar is written as an integer.

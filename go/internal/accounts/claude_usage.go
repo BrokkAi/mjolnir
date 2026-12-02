@@ -147,7 +147,7 @@ func runsCLI(home string) bool {
 // keeps the credentials in the Keychain, where only Claude Code itself reads
 // them. The API has no token to send there, so its print-mode `/usage`
 // output is the only quota macOS can report.
-func ClaudeUsageQuery(ctx context.Context, home string, environment map[string]string) (ClaudeUsageReport, error) {
+func ClaudeUsageQuery(ctx context.Context, logger *slog.Logger, home string, environment map[string]string) (ClaudeUsageReport, error) {
 	if queriesThroughCLI() {
 		program, err := ClaudeLauncherManaged{}.locate(ctx, environment)
 		if err != nil {
@@ -166,7 +166,7 @@ func ClaudeUsageQuery(ctx context.Context, home string, environment map[string]s
 		}
 		credentials, err := source.read(ctx)
 		if err != nil {
-			slog.Warn("Claude subscription price unavailable", "error", quotaDisplay(err.Error()))
+			logger.Warn("Claude subscription price unavailable", "error", quotaDisplay(err.Error()))
 		} else {
 			report.MonthlyPriceUsd = monthlyPriceUsd(credentials)
 		}
@@ -174,7 +174,7 @@ func ClaudeUsageQuery(ctx context.Context, home string, environment map[string]s
 	}
 	// The login exchange runs under no deadline of mj's and survives this
 	// call being cancelled: see runClaudeRefresh.
-	return queryWithRuntime(ctx, home, environment, usageURL, core.ProcessExecutor{}, ClaudeLauncherManaged{})
+	return queryWithRuntime(ctx, logger, home, environment, usageURL, core.ProcessExecutor{}, ClaudeLauncherManaged{})
 }
 
 // ClaudeLauncher is where a host renewal gets its `claude`.
@@ -254,7 +254,7 @@ func queryCLIWith(ctx context.Context, environment map[string]string, executor c
 	return ClaudeUsageReport{}, ClaudeUsageErrorParse{}
 }
 
-func queryWithRuntime(ctx context.Context, home string, environment map[string]string, usageEndpoint string, executor core.CommandExecutor, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
+func queryWithRuntime(ctx context.Context, logger *slog.Logger, home string, environment map[string]string, usageEndpoint string, executor core.CommandExecutor, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
 	httpClient := &http.Client{Timeout: usageTimeout}
 	credentials, err := readCredentials(ctx, home)
 	if err != nil {
@@ -262,14 +262,14 @@ func queryWithRuntime(ctx context.Context, home string, environment map[string]s
 	}
 	token, err := oauthAccessToken(credentials, core.EpochMillis())
 	if err == nil {
-		report, err := queryAPI(ctx, httpClient, usageEndpoint, token, credentials)
+		report, err := queryAPI(ctx, logger, httpClient, usageEndpoint, token, credentials)
 		if _, expired := err.(ClaudeUsageErrorLoginExpired); expired && oauthHasRefreshToken(credentials) {
-			return refreshAndRetry(ctx, httpClient, usageEndpoint, home, environment, executor, &token, launcher)
+			return refreshAndRetry(ctx, logger, httpClient, usageEndpoint, home, environment, executor, &token, launcher)
 		}
 		return report, err
 	}
 	if _, expired := err.(ClaudeUsageErrorLoginExpired); expired && oauthHasRefreshToken(credentials) {
-		return refreshAndRetry(ctx, httpClient, usageEndpoint, home, environment, executor, nil, launcher)
+		return refreshAndRetry(ctx, logger, httpClient, usageEndpoint, home, environment, executor, nil, launcher)
 	}
 	return ClaudeUsageReport{}, err
 }
@@ -288,7 +288,7 @@ func readCredentials(ctx context.Context, home string) (any, error) {
 	return credentials, nil
 }
 
-func queryAPI(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, credentials any) (ClaudeUsageReport, error) {
+func queryAPI(ctx context.Context, logger *slog.Logger, httpClient *http.Client, usageEndpoint string, token string, credentials any) (ClaudeUsageReport, error) {
 	endpoint, err := url.Parse(usageEndpoint)
 	if err != nil {
 		return ClaudeUsageReport{}, ClaudeUsageErrorQuery{Value: err.Error()}
@@ -301,7 +301,7 @@ func queryAPI(ctx context.Context, httpClient *http.Client, usageEndpoint string
 	if err != nil {
 		return ClaudeUsageReport{}, err
 	}
-	report := parseAPIUsage(payload)
+	report := parseAPIUsage(logger, payload)
 	if report == nil {
 		return ClaudeUsageReport{}, ClaudeUsageErrorParse{}
 	}
@@ -310,7 +310,7 @@ func queryAPI(ctx context.Context, httpClient *http.Client, usageEndpoint string
 		if enabled, _ := quotaJSONGet(extra, "is_enabled"); enabled == true {
 			credits, err := queryPaidCredits(ctx, httpClient, usageEndpoint, token, extra)
 			if err != nil {
-				slog.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
+				logger.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
 			} else {
 				report.PaidCredits = &credits
 			}
@@ -445,7 +445,7 @@ func claudePathSegment(segment string) string {
 	return out.String()
 }
 
-func refreshAndRetry(ctx context.Context, httpClient *http.Client, usageEndpoint string, home string, environment map[string]string, executor core.CommandExecutor, rejectedToken *string, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
+func refreshAndRetry(ctx context.Context, logger *slog.Logger, httpClient *http.Client, usageEndpoint string, home string, environment map[string]string, executor core.CommandExecutor, rejectedToken *string, launcher ClaudeLauncher) (ClaudeUsageReport, error) {
 	program, err := launcher.locate(ctx, environment)
 	if err != nil {
 		return ClaudeUsageReport{}, err
@@ -472,7 +472,7 @@ func refreshAndRetry(ctx context.Context, httpClient *http.Client, usageEndpoint
 	if token, err := oauthAccessToken(active, core.EpochMillis()); err == nil && (rejectedToken == nil || *rejectedToken != token) {
 		held.locks.Release()
 		held.locks = nil
-		return queryAPI(ctx, httpClient, usageEndpoint, token, active)
+		return queryAPI(ctx, logger, httpClient, usageEndpoint, token, active)
 	}
 	credentials, err := renewLocked(ctx, active, source, environment, executor, held.take())
 	if err != nil {
@@ -482,7 +482,7 @@ func refreshAndRetry(ctx context.Context, httpClient *http.Client, usageEndpoint
 	if err != nil {
 		return ClaudeUsageReport{}, ClaudeUsageErrorRefresh{Value: err.Error()}
 	}
-	return queryAPI(ctx, httpClient, usageEndpoint, token, credentials)
+	return queryAPI(ctx, logger, httpClient, usageEndpoint, token, credentials)
 }
 
 // GrantRefreshLead: Claude access tokens last 8 hours (observed: `expiresAt`
@@ -1033,7 +1033,7 @@ func monthlyPriceUsd(credentials any) *uint32 {
 	return &price
 }
 
-func parseAPIUsage(payload any) *ClaudeUsageReport {
+func parseAPIUsage(logger *slog.Logger, payload any) *ClaudeUsageReport {
 	var fiveHour, week *ClaudeUsageWindow
 	var scopedWeeks []ClaudeScopedWeek
 	sevenDays := int64(7 * 24 * 60 * 60)
@@ -1090,7 +1090,7 @@ func parseAPIUsage(payload any) *ClaudeUsageReport {
 		scopedWeeks = []ClaudeScopedWeek{}
 	}
 	return &ClaudeUsageReport{
-		BankedResets: parseBankedResets(payload, core.EpochMillis()/1000),
+		BankedResets: parseBankedResets(logger, payload, core.EpochMillis()/1000),
 		FiveHour:     fiveHour,
 		Week:         week,
 		ScopedWeeks:  scopedWeeks,
@@ -1102,7 +1102,7 @@ func claudeIsArray(value any) bool {
 	return ok
 }
 
-func parseBankedResets(payload any, now int64) *uint64 {
+func parseBankedResets(logger *slog.Logger, payload any, now int64) *uint64 {
 	block, ok := quotaJSONGet(payload, "cedar_ember")
 	if !ok || block == nil {
 		return nil
@@ -1180,7 +1180,7 @@ func parseBankedResets(payload any, now int64) *uint64 {
 	}
 	total, ok := parsed()
 	if !ok {
-		slog.Warn("Claude usage returned malformed reset-grant metadata")
+		logger.Warn("Claude usage returned malformed reset-grant metadata")
 		return nil
 	}
 	return &total

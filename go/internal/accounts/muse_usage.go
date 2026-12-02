@@ -160,14 +160,14 @@ func sharedGate() *museGate {
 }
 
 // MuseUsageQuery queries the Muse subscription usage for one profile.
-func MuseUsageQuery(ctx context.Context, home string, environment map[string]string) (MuseUsageReport, error) {
-	return queryGated(ctx, home, core.MuseQuotaEndpointsOf(environment), museUsageRequestTimeout, sharedGate(), time.Now())
+func MuseUsageQuery(ctx context.Context, logger *slog.Logger, home string, environment map[string]string) (MuseUsageReport, error) {
+	return queryGated(ctx, logger, home, core.MuseQuotaEndpointsOf(environment), museUsageRequestTimeout, sharedGate(), time.Now())
 }
 
 // queryGated is the rate-limit and minimum-interval gate above the network
 // step. now is supplied by the caller so tests can drive the clock without
 // sleeping.
-func queryGated(ctx context.Context, home string, endpoints core.MuseQuotaEndpoints, timeout time.Duration, gate *museGate, now time.Time) (MuseUsageReport, error) {
+func queryGated(ctx context.Context, logger *slog.Logger, home string, endpoints core.MuseQuotaEndpoints, timeout time.Duration, gate *museGate, now time.Time) (MuseUsageReport, error) {
 	key := gateKey(home)
 	cached, err := cachedReport(gate, key, now)
 	if err != nil {
@@ -176,7 +176,7 @@ func queryGated(ctx context.Context, home string, endpoints core.MuseQuotaEndpoi
 	if cached != nil {
 		return *cached, nil
 	}
-	usage, err := queryWithTimeout(ctx, home, endpoints, timeout)
+	usage, err := queryWithTimeout(ctx, logger, home, endpoints, timeout)
 	if err == nil {
 		gate.mu.Lock()
 		defer gate.mu.Unlock()
@@ -295,21 +295,21 @@ func parseRetryAfter(value string, now time.Time) *time.Duration {
 	return &wait
 }
 
-func queryWithTimeout(ctx context.Context, home string, endpoints core.MuseQuotaEndpoints, timeout time.Duration) (MuseUsage, error) {
+func queryWithTimeout(ctx context.Context, logger *slog.Logger, home string, endpoints core.MuseQuotaEndpoints, timeout time.Duration) (MuseUsage, error) {
 	httpClient := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	token, err := freshAccessToken(ctx, httpClient, home, endpoints.Auth, nil)
+	token, err := freshAccessToken(ctx, logger, httpClient, home, endpoints.Auth, nil)
 	if err != nil {
 		return nil, err
 	}
 	usage, err := mint(ctx, httpClient, endpoints.Mint, token)
 	// The endpoint, not the recorded expiry, is the judge of a token.
 	if errors.As(err, new(loginRejected)) {
-		refreshed, err := freshAccessToken(ctx, httpClient, home, endpoints.Auth, &token)
+		refreshed, err := freshAccessToken(ctx, logger, httpClient, home, endpoints.Auth, &token)
 		if err != nil {
 			return nil, err
 		}
@@ -397,7 +397,7 @@ func (l *museLogin) refreshDue(now int64) bool {
 // endpoint just refused. The refresh runs under Muse's own `auth.json` lock
 // and re-reads the login once the lock is held, so a refresh Muse finished
 // meanwhile is used instead of spending its refresh token a second time.
-func freshAccessToken(ctx context.Context, httpClient *http.Client, home string, authBaseURL string, rejected *string) (string, error) {
+func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http.Client, home string, authBaseURL string, rejected *string) (string, error) {
 	initial, err := readLogin(ctx, home)
 	if err != nil {
 		return "", err
@@ -442,7 +442,7 @@ func freshAccessToken(ctx context.Context, httpClient *http.Client, home string,
 		// Ahead of expiry the current token still works; the failure is
 		// logged and the refresh is tried again on the next poll.
 		if rejected == nil && !errors.As(err, new(loginRejected)) {
-			slog.Warn("could not refresh the Muse login ahead of expiry",
+			logger.Warn("could not refresh the Muse login ahead of expiry",
 				"home", quotaDisplay(home),
 				"error", quotaDisplay(err.Error()),
 			)
