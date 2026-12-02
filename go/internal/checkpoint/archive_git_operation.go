@@ -13,6 +13,7 @@ package checkpoint
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -95,9 +96,9 @@ const rerereCache = "rr-cache"
 
 // collectedOperation is an unfinished operation read from a clone, ready to
 // archive.
-type collectedOperation struct {
+type collectedOperation[B repositoryPayloadBody] struct {
 	metadata core.SavedGitOperation
-	payloads GitOperationPayloads
+	payloads GitOperationPayloadsOf[B]
 	// commits, tags and contents are the objects the operation names, by
 	// type, for the temporary refs that put them in the committed bundle.
 	// contents holds (type, object) pairs of trees and blobs.
@@ -108,13 +109,13 @@ type collectedOperation struct {
 
 // unmergedPaths are the unmerged paths, each once, in index order. The
 // staged and unstaged patches leave them out.
-func (o *collectedOperation) unmergedPaths() []string {
+func (o *collectedOperation[B]) unmergedPaths() []string {
 	return uniquePaths(o.metadata.Unmerged)
 }
 
 // carriesTags reports whether a carried object is an annotated tag, which a
 // bundle must hold even when the commit it names is already on the base.
-func (o *collectedOperation) carriesTags() bool {
+func (o *collectedOperation[B]) carriesTags() bool {
 	return len(o.tags) > 0
 }
 
@@ -125,7 +126,7 @@ func (o *collectedOperation) carriesTags() bool {
 // A bundle can only carry what refs reach. Commits become parents of one
 // wrapper commit, whose tree holds the trees and blobs (an `AUTO_MERGE`
 // tree, the stages of a conflict); annotated tags each get a ref.
-func (o *collectedOperation) carryObjects(runner GitCommandRunner, repository string, prefix string, refs *[]string) error {
+func (o *collectedOperation[B]) carryObjects(runner GitCommandRunner, repository string, prefix string, refs *[]string) error {
 	for index, tag := range o.tags {
 		name := fmt.Sprintf("%s/tag/%08d", prefix, index)
 		if _, err := gitBytes(runner, repository, []string{"update-ref", name, tag}, nil,
@@ -193,7 +194,7 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 // nil when it has no unmerged entries and no operation in progress. nil
 // leaves the snapshot exactly as it was before operations were captured.
 // (Rust: operation::collect.)
-func operationCollect(runner GitCommandRunner, repository string) (*collectedOperation, error) {
+func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
 	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil,
 		"inspect clone merge conflicts")
 	if err != nil {
@@ -263,7 +264,12 @@ func operationCollect(runner GitCommandRunner, repository string) (*collectedOpe
 	if err := refuseIndexEntriesBelow(runner, repository, paths); err != nil {
 		return nil, err
 	}
-	conflictedWorktreeTar, missingWorktreePaths, err := buildConflictedWorktreeTar(repository, paths)
+	var missingWorktreePaths []string
+	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
+		missing, err := buildConflictedWorktreeTar(repository, paths, output)
+		missingWorktreePaths = missing
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -271,21 +277,26 @@ func operationCollect(runner GitCommandRunner, repository string) (*collectedOpe
 	if err != nil {
 		return nil, err
 	}
-	stateTar, err := buildStateTar(state)
+	stateTar, err := payloads.write(func(output io.Writer) error { return writeStateTar(state, output) })
 	if err != nil {
 		return nil, err
 	}
-	named, err := namedObjects(runner, repository, unmerged, state)
+	stateReader, err := repositoryPayloadReader(stateTar)
+	if err != nil {
+		return nil, err
+	}
+	named, err := namedObjects(runner, repository, unmerged, stateReader)
+	stateReader.Close()
 	if err != nil {
 		return nil, err
 	}
 	objects := gitSortedKeys(named)
-	operation := &collectedOperation{
+	operation := &collectedOperation[B]{
 		metadata: core.SavedGitOperation{
 			Unmerged:             unmerged,
 			MissingWorktreePaths: missingWorktreePaths,
 		},
-		payloads: GitOperationPayloads{
+		payloads: GitOperationPayloadsOf[B]{
 			ConflictedWorktreeTar: conflictedWorktreeTar,
 			StateTar:              stateTar,
 		},
@@ -395,18 +406,9 @@ type stateEntry struct {
 	// parts.
 	name     string
 	metadata fs.FileInfo
-	// contents are the bytes of a file; hasContents is false for a
-	// directory (Rust: Option<Vec<u8>>).
-	contents    []byte
-	hasContents bool
-}
-
-func (e *stateEntry) isNamedByTodoList() bool {
-	return slices.Contains(todoLists[:], e.name)
-}
-
-func (e *stateEntry) holdsObjectNames() bool {
-	return e.name != rerereCache && !strings.HasPrefix(e.name, "rr-cache/")
+	// source is the file the entry's bytes are read from; nil for a
+	// directory.
+	source *string
 }
 
 func readState(locations [][2]string) ([]stateEntry, error) {
@@ -432,11 +434,8 @@ func readState(locations [][2]string) ([]stateEntry, error) {
 		if !metadata.Mode().IsRegular() {
 			return nil, fmt.Errorf("Git operation state %s is not a file", path)
 		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
-		}
-		entries = append(entries, stateEntry{name: name, metadata: metadata, contents: contents, hasContents: true})
+		source := path
+		entries = append(entries, stateEntry{name: name, metadata: metadata, source: &source})
 	}
 	return entries, nil
 }
@@ -467,11 +466,8 @@ func readStateDirectory(name string, location string, metadata fs.FileInfo, entr
 		if !metadata.Mode().IsRegular() {
 			return fmt.Errorf("unsupported Git operation state entry %s", path)
 		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		*entries = append(*entries, stateEntry{name: childName, metadata: metadata, contents: contents, hasContents: true})
+		source := path
+		*entries = append(*entries, stateEntry{name: childName, metadata: metadata, source: &source})
 	}
 	return nil
 }
@@ -480,39 +476,66 @@ func readStateDirectory(name string, location string, metadata fs.FileInfo, entr
 // `HeaderMode::Deterministic` writes for every entry.
 const deterministicTarTimestamp = 1153704088
 
-func buildStateTar(entries []stateEntry) ([]byte, error) {
-	var output bytes.Buffer
-	builder := tar.NewWriter(&output)
-	for _, entry := range entries {
-		// HeaderMode::Deterministic: a fixed time, no owner, and 0755 or 0644
-		// after the owner's execute bit.
-		header := &tar.Header{
-			Name:    entry.name,
-			Mode:    0o644,
-			Size:    int64(len(entry.contents)),
-			ModTime: time.Unix(deterministicTarTimestamp, 0),
-			Format:  tar.FormatGNU,
-		}
-		switch {
-		case entry.metadata.IsDir():
-			header.Typeflag, header.Mode = tar.TypeDir, 0o755
-		default:
-			header.Typeflag = tar.TypeReg
-			if entry.metadata.Mode().Perm()&0o100 != 0 {
-				header.Mode = 0o755
-			}
-		}
-		if err := builder.WriteHeader(header); err != nil {
-			return nil, fmt.Errorf("archive Git operation state %s: %w", entry.name, err)
-		}
-		if _, err := builder.Write(entry.contents); err != nil {
-			return nil, fmt.Errorf("archive Git operation state %s: %w", entry.name, err)
+func writeStateTar(entries []stateEntry, output io.Writer) error {
+	builder := tar.NewWriter(output)
+	for index := range entries {
+		if err := appendStateEntry(builder, &entries[index]); err != nil {
+			return err
 		}
 	}
 	if err := builder.Close(); err != nil {
-		return nil, fmt.Errorf("finish Git operation state tar: %w", err)
+		return fmt.Errorf("finish Git operation state tar: %w", err)
 	}
-	return output.Bytes(), nil
+	return nil
+}
+
+// appendStateEntry streams one state entry into the tar, refusing a file
+// whose size changed since readState inspected it.
+func appendStateEntry(builder *tar.Writer, entry *stateEntry) error {
+	var source io.Reader = bytes.NewReader(nil)
+	var size int64
+	if entry.source != nil {
+		file, err := core.NativeArtifactDataOpenFile(*entry.source)
+		if err != nil {
+			return fmt.Errorf("open Git operation state %s: %w", *entry.source, err)
+		}
+		defer file.Close()
+		source, size = file, entry.metadata.Size()
+	}
+	// HeaderMode::Deterministic: a fixed time, no owner, and 0755 or 0644
+	// after the owner's execute bit.
+	header := &tar.Header{
+		Name:    entry.name,
+		Mode:    0o644,
+		Size:    size,
+		ModTime: time.Unix(deterministicTarTimestamp, 0),
+		Format:  tar.FormatGNU,
+	}
+	switch {
+	case entry.metadata.IsDir():
+		header.Typeflag, header.Mode = tar.TypeDir, 0o755
+	default:
+		header.Typeflag = tar.TypeReg
+		if entry.metadata.Mode().Perm()&0o100 != 0 {
+			header.Mode = 0o755
+		}
+	}
+	if err := builder.WriteHeader(header); err != nil {
+		return fmt.Errorf("archive Git operation state %s: %w", entry.name, err)
+	}
+	copied, err := io.CopyN(builder, source, size)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("archive Git operation state %s: %w", entry.name, err)
+	}
+	var extra [1]byte
+	more, err := source.Read(extra[:])
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if copied != size || more != 0 {
+		return fmt.Errorf("Git operation state %s changed size during capture", entry.name)
+	}
+	return nil
 }
 
 // namedObjects is every object the unmerged entries and the state files
@@ -525,7 +548,7 @@ func namedObjects(
 	runner GitCommandRunner,
 	repository string,
 	unmerged []core.SavedUnmergedEntry,
-	state []stateEntry,
+	state io.Reader,
 ) (map[string]string, error) {
 	// Each request, and whether only a commit may answer it.
 	requests := map[string]bool{}
@@ -540,20 +563,22 @@ func namedObjects(
 			request(entry.Object, false)
 		}
 	}
-	for index := range state {
-		entry := &state[index]
-		if !entry.hasContents {
+	archive := tar.NewReader(state)
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		// Path::starts_with compares whole components.
+		if header.Typeflag != tar.TypeReg || header.Name == rerereCache || strings.HasPrefix(header.Name, rerereCache+"/") {
 			continue
 		}
-		if entry.holdsObjectNames() {
-			for _, name := range fullObjectIDs(entry.contents) {
-				request(name, false)
-			}
-		}
-		if entry.isNamedByTodoList() {
-			for _, name := range todoCommits(entry.contents) {
-				request(name, true)
-			}
+		isTodo := slices.Contains(todoLists[:], header.Name)
+		if err := scanObjectNames(archive, isTodo, request); err != nil {
+			return nil, err
 		}
 	}
 	if len(requests) == 0 {
@@ -596,64 +621,109 @@ func namedObjects(
 	return named, nil
 }
 
-// fullObjectIDs is every full SHA-1 or SHA-256 id in `contents`, as a word
-// on its own.
-func fullObjectIDs(contents []byte) []string {
+// scanObjectNames looks for full object IDs and, in todo lists,
+// abbreviated commit arguments.
+func scanObjectNames(reader io.Reader, isTodo bool, request func(string, bool)) error {
 	isAlphanumeric := func(b byte) bool {
 		return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 	}
-	var ids []string
-	for _, word := range bytes.FieldsFunc(contents, func(r rune) bool { return r >= utf8.RuneSelf || !isAlphanumeric(byte(r)) }) {
-		if len(word) != 40 && len(word) != 64 {
+	// u8::is_ascii_whitespace: space, tab, line feed, form feed and carriage
+	// return.
+	isWhitespace := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+	}
+	// SHA-256 is the longest object name Git can use. Keep one extra byte to
+	// distinguish a valid name from the prefix of a longer word.
+	word := make([]byte, 0, 65)
+	todo := make([]byte, 0, 3*66)
+	todoWords := 0
+	inTodoWord := false
+	todoWordLen := 0
+	buffered := bufio.NewReader(reader)
+	for done := false; !done; {
+		b, err := buffered.ReadByte()
+		if errors.Is(err, io.EOF) {
+			b, done = '\n', true
+		} else if err != nil {
+			return err
+		}
+		if isAlphanumeric(b) {
+			if len(word) < 65 {
+				word = append(word, b)
+			}
+		} else {
+			if (len(word) == 40 || len(word) == 64) &&
+				!slices.ContainsFunc(word, func(b byte) bool { return !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') }) {
+				request(string(word), false)
+			}
+			word = word[:0]
+		}
+
+		if !isTodo {
 			continue
 		}
-		if !slices.ContainsFunc(word, func(b byte) bool { return !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') }) {
-			ids = append(ids, string(word))
+		switch {
+		case b == '\n':
+			if commit, ok := todoCommit(todo); ok {
+				request(commit, true)
+			}
+			todo = todo[:0]
+			todoWords = 0
+			inTodoWord = false
+		case isWhitespace(b):
+			inTodoWord = false
+		default:
+			if !inTodoWord {
+				todoWords++
+				todoWordLen = 0
+				inTodoWord = true
+				if todoWords <= 3 {
+					todo = append(todo, ' ')
+				}
+			}
+			if todoWords <= 3 && todoWordLen < 65 {
+				todo = append(todo, b)
+				todoWordLen++
+			}
 		}
 	}
-	return ids
+	return nil
 }
 
-// todoCommits are the commits a todo list's instructions name, as written:
-// `pick <commit>` and its kin, `fixup -C <commit>`,
-// `merge -C <commit> <label>` and `reset <commit>`. Labels and comments are
-// not commits.
-func todoCommits(contents []byte) []string {
-	var commits []string
-	for _, line := range gitLines(gitFromUTF8Lossy(contents)) {
-		// split_ascii_whitespace: space, tab, line feed, form feed and
-		// carriage return.
-		words := strings.FieldsFunc(line, func(r rune) bool {
-			return r == ' ' || r == '\t' || r == '\n' || r == '\f' || r == '\r'
-		})
-		if len(words) == 0 {
-			continue
-		}
-		switch words[0] {
-		case "pick", "p", "reword", "r", "edit", "e", "squash", "s", "fixup", "f", "drop", "d",
-			"revert", "merge", "m", "reset", "t":
-		default:
-			continue
-		}
-		argument := 1
-		if argument < len(words) && (words[argument] == "-C" || words[argument] == "-c") {
-			argument++
-		}
-		if argument >= len(words) {
-			continue
-		}
-		word := words[argument]
-		if len(word) < 4 || len(word) > 64 {
-			continue
-		}
-		if slices.ContainsFunc([]byte(word), func(b byte) bool {
-			return !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F')
-		}) {
-			continue
-		}
-		commits = append(commits, strings.ToLower(word))
+// todoCommit is the commit a todo list line names via instructions such as
+// `pick <commit>`, `fixup -C <commit>`, or `reset <commit>`.
+func todoCommit(line []byte) (string, bool) {
+	// split_ascii_whitespace: space, tab, line feed, form feed and carriage
+	// return.
+	words := strings.FieldsFunc(gitFromUTF8Lossy(line), func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\f' || r == '\r'
+	})
+	if len(words) == 0 {
+		return "", false
 	}
-	return commits
+	switch words[0] {
+	case "pick", "p", "reword", "r", "edit", "e", "squash", "s", "fixup", "f", "drop", "d",
+		"revert", "merge", "m", "reset", "t":
+	default:
+		return "", false
+	}
+	argument := 1
+	if argument < len(words) && (words[argument] == "-C" || words[argument] == "-c") {
+		argument++
+	}
+	if argument >= len(words) {
+		return "", false
+	}
+	word := words[argument]
+	if len(word) < 4 || len(word) > 64 {
+		return "", false
+	}
+	if slices.ContainsFunc([]byte(word), func(b byte) bool {
+		return !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F')
+	}) {
+		return "", false
+	}
+	return strings.ToLower(word), true
 }
 
 // operationRestore preserves the working files of unmerged paths from a

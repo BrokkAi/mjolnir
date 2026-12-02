@@ -38,6 +38,11 @@ func prepareArchiveWithPartSize(input *ArchiveInput, partBytes int) (core.Archiv
 	return prepareArchiveViewWithPartSize(input.view(), partBytes)
 }
 
+func writeArchiveInstalledWithPartSize(path string, input *ArchiveInput, partBytes int) error {
+	_, err := writeArchiveInstalledView(path, input.view(), partBytes)
+	return err
+}
+
 // collectionGit answers the Git commands snapshot collection runs, without
 // a repository. With concurrentPayloads, the four payload commands wait for
 // each other, so collection only finishes when it runs them concurrently.
