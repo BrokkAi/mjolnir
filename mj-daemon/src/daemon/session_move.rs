@@ -746,6 +746,42 @@ impl RuntimeState {
         }
     }
 
+    /// Record a finished automatic recovery attempt for `operation_id`.
+    ///
+    /// A completion can arrive after a newer Move replaced the session's row
+    /// and installed its own attempt state. Only the Move the attempt started
+    /// for owns that state, so a stale completion leaves the newer Move's
+    /// entry, attempt count, and backoff untouched.
+    fn finish_fenced_move_recovery(
+        &self,
+        session_id: &str,
+        operation_id: &str,
+        completed: bool,
+        still_fenced: bool,
+    ) {
+        let mut entries = self
+            .fenced_move_recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !entries
+            .get(session_id)
+            .is_some_and(|entry| entry.operation_id == operation_id)
+        {
+            return;
+        }
+        if completed || !still_fenced {
+            entries.remove(session_id);
+            return;
+        }
+        if let Some(entry) = entries.get_mut(session_id) {
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            entry.next_allowed_at = Some(
+                tokio::time::Instant::now()
+                    + mj_controller::session_manager::reconnect_delay(entry.consecutive_failures),
+            );
+        }
+    }
+
     /// Whether a fresh connection still needs this daemon to spawn recovery.
     ///
     /// The update feed calls this synchronously before spawning work, so a
@@ -801,11 +837,10 @@ impl RuntimeState {
         {
             return false;
         }
-        !(entry
-            .next_allowed_at
-            .is_some_and(|at| tokio::time::Instant::now() < at)
-            && entry.pending_generation == Some(connection_generation)
-            && entry.wakeup_armed)
+        // A backoff deadline or a reopened admission gate already owns this
+        // connection's retry. Its wakeup reads the newest pending generation,
+        // so a second attempt here would only race it.
+        !(entry.pending_generation == Some(connection_generation) && entry.wakeup_armed)
     }
 
     /// Drive controller reconciliation for a fenced in-place Move no lifecycle
@@ -1006,6 +1041,15 @@ impl RuntimeState {
                 if force {
                     return Err(error.context("in-place Move recovery was not admitted"));
                 }
+                if let Some(generation) = generation
+                    && super::actions::is_upgrade_handoff_refusal(&error)
+                {
+                    // The drain refuses this attempt and reopens on its own
+                    // schedule. A quiet relay publishes no update that would
+                    // retry it, so wait for the gate itself.
+                    self.arm_fenced_move_admission_wakeup(session_id, &operation_id, generation);
+                    return Ok(false);
+                }
                 tracing::debug!(session_id, %error, "in-place Move recovery was not admitted");
                 return Ok(false);
             }
@@ -1060,26 +1104,12 @@ impl RuntimeState {
                 &outcome,
                 Ok(DaemonLifecycleResult::Move(outcome)) if outcome.outcome == "completed"
             );
-            {
-                let mut entries = finished_state
-                    .fenced_move_recovery
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if completed || !still_fenced {
-                    entries.remove(&finished_id);
-                } else if let Some(entry) = entries
-                    .get_mut(&finished_id)
-                    .filter(|entry| entry.operation_id == operation_id)
-                {
-                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-                    entry.next_allowed_at = Some(
-                        tokio::time::Instant::now()
-                            + mj_controller::session_manager::reconnect_delay(
-                                entry.consecutive_failures,
-                            ),
-                    );
-                }
-            }
+            finished_state.finish_fenced_move_recovery(
+                &finished_id,
+                &operation_id,
+                completed,
+                still_fenced,
+            );
             if let Ok(DaemonLifecycleResult::Move(outcome)) = &outcome
                 && !matches!(
                     outcome.outcome.as_str(),
@@ -1151,12 +1181,107 @@ impl RuntimeState {
         });
     }
 
+    /// Retry a recovery attempt that a draining handoff refused, once the
+    /// gate reopens admission.
+    ///
+    /// The refusal consumes nothing, but a quiet relay publishes no further
+    /// view update, so the remembered connection must be retried here. The
+    /// gate owns the only event this retry waits for.
+    fn arm_fenced_move_admission_wakeup(
+        self: &Arc<Self>,
+        session_id: &str,
+        operation_id: &str,
+        generation: u64,
+    ) {
+        {
+            let mut entries = self
+                .fenced_move_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = entries
+                .get_mut(session_id)
+                .filter(|entry| entry.operation_id == operation_id)
+            else {
+                return;
+            };
+            entry.pending_generation = Some(generation);
+            if entry.wakeup_armed {
+                // The armed wakeup reads the newest pending generation itself.
+                return;
+            }
+            entry.wakeup_armed = true;
+        }
+        let state = self.clone();
+        let session_id = session_id.to_owned();
+        let operation_id = operation_id.to_owned();
+        mj_core::runtime::spawn(async move {
+            if !mj_controller::upgrade::gate().wait_after_draining().await {
+                // The daemon is stopping; no next attempt can run here.
+                return;
+            }
+            let pending = {
+                let mut entries = state
+                    .fenced_move_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let Some(entry) = entries
+                    .get_mut(&session_id)
+                    .filter(|entry| entry.operation_id == operation_id)
+                else {
+                    return;
+                };
+                if !entry.wakeup_armed {
+                    return;
+                }
+                entry.wakeup_armed = false;
+                entry.pending_generation.take()
+            };
+            if let Some(generation) = pending
+                && let Err(error) = state
+                    .maybe_recover_fenced_in_place_move(
+                        &session_id,
+                        Some(generation),
+                        false,
+                        Some(&operation_id),
+                    )
+                    .await
+            {
+                tracing::debug!(
+                    %session_id,
+                    %error,
+                    "in-place Move recovery was not admitted after admission reopened"
+                );
+            }
+        });
+    }
+
     /// Cancel the running lifecycle, or, when none runs, recover a dormant
     /// fenced in-place Move so its controller can settle the fence.
     pub(crate) async fn cancel_lifecycle_or_dormant_move(
         self: &Arc<Self>,
         session_id: &str,
     ) -> Result<CancelLifecycleOutcome> {
+        // One decision names the target before anything durable is written.
+        // A running non-Move lifecycle owns the session, so cancel it alone:
+        // marking a dormant Move would make a later recovery cancel a Move
+        // nobody asked to cancel.
+        let active = {
+            let owner = self.owner();
+            owner
+                .lifecycle
+                .get(session_id)
+                .filter(|active| active.is_running())
+                .map(|active| active.kind)
+        };
+        if let Some(kind) = active
+            && kind != LifecycleKind::Move
+        {
+            return if self.cancel_lifecycle_if_active(session_id).await? {
+                Ok(CancelLifecycleOutcome::CancelledActive)
+            } else {
+                Ok(CancelLifecycleOutcome::NotRunning)
+            };
+        }
         // The durable flag comes first, so a concurrently admitted lifecycle
         // observes the cancel request and a dormant Move records it before the
         // recovery lifecycle starts.
@@ -2130,6 +2255,58 @@ mod fenced_recovery_tests {
         });
     }
 
+    /// A handoff that refuses a recovery attempt must not strand the fence.
+    /// The refused connection is remembered and retried when admission
+    /// reopens, without waiting for another relay view update.
+    #[test]
+    fn draining_refusal_retries_recovery_when_the_gate_reopens() {
+        if !isolated("draining_refusal_retries_recovery_when_the_gate_reopens") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        save_fenced_move(MovePhase::Failed, false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (state, _upgrades, _channels) = runtime.block_on(async { failing_runtime() });
+        runtime.block_on(async {
+            mj_controller::upgrade::gate().begin_draining();
+            assert!(
+                !state
+                    .maybe_recover_fenced_in_place_move(LATCH_RELAY_SESSION, Some(11), false, None)
+                    .await
+                    .unwrap(),
+                "a draining gate refuses the automatic attempt"
+            );
+            {
+                let entries = state
+                    .fenced_move_recovery
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let entry = entries.get(LATCH_RELAY_SESSION).unwrap();
+                assert_eq!(
+                    entry.last_admitted_generation, None,
+                    "a refused attempt is never recorded as consumed"
+                );
+                assert_eq!(
+                    entry.pending_generation,
+                    Some(11),
+                    "the refused connection is remembered"
+                );
+                assert!(entry.wakeup_armed, "the reopened gate must wake it");
+            }
+            mj_controller::upgrade::gate().expire_drain_for_test();
+            // No further view update arrives; only the armed wakeup retries.
+            wait_for_failures(&state, LATCH_RELAY_SESSION, 1).await;
+            assert_eq!(
+                entry(&state, LATCH_RELAY_SESSION).unwrap().0,
+                Some(11),
+                "the wakeup retries the same eligible connection"
+            );
+        });
+    }
+
     /// A person's dormant cancel must report a refused forced recovery
     /// instead of claiming that the Move is being cancelled.
     #[test]
@@ -2277,6 +2454,131 @@ mod fenced_recovery_tests {
                 );
             });
         let _ = operation;
+    }
+
+    /// A recovery completion that arrives after a newer Move replaced the
+    /// session must not clear the newer Move's attempt state.
+    #[test]
+    fn stale_recovery_completion_leaves_a_newer_moves_state_alone() {
+        if !isolated("stale_recovery_completion_leaves_a_newer_moves_state_alone") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let operation = save_fenced_move(MovePhase::Failed, false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (state, _upgrades, _channels) = runtime.block_on(async { failing_runtime() });
+        // A newer Move installed its own attempt and backoff after the row
+        // this completion belongs to was replaced.
+        let mut newer = operation.clone();
+        newer.operation_id = "move-newer".into();
+        newer.phase = MovePhase::Completed;
+        {
+            let mut entries = state
+                .fenced_move_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut entry = FencedMoveRecoveryState::new(&newer);
+            entry.consecutive_failures = 2;
+            entry.next_allowed_at = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+            entries.insert(LATCH_RELAY_SESSION.to_owned(), entry);
+        }
+        state.finish_fenced_move_recovery(
+            LATCH_RELAY_SESSION,
+            &operation.operation_id,
+            false,
+            false,
+        );
+        {
+            let entries = state
+                .fenced_move_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = entries
+                .get(LATCH_RELAY_SESSION)
+                .expect("a stale completion leaves the newer Move's state");
+            assert_eq!(entry.operation_id, "move-newer");
+            assert_eq!(
+                entry.consecutive_failures, 2,
+                "a stale completion does not bump the newer Move's failures"
+            );
+            assert!(
+                entry.next_allowed_at.is_some(),
+                "a stale completion does not clear the newer Move's backoff"
+            );
+        }
+        // The owning Move's completion still clears its own state.
+        state.finish_fenced_move_recovery(LATCH_RELAY_SESSION, "move-newer", true, false);
+        assert!(
+            state
+                .fenced_move_recovery
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(LATCH_RELAY_SESSION)
+                .is_none()
+        );
+    }
+
+    /// A generic cancel of a running Resume must not mark a dormant fenced
+    /// Move for cancellation; that side effect would make the next recovery
+    /// cancel a Move nobody asked to cancel.
+    #[test]
+    fn cancelling_a_resume_leaves_a_dormant_move_uncancelled() {
+        if !isolated("cancelling_a_resume_leaves_a_dormant_move_uncancelled") {
+            return;
+        }
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        save_fenced_move(MovePhase::Failed, false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (state, _upgrades, _channels) = runtime.block_on(async { failing_runtime() });
+        runtime.block_on(async {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let held = release.clone();
+            let watch = state
+                .admit_lifecycle(
+                    LATCH_RELAY_SESSION.to_owned(),
+                    LifecycleKind::Resume,
+                    super::super::lifecycle::LifecycleStart {
+                        origin: super::super::lifecycle::LifecycleOrigin::Automatic,
+                        resume_workspace_id: None,
+                        request_key: Some("held-resume-cancel".into()),
+                        control: None,
+                        phase: LifecyclePhase::Executing,
+                        move_operation_id: None,
+                        deferrable_admission: None,
+                        holds_through_drain: false,
+                    },
+                    move |_state, _session, _control, _admission| async move {
+                        held.notified().await;
+                        Ok(DaemonLifecycleResult::Done)
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                state
+                    .cancel_lifecycle_or_dormant_move(LATCH_RELAY_SESSION)
+                    .await
+                    .unwrap(),
+                CancelLifecycleOutcome::CancelledActive
+            );
+            assert!(
+                !mj_controller::database::load_move_operation(LATCH_RELAY_SESSION)
+                    .unwrap()
+                    .unwrap()
+                    .cancellation_requested,
+                "the dormant Move is not this cancel's target"
+            );
+            release.notify_one();
+            let channel = watch.clone();
+            let _ = RuntimeState::wait_lifecycle_result(watch).await;
+            state.remove_completed_lifecycle(&channel);
+        });
     }
 
     fn recovery_state(
