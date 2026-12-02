@@ -817,7 +817,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				}
 			}
 			if hasCost {
-				usdSamples = append(usdSamples, float64(sessionTicks)/1_000_000_000.0)
+				usdSamples = append(usdSamples, float64(sessionTicks)/float64(core.UsdTicksPerDollar))
 			}
 		}
 		if len(usdSamples) >= minSamples && len(durationHours) >= minSamples {

@@ -109,6 +109,10 @@ type ProviderTurnUsage struct {
 	ModelUsage    map[string]TokenUsage `json:"model_usage,omitempty"`
 }
 
+// UsdTicksPerDollar is the exact tick scale for provider and estimated turn
+// costs: 10^10 ticks per USD.
+const UsdTicksPerDollar uint64 = 10_000_000_000
+
 type ProviderTurnCost struct {
 	UsdTicks uint64 `json:"usd_ticks"`
 	// Usd is the exact decimal USD amount: 10^10 ticks per USD, without
@@ -125,7 +129,7 @@ func (c *ProviderTurnCost) UnmarshalJSON(data []byte) error {
 func ProviderTurnCostFromUsdTicks(usdTicks uint64, isPartial bool) ProviderTurnCost {
 	return ProviderTurnCost{
 		UsdTicks:  usdTicks,
-		Usd:       fmt.Sprintf("%d.%010d", usdTicks/10_000_000_000, usdTicks%10_000_000_000),
+		Usd:       fmt.Sprintf("%d.%010d", usdTicks/UsdTicksPerDollar, usdTicks%UsdTicksPerDollar),
 		IsPartial: isPartial,
 	}
 }
