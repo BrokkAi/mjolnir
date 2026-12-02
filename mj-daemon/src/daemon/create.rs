@@ -1503,8 +1503,8 @@ mod delegation_replay_tests {
                 "codex",
                 Some("unavailable-model"),
                 None,
-                SubagentPolicy::Native,
-                Some(("native", "unavailable-model")),
+                mjolnir.clone(),
+                None,
                 Some(mjolnir),
             ),
             (
@@ -1565,6 +1565,38 @@ mod delegation_replay_tests {
                 CreateWait::Failed(_)
             ));
         }
+
+        let sessions_before = mj_controller::database::load_state().unwrap().sessions;
+        let error = runtime
+            .start_create_session(request(
+                "codex",
+                Some(SubagentPolicy::Mjolnir {
+                    orchestrators: false,
+                    straightforward: Some(Box::new(SubagentChoice {
+                        model: "unavailable-model".into(),
+                        effort: None,
+                    })),
+                    subtle: None,
+                }),
+                true,
+            ))
+            .await
+            .expect_err("a pinned unavailable override must be refused at creation");
+        let refusal = mj_core::refusal::Refusal::of(&error).expect("a request refusal");
+        assert_eq!(
+            refusal.code(),
+            Some(mj_core::subagent::CHOICE_UNAVAILABLE_CODE)
+        );
+        assert!(
+            refusal
+                .message()
+                .starts_with("[subagents.straightforward]:")
+        );
+        assert!(refusal.message().contains("unavailable-model"));
+        assert_eq!(
+            mj_controller::database::load_state().unwrap().sessions,
+            sessions_before
+        );
 
         // The Wiki restore path asks for the historical harness policy.
         // Keep the same usable Straightforward choice in place, so inheriting

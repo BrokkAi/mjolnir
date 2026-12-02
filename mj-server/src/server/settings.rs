@@ -7,7 +7,7 @@
 //! Literal environment values never reach the browser; see
 //! `mj_client::settings::hidden`.
 use super::*;
-use mj_client::settings::{discovery, draft, hidden, save, view};
+use mj_client::settings::{discovery, draft, edit, hidden, save, view};
 use mj_core::profile_capabilities::CapabilityState;
 use mj_core::profile_capabilities::ProfileCapabilitiesSnapshot;
 use mj_core::review::autoconfigure::{autoconfigure, merged_model_offers};
@@ -177,6 +177,19 @@ fn discover(
     unreachable
 }
 
+fn restored_profile_change_notice(
+    before: &Value,
+    after: &Value,
+    capabilities: &ProfileCapabilitiesSnapshot,
+) -> Option<String> {
+    let stored = serde_json::to_value(Config::load().ok()?).ok()?;
+    let mut real_before = before.clone();
+    let mut real_after = after.clone();
+    hidden::restore(&mut real_before, &stored).ok()?;
+    hidden::restore(&mut real_after, &stored).ok()?;
+    edit::profile_change_notice(&real_before, &real_after, capabilities)
+}
+
 /// Render `path` of a discovered draft, naming on the Sub-agents pages what
 /// discovery could not reach.
 fn render(
@@ -267,7 +280,15 @@ pub(super) async fn edit_settings(
         let unreachable = discover(&mut before, &capabilities, None);
         let mut draft = before.clone();
         match view::apply(&mut draft, &request.page, request.edit) {
-            Ok(result) => {
+            Ok(mut result) => {
+                if let Some(warning) =
+                    restored_profile_change_notice(&before, &draft, &capabilities)
+                {
+                    result.notice = Some(match result.notice {
+                        Some(base) => format!("{base} {warning}"),
+                        None => warning,
+                    });
+                }
                 // A new model offers its own efforts.
                 let unreachable = discover(&mut draft, &capabilities, backend.as_deref());
                 let page = render(&draft, &result.page, unreachable.as_deref())
@@ -519,11 +540,12 @@ async fn save_draft_settings(
                 format!("Settings could not read session state: {error:#}"),
             )
         })?;
-        let saved = save::save_at(
+        let saved = save::save_at_with_capabilities(
             &mj_core::config::config_path(),
             &original.to_string(),
             &updated,
             &sessions,
+            Some(&capabilities),
         )
         .map_err(refused)?;
         Ok(document(&saved.with_local_targets(), &page, &capabilities))

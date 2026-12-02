@@ -63,13 +63,15 @@ impl SetupOperations for RuntimeState {
         Box::pin(async move {
             let SaveSetupRequest { original, updated } = request;
 
+            let capabilities = self.profile_catalog.get().map(|catalog| catalog.snapshot());
             let saved = terminal_blocking(move || {
                 let sessions = mj_controller::database::load_state()?;
-                mj_client::settings::save::save_at(
+                mj_client::settings::save::save_at_with_capabilities(
                     &mj_core::config::config_path(),
                     &original,
                     &updated,
                     &sessions,
+                    capabilities.as_deref(),
                 )
             })
             .await?;

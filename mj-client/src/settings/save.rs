@@ -16,6 +16,17 @@ pub fn save_at(
     updated: &str,
     state: &State,
 ) -> Result<Config> {
+    save_at_with_capabilities(path, original, updated, state, None)
+}
+
+/// Save with a capability publication so profile edits cannot orphan configured selections.
+pub fn save_at_with_capabilities(
+    path: &std::path::Path,
+    original: &str,
+    updated: &str,
+    state: &State,
+    capabilities: Option<&mj_core::profile_capabilities::ProfileCapabilitiesSnapshot>,
+) -> Result<Config> {
     // Both sides are read through this build's configuration, so a field
     // the editing client predates arrives on both at the same default, and
     // the merge keeps whatever the file holds for it (#1557).
@@ -66,6 +77,15 @@ pub fn save_at(
             }
         }
         state.validate_setup_update(config, &next)?;
+        if let Some(capabilities) = capabilities {
+            let orphaned = capabilities.orphaned_model_uses(config, &next);
+            if !orphaned.is_empty() {
+                anyhow::bail!(
+                    "{}",
+                    mj_core::profile_capabilities::format_orphaned_model_uses_refusal(&orphaned)
+                );
+            }
+        }
         // The defaults were only the merge base. A built-in target the edit
         // left as it was stays out of the file, as `Config::update` does, so
         // an unrelated save does not turn it into one the user configured.
@@ -144,6 +164,83 @@ impl std::error::Error for EditConflict {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_aware_save_refuses_orphans_but_allows_selection_removal_or_another_provider() {
+        use mj_core::acp::SessionConfigChoice;
+        use mj_core::config::{HarnessKind, HarnessProfile, SubagentChoice};
+        use mj_core::profile_capabilities::{
+            CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
+        };
+        use mj_core::worker_launch::ProfileConfig;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let mut before = Config::default();
+        before.profiles.clear();
+        before.profiles.insert(
+            "grok1".into(),
+            HarnessProfile::new(HarnessKind::Grok, directory.path().join("grok1")),
+        );
+        before.subagents.straightforward = vec![SubagentChoice {
+            model: "grok-4.7".into(),
+            effort: None,
+        }];
+        let entry = ProfileCapabilities {
+            choices: CapabilityState::Ready(ProfileConfig {
+                model: None,
+                models: vec![SessionConfigChoice {
+                    value: "grok-4.7".into(),
+                    name: "Grok".into(),
+                    description: None,
+                }],
+                efforts: vec![],
+                observed_at: 0,
+            }),
+            ..Default::default()
+        };
+        let mut capabilities = ProfileCapabilitiesSnapshot::default();
+        capabilities.profiles.insert(
+            before.profiles["grok1"].capabilities_key("grok1"),
+            entry.clone(),
+        );
+        before.save_to(&path).unwrap();
+        let original = serde_json::to_string(&before).unwrap();
+        let mut after = before.clone();
+        after.profiles.get_mut("grok1").unwrap().enabled = false;
+        let save = |before: &str, after: &Config, capabilities: &ProfileCapabilitiesSnapshot| {
+            save_at_with_capabilities(
+                &path,
+                before,
+                &serde_json::to_string(after).unwrap(),
+                &State::default(),
+                Some(capabilities),
+            )
+        };
+        let error = save(&original, &after, &capabilities).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot disable profile \"grok1\""),
+            "{error:#}"
+        );
+        assert!(Config::load_from(&path).unwrap().profiles["grok1"].enabled);
+        after.subagents.straightforward.clear();
+        save(&original, &after, &capabilities).unwrap();
+        let other = HarnessProfile::new(HarnessKind::Grok, directory.path().join("other"));
+        capabilities
+            .profiles
+            .insert(other.capabilities_key("other"), entry);
+        before.profiles.insert("other".into(), other);
+        before.save_to(&path).unwrap();
+        after = before.clone();
+        after.profiles.get_mut("grok1").unwrap().enabled = false;
+        save(
+            &serde_json::to_string(&before).unwrap(),
+            &after,
+            &capabilities,
+        )
+        .unwrap();
+    }
 
     #[test]
     fn runtime_ram_budget_round_trips_overrides_and_prunes_defaults() {

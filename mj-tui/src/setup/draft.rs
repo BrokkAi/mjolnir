@@ -91,7 +91,12 @@ impl SetupDialog {
         self.form = RefCell::new(Dialog::default());
     }
 
-    pub(super) fn toggle_path(&mut self, path: &[String]) {
+    pub(super) fn toggle_path(
+        &mut self,
+        path: &[String],
+        capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
+    ) {
+        let before = self.draft.clone();
         let notice = mj_client::settings::edit::toggle(&mut self.draft, path)
             .expect("declared checkbox exists");
         if let [section, profile_id, field] = path
@@ -100,6 +105,17 @@ impl SetupDialog {
         {
             self.invalidate_review_validation_for(Some(profile_id));
         }
+        let notice = match mj_client::settings::edit::profile_change_notice(
+            &before,
+            &self.draft,
+            capabilities,
+        ) {
+            Some(warning) => Some(match notice {
+                Some(base) => format!("{base} {warning}"),
+                None => warning,
+            }),
+            None => notice,
+        };
         if notice.is_some() {
             self.notice = notice;
         }
@@ -426,7 +442,7 @@ impl SetupDialog {
 
     pub(super) fn save(
         &mut self,
-        _capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
+        capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
     ) -> DashboardAction {
         if self.saving || matches!(self.pending_save, PendingSave::Resolving { .. }) {
             return DashboardAction::None;
@@ -488,6 +504,16 @@ impl SetupDialog {
         let result = config_from_draft(self.draft.clone())
             .map_err(|error| error.to_string())
             .and_then(|config| {
+                if let Ok(original) = serde_json::from_str::<Config>(&self.original) {
+                    let orphaned = capabilities.orphaned_model_uses(&original, &config);
+                    if !orphaned.is_empty() {
+                        return Err(
+                            mj_core::profile_capabilities::format_orphaned_model_uses_refusal(
+                                &orphaned,
+                            ),
+                        );
+                    }
+                }
                 if let Some(snapshot) = &self.review_validation
                     && let Some(error) =
                         ReviewSettingsDialog::validation_error(snapshot, &config.review)

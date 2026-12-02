@@ -4447,7 +4447,7 @@ mod tests {
         }];
         let policy = mj_core::subagent::SubagentPolicy::Mjolnir {
             orchestrators: false,
-            straightforward: None,
+            straightforward: Some(Box::new(config.subagents.straightforward[0].clone())),
             subtle: None,
         };
         catalog.sync(&config);
@@ -4486,8 +4486,8 @@ mod tests {
         catalog.sync(&config);
         let policy = mj_core::subagent::SubagentPolicy::Mjolnir {
             orchestrators: false,
-            straightforward: None,
-            subtle: None,
+            straightforward: Some(Box::new(config.subagents.straightforward[0].clone())),
+            subtle: Some(Box::new(config.subagents.subtle[0].clone())),
         };
         for _ in 0..2 {
             crate::profile_config::validate_session_subagent_policy(

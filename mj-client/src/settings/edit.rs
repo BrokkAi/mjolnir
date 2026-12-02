@@ -261,9 +261,19 @@ pub fn stage_all(
     Ok(paths)
 }
 
-/// Flip the checkbox at `path`. Disabling a profile also clears the places
-/// that name it, so the saved configuration never points at a profile that
-/// cannot run; the returned notice says what was cleared.
+/// Warn when a draft edit withdraws a model or effort still selected elsewhere.
+pub fn profile_change_notice(
+    before: &Value,
+    after: &Value,
+    capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
+) -> Option<String> {
+    let before = config_from_draft(before.clone()).ok()?;
+    let after = config_from_draft(after.clone()).ok()?;
+    let orphaned = capabilities.orphaned_model_uses(&before, &after);
+    mj_core::profile_capabilities::format_orphaned_model_uses_notice(&orphaned)
+}
+
+/// Flip the checkbox at `path`, returning a notice for a disabled profile.
 pub fn toggle(draft: &mut Value, path: &[String]) -> Result<Option<String>, String> {
     let value = draft
         .pointer_mut(&pointer(path))
@@ -459,6 +469,53 @@ pub fn remove_entry(draft: &mut Value, path: &[String]) -> Result<Removal, Strin
 mod review_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn profile_toggle_notice_identifies_selections_that_must_be_removed() {
+        use mj_core::config::{Config, HarnessKind, HarnessProfile, SubagentChoice};
+        use mj_core::profile_capabilities::{
+            CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
+        };
+        use mj_core::worker_launch::ProfileConfig;
+        let mut config = Config::default();
+        config.profiles.clear();
+        let profile = HarnessProfile::new(HarnessKind::Grok, "/profiles/grok1");
+        let mut capabilities = ProfileCapabilitiesSnapshot::default();
+        capabilities.profiles.insert(
+            profile.capabilities_key("grok1"),
+            ProfileCapabilities {
+                choices: CapabilityState::Ready(ProfileConfig {
+                    model: None,
+                    models: vec![mj_core::acp::SessionConfigChoice {
+                        value: "grok-4.7".into(),
+                        name: "Grok".into(),
+                        description: None,
+                    }],
+                    efforts: vec![],
+                    observed_at: 0,
+                }),
+                ..Default::default()
+            },
+        );
+        config.profiles.insert("grok1".into(), profile);
+        config.subagents.straightforward = vec![SubagentChoice {
+            model: "grok-4.7".into(),
+            effort: None,
+        }];
+        let (_, before) = super::super::draft::open(&config);
+        let mut after = before.clone();
+        toggle(
+            &mut after,
+            &["profiles", "grok1", "enabled"].map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(
+            profile_change_notice(&before, &after, &capabilities).as_deref(),
+            Some("Remove \"grok-4.7\" from Sub-agents › Straightforward before saving.")
+        );
+        after["subagents"]["straightforward"] = json!([]);
+        assert!(profile_change_notice(&before, &after, &capabilities).is_none());
+    }
 
     /// Reviewers are load-balanced across enabled profiles, so disabling one
     /// leaves `[review]` as it was.

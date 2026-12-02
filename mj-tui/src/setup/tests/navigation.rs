@@ -344,7 +344,10 @@ fn runtimes_page_jumps_to_machines_keeping_the_draft() {
         panic!("settings");
     };
     // An unsaved edit anywhere in the draft must survive the jump.
-    dialog.toggle_path(&["profiles".into(), "codex-1".into(), "enabled".into()]);
+    dialog.toggle_path(
+        &["profiles".into(), "codex-1".into(), "enabled".into()],
+        &dashboard.profile_capabilities,
+    );
     assert!(dialog.is_dirty());
     dialog.form.get_mut().focus(SetupControl::OpenMachines);
     dashboard.handle_key(key(KeyCode::Enter));
@@ -573,4 +576,72 @@ fn wheel_scrolls_settings_body_without_moving_focus() {
             .focused_path(),
         focus
     );
+}
+
+#[test]
+fn disabling_a_selected_models_profile_warns_and_refuses_save_until_selection_is_removed() {
+    use mj_core::profile_capabilities::{
+        CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
+    };
+    use mj_core::worker_launch::ProfileConfig;
+    let mut dashboard = dashboard_with_session(stopped_session());
+    dashboard.config.subagents.straightforward = vec![mj_core::config::SubagentChoice {
+        model: "grok-4.7".into(),
+        effort: None,
+    }];
+    let profiles = dashboard
+        .config
+        .enabled_profiles()
+        .map(|(id, profile)| {
+            (
+                profile.capabilities_key(id),
+                ProfileCapabilities {
+                    choices: CapabilityState::Ready(ProfileConfig {
+                        model: None,
+                        models: if id == "codex-1" {
+                            vec![mj_core::acp::SessionConfigChoice {
+                                value: "grok-4.7".into(),
+                                name: "Grok".into(),
+                                description: None,
+                            }]
+                        } else {
+                            vec![]
+                        },
+                        efforts: vec![],
+                        observed_at: 0,
+                    }),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let capabilities = ProfileCapabilitiesSnapshot { profiles };
+    dashboard.set_profile_capabilities(capabilities.clone());
+    dashboard.begin_settings_section("profiles", None);
+    let Mode::Setup(dialog) = &mut dashboard.mode else {
+        panic!("settings");
+    };
+    dialog.toggle_path(
+        &["profiles", "codex-1", "enabled"].map(str::to_owned),
+        &capabilities,
+    );
+    assert_eq!(
+        dialog.notice.as_deref(),
+        Some(
+            "Disabled profile \"codex-1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving."
+        )
+    );
+    assert_eq!(dialog.save(&capabilities), DashboardAction::None);
+    assert!(
+        dialog
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Cannot disable profile \"codex-1\"")
+    );
+    dialog.draft["subagents"]["straightforward"] = serde_json::json!([]);
+    assert!(matches!(
+        dialog.save(&capabilities),
+        DashboardAction::SaveSetup { .. }
+    ));
 }
