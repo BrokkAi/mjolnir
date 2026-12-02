@@ -660,14 +660,25 @@ func otherLongBlocked(member *PoolMember, now uint64) bool {
 	return until != nil && *until >= 0 && uint64(*until) > now
 }
 
+// fableSameReset reports whether the Fable window resets with the member's
+// primary window.
+func fableSameReset(member *PoolMember, fable *client.QuotaWindow) bool {
+	if fable.ResetsAtEpochSeconds == nil && member.Reset == nil {
+		return ingestOptionEqual(fable.Resets, member.ResetText)
+	}
+	return ingestOptionEqual(fable.ResetsAtEpochSeconds, member.Reset)
+}
+
 // hasFableRow reports whether the member shows a Fable sub-row: it has a
-// Fable window, unless both it and the week are known to be spent.
+// Fable window, unless it and the week are both known to be spent and reset
+// together.
 func hasFableRow(member *PoolMember) bool {
 	if member.Fable == nil {
 		return false
 	}
 	percent, known := quotaRemainingPercent(member.Fable)
-	return !(member.Remaining == 0 && !member.AwaitingReading && !member.FableAwaitingReading && known && percent == 0)
+	return !(member.Remaining == 0 && !member.AwaitingReading && !member.FableAwaitingReading && known && percent == 0 &&
+		fableSameReset(member, member.Fable))
 }
 
 // hairlineBar is a thin bar at width cells, filled to percent in fill: half
@@ -770,11 +781,13 @@ const (
 )
 
 // FiveHourDetail is what a detail row's 5H column says: a reading, a reset
-// due, ready (a fresh window starts on first use), or unavailable. reading
-// is set for fiveHourDetailReading only.
+// due, ready (a fresh window starts on first use), or unavailable. reading,
+// and blocked (a longer window blocks use), are set for
+// fiveHourDetailReading only.
 type FiveHourDetail struct {
 	kind    fiveHourDetailKind
 	reading DetailReading
+	blocked bool
 }
 
 // MemberReadings is one member's readings as its detail rows show them.
@@ -788,13 +801,12 @@ type MemberReadings struct {
 func newMemberReadings(member *PoolMember, period PoolPeriod, now uint64) MemberReadings {
 	remaining := member.Remaining
 	primary := newDetailReading(&remaining, resetLabel(member.Reset, member.ResetText, now), member.AwaitingReading)
-	blocked := otherLongBlocked(member, now)
+	longBlocked := otherLongBlocked(member, now)
+	blocked := longBlocked || (member.Remaining == 0 && !member.AwaitingReading)
 	var five FiveHourDetail
 	switch {
 	case member.FiveHourAwaitingReading:
 		five.kind = fiveHourDetailDue
-	case blocked || (member.Remaining == 0 && !member.AwaitingReading):
-		five.kind = fiveHourDetailUnavailable
 	case member.FiveHour != nil:
 		var percent *uint8
 		if value, ok := quotaRemainingPercent(member.FiveHour); ok {
@@ -803,8 +815,9 @@ func newMemberReadings(member *PoolMember, period PoolPeriod, now uint64) Member
 		five = FiveHourDetail{
 			kind:    fiveHourDetailReading,
 			reading: newDetailReading(percent, resetLabel(member.FiveHour.ResetsAtEpochSeconds, member.FiveHour.Resets, now), false),
+			blocked: blocked,
 		}
-	case !member.AwaitingReading && memberHasIdleFiveHour(member, period):
+	case !blocked && !member.AwaitingReading && memberHasIdleFiveHour(member, period):
 		five.kind = fiveHourDetailReady
 	default:
 		five.kind = fiveHourDetailUnavailable
@@ -822,7 +835,7 @@ func newMemberReadings(member *PoolMember, period PoolPeriod, now uint64) Member
 		reading := newDetailReading(percent, reset, member.FableAwaitingReading)
 		fable = &reading
 	}
-	return MemberReadings{primary: primary, fable: fable, fiveHour: five, otherLongBlocked: blocked}
+	return MemberReadings{primary: primary, fable: fable, fiveHour: five, otherLongBlocked: longBlocked}
 }
 
 // PoolDetail is the column layout of an expanded pool's detail rows.
@@ -1044,11 +1057,14 @@ func (d *PoolDetail) fiveHourSpans(five *FiveHourDetail, accent chat.Color) []ch
 	case fiveHourDetailReading:
 		reading := &five.reading
 		fill := reading.fill(accent)
+		if five.blocked {
+			fill = palette.Muted
+		}
 		var percentStyle chat.Style
 		if reading.percent != nil && *reading.percent == 0 {
 			percentStyle = chat.Style{}.Foreground(palette.Error).Bold()
 		} else {
-			percentStyle = reading.percentStyle(fill, reading.percent != nil)
+			percentStyle = reading.percentStyle(fill, !five.blocked && reading.percent != nil)
 		}
 		return reading.spans(d.fiveBar, d.fiveReset, fill, percentStyle, chat.Muted())
 	case fiveHourDetailDue:
@@ -1149,14 +1165,7 @@ func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, s
 		if blocked {
 			labelColor, fill = palette.Muted, palette.Muted
 		}
-		sameReset := false
-		if window := member.Fable; window != nil {
-			if window.ResetsAtEpochSeconds == nil && member.Reset == nil {
-				sameReset = ingestOptionEqual(window.Resets, member.ResetText)
-			} else {
-				sameReset = ingestOptionEqual(window.ResetsAtEpochSeconds, member.Reset)
-			}
-		}
+		sameReset := member.Fable != nil && fableSameReset(member, member.Fable)
 		resetColor := palette.Muted
 		if sameReset {
 			resetColor = palette.Border
@@ -1168,7 +1177,7 @@ func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, s
 		var annotation string
 		var annotationColor chat.Color
 		switch {
-		case blocked:
+		case blocked && (fable.percent == nil || *fable.percent != 0):
 			annotation, annotationColor = "week 0%", palette.Muted
 		case !member.AwaitingReading && fable.percent != nil && *fable.percent < member.Remaining:
 			annotation = "◀ fable cap"

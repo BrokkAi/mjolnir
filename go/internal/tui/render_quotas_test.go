@@ -786,7 +786,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				id           string
 				week, short  uint8
 				resetSeconds int64
-			}{{"codex", 80, 0, 7200}, {"codex2", 0, 0, 21600}, {"codex3", 0, 0, 3600}} {
+			}{{"codex", 80, 0, 7200}, {"codex2", 0, 0, 21600}, {"codex3", 0, 9, 3600}} {
 				editQuota(dashboard, codex.id, func(report *client.ProfileQuota) {
 					report.Windows = []client.QuotaWindow{
 						quotasWindow("Week", percent(codex.week), seconds(604800), seconds(int64(now)+10800)),
@@ -805,15 +805,18 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			// A live 5H throttle and a spent Week both read 0%, but only the
 			// throttle is red and bold. The active Week uses OpenAI's color.
 			laid := quotaLines(dashboard, 130, now, true)
-			balanceStyles := func(name string) []chat.Style {
+			profileLine := func(name string) chat.Line {
 				index := slices.IndexFunc(laid.lines, func(line chat.Line) bool {
 					return len(line.Spans) > 0 && strings.TrimSpace(line.Spans[0].Content) == name
 				})
 				if index < 0 {
 					t.Fatalf("no row for %s", name)
 				}
+				return laid.lines[index]
+			}
+			balanceStyles := func(name string) []chat.Style {
 				var styles []chat.Style
-				for _, span := range laid.lines[index].Spans {
+				for _, span := range profileLine(name).Spans {
 					if strings.HasSuffix(strings.TrimRight(span.Content, " \t\n\r"), "%") {
 						styles = append(styles, span.Style)
 					}
@@ -827,8 +830,14 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 			}; !slices.Equal(styles, want) {
 				t.Fatalf("codex styles %#v, want %#v", styles, want)
 			}
-			if styles, want := balanceStyles("codex2"), []chat.Style{chat.Muted()}; !slices.Equal(styles, want) {
+			if styles, want := balanceStyles("codex2"), []chat.Style{chat.Muted(), bold(chat.ThemePalette().Error)}; !slices.Equal(styles, want) {
 				t.Fatalf("codex2 styles %#v, want %#v", styles, want)
+			}
+			if styles, want := balanceStyles("codex3"), []chat.Style{chat.Muted(), chat.Muted()}; !slices.Equal(styles, want) {
+				t.Fatalf("codex3 styles %#v, want %#v", styles, want)
+			}
+			if line := strings.TrimRight(profileLine("codex3").String(), " \t\n\r"); !strings.HasSuffix(line, "9% 1h") {
+				t.Fatalf("codex3 row %q", line)
 			}
 			captureQuotas(&output, quotasSymbolsName(symbols)+" unreadable week and exhausted overlapping windows", dashboard, now, 132, 34)
 		})
@@ -872,7 +881,30 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 				report.Windows[1].ResetsAtEpochSeconds = nil
 				report.Windows[1].Resets = text("Nov 24 at 1pm")
 			})
+			editQuota(dashboard, "claude", func(staggered *client.ProfileQuota) {
+				staggered.Windows[1].RemainingPercent = percent(0)
+				staggered.Windows[1].ResetsAtEpochSeconds = seconds(int64(now) + 2*86400)
+			})
 			dashboard.toggleQuotaPool()
+			laid := quotaLines(dashboard, 74, now, true)
+			profileLines := func(name string) []string {
+				var lines []string
+				for _, row := range laid.poolRows {
+					if lane, ok := row.Row.(QuotaRowLane); ok && lane.ID == name {
+						lines = append(lines, laid.lines[row.Line].String())
+					}
+				}
+				return lines
+			}
+			staggered := profileLines("claude")
+			if len(staggered) != 2 || !strings.Contains(staggered[1], "↳ fable") ||
+				!strings.HasSuffix(strings.TrimRight(staggered[1], " \t\n\r"), "0% 2d0h") {
+				t.Fatalf("%q", staggered)
+			}
+			sameReset := profileLines("claude4")
+			if len(sameReset) != 1 || !strings.HasSuffix(strings.TrimRight(sameReset[0], " \t\n\r"), "—") {
+				t.Fatalf("%q", sameReset)
+			}
 			captureQuotas(&output, "Light · coincident Week and 5H, overdue Fable, and reset text", dashboard, now, 76, 32)
 		})
 	})
