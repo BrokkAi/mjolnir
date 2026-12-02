@@ -434,10 +434,13 @@ impl SuspendPreflight {
     pub fn has_warnings(&self) -> bool {
         self.untracked_count() > 0
             || !self.operations.is_empty()
-            || self.raw
             || self.interrupting
             || !self.children_not_handed_back.is_empty()
             || self.owning_children_to_suspend > 0
+    }
+
+    pub fn requires_confirmation(&self) -> bool {
+        self.has_blockers() || self.has_warnings() || self.raw
     }
 
     pub fn shown_untracked_consent(&self) -> UntrackedConsent {

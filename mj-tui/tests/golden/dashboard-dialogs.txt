@@ -101,7 +101,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────  │Raw checkout is kept in place; untracked files do not travel with the │  ───────────╯
 ╭ Targets ▾   │snapshot.                                                             │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │             │
-╰───────────  │c Cancel  ·  a Continue anyway                                        │  ───────────╯
+╰───────────  │c Cancel  ·  s Suspend                                                │  ───────────╯
 ╭ Profiles ▾  │                                                                      │  ──── ▁   ▄ ╮
 │ANTHROPIC    │                                                                      │             │
 │ + refreshi  │                                                                      │             │
@@ -111,7 +111,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Notificati  │                                                                      │  ──── ▁   ▄ ╮
 │Nothing nee  │                                                                      │             │
 │             │                                                                      │             │
-│             │  Cancel     Continue anyway                                          │             │
+│             │  Cancel     Suspend                                                  │             │
 │             ╰──────────────────────────────────────────────────────────────────────╯             │
 │                                                                                                  │
 │                                                                                                  │
