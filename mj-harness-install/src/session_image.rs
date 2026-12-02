@@ -377,8 +377,20 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
             for kind in HarnessKind::ALL {
                 assert!(text.contains(&format!("dev.mj.harnesses.{}=", kind.id())));
             }
-            assert_eq!(text.matches("COPY --from").count(), 9);
+            assert_eq!(text.matches("COPY --from=mj-harnesses").count(), 9);
             assert_eq!(text.matches("LABEL dev.mj.harnesses.").count(), 1);
+            let slopcop = crate::runtime_manifests::artifact(
+                "slopcop",
+                &format!("linux-{}", platform_arch(platform).unwrap()),
+            )
+            .unwrap();
+            assert!(text.contains(&format!(
+                "ADD --checksum=sha256:{} {} /tmp/mj-slopcop.tar.gz\n",
+                slopcop.sha256, slopcop.url
+            )));
+            assert!(text.contains(
+                "COPY --from=mj-slopcop /opt/mj-slopcop/slopcop /usr/local/bin/slopcop\n"
+            ));
             for (kind, install) in [
                 (HarnessKind::Codex, "npm ci"),
                 (HarnessKind::Claude, "npm ci"),
@@ -795,6 +807,25 @@ fn harness_stage(
     Ok((stage, copies, labels))
 }
 
+/// The pinned slopcop for the generic base image. A session borrows the
+/// controller's slopcop login (`mj_core::slopcop`), and its `slopcop` wrapper
+/// runs whichever binary `PATH` provides, so the default image has to carry
+/// one. The archive stays in the disposable stage; the license travels with the
+/// binary.
+fn slopcop_stage(base: &ImageBase, platform: &str) -> Result<(String, String)> {
+    let key = format!("linux-{}", platform_arch(platform)?);
+    let artifact = crate::runtime_manifests::artifact("slopcop", &key)?;
+    let dir = "/opt/mj-slopcop";
+    let stage = format!(
+        "FROM {} AS mj-slopcop\nUSER root\nADD --checksum=sha256:{} {} /tmp/mj-slopcop.tar.gz\nRUN mkdir -p {dir} && tar -xzOf /tmp/mj-slopcop.tar.gz slopcop > {dir}/slopcop && tar -xzOf /tmp/mj-slopcop.tar.gz LICENSE > {dir}/LICENSE && chmod 0755 {dir}/slopcop && [ \"$({dir}/slopcop version)\" = 'slopcop version v{SLOPCOP_VERSION}' ]\n",
+        base.reference, artifact.sha256, artifact.url
+    );
+    let copies = format!(
+        "COPY --from=mj-slopcop {dir}/slopcop /usr/local/bin/slopcop\nCOPY --from=mj-slopcop {dir}/LICENSE /usr/share/doc/slopcop/LICENSE\n"
+    );
+    Ok((stage, copies))
+}
+
 pub fn session_base_containerfile(base: &ImageBase, platform: &str) -> Result<String> {
     ensure!(
         base.reference.contains("@sha256:") && !base.reference.contains(['\r', '\n']),
@@ -815,8 +846,9 @@ pub fn session_base_containerfile(base: &ImageBase, platform: &str) -> Result<St
     }
 
     let (stage, copies, labels) = harness_stage(base, platform, &HarnessKind::ALL)?;
+    let (slopcop_stage, slopcop_copies) = slopcop_stage(base, platform)?;
     Ok(format!(
-        "{stage}FROM {}\nUSER root\n{copies}{labels}USER {}\nWORKDIR {}\n",
+        "{stage}{slopcop_stage}FROM {}\nUSER root\n{copies}{slopcop_copies}{labels}USER {}\nWORKDIR {}\n",
         base.reference,
         if base.user.is_empty() {
             "root"

@@ -24,6 +24,7 @@ To see it working at the end: start an isolated Mjolnir instance, create a Claud
   - mj-controller passes 2,197 tests. One fails on this host: `installed_digest_matches_bytes_on_linux_and_darwin_with_quoted_paths` runs `shasum`, which is not installed here, and it predates this change (221e1343e).
   - slopcop reports no new findings with the analysis complete.
   - The end-to-end scenario passed again with `mj` and the worker rebuilt from the final tree.
+- [x] (2026-12-02) Milestone 1 restored. #1670 (0fc96c573, 2026-11-23) deleted `containers/Containerfile.agent-dev`, and the session-base image that replaced it as the default session image installed no slopcop, so a session's `slopcop` exited 127 again. The pin now lives in `SLOPCOP_VERSION` (0.0.31) and `mj-harness-install/assets/slopcop/runtime.json`, and `session_base_containerfile` bakes it into `/usr/local/bin/slopcop`.
 - [ ] Not done here: installing slopcop on raw SSH targets, which also receive the login but have no binary unless the person installed one, and the other harnesses (#1398 to #1404).
 - [ ] Outcomes & Retrospective.
 

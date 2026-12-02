@@ -68,6 +68,11 @@ pub fn manifest(kind: &str) -> Result<serde_json::Value> {
             ANTIGRAVITY_VERSION,
             "version",
         ),
+        "slopcop" => (
+            include_str!("../assets/slopcop/runtime.json"),
+            SLOPCOP_VERSION,
+            "version",
+        ),
         _ => anyhow::bail!("unknown runtime manifest {kind}"),
     };
     let value: serde_json::Value = serde_json::from_str(text)?;
@@ -146,6 +151,7 @@ pub fn artifact_from_metadata(
             .next()
             .unwrap_or_default()
             .to_owned(),
+        "slopcop" => format!("slopcop_v{SLOPCOP_VERSION}_{target}.tar.gz"),
         _ => anyhow::bail!("unknown runtime {kind}"),
     };
     let url = match kind {
@@ -163,6 +169,9 @@ pub fn artifact_from_metadata(
             "https://registry.npmjs.org/@opencode/cli-{target}/-/cli-{target}-{OPENCODE_VERSION}.tgz"
         ),
         "antigravity" => field("url")?,
+        "slopcop" => format!(
+            "https://github.com/BrokkAi/slopcop/releases/download/v{SLOPCOP_VERSION}/{filename}"
+        ),
         _ => anyhow::bail!("unknown runtime {kind}"),
     };
     let sha256 = field(if kind == "muse" {

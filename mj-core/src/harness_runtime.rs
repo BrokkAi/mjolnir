@@ -68,6 +68,12 @@ pub const DSH_ACP_MINIMUM_NODE_VERSION: &str = "24.9.0";
 /// https://github.com/jdx/mise/releases/download/v2026.11.9/SHASUMS256.txt
 pub const MISE_VERSION: &str = "2026.11.9";
 
+/// The slopcop release baked into the default session image, where the
+/// session's `slopcop` wrapper runs it with the login Mjolnir syncs. Keep in
+/// lockstep with `mj-harness-install/assets/slopcop/runtime.json`. Archive hashes:
+/// https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/checksums.txt
+pub const SLOPCOP_VERSION: &str = "0.0.31";
+
 /// The install receipt written by the worker and checked by managed clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

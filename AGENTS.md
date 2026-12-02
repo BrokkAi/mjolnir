@@ -403,6 +403,10 @@ corresponding managed-install assets when changing a pin.
   the new tag. The test
   `opencode_provider_environment_was_generated_from_the_pinned_opencode`
   fails until you do.
+- slopcop (baked into the session-base image, not a harness): update
+  `SLOPCOP_VERSION` and the archive hashes in
+  `mj-harness-install/assets/slopcop/runtime.json` from the release's
+  `checksums.txt`. The image build checks `slopcop version` against the pin.
 
 ## Coding Style & Naming Conventions
 
