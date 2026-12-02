@@ -361,6 +361,56 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *client.Profi
 
 type QuotaReportMap = map[string]QuotaReportPublication
 
+// ProbeResult is one finished check from QuotaManager.StartProbe. It still
+// owns the profile's cached client: hand it to QuotaManager.FinishProbe, or
+// Discard it when the check no longer applies.
+type ProbeResult struct {
+	outcome QuotaRefreshOutcome
+	client  *CodexUsageClient
+}
+
+// Discard sets aside a result whose profile changed or left while it ran: it
+// stops the client it was made with and returns its outcome unrecorded.
+func (r ProbeResult) Discard(ctx context.Context) QuotaRefreshOutcome {
+	if r.client != nil {
+		r.client.Shutdown(ctx)
+	}
+	return r.outcome
+}
+
+// FailedCheck is the outcome of a check whose task ended without a result.
+func FailedCheck(request *QuotaRefreshRequest, failure string) QuotaRefreshOutcome {
+	return QuotaRefreshOutcome{
+		CacheIdentity:      request.CacheIdentity(),
+		Report:             failureReport(request.ProfileID, request.Harness, failure, core.EpochSeconds(), nil),
+		CredentialsChanged: false,
+	}
+}
+
+// refusedSchedule is the hold and next check of a check the provider
+// refused.
+type refusedSchedule struct {
+	until     uint64
+	nextCheck uint64
+}
+
+// failureReport is the report of a check that failed with failure. schedule
+// is the hold and next check of a check the provider refused.
+func failureReport(profileID string, harness core.HarnessKind, failure string, refreshedAtEpochSeconds uint64, schedule *refusedSchedule) client.ProfileQuota {
+	report := client.ProfileQuota{
+		ProfileID:               profileID,
+		Harness:                 harness,
+		Windows:                 []client.QuotaWindow{},
+		Error:                   &failure,
+		RefreshedAtEpochSeconds: refreshedAtEpochSeconds,
+	}
+	if schedule != nil {
+		report.RateLimitedUntilEpochSeconds = &schedule.until
+		report.NextCheckAtEpochSeconds = &schedule.nextCheck
+	}
+	return report
+}
+
 // QuotaManager's zero value is ready to use (Rust's Default).
 type QuotaManager struct {
 	codexClients map[string]*CodexUsageClient
@@ -412,74 +462,54 @@ func (m *QuotaManager) RetainProfiles(ctx context.Context, keep map[string]struc
 	m.stopClientsOutsideBatch(ctx, keep)
 }
 
-// RefreshProfiles refreshes each profile independently so one slow harness
-// cannot delay the others. onReport runs per profile in completion order, so
-// fast harnesses report without waiting for the slowest one in the batch.
-// The batch is the whole configured set: profiles outside it are dropped.
-func (m *QuotaManager) RefreshProfiles(ctx context.Context, requests []QuotaRefreshRequest, onReport func(QuotaRefreshOutcome)) {
-	batch := make(map[string]struct{}, len(requests))
-	for _, request := range requests {
-		batch[request.ProfileID] = struct{}{}
+// StartProbe starts one profile's check without holding the manager. The
+// returned function is the check: the caller runs it on its own goroutine.
+// It owns the profile's cached client until FinishProbe takes it back, so the
+// caller keeps one check per profile at a time.
+//
+// Rust ties a concurrent probe's log lines to its profile with a
+// `quota_probe` span; the Go lines name the profile themselves.
+func (m *QuotaManager) StartProbe(request QuotaRefreshRequest) func(ctx context.Context) ProbeResult {
+	codexClient := m.codexClients[request.ProfileID]
+	delete(m.codexClients, request.ProfileID)
+	cacheRoot := m.cacheRoot
+	return func(ctx context.Context) ProbeResult {
+		outcome, codexClient := refreshProfileWithCacheRoot(ctx, request, codexClient, cacheRoot)
+		return ProbeResult{outcome: outcome, client: codexClient}
 	}
-	for profileID := range m.reports {
-		if _, kept := batch[profileID]; !kept {
-			delete(m.reports, profileID)
-		}
-	}
-	m.Probe(ctx, requests, onReport)
-	m.stopClientsOutsideBatch(ctx, batch)
 }
 
-// Probe probes exactly these profiles and leaves every other report alone.
-func (m *QuotaManager) Probe(ctx context.Context, requests []QuotaRefreshRequest, onReport func(QuotaRefreshOutcome)) {
-	cacheRoot := m.cacheRoot
+// FinishProbe applies a check StartProbe started: it keeps its client, holds
+// a rate-limited profile at its last reading, and records the report.
+func (m *QuotaManager) FinishProbe(result ProbeResult) QuotaRefreshOutcome {
+	outcome := result.outcome
+	if result.client != nil {
+		if m.codexClients == nil {
+			m.codexClients = map[string]*CodexUsageClient{}
+		}
+		m.codexClients[outcome.Report.ProfileID] = result.client
+	}
+	previous := m.Report(outcome.Report.ProfileID)
+	if outcome.Report.RateLimitedUntilEpochSeconds != nil {
+		outcome = QuotaRefreshOutcome{
+			CacheIdentity:      outcome.CacheIdentity,
+			Report:             HoldReport(previous, outcome.Report),
+			CredentialsChanged: outcome.CredentialsChanged,
+		}
+	}
+	logQuotaChange(previous, &outcome.Report)
+	m.Seed(outcome.Report)
+	return outcome
+}
 
-	type probed struct {
-		outcome QuotaRefreshOutcome
-		client  *CodexUsageClient
-		// failure is a probe that panicked (Rust: the task's JoinError).
-		failure any
-	}
-	results := make(chan probed, len(requests))
-	for _, request := range requests {
-		client := m.codexClients[request.ProfileID]
-		delete(m.codexClients, request.ProfileID)
-		go func() {
-			defer func() {
-				if failure := recover(); failure != nil {
-					results <- probed{failure: failure}
-				}
-			}()
-			outcome, client := refreshProfileWithCacheRoot(ctx, request, client, cacheRoot)
-			results <- probed{outcome: outcome, client: client}
-		}()
-	}
-
-	for range requests {
-		result := <-results
-		if result.failure != nil {
-			slog.Warn("quota refresh task failed", "error", quotaDisplay(fmt.Sprint(result.failure)))
-			continue
-		}
-		outcome := result.outcome
-		if result.client != nil {
-			if m.codexClients == nil {
-				m.codexClients = map[string]*CodexUsageClient{}
-			}
-			m.codexClients[outcome.Report.ProfileID] = result.client
-		}
-		previous := m.Report(outcome.Report.ProfileID)
-		if outcome.Report.RateLimitedUntilEpochSeconds != nil {
-			outcome = QuotaRefreshOutcome{
-				CacheIdentity:      outcome.CacheIdentity,
-				Report:             HoldReport(previous, outcome.Report),
-				CredentialsChanged: outcome.CredentialsChanged,
-			}
-		}
-		logQuotaChange(previous, &outcome.Report)
-		m.Seed(outcome.Report)
-		onReport(outcome)
-	}
+// FailProbe records a check whose task ended without a result, so its
+// profile shows the failure instead of a check that never ends. The client
+// it held is gone with the task.
+func (m *QuotaManager) FailProbe(request *QuotaRefreshRequest, failure string) QuotaRefreshOutcome {
+	outcome := FailedCheck(request, failure)
+	logQuotaChange(m.Report(request.ProfileID), &outcome.Report)
+	m.Seed(outcome.Report)
+	return outcome
 }
 
 // stopClientsOutsideBatch stops the cached clients whose profiles are not in
@@ -926,20 +956,13 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 		err = fmt.Errorf("unknown harness %q", harness)
 	}
 	if err != nil {
-		report = client.ProfileQuota{
-			ProfileID:               profileID,
-			Harness:                 harness,
-			Windows:                 []client.QuotaWindow{},
-			RefreshedAtEpochSeconds: refreshedAtEpochSeconds,
-		}
-		message := err.Error()
-		report.Error = &message
+		var schedule *refusedSchedule
 		var limited *RateLimited
 		if errors.As(err, &limited) {
 			until, nextCheck := RefusedCheckSchedule(refreshedAtEpochSeconds, limited.RetryAfter)
-			report.RateLimitedUntilEpochSeconds = &until
-			report.NextCheckAtEpochSeconds = &nextCheck
+			schedule = &refusedSchedule{until: until, nextCheck: nextCheck}
 		}
+		report = failureReport(profileID, harness, err.Error(), refreshedAtEpochSeconds, schedule)
 	}
 	// Only refresh attempts reach this point, not reports adopted from the
 	// daemon's reset cache. A reader can still reuse its recent provider
