@@ -7,5 +7,5 @@
 #   .agents/plans/go-port.md and .agents/docs/go-port/replay-brief.md).
 # already-applied: later Rust commits whose go/ changes landed early.
 target b8e8ee11276d005b42f09823b7fc899c9e22c93e
-replayed-through c33563b9a70c6d03ace599941f227b4eedcbf18a
+replayed-through 9648c555b504650d4309ce322bc2d1fa7e1ceb7d
 already-applied 0fc96c573 b1200383e e14e4a6fe e818721b6 8a8ea94d0

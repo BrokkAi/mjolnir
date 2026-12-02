@@ -6316,6 +6316,78 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	}
 }
 
+func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
+	for _, row := range []struct {
+		target      core.TurnInterruptTarget
+		finishFirst bool
+	}{
+		{core.TurnInterruptTargetActivePrompt{CommandID: "original-prompt"}, false},
+		{core.TurnInterruptTargetQueuedRestart{CommandID: core.RestartContinuationID("original")}, true},
+		{core.TurnInterruptTargetCapacityRetry{CommandID: core.NewCapacityRetry(1, 7, 0).CommandID}, true},
+	} {
+		var commandID string
+		switch target := row.target.(type) {
+		case core.TurnInterruptTargetActivePrompt:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetQueuedRestart:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetCapacityRetry:
+			commandID = target.CommandID
+		default:
+			panic("unreachable")
+		}
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+		submitRelay(relay, commandID, prompt("first task"))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 {
+			t.Fatalf("%s should be running: %#v", commandID, claimed)
+		}
+		rtEqual(t, claimed[0].CommandID, commandID)
+		submitRelay(relay, "queued-followup", prompt("next task"))
+		if relay.airTasks == nil {
+			relay.airTasks = map[string]*AirTaskEntry{}
+		}
+		relay.airTasks["held-native"] = &AirTaskEntry{
+			sessionID: "native",
+			taskID:    "held-native",
+			state:     AirTaskState{Kind: AirTaskStateKindHeldTurn},
+		}
+		if !relay.hasHeldClaudeTurn() {
+			t.Fatal("the native turn is held")
+		}
+		controls := relay.OperationalState().TurnControls
+		interrupt := controls.Interrupt
+		rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, controls.Primary.Command, interrupt)
+		_, refusal, err := relay.submitCommand("stale-interrupt", core.RelayCommandCancelTurnTarget{Target: row.target})
+		rtNoErr(err)
+		if refusal == nil {
+			t.Fatal("the stale exact interrupt must be refused")
+		}
+		rtEqual(t, refusal.Message, "Turn or queue changed; refresh the available controls")
+
+		if row.finishFirst {
+			// Completing the prompt promotes the held native turn.
+			finishPrompt(relay, commandID)
+			if relay.hasHeldClaudeTurn() {
+				t.Fatal("the held turn was promoted")
+			}
+			if !relay.snapshot.HarnessTurn.Autonomous {
+				t.Fatal("the promoted turn is autonomous")
+			}
+		}
+		submitRelay(relay, "interrupt", interrupt)
+		claimed = rtMust(relay.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, "interrupt")
+		rtEqual(t, claimed[0].Command, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, queuedCommandIDs(relay), []string{"queued-followup"})
+	}
+}
+
 func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "test"))

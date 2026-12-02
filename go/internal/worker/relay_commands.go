@@ -242,13 +242,25 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 	return nil
 }
 
+func (r *DurableRelay) resolveTurnInterruptCommand() core.RelayCommand {
+	target := r.resolveTurnInterruptTarget()
+	if target == nil {
+		return nil
+	}
+	if _, active := target.(core.TurnInterruptTargetActivePrompt); active && r.hasHeldClaudeTurn() {
+		// Claude has finished the prompt in ACP and started an autonomous turn.
+		return core.RelayCommandCancelTurn{}
+	}
+	return core.RelayCommandCancelTurnTarget{Target: target}
+}
+
 // turnControls: one serialized owner chooses the actions we publish and
 // admit.
 func (r *DurableRelay) turnControls() core.TurnControls {
 	message := func(text string) *string { return &text }
 	controls := core.TurnControls{Status: core.TurnControlStatusUnavailable}
-	target := r.resolveTurnInterruptTarget()
-	if target == nil {
+	interrupt := r.resolveTurnInterruptCommand()
+	if interrupt == nil {
 		switch {
 		case r.checkpointOnly || r.snapshot.CheckpointBarrier != nil:
 			controls.Message = message("A checkpoint is in progress.")
@@ -261,7 +273,6 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 		}
 		return controls
 	}
-	var interrupt core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: target}
 	controls.Interrupt = interrupt
 	if steering := r.snapshot.Steering; steering != nil && steering.HoldsQueue() {
 		if steering.Status == core.SteeringStatusUnconfirmed {
@@ -369,7 +380,8 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 		case core.TurnInterruptTargetCapacityRetry:
 			promoted = currentActive && target.CommandID == active.CommandID && core.IsCapacityRetryCommand(target.CommandID)
 		}
-		if !reflect.DeepEqual(current, command.Target) && !promoted {
+		heldClaudeTurn := currentActive && r.hasHeldClaudeTurn()
+		if heldClaudeTurn || (!reflect.DeepEqual(current, command.Target) && !promoted) {
 			return errors.New("Turn or queue changed; refresh the available controls")
 		}
 	case core.RelayCommandCancelTurnFor:

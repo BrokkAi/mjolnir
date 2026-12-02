@@ -191,11 +191,8 @@ func TestAnAutonomousSpawnWaitsForThePromptBoundaryUnlessItAlreadyEnded(t *testi
 			}
 			controls := relay.OperationalState().TurnControls
 			relay.Unlock()
-			interrupt := core.RelayCommand(core.RelayCommandCancelTurnTarget{
-				Target: core.TurnInterruptTargetActivePrompt{CommandID: "prompt-1"},
-			})
-			if controls == nil || !reflect.DeepEqual(controls.Interrupt, interrupt) ||
-				controls.Primary == nil || !reflect.DeepEqual(controls.Primary.Command, interrupt) {
+			if controls == nil || !reflect.DeepEqual(controls.Interrupt, core.RelayCommand(core.RelayCommandCancelTurn{})) ||
+				controls.Primary == nil || !reflect.DeepEqual(controls.Primary.Command, core.RelayCommand(core.RelayCommandCancelTurn{})) {
 				t.Fatalf("controls = %#v", controls)
 			}
 		}
