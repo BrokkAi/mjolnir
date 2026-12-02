@@ -294,30 +294,9 @@ func HttpGetJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (
 func HttpGetJSONQuery[T any](ctx context.Context, c *HttpDaemonClient, path string, query [][2]string) (T, error) {
 	request, err := c.request(ctx, http.MethodGet, path, nil)
 	if err == nil {
-		encoded := make([]string, len(query))
-		for index, pair := range query {
-			encoded[index] = httpFormURLEncode(pair[0]) + "=" + httpFormURLEncode(pair[1])
-		}
-		request.URL.RawQuery = strings.Join(encoded, "&")
+		request.URL.RawQuery = core.FormURLEncodePairs(query)
 	}
 	return httpDecodeJSON[T](c, request, err)
-}
-
-// httpFormURLEncode is form_urlencoded::byte_serialize: unreserved bytes
-// as they are, a space as `+`, every other byte percent-encoded.
-func httpFormURLEncode(text string) string {
-	var encoded strings.Builder
-	for index := 0; index < len(text); index++ {
-		switch b := text[index]; {
-		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
-			encoded.WriteByte(b)
-		case b == ' ':
-			encoded.WriteByte('+')
-		default:
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
 }
 
 func HttpPostJSON[T any](ctx context.Context, c *HttpDaemonClient, path string, body any) (T, error) {

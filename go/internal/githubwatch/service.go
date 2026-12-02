@@ -1675,23 +1675,6 @@ func headerValueVisible(value string) bool {
 	return true
 }
 
-// formURLEncode is form_urlencoded::byte_serialize, as reqwest's `query`
-// writes each name and value.
-func formURLEncode(text string) string {
-	var encoded strings.Builder
-	for i := 0; i < len(text); i++ {
-		switch b := text[i]; {
-		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
-			encoded.WriteByte(b)
-		case b == ' ':
-			encoded.WriteByte('+')
-		default:
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
-}
-
 func (a *githubAPI) arrayPages(ctx context.Context, path string, query []queryParam) ([]any, error) {
 	values, _, err := a.arrayPagesObserved(ctx, path, query)
 	return values, err
@@ -1812,15 +1795,15 @@ func (a *githubAPI) get(ctx context.Context, path string, query []queryParam) (g
 	}
 	target := a.base + "/" + path
 	if len(query) > 0 {
-		pairs := make([]string, len(query))
+		pairs := make([][2]string, len(query))
 		for i, pair := range query {
-			pairs[i] = formURLEncode(pair.name) + "=" + formURLEncode(pair.value)
+			pairs[i] = [2]string{pair.name, pair.value}
 		}
 		separator := "?"
 		if strings.Contains(target, "?") {
 			separator = "&"
 		}
-		target += separator + strings.Join(pairs, "&")
+		target += separator + core.FormURLEncodePairs(pairs)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {

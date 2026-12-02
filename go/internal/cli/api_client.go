@@ -174,10 +174,6 @@ func (r *apiRequest) fullURL() string {
 	if len(r.query) == 0 {
 		return r.url
 	}
-	encoded := make([]string, len(r.query))
-	for index, pair := range r.query {
-		encoded[index] = formURLEncode(pair[0]) + "=" + formURLEncode(pair[1])
-	}
 	separator := "?"
 	if strings.Contains(r.url, "?") {
 		separator = "&"
@@ -185,24 +181,7 @@ func (r *apiRequest) fullURL() string {
 			separator = ""
 		}
 	}
-	return r.url + separator + strings.Join(encoded, "&")
-}
-
-// formURLEncode is form_urlencoded::byte_serialize, as reqwest's `query`
-// writes each name and value.
-func formURLEncode(text string) string {
-	var encoded strings.Builder
-	for index := 0; index < len(text); index++ {
-		switch b := text[index]; {
-		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
-			encoded.WriteByte(b)
-		case b == ' ':
-			encoded.WriteByte('+')
-		default:
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
+	return r.url + separator + core.FormURLEncodePairs(r.query)
 }
 
 // apiClientConnect resolves the daemon's viewer URL and the bearer token,

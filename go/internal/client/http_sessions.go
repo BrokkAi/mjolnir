@@ -74,7 +74,7 @@ func encodeSegment(segment string) (string, error) {
 	if segment == "" || segment == "." || segment == ".." {
 		return "", errors.New("invalid API path segment")
 	}
-	return strings.ReplaceAll(httpFormURLEncode(segment), "+", "%20"), nil
+	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
 }
 
 func sessionPath(id, suffix string) (string, error) {
