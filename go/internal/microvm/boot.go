@@ -35,7 +35,7 @@ var microvmInitScript string
 // microvmGuestDrivers are the kernel modules the initrd carries: the boot,
 // disk, vsock and network set first, then what nested containers and
 // nftables use inside the guest.
-const microvmGuestDrivers = "virtio_pci virtio_blk virtio_net ext4 vmw_vsock_virtio_transport nsm overlay fuse tun veth bridge br_netfilter nf_tables nft_ct nft_nat nft_masq nft_chain_nat nft_compat nf_conntrack nf_nat nft_reject_inet nft_reject nf_reject_ipv4 xt_MASQUERADE xt_conntrack xt_addrtype xt_comment xt_mark xt_nat iptable_nat"
+const microvmGuestDrivers = "virtio_pci virtio_blk virtio_net ext4 vmw_vsock_virtio_transport nsm overlay fuse tun veth bridge br_netfilter nf_tables nft_ct nft_nat nft_masq nft_chain_nat nft_compat nf_conntrack nf_nat nft_reject_inet nft_reject nf_reject_ipv4 xt_MASQUERADE xt_conntrack xt_addrtype xt_comment xt_mark xt_nat iptable_nat iptable_filter"
 
 // microvmInitPrograms are the programs `/init` runs.
 const microvmInitPrograms = "mount umount modprobe ip switch_root mkdir hostname cat cut sleep cp ls seq grep head tee echo ln chmod chown stat rm"
@@ -259,13 +259,19 @@ func microvmMakeReadable(assets *MicrovmBootAssets) error {
 	return nil
 }
 
+// microvmRenderInitScript is the guest's `/init` with the kernel module
+// list filled in.
+func microvmRenderInitScript() string {
+	return strings.ReplaceAll(microvmInitScript, "@GUEST_DRIVERS@", microvmGuestDrivers)
+}
+
 func microvmBootBuild(scratch string, kernelVersion string) error {
 	bootKernel := "/boot/vmlinuz-" + kernelVersion
 	if err := microvmCopyFile(bootKernel, filepath.Join(scratch, "vmlinuz")); err != nil {
 		return fmt.Errorf("copy %s: %w", bootKernel, err)
 	}
 	init := filepath.Join(scratch, "init")
-	if err := os.WriteFile(init, []byte(microvmInitScript), 0o666); err != nil {
+	if err := os.WriteFile(init, []byte(microvmRenderInitScript()), 0o666); err != nil {
 		return fmt.Errorf("write the guest init script: %w", microvmIOError(err))
 	}
 	if err := os.Chmod(init, 0o755); err != nil {
@@ -280,6 +286,23 @@ func microvmBootBuild(scratch string, kernelVersion string) error {
 	if err != nil {
 		return err
 	}
+	// --add-drivers requires each name to resolve. Dracut accepts built-ins
+	// but fails on absent modules. Legacy IPv4 filtering may be disabled on
+	// kernels that provide only the nftables backend.
+	modinfo, err := MicrovmFindTool("modinfo")
+	if err != nil {
+		return err
+	}
+	legacyFilter, err := MicrovmRunUnchecked(modinfo, []string{"-k", kernelVersion, "iptable_filter"})
+	if err != nil {
+		return err
+	}
+	var drivers []string
+	for _, driver := range strings.Fields(microvmGuestDrivers) {
+		if driver != "iptable_filter" || legacyFilter.Status.Success() {
+			drivers = append(drivers, driver)
+		}
+	}
 	if _, err := MicrovmRunChecked(dracut, []string{
 		"--force",
 		"--no-hostonly",
@@ -288,7 +311,7 @@ func microvmBootBuild(scratch string, kernelVersion string) error {
 		"--modules",
 		"bash",
 		"--add-drivers",
-		microvmGuestDrivers,
+		strings.Join(drivers, " "),
 		"--install",
 		microvmInitPrograms,
 		"--include",

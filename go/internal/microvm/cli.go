@@ -886,9 +886,8 @@ func microvmCLIDispatch(layout MicrovmLayout, command microvmCommand) (int, erro
 	case microvmCommandStop:
 		// `--time 0` still gets the default grace: the controller stops
 		// sessions with `--time 0` and keeps their volumes, and killing the
-		// VM outright would discard what the guest has not yet written. The
-		// grace only bounds an unresponsive guest; a flush takes well under
-		// a second.
+		// VM outright would discard what the guest has not yet written. A
+		// responsive guest returns as soon as Docker and the flush finish.
 		seconds := MicrovmDefaultStopSeconds
 		if command.args.time != nil && *command.args.time != 0 {
 			seconds = *command.args.time

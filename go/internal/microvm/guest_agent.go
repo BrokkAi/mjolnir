@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,6 +79,22 @@ type MicrovmSpawned struct {
 // caller may call Wait on a command it spawned through one.
 type MicrovmProcessSpawner interface {
 	Spawn(command *exec.Cmd) (*MicrovmSpawned, error)
+	// Terminate signals a child only if its exit has not been collected.
+	// Rust's default trait method is microvmTerminateChild.
+	Terminate(child *MicrovmSpawned) (bool, error)
+}
+
+func microvmTerminateChild(child *MicrovmSpawned) (bool, error) {
+	select {
+	case <-child.Exit:
+		return false, nil
+	default:
+	}
+	// SIGTERM targets the child identified by its registered PID.
+	if err := unix.Kill(int(child.Pid), unix.SIGTERM); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MicrovmDirectSpawner waits for each child on its own goroutine. Used
@@ -102,6 +119,11 @@ func (MicrovmDirectSpawner) Spawn(command *exec.Cmd) (*MicrovmSpawned, error) {
 		exit <- MicrovmWaitResult{Status: status}
 	}()
 	return &MicrovmSpawned{Pid: uint32(command.Process.Pid), Exit: exit}, nil
+}
+
+// Terminate signals child unless its exit has been collected.
+func (MicrovmDirectSpawner) Terminate(child *MicrovmSpawned) (bool, error) {
+	return microvmTerminateChild(child)
 }
 
 // MicrovmReaper is the PID 1 reaper: one goroutine owns `waitpid` and
@@ -206,6 +228,15 @@ func (r *MicrovmReaper) Spawn(command *exec.Cmd) (*MicrovmSpawned, error) {
 	r.state.spawns++
 	r.spawned.Broadcast()
 	return &MicrovmSpawned{Pid: uint32(pid), Exit: exit}, nil
+}
+
+// Terminate signals child unless its exit has been collected.
+func (r *MicrovmReaper) Terminate(child *MicrovmSpawned) (bool, error) {
+	// Reaping and sending the exit status happen under the same lock.
+	// A PID cannot be reaped and reused between the check and the signal.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return microvmTerminateChild(child)
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +366,30 @@ func microvmResolveUserInGuest(spec string) (MicrovmResolvedUser, error) {
 // ---------------------------------------------------------------------------
 // The agent
 
+// microvmDockerStopGrace: Docker defaults to a ten-second SIGTERM grace for
+// its containers. Give it that long to stop them and clean up overlay
+// mounts before the kill sweep.
+const microvmDockerStopGrace = 10 * time.Second
+
+// microvmDockerdConfig is where the guest's optional dockerd lives and
+// what it writes.
+type microvmDockerdConfig struct {
+	binary  string
+	socket  string
+	pidfile string
+	logFile string
+}
+
+// microvmDefaultDockerdConfig is DockerdConfig::default.
+func microvmDefaultDockerdConfig() microvmDockerdConfig {
+	return microvmDockerdConfig{
+		binary:  "/usr/bin/dockerd",
+		socket:  "/var/run/docker.sock",
+		pidfile: "/run/docker.pid",
+		logFile: "/run/dockerd.log",
+	}
+}
+
 // MicrovmAgent serves the vsock protocol inside the VM.
 type MicrovmAgent struct {
 	defaultsMu sync.Mutex
@@ -343,10 +398,13 @@ type MicrovmAgent struct {
 	// shuttingDown is true once shutdown has begun. Spawns hold the read
 	// side of shutdownMu, so a process is either admitted before the
 	// shutdown sweep kills it or refused.
-	shutdownMu   sync.RWMutex
-	shuttingDown bool
-	spawner      MicrovmProcessSpawner
-	system       MicrovmGuestSystem
+	shutdownMu    sync.RWMutex
+	shuttingDown  bool
+	spawner       MicrovmProcessSpawner
+	system        MicrovmGuestSystem
+	dockerdConfig microvmDockerdConfig
+	dockerdMu     sync.Mutex
+	dockerd       *MicrovmSpawned
 	// runUserRoot is where `/run/user/<uid>` directories are made.
 	runUserRoot string
 }
@@ -359,7 +417,12 @@ type microvmSpawnFailure struct {
 
 // NewMicrovmAgent is Agent::new.
 func NewMicrovmAgent(spawner MicrovmProcessSpawner, system MicrovmGuestSystem) *MicrovmAgent {
-	return &MicrovmAgent{spawner: spawner, system: system, runUserRoot: "/run/user"}
+	return newMicrovmAgentWithDockerd(spawner, system, microvmDefaultDockerdConfig())
+}
+
+// newMicrovmAgentWithDockerd is Agent::with_dockerd.
+func newMicrovmAgentWithDockerd(spawner MicrovmProcessSpawner, system MicrovmGuestSystem, dockerdConfig microvmDockerdConfig) *MicrovmAgent {
+	return &MicrovmAgent{spawner: spawner, system: system, dockerdConfig: dockerdConfig, runUserRoot: "/run/user"}
 }
 
 func (a *MicrovmAgent) currentDefaults() MicrovmStartRequest {
@@ -435,6 +498,7 @@ func (a *MicrovmAgent) handleStart(sender *MicrovmFrameSender, start MicrovmStar
 	}
 	pid, release, err := a.startMain(start)
 	if err != nil {
+		a.stopDockerd()
 		a.started.Store(false)
 		return err
 	}
@@ -465,6 +529,9 @@ func (a *MicrovmAgent) startMain(start MicrovmStartRequest) (pid uint32, release
 	a.defaults = start
 	a.defaultsMu.Unlock()
 	request := MicrovmExecRequest{Argv: start.Argv, Detach: true}
+	if err := a.startDockerd(user.GID); err != nil {
+		MicrovmKlog(fmt.Sprintf("dockerd startup failed: %s. See %s", err, a.dockerdConfig.logFile))
+	}
 	spawned, failure := a.spawnProcess(request, nil, nil, nil)
 	if failure != nil {
 		return 0, nil, fmt.Errorf("start the container command: %s", failure.message)
@@ -482,10 +549,129 @@ func (a *MicrovmAgent) startMain(start MicrovmStartRequest) (pid uint32, release
 		// Returns when release is called.
 		<-released
 		a.beginShutdown()
+		a.stopDockerd()
 		a.system.Quiesce()
 		a.system.PowerOff()
 	}()
 	return spawned.Pid, release, nil
+}
+
+func (a *MicrovmAgent) startDockerd(gid uint32) error {
+	config := &a.dockerdConfig
+	if !microvmIsExecutable(config.binary) {
+		return nil
+	}
+	log, err := os.Create(config.logFile)
+	if err != nil {
+		return fmt.Errorf("open dockerd log: %w", microvmIOError(err))
+	}
+	// The child holds its own copies once started; Rust drops the
+	// Command, and with it these, when the function returns.
+	defer log.Close()
+	command := &exec.Cmd{
+		Path: config.binary,
+		Args: []string{
+			config.binary,
+			"--exec-opt", "native.cgroupdriver=cgroupfs", "--host",
+			"unix://" + config.socket,
+			"--group",
+			strconv.FormatUint(uint64(gid), 10),
+			"--pidfile",
+			config.pidfile,
+		},
+		Stdout: log,
+		Stderr: log,
+	}
+
+	a.dockerdMu.Lock()
+	defer a.dockerdMu.Unlock()
+	child, err := func() (*MicrovmSpawned, error) {
+		a.shutdownMu.RLock()
+		defer a.shutdownMu.RUnlock()
+		if a.shuttingDown {
+			return nil, errors.New("the VM is shutting down")
+		}
+		child, err := a.spawner.Spawn(command)
+		if err != nil {
+			return nil, fmt.Errorf("spawn dockerd: %w", microvmIOError(err))
+		}
+		return child, nil
+	}()
+	if err != nil {
+		return err
+	}
+
+	// Docker is optional. Limit its head start so a daemon wedged restoring
+	// containers cannot prevent the VM's main command from starting.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		a.shutdownMu.RLock()
+		shuttingDown := a.shuttingDown
+		a.shutdownMu.RUnlock()
+		if shuttingDown || microvmSocketAccepts(config.socket) {
+			a.dockerd = child
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			a.dockerd = child
+			return fmt.Errorf("timed out waiting for %s", config.socket)
+		}
+		timer := time.NewTimer(min(remaining, 25*time.Millisecond))
+		select {
+		case result := <-child.Exit:
+			timer.Stop()
+			if result.Err != nil {
+				return fmt.Errorf("waiting for dockerd failed: %s", microvmIOError(result.Err))
+			}
+			return fmt.Errorf("dockerd exited before listening: %s", microvmWaitStatusString(result.Status))
+		case <-timer.C:
+		}
+	}
+}
+
+// microvmSocketAccepts is Rust's UnixStream::connect(..).is_ok(): something
+// listens on the socket, not merely a file at its path.
+func microvmSocketAccepts(socket string) bool {
+	connection, err := net.Dial("unix", socket)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
+}
+
+func (a *MicrovmAgent) stopDockerd() {
+	// Hold the lock through the wait so simultaneous shutdown paths both
+	// leave Docker time to finish before either begins the kill sweep.
+	a.dockerdMu.Lock()
+	defer a.dockerdMu.Unlock()
+	child := a.dockerd
+	a.dockerd = nil
+	if child == nil {
+		return
+	}
+	sent, err := a.spawner.Terminate(child)
+	switch {
+	case err != nil:
+		MicrovmKlog(fmt.Sprintf("could not send SIGTERM to dockerd: %s", microvmIOError(err)))
+	case !sent:
+		return
+	}
+	timer := time.NewTimer(microvmDockerStopGrace)
+	defer timer.Stop()
+	select {
+	case result := <-child.Exit:
+		switch {
+		case result.Err != nil:
+			MicrovmKlog(fmt.Sprintf("waiting for dockerd shutdown failed: %s", microvmIOError(result.Err)))
+		case !(result.Status.Exited() && result.Status.ExitStatus() == 0):
+			MicrovmKlog("dockerd shut down with " + microvmWaitStatusString(result.Status))
+		}
+	case <-timer.C:
+		// Rust's RecvTimeoutError::Timeout text.
+		MicrovmKlog("waiting for dockerd shutdown: timed out waiting on channel")
+	}
 }
 
 // beginShutdown refuses new processes from now on. Returns once every
@@ -499,6 +685,7 @@ func (a *MicrovmAgent) beginShutdown() {
 
 func (a *MicrovmAgent) handleStop(sender *MicrovmFrameSender) error {
 	a.beginShutdown()
+	a.stopDockerd()
 	a.system.Quiesce()
 	code := int32(0)
 	if err := sender.SendJSON(MicrovmFrameKindExit, MicrovmExitInfo{Code: &code}); err != nil {
@@ -868,11 +1055,16 @@ func microvmResolveProgram(program string, path string, cwd string) (string, boo
 			base = microvmRustJoin(cwd, directory)
 		}
 		candidate := microvmRustJoin(base, program)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		if microvmIsExecutable(candidate) {
 			return candidate, true
 		}
 	}
 	return "", false
+}
+
+func microvmIsExecutable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
 func microvmEnsureRuntimeDirectory(directory string, user MicrovmResolvedUser) error {

@@ -50,9 +50,9 @@ const microvmSlotStep uint32 = 8
 // microvmMaxVCPUs is Firecracker's documented maximum for `vcpu_count`.
 const microvmMaxVCPUs uint32 = 32
 
-// MicrovmDefaultStopSeconds is Podman's documented default `stop` timeout,
-// used to bound the guest flush.
-const MicrovmDefaultStopSeconds uint64 = 10
+// MicrovmDefaultStopSeconds allows the guest's Docker shutdown budget in
+// addition to its flush budget.
+const MicrovmDefaultStopSeconds = uint64(microvmDockerStopGrace/time.Second) + 10
 
 const microvmNitroSysfs = "/sys/class/misc/nitro_enclaves"
 const microvmRuntimeRoot = "/run/mj-microvm"

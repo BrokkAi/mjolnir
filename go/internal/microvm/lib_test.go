@@ -28,11 +28,26 @@ import (
 // microvmRecordingSystem records stop calls instead of powering anything
 // off (guest_agent.rs's test_support::RecordingSystem).
 type microvmRecordingSystem struct {
-	quiesced   atomic.Bool
-	poweredOff atomic.Bool
+	quiesced       atomic.Bool
+	poweredOff     atomic.Bool
+	dockerdPidfile *string
+	dockerdReaped  atomic.Bool
 }
 
-func (s *microvmRecordingSystem) Quiesce() { s.quiesced.Store(true) }
+func (s *microvmRecordingSystem) Quiesce() {
+	if s.dockerdPidfile != nil {
+		pid, err := os.ReadFile(*s.dockerdPidfile)
+		if err != nil {
+			// Rust's unwrap panics only the agent's thread, so the test
+			// sees neither dockerd_reaped nor quiesced set; a Go panic
+			// would end the whole test binary. A late second quiesce,
+			// after the test removed its directory, lands here too.
+			return
+		}
+		s.dockerdReaped.Store(!microvmExists(filepath.Join("/proc", strings.TrimSpace(string(pid)))))
+	}
+	s.quiesced.Store(true)
+}
 
 func (s *microvmRecordingSystem) PowerOff() { s.poweredOff.Store(true) }
 
@@ -42,8 +57,21 @@ type microvmHarness struct {
 }
 
 func newMicrovmHarness() *microvmHarness {
+	config := microvmDefaultDockerdConfig()
+	config.binary = ""
+	return newMicrovmHarnessWithDockerd(config, false)
+}
+
+func newMicrovmHarnessWithDockerd(config microvmDockerdConfig, checkReaped bool) *microvmHarness {
 	system := &microvmRecordingSystem{}
-	return &microvmHarness{agent: NewMicrovmAgent(MicrovmDirectSpawner{}, system), system: system}
+	if checkReaped {
+		pidfile := config.pidfile
+		system.dockerdPidfile = &pidfile
+	}
+	return &microvmHarness{
+		agent:  newMicrovmAgentWithDockerd(MicrovmDirectSpawner{}, system, config),
+		system: system,
+	}
 }
 
 // microvmSocketPair is Rust's UnixStream::pair.
@@ -623,4 +651,228 @@ func TestStopFlushesBeforeItAnswersAndThenPowersOff(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the agent never powered the machine off")
+}
+
+func microvmTestDockerdConfig(work string) microvmDockerdConfig {
+	return microvmDockerdConfig{
+		binary:  filepath.Join(work, "dockerd"),
+		socket:  filepath.Join(work, "docker.sock"),
+		pidfile: filepath.Join(work, "docker.pid"),
+		logFile: filepath.Join(work, "dockerd.log"),
+	}
+}
+
+func microvmExecutableFile(t *testing.T, path string, script string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func microvmWaitFor(t *testing.T, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ready() {
+		if !time.Now().Before(deadline) {
+			t.Fatal("timed out waiting for the guest")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStartAndStopWithoutDockerd(t *testing.T) {
+	work := t.TempDir()
+	config := microvmTestDockerdConfig(work)
+	logFile := config.logFile
+	harness := newMicrovmHarnessWithDockerd(config, false)
+	release := filepath.Join(work, "release")
+	start := time.Now()
+	if _, err := harness.client(t).Start(MicrovmStartRequest{
+		Argv: []string{
+			"sh",
+			"-c",
+			`while [ -d "$1" ] && [ ! -f "$2" ]; do sleep 0.05; done`,
+			"main",
+			work,
+			release,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := harness.client(t).Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+	if microvmExists(logFile) {
+		t.Fatal("the dockerd log was opened without a dockerd")
+	}
+	if !harness.system.quiesced.Load() {
+		t.Fatal("the agent never quiesced")
+	}
+}
+
+func TestDockerdListensBeforeMainAndExitsBeforeQuiesce(t *testing.T) {
+	for _, stopRequested := range []bool{false, true} {
+		// Rust's tempdir_in("/tmp"): the socket path must fit sun_path.
+		work, err := os.MkdirTemp("/tmp", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(work) })
+		config := microvmTestDockerdConfig(work)
+		microvmExecutableFile(t, config.binary, `#!/usr/bin/env python3
+import os
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+pidfile = Path(args[args.index("--pidfile") + 1])
+def stop(signum, frame):
+    pidfile.with_name("sigterm").touch()
+    time.sleep(0.1)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+pidfile.write_text(str(os.getpid()))
+pidfile.with_name("args").write_text("\n".join(args))
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+# If start merely checks that the socket file exists, main will get refused.
+server.bind(args[args.index("--host") + 1].removeprefix("unix://"))
+time.sleep(0.1)
+server.listen()
+while pidfile.parent.is_dir():
+    time.sleep(0.05)
+`)
+		socket := config.socket
+		pidfile := config.pidfile
+		harness := newMicrovmHarnessWithDockerd(config, true)
+		ready := filepath.Join(work, "main-connected")
+		release := filepath.Join(work, "release")
+		uid := os.Geteuid()
+		gid := 12345
+		if _, err := harness.client(t).Start(MicrovmStartRequest{
+			Argv: []string{
+				"python3",
+				"-c",
+				`
+import socket
+import sys
+import time
+from pathlib import Path
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+    client.connect(sys.argv[1])
+ready, release = map(Path, sys.argv[2:])
+ready.touch()
+while ready.exists() and not release.exists():
+    time.sleep(0.05)
+`,
+				socket,
+				ready,
+				release,
+			},
+			User: fmt.Sprintf("%d:%d", uid, gid),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		microvmWaitFor(t, func() bool { return microvmExists(ready) })
+		args, err := os.ReadFile(filepath.Join(work, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"--exec-opt",
+			"native.cgroupdriver=cgroupfs",
+			"--host",
+			"unix://" + socket,
+			"--group",
+			fmt.Sprint(gid),
+			"--pidfile",
+			pidfile,
+		}
+		// Rust's str::lines.
+		got := strings.Split(strings.TrimSuffix(string(args), "\n"), "\n")
+		if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+			t.Fatalf("dockerd arguments: got %q, want %q", got, want)
+		}
+		if stopRequested {
+			if err := harness.client(t).Stop(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		microvmWaitFor(t, func() bool { return harness.system.poweredOff.Load() })
+		if !microvmExists(filepath.Join(work, "sigterm")) {
+			t.Fatal("dockerd never received SIGTERM")
+		}
+		if !harness.system.dockerdReaped.Load() {
+			t.Fatal("dockerd was still running when the guest quiesced")
+		}
+	}
+}
+
+func TestDockerdEarlyExitDoesNotBlockMain(t *testing.T) {
+	work := t.TempDir()
+	config := microvmTestDockerdConfig(work)
+	microvmExecutableFile(t, config.binary, "#!/bin/sh\necho 'dockerd failed' >&2\nexit 1\n")
+	logFile := config.logFile
+	harness := newMicrovmHarnessWithDockerd(config, false)
+	ran := filepath.Join(work, "main-ran")
+	start := time.Now()
+	if _, err := harness.client(t).Start(MicrovmStartRequest{Argv: []string{"touch", ran}}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+	microvmWaitFor(t, func() bool { return harness.system.poweredOff.Load() })
+	if !microvmExists(ran) {
+		t.Fatal("the main command never ran")
+	}
+	log, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(log)); got != "dockerd failed" {
+		t.Fatalf("dockerd log: %q", got)
+	}
+}
+
+func TestRenderedInitPreparesTheGuestForDocker(t *testing.T) {
+	init := microvmRenderInitScript()
+	if !strings.Contains(init, fmt.Sprintf("for m in %s; do", microvmGuestDrivers)) {
+		t.Fatal("the init script does not load the guest drivers")
+	}
+	if strings.Contains(init, "@GUEST_DRIVERS@") {
+		t.Fatal("the driver placeholder was left in the init script")
+	}
+	find := func(needle string) int {
+		index := strings.Index(init, needle)
+		if index < 0 {
+			t.Fatalf("the init script lacks %q", needle)
+		}
+		return index
+	}
+	mount := find("mount -t cgroup2 cgroup2 /sys/fs/cgroup")
+	moveInit := find("echo 0 > /sys/fs/cgroup/init/cgroup.procs")
+	controllers := find(`echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control`)
+	if !(mount < moveInit && moveInit < controllers) {
+		t.Fatalf("out of order: mount %d, move init %d, controllers %d", mount, moveInit, controllers)
+	}
+	if !strings.Contains(init, "[ -e /newroot/var/run ] || [ -L /newroot/var/run ] || (mkdir -p /newroot/var && ln -s /run /newroot/var/run)") {
+		t.Fatal("the init script does not link /var/run to /run")
+	}
 }
