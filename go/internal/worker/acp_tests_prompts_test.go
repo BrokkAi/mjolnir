@@ -875,10 +875,13 @@ func TestAFormTheHarnessWithdrawsStillResolves(t *testing.T) {
 			resolved, done = event, true
 		}
 	}
-	if requested == nil || *requested != "elicitation-1" {
-		t.Fatalf("requested %v", requested)
+	if requested == nil {
+		t.Fatal("the runtime published the form")
 	}
-	if resolved.ElicitationID != "elicitation-1" || resolved.Action != "cancel" {
+	if !strings.HasPrefix(*requested, "elicitation-") {
+		t.Fatalf("requested %q", *requested)
+	}
+	if resolved.ElicitationID != *requested || resolved.Action != "cancel" {
 		t.Fatalf("resolved %#v", resolved)
 	}
 	close(requests)

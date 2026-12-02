@@ -2157,7 +2157,13 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 				snapshot.CancellingPromptID = &id
 			}
 		}
+		pendingRequest := snapshot.PendingElicitations[observation.ElicitationID]
 		delete(snapshot.PendingElicitations, observation.ElicitationID)
+		if observation.Reply != nil && observation.Action != "cancel" {
+			if reply := strings.TrimSpace(*observation.Reply); reply != "" {
+				recordTrustedUserInput(snapshot, event.Ordinal, observation.ElicitationID, pendingRequest, reply)
+			}
+		}
 		if observation.Reply != nil {
 			clearNotifications(snapshot, event.Ordinal)
 			editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(true) })
@@ -2211,6 +2217,7 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		case RelayCommandOutcomeContextCleared:
 			context := DefaultContextHistory()
 			snapshot.AssessmentContext = &context
+			snapshot.TrustedUserInputs = nil
 			snapshot.Assessment = nil
 			// The conversation that held any open request is gone, so fence
 			// it like person input; a fresh conversation inherits no
@@ -2275,6 +2282,46 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			snapshot.CapacityRetry = nil
 		}
 	}
+}
+
+// recordTrustedUserInput keeps the person's answer to a form for the
+// guardian, within the user message budget.
+func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, elicitationID string, pendingRequest *ElicitationRequest, reply string) {
+	kind := TrustedUserInputKindUserAnswer
+	if (pendingRequest != nil && pendingRequest.ToolPermission != nil) ||
+		strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
+		kind = TrustedUserInputKindManualPermission
+	}
+	prompt := ""
+	if pendingRequest != nil {
+		prompt = strings.TrimSpace(pendingRequest.Message)
+	}
+	// Journal replies can repeat the form's message above the answer.
+	if prompt != "" {
+		if rest, ok := strings.CutPrefix(reply, prompt); ok {
+			if rest = strings.TrimSpace(rest); rest != "" {
+				reply = rest
+			}
+		}
+	}
+	inputs := append(snapshot.TrustedUserInputs, TrustedUserInput{
+		// Older bridges could reuse a form ID after reload.
+		// Each durable resolution has a unique, replay-stable ordinal.
+		ID:     fmt.Sprintf("elicitation:%d:%s", ordinal, elicitationID),
+		Kind:   kind,
+		Prompt: TrimMiddle(prompt),
+		Reply:  TrimMiddle(reply),
+	})
+	bytes, retained := 0, 0
+	for index := len(inputs) - 1; index >= 0 && retained < MaxMessages; index-- {
+		input := inputs[index]
+		bytes += len(input.ID) + len(input.Prompt) + len(input.Reply)
+		if bytes > UserBytes {
+			break
+		}
+		retained++
+	}
+	snapshot.TrustedUserInputs = slices.Clone(inputs[len(inputs)-retained:])
 }
 
 // relayDispatchPrompt is the prompt the dispatched command sends, if the

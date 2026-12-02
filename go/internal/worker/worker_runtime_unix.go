@@ -2922,7 +2922,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			case core.RelayRequestGuardianRequests:
-				body := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadGuardianRequests{Requests: relay.guardian.Requests()}}
+				pending := relay.guardian.Requests()
+				requests := make([]core.GuardianReviewRequest, len(pending))
+				for index := range pending {
+					requests[index] = pending[index].ForProtocol(envelope.ProtocolVersion)
+				}
+				body := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadGuardianRequests{Requests: requests}}
 				if err := respond(body, core.RelayRequestMethodName(envelope.Request)); err != nil {
 					return err
 				}

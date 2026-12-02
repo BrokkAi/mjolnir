@@ -435,6 +435,12 @@ func TestAVerdictReachedWhileThePersonWroteAgainIsReviewedAgain(t *testing.T) {
 	if len(prompts) != 2 {
 		t.Fatalf("%d prompts", len(prompts))
 	}
+	if !strings.Contains(prompts[1].(string), "Retry reason:\nNew user authorization arrived while the previous review was in flight.") {
+		t.Fatal(prompts[1])
+	}
+	if count := len(session.context.PriorGuardianReviews()); count != 1 {
+		t.Fatalf("%d prior reviews", count)
+	}
 	if !strings.Contains(prompts[1].(string), "[2] user: Then run make deploy.\n") {
 		t.Fatal(prompts[1])
 	}
@@ -494,15 +500,35 @@ func TestNativeGuardianHarnessesSendSurfacedRequestsToTheDaemonOnlyWithConfigure
 
 func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEntry(t *testing.T) {
 	temp := t.TempDir()
+	relay, err := DurableRelayOpen(t.TempDir(), "guardian-authorization", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	endpoint := &GuardianEndpoint{}
 	session := startScriptedHarness(t, temp, []string{"make deploy"}, nil, []string{"Tidy the repository."}, endpoint,
 		func(spec *LaunchSpec) {
 			spec.Harness = core.HarnessKindKimi
 			spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
 			spec.ApprovalChoices = core.DefaultApprovalChoices()
+			spec.TurnContext = relay.TurnContext()
 		})
 	old := guardianWaitForRequest(t, endpoint)
-	session.context.SetAuthorizationContext(guardianPersonWrote([]string{"Tidy the repository.", "Then deploy."}))
+	elicitationID := "tool-permission-deploy"
+	if _, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
+		ID:      elicitationID,
+		Message: "Deploy to staging?",
+		Fields:  []core.ElicitationField{},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	reply := "Only to staging."
+	if _, err := relay.RecordObservation(core.RelayObservationElicitationResolved{
+		ElicitationID: elicitationID,
+		Action:        "accept",
+		Reply:         &reply,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	endpoint.Complete(core.GuardianReviewResult{
 		RequestID: old.RequestID,
 		Decision: core.GuardianReviewOutcomeDeny{
@@ -516,8 +542,18 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 	if fresh.RequestID == old.RequestID {
 		t.Fatal("the stale request was not replaced")
 	}
-	if last := fresh.UserInstructions[len(fresh.UserInstructions)-1]; last != "Then deploy." {
-		t.Fatalf("instructions %v", fresh.UserInstructions)
+	if len(fresh.TrustedUserInputs) != 1 {
+		t.Fatalf("expected one human permission answer: %+v", fresh.TrustedUserInputs)
+	}
+	answer := fresh.TrustedUserInputs[0]
+	if answer.Kind != core.TrustedUserInputKindManualPermission || answer.Prompt != "Deploy to staging?" || answer.Reply != "Only to staging." {
+		t.Fatalf("answer %+v", answer)
+	}
+	if fresh.RetryReason == nil || *fresh.RetryReason != "New user authorization arrived while the previous review was in flight." {
+		t.Fatalf("retry reason %v", fresh.RetryReason)
+	}
+	if len(fresh.PriorReviews) != 0 {
+		t.Fatalf("prior reviews %+v", fresh.PriorReviews)
 	}
 	session.requests <- CommandRequestCancel{RequestID: "cancel"}
 	guardianJSONEqual(t, guardianAwaitRecorded(t, temp, "session_outcomes", 1),
@@ -525,8 +561,62 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 	if len(endpoint.Requests()) != 0 {
 		t.Fatal("a withdrawn request is still pending")
 	}
+	if len(session.context.PriorGuardianReviews()) != 0 {
+		t.Fatal("a withdrawn review entered the history")
+	}
 	if len(guardianRecorded(t, temp, "reviewer_initialize")) != 0 {
 		t.Fatal("an ACP reviewer ran")
+	}
+	session.abort()
+}
+
+func TestGuardianAlignmentSendsSettledDenialOnTheNextTurn(t *testing.T) {
+	temp := t.TempDir()
+	endpoint := &GuardianEndpoint{}
+	session := startScriptedHarness(t, temp, []string{"make deploy"}, nil, []string{"Tidy the repository."}, endpoint,
+		func(spec *LaunchSpec) {
+			spec.Harness = core.HarnessKindKimi
+			spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+			spec.ApprovalChoices = core.DefaultApprovalChoices()
+		})
+	first := guardianWaitForRequest(t, endpoint)
+	if len(first.PriorReviews) != 0 {
+		t.Fatalf("prior reviews %+v", first.PriorReviews)
+	}
+	endpoint.Complete(core.GuardianReviewResult{
+		RequestID: first.RequestID,
+		Decision: core.GuardianReviewOutcomeDeny{
+			Rationale:         "Nobody asked to deploy",
+			RiskLevel:         core.RiskLevelHigh,
+			UserAuthorization: core.UserAuthorizationUnknown,
+			Stage:             "utility_llm",
+		},
+	})
+	for {
+		if _, finished := guardianNextEvent(t, session.events).(core.RuntimeEventPromptFinished); finished {
+			break
+		}
+	}
+	// The coordinator starts the next turn on prompt delivery.
+	next := "turn-2"
+	session.context.Reset(&next, "Keep working")
+	session.requests <- CommandRequestPrompt{RequestID: "turn-2", Prompt: []schema.ContentBlock{acpFeaturesText("Keep working")}}
+	request := guardianWaitForRequest(t, endpoint)
+	if len(request.PriorReviews) != 1 {
+		t.Fatalf("expected one prior denial: %+v", request.PriorReviews)
+	}
+	denial := request.PriorReviews[0]
+	if denial.Outcome != core.OutcomeDeny {
+		t.Fatalf("outcome %s", denial.Outcome)
+	}
+	if denial.RiskLevel == nil || *denial.RiskLevel != core.RiskLevelHigh {
+		t.Fatalf("risk level %v", denial.RiskLevel)
+	}
+	if denial.Rationale == nil || *denial.Rationale != "Nobody asked to deploy" {
+		t.Fatalf("rationale %v", denial.Rationale)
+	}
+	if !strings.Contains(denial.ActionSummary, "make deploy") {
+		t.Fatal(denial.ActionSummary)
 	}
 	session.abort()
 }

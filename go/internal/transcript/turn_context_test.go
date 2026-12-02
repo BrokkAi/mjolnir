@@ -14,6 +14,42 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func TestGuardianAlignmentKeepsBoundedReviewHistoryAcrossTurns(t *testing.T) {
+	context := &TurnContext{}
+	if context.RecordGuardianReview(true) || context.RecordGuardianReview(true) {
+		t.Fatal("the breaker tripped early")
+	}
+	if !context.RecordGuardianReview(true) {
+		t.Fatal("the third denial did not trip the breaker")
+	}
+	for index := 0; index <= guardianDenialWindow; index++ {
+		context.RecordPriorGuardianReview(core.PriorGuardianReview{
+			Tool:          "shell",
+			ActionSummary: strconv.Itoa(index),
+			Outcome:       core.OutcomeDeny,
+		})
+	}
+	next := "next"
+	context.Reset(&next, "Next turn")
+	if context.GuardianTripped() {
+		t.Fatal("the breaker survived the new turn")
+	}
+	reviews := context.PriorGuardianReviews()
+	if len(reviews) != guardianDenialWindow {
+		t.Fatalf("%d reviews", len(reviews))
+	}
+	if reviews[0].ActionSummary != "1" {
+		t.Fatalf("first review %q", reviews[0].ActionSummary)
+	}
+	if last := reviews[len(reviews)-1].ActionSummary; last != strconv.Itoa(guardianDenialWindow) {
+		t.Fatalf("last review %q", last)
+	}
+	context.ClearPriorGuardianReviews()
+	if len(context.PriorGuardianReviews()) != 0 {
+		t.Fatal("the reviews were not cleared")
+	}
+}
+
 func turnContextMessage(t *testing.T, id, text string) *schema.SessionUpdate {
 	t.Helper()
 	return summaryDecodeUpdate(t, string(transcriptTestJSON(map[string]any{

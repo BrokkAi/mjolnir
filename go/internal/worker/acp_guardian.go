@@ -23,7 +23,8 @@ type ReviewEvidence struct {
 	request core.GuardianReviewRequest
 	// userMessageIDs are the identities of the person's messages, to tell a
 	// new message from the history's window moving.
-	userMessageIDs []string
+	userMessageIDs      []string
+	trustedUserInputIDs []string
 }
 
 // reviewEvidenceCollect collects the evidence for a request from the
@@ -49,6 +50,11 @@ func reviewEvidenceCollect(
 	// No durable history means nothing the person wrote can be vouched for;
 	// the reviewer is told so.
 	omitted := authorization == nil || !authorization.AuthorizationComplete
+	trustedUserInputs := turnContext.TrustedUserInputs()
+	trustedUserInputIDs := make([]string, len(trustedUserInputs))
+	for index, input := range trustedUserInputs {
+		trustedUserInputIDs[index] = input.ID
+	}
 	return ReviewEvidence{
 		request: core.GuardianReviewRequest{
 			RequestID:               toolCallID,
@@ -60,8 +66,11 @@ func reviewEvidenceCollect(
 			ProjectInstructions:     projectInstructions,
 			Transcript:              turnContext.RenderTranscript(core.GuardianTranscriptBytes),
 			Action:                  action,
+			TrustedUserInputs:       trustedUserInputs,
+			PriorReviews:            turnContext.PriorGuardianReviews(),
 		},
-		userMessageIDs: userMessageIDs,
+		userMessageIDs:      userMessageIDs,
+		trustedUserInputIDs: trustedUserInputIDs,
 	}
 }
 
@@ -74,6 +83,11 @@ func (e *ReviewEvidence) personWroteSince(earlier *ReviewEvidence) bool {
 			return true
 		}
 	}
+	for _, id := range e.trustedUserInputIDs {
+		if !slices.Contains(earlier.trustedUserInputIDs, id) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -82,10 +96,13 @@ type GuardianDecision interface {
 	isGuardianDecision()
 }
 
-type GuardianDecisionAllow struct{}
+type GuardianDecisionAllow struct {
+	Review core.PriorGuardianReview
+}
 
 type GuardianDecisionDeny struct {
 	Rationale string
+	Review    core.PriorGuardianReview
 }
 
 // GuardianDecisionAskPerson: the guardian could not decide; the person

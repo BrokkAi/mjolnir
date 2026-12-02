@@ -239,7 +239,10 @@ const (
 	RelayRetiredCheckpointQueuedPromptProtocol uint32 = 85
 	// 86 adds exact targets for worker-published interruption.
 	RelayCancelTurnTargetProtocol uint32 = 86
-	RelayProtocolVersion          uint32 = RelayCancelTurnTargetProtocol
+	// 87 includes trusted user inputs, prior reviews, and retry context in
+	// guardian requests.
+	RelayGuardianContextAlignmentProtocol uint32 = 87
+	RelayProtocolVersion                  uint32 = RelayGuardianContextAlignmentProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

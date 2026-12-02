@@ -1635,8 +1635,9 @@ type RelaySnapshot struct {
 	// Acknowledged completions stay pruned even if their assessments arrive later.
 	NotificationsReadThrough uint64 `json:"notifications_read_through"`
 	// Journal ordinal of the latest person input; only snapshot apply advances it.
-	PersonInputThrough uint64          `json:"person_input_through"`
-	AssessmentContext  *ContextHistory `json:"assessment_context,omitempty"`
+	PersonInputThrough uint64             `json:"person_input_through"`
+	AssessmentContext  *ContextHistory    `json:"assessment_context,omitempty"`
+	TrustedUserInputs  []TrustedUserInput `json:"trusted_user_inputs,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
 	Continuation       ContinuationState      `json:"continuation"`
@@ -1843,6 +1844,12 @@ func (s *RelaySnapshot) AuthorizationContext() *ContextHistory {
 	}
 	view := s.AssessmentContext.ReaderView()
 	return &view
+}
+
+// TrustedUserInputsClone is Rust's `trusted_user_inputs()`: a copy of the
+// person's direct answers to permission prompts and questions.
+func (s *RelaySnapshot) TrustedUserInputsClone() []TrustedUserInput {
+	return slices.Clone(s.TrustedUserInputs)
 }
 
 // AutonomousHarnessTurn is the open turn that began without a prompt.

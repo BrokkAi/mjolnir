@@ -79,7 +79,10 @@ type bridgeDriver struct {
 	liveToolCalls      *Shared[map[string]struct{}]
 	toolContent        *ToolCallContentInput
 	pending            *PendingElicitations
-	permissionIDPrefix string
+	// bridgeElicitationID makes this bridge's question IDs unique across
+	// reloads and worker restarts.
+	bridgeElicitationID string
+	permissionIDPrefix  string
 	// permissionReviewIDs, extReviewIDs and nextElicitationID number the
 	// questions this bridge raises, from 1.
 	permissionReviewIDs atomic.Uint64
@@ -200,13 +203,14 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		liveToolCalls: NewShared(map[string]struct{}{}),
 		// What an open tool call spelled out as its content, for the
 		// permission form of a harness that sends no `rawInput` (R4-10).
-		toolContent:        &ToolCallContentInput{},
-		pending:            &pendingElicitations,
-		permissionIDPrefix: toolPermissionIDPrefix + identity + "-",
-		enforcement:        sessionEnforcement(&spec),
-		ownedMcp:           ownedMcpApprovalsForLaunch(&spec),
-		planSlot:           &PlanImplementationSlot{},
-		nativeAgents:       NewShared(NativeAgentRouter{}),
+		toolContent:         &ToolCallContentInput{},
+		pending:             &pendingElicitations,
+		bridgeElicitationID: identity,
+		permissionIDPrefix:  toolPermissionIDPrefix + identity + "-",
+		enforcement:         sessionEnforcement(&spec),
+		ownedMcp:            ownedMcpApprovalsForLaunch(&spec),
+		planSlot:            &PlanImplementationSlot{},
+		nativeAgents:        NewShared(NativeAgentRouter{}),
 	}
 	boundary := newResponseTap(transport)
 	connection := acp.Connect(boundary.incoming(), boundary.outgoing(), driver.handle, driver.notify,
@@ -650,31 +654,41 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 			return nil, askPersonPreface("the guardian allowed it, but the harness offered no way to allow it once"), false, nil
 		}
 		// Settled under the withdrawal lock: a verdict never follows a cancel
-		// the agent was told of.
+		// the agent was told of. acp-go writes the answer after this handler
+		// returns, so unlike Rust a failed write is not seen here: the review
+		// is recorded once its answer is decided.
 		var result schema.RequestPermissionResponse
 		settled = true
 		ticket.settle(func(withdrawn bool) {
+			withdrawn = withdrawn || ctx.Err() != nil
 			if withdrawn {
 				result = cancelledPermissionResponse()
 			} else {
 				result = *response
+				d.guardian.recordSettledReview(decision.Review)
 			}
 		})
 		return result, "", true, nil
 	case GuardianDecisionDeny:
 		var result schema.RequestPermissionResponse
-		withdrawnTurn := false
+		denied, tripped := false, false
 		settled = true
 		ticket.settle(func(withdrawn bool) {
-			withdrawnTurn = withdrawn
+			withdrawn = withdrawn || ctx.Err() != nil
 			if withdrawn {
 				result = cancelledPermissionResponse()
 			} else {
 				result = rejectionResponse(request)
+				denied = true
+				tripped = d.guardian.recordSettledReview(decision.Review)
 			}
 		})
-		if !withdrawnTurn {
-			notice := core.RuntimeEventNotice{Message: denialNotice(subject, decision.Rationale)}
+		if denied {
+			rationale := decision.Rationale
+			if tripped {
+				rationale += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
+			}
+			notice := core.RuntimeEventNotice{Message: denialNotice(subject, rationale)}
 			if emitRuntimeEvent(d.taskCtx, d.events, notice) != nil {
 				return nil, "", true, relayEventChannelError()
 			}
@@ -883,7 +897,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		child = sessionID
 	}
 	if method == "elicitation/create" {
-		id := fmt.Sprintf("elicitation-%d", d.nextElicitationID.Add(1))
+		id := fmt.Sprintf("elicitation-%s-%d", d.bridgeElicitationID, d.nextElicitationID.Add(1))
 		request, err := core.ElicitationRequestFromACPParams(id, params)
 		if err != nil {
 			return nil, rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", "invalid ACP form elicitation: "+err.Error())
@@ -931,7 +945,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		return json.RawMessage(encoded), nil
 	}
 	if core.GrokHandlesExitPlanMode(spec.Harness, method) {
-		id := core.GrokPlanReviewID(d.extReviewIDs.Add(1))
+		id := core.GrokPlanReviewID(d.bridgeElicitationID, d.extReviewIDs.Add(1))
 		var value any = jsonvalue.Object{}
 		if parsed, err := jsonvalue.Parse(params); err == nil {
 			value = parsed

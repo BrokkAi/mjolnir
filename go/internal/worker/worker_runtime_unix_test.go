@@ -952,12 +952,25 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 
 	// Exercise a real reply larger than a pipe buffer, and all four
 	// decisions the daemon can make.
+	retryReason := "New reply"
 	request := core.GuardianReviewRequest{
 		Harness:          core.HarnessKindClaude,
 		SessionID:        "guardian-test",
 		ToolCallID:       "call",
 		Action:           jsonvalue.Object{{Key: "input", Value: strings.Repeat("x", 70_000)}},
 		UserInstructions: []string{},
+		TrustedUserInputs: []core.TrustedUserInput{{
+			ID:     "ask",
+			Kind:   core.TrustedUserInputKindUserAnswer,
+			Prompt: "Proceed?",
+			Reply:  "Yes",
+		}},
+		PriorReviews: []core.PriorGuardianReview{{
+			Tool:          "shell",
+			ActionSummary: "make deploy",
+			Outcome:       core.OutcomeAllow,
+		}},
+		RetryReason: &retryReason,
 	}
 	pending := func() *core.JoinHandle[core.GuardianReviewResult] {
 		return core.Spawn(func() core.GuardianReviewResult {
@@ -979,6 +992,15 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 		t.Fatalf("guardian requests = %#v", queued)
 	}
 	requestID := queued.Requests[0].RequestID
+	if !reflect.DeepEqual(queued.Requests[0].TrustedUserInputs, request.TrustedUserInputs) {
+		t.Fatalf("trusted user inputs = %#v", queued.Requests[0].TrustedUserInputs)
+	}
+	if !reflect.DeepEqual(queued.Requests[0].PriorReviews, request.PriorReviews) {
+		t.Fatalf("prior reviews = %#v", queued.Requests[0].PriorReviews)
+	}
+	if !reflect.DeepEqual(queued.Requests[0].RetryReason, request.RetryReason) {
+		t.Fatalf("retry reason = %v", queued.Requests[0].RetryReason)
+	}
 	_ = connection.Close()
 	if err, joinErr := server.Join(context.Background()); err != nil || joinErr != nil {
 		t.Fatalf("server: %v %v", err, joinErr)

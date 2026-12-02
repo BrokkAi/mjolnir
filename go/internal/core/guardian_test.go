@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -121,6 +122,159 @@ func TestGuardianProjectInstructionsFitTheByteLimitWithTheUTF8TruncationMarker(t
 	}
 	if strings.Trim(content, "🦀") != "" {
 		t.Fatal("content is not whole crabs")
+	}
+}
+
+func guardianAlignedReviewRequest(t *testing.T) GuardianReviewRequest {
+	t.Helper()
+	request := guardianReviewRequest(guardianJSON(t, `{
+		"tool": "mcp_tool_call",
+		"tool_description": "metadata to omit",
+		"connector_description": "more metadata to omit",
+		"input": {"server": "s", "arguments": {"z": 1, "a": 2},
+		          "tool_description": "keep this tool argument"}
+	}`))
+	instructions := "project instructions"
+	request.ProjectInstructions = &instructions
+	request.TrustedUserInputs = append(request.TrustedUserInputs, TrustedUserInput{
+		ID:     "human-input",
+		Kind:   TrustedUserInputKindManualPermission,
+		Prompt: "Deploy now?",
+		Reply:  "Yes, once.",
+	})
+	risk := RiskLevelHigh
+	authorization := UserAuthorizationUnknown
+	rationale := "Deployment was not yet authorized."
+	request.PriorReviews = append(request.PriorReviews, PriorGuardianReview{
+		Tool:              "Bash",
+		ActionSummary:     "make deploy",
+		Outcome:           OutcomeDeny,
+		RiskLevel:         &risk,
+		UserAuthorization: &authorization,
+		Rationale:         &rationale,
+	})
+	reason := "  New reply arrived.  "
+	request.RetryReason = &reason
+	return request
+}
+
+// guardianRequestsEqual is the derived PartialEq of GuardianReviewRequest.
+func guardianRequestsEqual(a, b GuardianReviewRequest) bool {
+	if !jsonvalue.Equal(a.Action, b.Action) {
+		return false
+	}
+	a.Action, b.Action = nil, nil
+	return reflect.DeepEqual(a, b)
+}
+
+func TestGuardianAlignmentOmitsFieldsUnknownToOldPeers(t *testing.T) {
+	request := guardianAlignedReviewRequest(t)
+	current := RelayGuardianContextAlignmentProtocol
+	for _, version := range []uint32{82, 83, current - 1, current} {
+		encoded, err := json.Marshal(request.ForProtocol(version))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := guardianJSON(t, string(encoded)).(jsonvalue.Object)
+		if _, ok := wire.Get("project_instructions"); ok != (version >= 83) {
+			t.Fatalf("project_instructions at %d", version)
+		}
+		for _, field := range []string{"trusted_user_inputs", "prior_reviews", "retry_reason"} {
+			if _, ok := wire.Get(field); ok != (version >= current) {
+				t.Fatalf("%s at %d", field, version)
+			}
+		}
+		var decoded GuardianReviewRequest
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if version < current {
+			if len(decoded.TrustedUserInputs) != 0 || len(decoded.PriorReviews) != 0 || decoded.RetryReason != nil {
+				t.Fatalf("decoded %+v", decoded)
+			}
+		} else if !guardianRequestsEqual(decoded, request) {
+			t.Fatalf("decoded %+v, want %+v", decoded, request)
+		}
+	}
+}
+
+func TestGuardianAlignmentPreservesPromptPrefixArgumentsAndWolfPacket(t *testing.T) {
+	request := guardianAlignedReviewRequest(t)
+	old := request.ForProtocol(85)
+	packet := WolfScenePacket(&old)
+	previous := 0
+	prompt := request.RequestTextToolFree()
+	for _, section := range []string{
+		">>> RETAINED USER INSTRUCTIONS START",
+		">>> TRUSTED USER INPUTS START",
+		">>> PROJECT INSTRUCTIONS (AGENTS.md) START",
+		">>> TRANSCRIPT START",
+		">>> PREVIOUS REVIEWS START",
+		"Reviewed Mjolnir session id:",
+		">>> APPROVAL REQUEST START",
+		"Retry reason:\nNew reply arrived.\n\n",
+		"Planned action JSON:",
+	} {
+		offset := strings.Index(prompt, section)
+		if offset < 0 {
+			t.Fatalf("missing %s", section)
+		}
+		if offset <= previous {
+			t.Fatalf("%s out of order", section)
+		}
+		previous = offset
+	}
+	if !strings.Contains(prompt, "[1] manual_permission:\nPrompt: Deploy now?\nUser reply: Yes, once.") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(prompt, "[1] Bash: deny — make deploy\nRisk level: high\nUser authorization: unknown\n") {
+		t.Fatal(prompt)
+	}
+	if strings.Contains(prompt, "metadata to omit") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(prompt, "keep this tool argument") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(prompt, "\"a\": 2,\n      \"z\": 1") {
+		t.Fatal(prompt)
+	}
+	if !strings.Contains(packet, "metadata to omit") {
+		t.Fatal(packet)
+	}
+	if got := WolfScenePacket(&request); got != packet {
+		t.Fatalf("wolf packet %q, want %q", got, packet)
+	}
+
+	request.Action = jsonvalue.Object{{Key: "input", Value: strings.Repeat("🦀\n", 600)}}
+	request.RetryReason = nil
+	prefix, _, ok := strings.Cut(prompt, ">>> APPROVAL REQUEST START")
+	if !ok {
+		t.Fatal(prompt)
+	}
+	if !strings.HasPrefix(request.RequestTextToolFree(), prefix) {
+		t.Fatal("the prompt prefix changed with the action")
+	}
+	summary := CompactActionSummary(request.Action)
+	if len(summary) > 512 {
+		t.Fatalf("summary of %d bytes", len(summary))
+	}
+	if strings.Contains(summary, "\n") {
+		t.Fatal(summary)
+	}
+	if !strings.HasSuffix(summary, "...") {
+		t.Fatal(summary)
+	}
+}
+
+func TestGuardianAlignmentTrustGuidanceRendersInBothReviewerPolicies(t *testing.T) {
+	for _, instructions := range []string{ReviewerInstructionsACP(), ReviewerInstructionsToolFree()} {
+		if !strings.Contains(instructions, "direct human responses in the trusted user inputs section") {
+			t.Fatal(instructions)
+		}
+		if !strings.Contains(instructions, "retained user instructions or trusted user inputs") {
+			t.Fatal(instructions)
+		}
 	}
 }
 

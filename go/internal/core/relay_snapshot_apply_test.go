@@ -56,6 +56,112 @@ func relaySnapshotObject(t *testing.T, snapshot RelaySnapshot) map[string]json.R
 	return object
 }
 
+func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testing.T) {
+	snapshot := NewRelaySnapshot("forms")
+	replay := snapshot.Clone()
+	apply := func(observation RelayObservation) {
+		t.Helper()
+		event := RelayEvent{
+			Format:       RelayEventFormatV2,
+			Ordinal:      snapshot.LatestOrdinal + 1,
+			RecordedAtMs: 1,
+			Observation:  observation,
+		}
+		digest, err := RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Digest = digest
+		if err := ApplyRelayEvent(&snapshot, &event); err != nil {
+			t.Fatal(err)
+		}
+		wire, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded RelayEvent
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplyRelayEvent(&replay, &decoded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := func(value string) *string { return &value }
+
+	for _, tc := range []struct {
+		id         string
+		permission bool
+		action     string
+		reply      *string
+	}{
+		{"ask", false, "accept", text("  Keep it local.  ")},
+		{"permission", true, "decline", nil},
+		{"automatic", false, "away", nil},
+		{"cancellation", false, "cancel", text("Cancelled")},
+	} {
+		request := ElicitationRequest{
+			ID:      tc.id,
+			Message: "  Proceed?  ",
+			Fields:  []ElicitationField{},
+		}
+		if tc.permission {
+			request.ToolPermission = &ToolPermissionForm{Skip: true}
+		}
+		reply := tc.reply
+		if tc.permission {
+			reply = text(request.ReplyText(&ElicitationResponse{Action: ElicitationResponseDecline}))
+		}
+		apply(RelayObservationElicitationRequested{Request: request})
+		apply(RelayObservationElicitationResolved{ElicitationID: tc.id, Action: tc.action, Reply: reply})
+	}
+	for _, id := range []string{"ask", ToolPermissionIDPrefix + "missing-request"} {
+		apply(RelayObservationElicitationResolved{ElicitationID: id, Action: "accept", Reply: text("Yes")})
+	}
+
+	inputs := snapshot.TrustedUserInputsClone()
+	if !reflect.DeepEqual(inputs, replay.TrustedUserInputsClone()) {
+		t.Fatalf("replayed %#v, want %#v", replay.TrustedUserInputsClone(), inputs)
+	}
+	restored := roundTripRelaySnapshot(t, snapshot)
+	if !reflect.DeepEqual(inputs, restored.TrustedUserInputsClone()) {
+		t.Fatalf("restored %#v, want %#v", restored.TrustedUserInputsClone(), inputs)
+	}
+	if len(inputs) != 4 {
+		t.Fatalf("inputs %#v", inputs)
+	}
+	if inputs[0].ID == inputs[2].ID {
+		t.Fatal("a legacy form ID can be reused")
+	}
+	for _, check := range []struct {
+		got, want any
+	}{
+		{inputs[0].Kind, TrustedUserInputKindUserAnswer},
+		{inputs[0].Prompt, "Proceed?"},
+		{inputs[0].Reply, "Keep it local."},
+		{inputs[1].Kind, TrustedUserInputKindManualPermission},
+		{inputs[1].Prompt, "Proceed?"},
+		{inputs[1].Reply, "Skipped"},
+		{inputs[2].Kind, TrustedUserInputKindUserAnswer},
+		{inputs[2].Reply, "Yes"},
+		{inputs[3].Kind, TrustedUserInputKindManualPermission},
+		{inputs[3].Prompt, ""},
+	} {
+		if check.got != check.want {
+			t.Fatalf("got %#v, want %#v in %#v", check.got, check.want, inputs)
+		}
+	}
+
+	apply(RelayObservationCommandQueued{CommandID: "clear", Command: RelayCommandClearContext{}, CreatedAtMs: 1})
+	apply(RelayObservationCommandCompleted{
+		CommandID: "clear",
+		Outcome:   RelayCommandOutcomeContextCleared{NativeSessionID: "new"},
+	})
+	if len(snapshot.TrustedUserInputsClone()) != 0 || len(replay.TrustedUserInputsClone()) != 0 {
+		t.Fatalf("inputs survived the clear: %#v %#v", snapshot.TrustedUserInputs, replay.TrustedUserInputs)
+	}
+}
+
 func TestAutomaticFormResolutionPreservesRequestButPersonAnswerClearsIt(t *testing.T) {
 	snapshot := NewRelaySnapshot("forms")
 	snapshot.Request = &OpenRequest{Question: InferredQuestion{TurnID: "original", CompletedOrdinal: 1}}

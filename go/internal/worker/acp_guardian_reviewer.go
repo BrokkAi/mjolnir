@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,6 +80,8 @@ func acpReviewErrorReviewFailed(err error) *acpReviewError {
 // review, counting a retry on a fresh reviewer and a reminder for a reply
 // without a verdict.
 const maxReviewAttempts = 3
+
+const staleAuthorizationRetryReason = "New user authorization arrived while the previous review was in flight."
 
 // reviewerExitGrace is how long a retiring reviewer bridge gets to reap its
 // process group after its stdin closes, the grace runBridge gives the
@@ -196,9 +199,13 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 		switch outcome := outcome.(type) {
 		case core.GuardianReviewOutcomeUseAcpFallback:
 		case core.GuardianReviewOutcomeAllow:
-			return g.recordVerdict(nil)
+			return GuardianDecisionAllow{Review: guardianPriorReview(action, core.OutcomeAllow, nil, nil, nil)}
 		case core.GuardianReviewOutcomeDeny:
-			return g.recordVerdict(&outcome.Rationale)
+			risk, authorization, rationale := outcome.RiskLevel, outcome.UserAuthorization, outcome.Rationale
+			return GuardianDecisionDeny{
+				Review:    guardianPriorReview(action, core.OutcomeDeny, &risk, &authorization, &rationale),
+				Rationale: outcome.Rationale,
+			}
 		case core.GuardianReviewOutcomeAskPerson:
 			if outcome.Reason == core.GuardianDisabledReason {
 				return GuardianDecisionAskPerson{Reason: outcome.Reason}
@@ -233,6 +240,8 @@ func (g *Guardian) reviewRemotely(
 			return result.Decision, nil
 		}
 		evidence = current
+		reason := staleAuthorizationRetryReason
+		evidence.request.RetryReason = &reason
 		slog.Info("the person wrote during a guardian review; reviewing again", "target", "mj_guardian")
 	}
 }
@@ -269,24 +278,51 @@ func (g *Guardian) reviewOverACP(ctx context.Context, toolCallID string, action 
 		"outcome", string(outcome), "reviewer_outcome", string(assessment.Outcome),
 		"risk_level", string(assessment.RiskLevel), "user_authorization", string(assessment.UserAuthorization),
 		"elapsed_ms", time.Since(started).Milliseconds())
+	risk, authorization := assessment.RiskLevel, assessment.UserAuthorization
+	review := guardianPriorReview(action, outcome, &risk, &authorization, &assessment.Rationale)
 	if outcome == core.OutcomeDeny {
-		return g.recordVerdict(&assessment.Rationale)
+		return GuardianDecisionDeny{Rationale: assessment.Rationale, Review: review}
 	}
-	return g.recordVerdict(nil)
+	return GuardianDecisionAllow{Review: review}
 }
 
-// recordVerdict records the review on the turn's denial breaker; a nil
-// rationale is an allow.
-func (g *Guardian) recordVerdict(rationale *string) GuardianDecision {
-	tripped := g.spec.TurnContext.RecordGuardianReview(rationale != nil)
-	if rationale == nil {
-		return GuardianDecisionAllow{}
+// guardianPriorReview is a settled verdict as the next reviews are shown it.
+func guardianPriorReview(
+	action any,
+	outcome core.Outcome,
+	riskLevel *core.RiskLevel,
+	userAuthorization *core.UserAuthorization,
+	rationale *string,
+) core.PriorGuardianReview {
+	tool := "tool"
+	if object, ok := action.(jsonvalue.Object); ok {
+		if value, ok := object.Get("tool"); ok {
+			if text, ok := value.(string); ok {
+				tool = text
+			}
+		}
 	}
-	text := *rationale
-	if tripped {
-		text += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
+	review := core.PriorGuardianReview{
+		Tool:              core.TrimMiddle(tool),
+		ActionSummary:     core.CompactActionSummary(action),
+		Outcome:           outcome,
+		RiskLevel:         riskLevel,
+		UserAuthorization: userAuthorization,
 	}
-	return GuardianDecisionDeny{Rationale: text}
+	if rationale != nil && strings.TrimSpace(*rationale) != "" {
+		trimmed := core.TrimMiddle(*rationale)
+		review.Rationale = &trimmed
+	}
+	return review
+}
+
+// recordSettledReview records a verdict the harness was given: in the
+// session's review history and on the turn's denial breaker. Returns whether
+// this denial tripped the breaker.
+func (g *Guardian) recordSettledReview(review core.PriorGuardianReview) bool {
+	denied := review.Outcome == core.OutcomeDeny
+	g.spec.TurnContext.RecordPriorGuardianReview(review)
+	return g.spec.TurnContext.RecordGuardianReview(denied)
 }
 
 func (g *Guardian) collectEvidence(toolCallID string, action any, projectInstructions *string) ReviewEvidence {
@@ -306,8 +342,8 @@ func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID strin
 		}
 	}()
 	attempts := 0
+	evidence := g.collectEvidence(toolCallID, action, projectInstructions)
 	for {
-		evidence := g.collectEvidence(toolCallID, action, projectInstructions)
 		prompt := []schema.ContentBlock{
 			reviewerText(core.ReviewerInstructionsACP()),
 			reviewerText(evidence.request.RequestText()),
@@ -320,6 +356,9 @@ func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID strin
 		if !current.personWroteSince(&evidence) {
 			return assessment, nil
 		}
+		evidence = current
+		reason := staleAuthorizationRetryReason
+		evidence.request.RetryReason = &reason
 		slog.Info("the person wrote during a guardian review; reviewing again", "target", "mj_guardian")
 	}
 }

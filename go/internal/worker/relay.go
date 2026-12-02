@@ -1148,6 +1148,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		relay.restoreTurnContext()
 	}
 	relay.turnContext.SetAuthorizationContext(relay.snapshot.AuthorizationContext())
+	relay.turnContext.SetTrustedUserInputs(relay.snapshot.TrustedUserInputsClone())
 	// Live-only work cannot be reconstructed on reopen. Nor can replay prove
 	// an idle transition that was not yet saved with the snapshot.
 	replayed := relay.snapshot.LatestOrdinal > snapshotOrdinal

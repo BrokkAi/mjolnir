@@ -37,7 +37,9 @@ type turnContextState struct {
 	// guardianReviews are Mjolnir guardian reviews in this request. A new
 	// request starts with none; a recovery continues the same request and
 	// keeps them.
-	guardianReviews guardianReviews
+	guardianReviews      guardianReviews
+	trustedUserInputs    []core.TrustedUserInput
+	priorGuardianReviews []core.PriorGuardianReview
 }
 
 // guardianReviews is Codex's per-turn guardian denial circuit breaker
@@ -167,17 +169,19 @@ func (c *TurnContext) resetRequest(commandID *string, prompt *string) bool {
 		return false
 	}
 	*state = turnContextState{
-		generation:          generation,
-		parentActivity:      &now,
-		decisionLog:         state.decisionLog,
-		authorization:       state.authorization,
-		userPromptTail:      userPromptTail,
-		backgroundCommands:  state.backgroundCommands,
-		queuedCommands:      state.queuedCommands,
-		backgroundInventory: state.backgroundInventory,
-		nativeAgentIDs:      state.nativeAgentIDs,
-		sessionID:           state.sessionID,
-		summary:             state.summary,
+		generation:           generation,
+		parentActivity:       &now,
+		decisionLog:          state.decisionLog,
+		authorization:        state.authorization,
+		userPromptTail:       userPromptTail,
+		backgroundCommands:   state.backgroundCommands,
+		queuedCommands:       state.queuedCommands,
+		backgroundInventory:  state.backgroundInventory,
+		nativeAgentIDs:       state.nativeAgentIDs,
+		sessionID:            state.sessionID,
+		summary:              state.summary,
+		trustedUserInputs:    state.trustedUserInputs,
+		priorGuardianReviews: state.priorGuardianReviews,
 	}
 	return true
 }
@@ -447,6 +451,44 @@ func (c *TurnContext) RenderTranscript(limit int) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.state.summary.Render(limit)
+}
+
+func (c *TurnContext) SetTrustedUserInputs(inputs []core.TrustedUserInput) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.trustedUserInputs = inputs
+}
+
+func (c *TurnContext) TrustedUserInputs() []core.TrustedUserInput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.state.trustedUserInputs)
+}
+
+func (c *TurnContext) RecordPriorGuardianReview(review core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reviews := c.state.priorGuardianReviews
+	if len(reviews) == guardianDenialWindow {
+		reviews = slices.Delete(reviews, 0, 1)
+	}
+	c.state.priorGuardianReviews = append(reviews, review)
+}
+
+func (c *TurnContext) PriorGuardianReviews() []core.PriorGuardianReview {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reviews := make([]core.PriorGuardianReview, len(c.state.priorGuardianReviews))
+	for index, review := range c.state.priorGuardianReviews {
+		reviews[index] = core.DeepClone(review)
+	}
+	return reviews
+}
+
+func (c *TurnContext) ClearPriorGuardianReviews() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.priorGuardianReviews = nil
 }
 
 // GuardianTripped reports whether the guardian's denials tripped the breaker

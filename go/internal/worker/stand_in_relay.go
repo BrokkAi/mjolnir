@@ -913,7 +913,7 @@ func ServeLeasedRelay() {
 			case err == nil:
 				var pending core.GuardianReviewRequest
 				standInMust(json.Unmarshal(body, &pending), "decode the stand-in guardian request")
-				requests = append(requests, pending)
+				requests = append(requests, pending.ForProtocol(request.ProtocolVersion))
 			case !errors.Is(err, fs.ErrNotExist):
 				panic(fmt.Sprintf("read stand-in guardian queue: %v", err))
 			}

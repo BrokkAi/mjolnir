@@ -918,6 +918,8 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	switch observed := event.Observation.(type) {
 	case core.RelayObservationCommandStarted:
 		authorizationChanged = true
+	case core.RelayObservationElicitationResolved:
+		authorizationChanged = observed.Reply != nil
 	case core.RelayObservationCommandQueued:
 		_, authorizationChanged = observed.Command.(core.RelayCommandSeedAssessmentContext)
 	case core.RelayObservationCommandCompleted:
@@ -932,6 +934,12 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	}
 	if authorizationChanged {
 		r.turnContext.SetAuthorizationContext(r.snapshot.AuthorizationContext())
+		r.turnContext.SetTrustedUserInputs(r.snapshot.TrustedUserInputsClone())
+	}
+	if completed, ok := event.Observation.(core.RelayObservationCommandCompleted); ok {
+		if _, cleared := completed.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
+			r.turnContext.ClearPriorGuardianReviews()
+		}
 	}
 	invalidates := r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed
