@@ -3705,16 +3705,24 @@ func (d *SessionDiff) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(d))
 }
 
-// gitRequireJSONFields fails as serde does when a JSON object lacks a field
-// without a default.
+// gitRequireJSONFields fails as serde does for a struct whose fields without
+// a default, none of them an Option, are names: on a null where the struct
+// belongs, and on such a field that is absent or null.
 func gitRequireJSONFields(data []byte, names ...string) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return errors.New("invalid type: null, expected a struct")
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	for _, name := range names {
-		if _, ok := fields[name]; !ok {
+		value, ok := fields[name]
+		if !ok {
 			return fmt.Errorf("missing field `%s`", name)
+		}
+		if string(bytes.TrimSpace(value)) == "null" {
+			return fmt.Errorf("invalid type: null for field `%s`", name)
 		}
 	}
 	return nil
