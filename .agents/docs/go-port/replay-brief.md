@@ -56,7 +56,8 @@ the one writing agent may move it.
      When the Go copy is already ahead of the tip, because an
      `already-applied` commit changed it, apply the commit's diff to the copy
      instead and say so in the commit body. Delete the copy when the commit
-     deletes the file. Never edit a copy to fit Go output. Do not run
+     deletes the file; keep a copy whose Rust file stays, even when nothing
+     reads it any more. Never edit a copy to fit Go output. Do not run
      `go/scripts/sync-assets.sh` during the replay; it copies from the
      working tree, which is at the target.
    - `new-file`: a new fixture or asset in a ported crate. Copy it into the
@@ -109,6 +110,13 @@ the one writing agent may move it.
      older parent. Where `go/` already has the other side's changes, apply
      what the commit intends so the result matches the Rust tree at the
      step's tip.
+   - Go-only helpers: a helper with no Rust counterpart that sits beside code
+     the commit removes moves to the file of the code that still uses it, or
+     goes when nothing does.
+   - Differences from Rust made on purpose are explained in a comment where
+     they are (for example `claimPendingForDispatch` in the worker, which
+     closes a race Rust's two lock holds leave open). Keep them when a commit
+     changes the code around them, and say so in the commit body.
    - A defect you find in existing Go code that the commit does not touch:
      report it, do not fix it in the replay commit.
 
@@ -140,7 +148,8 @@ the one writing agent may move it.
    files now say the same thing, including anything the merge itself
    resolved. Put any correction in that last commit. Then set
    `replayed-through` in `go/RUST_TARGET` to the step's tip, in that same
-   commit.
+   commit. A step with nothing to replay needs no commit: the next step's tip
+   covers it.
 
 6. Commit only the files you changed (`git add <paths>`, never `git add -A`):
 

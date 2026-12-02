@@ -133,6 +133,13 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: a test daemon at 3dde0c11b (codex-acp pin 1.15.0) removed the live instance's unleased codex-acp 1.15.1 install from the shared `~/.cache/mjolnir/harnesses/codex` when it installed its own pin; the live daemon reinstalls its pin when it next needs it. Named instances' viewer ports (38000 to 38999) lie inside Linux's ephemeral port range, so a TIME-WAIT socket on the port can make a test daemon's viewer fail to bind ("Port 38456 is already in use") until it clears.
 
+- Observation: Rust tests on a current-thread runtime treat every stretch of code without an await point as atomic; the same test in Go can see inside it, because a goroutine can take a lock between any two holds. `TestCheckpointWaitsForAnInFlightConfigCommand` failed on every run for that reason, and the state it saw was a real race in both builds: a checkpoint barrier admitted but not yet ready, which a dropped controller connection turns into a stopped coordinator. The Go worker now does both under one hold (`claimPendingForDispatch`), a deliberate difference from Rust; the Rust worker, which runs four threads, still has the two holds. This is the second case after 5d486c4b4, and more are likely to show up as flaky Go tests.
+  Evidence: 5 of 5 failures on the pre-replay code; with the barrier cancelled in the gap the coordinator ended with "unknown relay command barrier-after-config", 3 of 3; 200 passes under the race detector with the fix. Rust: `mj-worker/src/worker_runtime/unix/dispatch.rs`, `dispatch_pending`.
+
+- Observation: in the container the replay runs in, three Go tests fail for reasons outside the code. `TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability` (checkpoint): git 2.43 cannot `git stash` in a SHA-256 repository, which plain git reproduces. `TestStoredProfileContentThatCannotBeCopiedFailsTheUpload` (workerstaging): the container runs as root, which reads the file the test makes unreadable. The `worker` and `tui` packages take about 10 and 17 minutes whole, longer than Go's default test timeout, so they need `-timeout`.
+
+- Observation: Rust 7adf3754c moves agent-client-protocol to 5.5.1. The Go build stays on `github.com/BrokkAi/acp-go` v0.14.0; no replayed code has needed a newer schema yet, and nobody has checked whether acp-go carries what 5.5.1 added.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
