@@ -1869,12 +1869,31 @@ func (d *DashboardState) quotaRows() []QuotaRow {
 }
 
 func (d *DashboardState) selectedQuotaRow() QuotaRow {
-	pools := d.quotaPools()
-	rows := selectableRows(pools, d.quotaExpanded)
+	providers := d.quotaPools()
+	rows := selectableRows(providers, d.quotaExpanded)
+	selected := d.quotaSelection
+	if selected == nil {
+		if len(rows) > 0 {
+			return rows[0]
+		}
+		return nil
+	}
+	if slices.Contains(rows, selected) {
+		return selected
+	}
 	// A profile's row can change type between refreshes (a status row
-	// becomes a pool or lane after its first reading, and back on a failure),
-	// so follow the profile to its row or the pool it joined before falling
-	// back to its previous pool.
+	// becomes a pool or lane after its first reading, and back on a
+	// failure), so follow the profile to its row or the pool it joined,
+	// then its previous pool, then its provider's first row.
+	var provider *ProviderQuota
+	findProvider := func(matches func(*ProviderQuota) bool) *ProviderQuota {
+		for p := range providers {
+			if matches(&providers[p]) {
+				return &providers[p]
+			}
+		}
+		return nil
+	}
 	profileRow := func(id string) QuotaRow {
 		for _, row := range rows {
 			switch row := row.(type) {
@@ -1888,40 +1907,38 @@ func (d *DashboardState) selectedQuotaRow() QuotaRow {
 				}
 			}
 		}
-		for _, row := range rows {
-			pool, ok := row.(QuotaRowPool)
-			if !ok {
-				continue
-			}
-			for _, provider := range pools {
-				index := slices.IndexFunc(provider.Pools, func(candidate QuotaPool) bool { return candidate.Key == pool.Key })
-				if index < 0 {
-					continue
+		for _, provider := range providers {
+			for _, pool := range provider.Pools {
+				if slices.ContainsFunc(pool.Members, func(member PoolMember) bool { return member.ID == id }) {
+					return QuotaRowPool{Key: pool.Key}
 				}
-				if slices.ContainsFunc(provider.Pools[index].Members, func(member PoolMember) bool { return member.ID == id }) {
-					return row
-				}
-				break
 			}
-		}
-		return nil
-	}
-	if selected := d.quotaSelection; selected != nil {
-		if slices.Contains(rows, selected) {
-			return selected
-		}
-		var followed QuotaRow
-		switch selected := selected.(type) {
-		case QuotaRowProfile:
-			followed = profileRow(selected.ID)
-		case QuotaRowLane:
-			followed = profileRow(selected.ID)
-		}
-		if followed != nil {
-			return followed
 		}
 		if key, ok := selected.pool(); ok && slices.Contains(rows, QuotaRow(QuotaRowPool{Key: key})) {
 			return QuotaRowPool{Key: key}
+		}
+		return nil
+	}
+	switch selected := selected.(type) {
+	case QuotaRowProfile, QuotaRowLane:
+		var id string
+		if profile, ok := selected.(QuotaRowProfile); ok {
+			id = profile.ID
+		} else {
+			id = selected.(QuotaRowLane).ID
+		}
+		if row := profileRow(id); row != nil {
+			return row
+		}
+		provider = findProvider(func(provider *ProviderQuota) bool { return provider.hasProfile(id) })
+	case QuotaRowPool:
+		provider = findProvider(func(provider *ProviderQuota) bool { return provider.Provider == selected.Key.Provider })
+	case QuotaRowProviderText:
+		provider = findProvider(func(provider *ProviderQuota) bool { return provider.Provider == selected.Provider })
+	}
+	if provider != nil {
+		if row := provider.firstRow(); row != nil {
+			return row
 		}
 	}
 	if len(rows) > 0 {
@@ -1935,20 +1952,37 @@ func (d *DashboardState) toggleQuotaPool() {
 	if row == nil {
 		return
 	}
-	key, ok := row.pool()
-	if !ok {
-		return
-	}
-	_, lane := row.(QuotaRowLane)
-	if index := slices.Index(d.quotaExpanded, key); lane || index >= 0 {
-		if index >= 0 {
-			d.quotaExpanded = slices.Delete(d.quotaExpanded, index, index+1)
+	toggle := func(group QuotaGroup) {
+		if !quotaGroupsRemove(&d.quotaExpanded, group) {
+			quotaGroupsInsert(&d.quotaExpanded, group)
 		}
-	} else {
-		at, _ := slices.BinarySearchFunc(d.quotaExpanded, key, PoolKey.compare)
-		d.quotaExpanded = slices.Insert(d.quotaExpanded, at, key)
 	}
-	d.quotaSelection = QuotaRowPool{Key: key}
+	switch row := row.(type) {
+	case QuotaRowPool:
+		toggle(QuotaGroupPool{Key: row.Key})
+		d.quotaSelection = QuotaRowPool{Key: row.Key}
+	case QuotaRowLane:
+		quotaGroupsRemove(&d.quotaExpanded, QuotaGroupPool{Key: row.Key})
+		d.quotaSelection = QuotaRowPool{Key: row.Key}
+	case QuotaRowProviderText:
+		toggle(QuotaGroupProvider{Provider: row.Provider})
+		d.quotaSelection = QuotaRowProviderText{Provider: row.Provider}
+	case QuotaRowProfile:
+		providers := d.quotaPools()
+		index := slices.IndexFunc(providers, func(provider ProviderQuota) bool { return provider.hasProfile(row.ID) })
+		if index < 0 {
+			return
+		}
+		provider := &providers[index]
+		if len(provider.Pools) == 0 {
+			quotaGroupsRemove(&d.quotaExpanded, QuotaGroupProvider{Provider: provider.Provider})
+		} else {
+			for _, pool := range provider.Pools {
+				quotaGroupsRemove(&d.quotaExpanded, QuotaGroupPool{Key: pool.Key})
+			}
+		}
+		d.quotaSelection = provider.firstRow()
+	}
 	quota := FocusQuota
 	d.recenterOnSelection = &quota
 }

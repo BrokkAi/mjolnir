@@ -519,7 +519,10 @@ pub(super) fn collect_native_tree(
         });
     if metadata.is_dir() {
         if harness == HarnessKind::Antigravity
-            && path.strip_prefix(home).ok() == Some(antigravity_scratch(session_id).as_path())
+            && path
+                .strip_prefix(home)
+                .ok()
+                .is_some_and(|relative| !should_descend_antigravity_dir(relative, session_id))
         {
             return Ok(());
         }
@@ -629,26 +632,108 @@ pub(super) fn is_opencode_native_artifact(relative_path: &Path) -> bool {
 /// Where agy keeps one SQLite database per conversation, named by the ACP
 /// session ID, and the directory per conversation beside it.
 pub(super) const ANTIGRAVITY_CONVERSATIONS: &str = "antigravity-cli/conversations";
+#[cfg(test)]
 pub(super) const ANTIGRAVITY_BRAIN: &str = "antigravity-cli/brain";
 
-/// A native session's own agy files: its conversation database, and
-/// everything under its `brain` directory (the full text of long tool output,
-/// which the conversation points the model at, and agy's artifacts). Never
-/// the login, the logs, the indexes shared by all conversations, or another
-/// conversation's files. The walk never enters the conversation's
-/// [`antigravity_scratch`] directory. The database's `-wal` and `-shm` files
-/// are not selected: the snapshot taken of the database already holds their
-/// pages.
+/// A native session's own agy files: its conversation database, user-facing
+/// artifacts directly under its `brain` directory, and the two top-level
+/// transcript logs under `.system_generated/logs/` that Mjolnir reads for
+/// handoff and indexing. Never the login, shared indexes, another
+/// conversation's files, the conversation's `scratch` directory, or agy's
+/// unbounded `.system_generated/` runtime clutter (`steps/`, `logs/chunks/`,
+/// `tasks/`, `messages/`, `subagents/`, or nested task `.system_generated/`).
+/// The database's `-wal` and `-shm` files are not selected: the snapshot taken
+/// of the database already holds their pages.
 pub(super) fn is_antigravity_native_artifact(relative_path: &Path, session_id: &str) -> bool {
-    relative_path == Path::new(ANTIGRAVITY_CONVERSATIONS).join(format!("{session_id}.db"))
-        || relative_path == Path::new(ANTIGRAVITY_CONVERSATIONS).join(format!("{session_id}.pb"))
-        || relative_path.starts_with(Path::new(ANTIGRAVITY_BRAIN).join(session_id))
+    let mut components = relative_path.components();
+    if components.next() != Some(Component::Normal("antigravity-cli".as_ref())) {
+        return false;
+    }
+    match components.next() {
+        Some(Component::Normal(dir)) if dir == "conversations" => {
+            let Some(Component::Normal(file)) = components.next() else {
+                return false;
+            };
+            components.next().is_none()
+                && file.to_str().is_some_and(|name| {
+                    name.strip_prefix(session_id)
+                        .is_some_and(|suffix| suffix == ".db" || suffix == ".pb")
+                })
+        }
+        Some(Component::Normal(dir)) if dir == "brain" => {
+            let Some(Component::Normal(id)) = components.next() else {
+                return false;
+            };
+            id == session_id && antigravity_brain_file_selected(components.as_path())
+        }
+        _ => false,
+    }
 }
 
-/// The agent's own working directory inside a conversation's `brain`, kept
-/// out of checkpoints like `/tmp`, so `collect_native_tree` does not descend
-/// into it. Agents fill it with throwaway copies: one held 101 copies of a
-/// project tree, 260,000 files in 11 GB.
+/// Whether `collect_native_tree` should descend into a directory under an
+/// Antigravity harness home. Mirrors [`is_antigravity_native_artifact`] so the
+/// walk skips unrelated conversations, `scratch/` (where agents can stash
+/// throwaway project copies), and agy's unbounded `.system_generated/` subtrees
+/// (such as `steps/`, which holds one `output.txt` per tool call and can push
+/// the checkpoint manifest past its 8 MiB cap) without even calling `read_dir`
+/// on them.
+fn should_descend_antigravity_dir(relative: &Path, session_id: &str) -> bool {
+    let mut components = relative.components();
+    if components.next() != Some(Component::Normal("antigravity-cli".as_ref())) {
+        return false;
+    }
+    match components.next() {
+        Some(Component::Normal(dir)) if dir == "conversations" => components.next().is_none(),
+        Some(Component::Normal(dir)) if dir == "brain" => match components.next() {
+            None => true,
+            Some(Component::Normal(id)) if id == session_id => {
+                antigravity_brain_dir_selected(components.as_path())
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn antigravity_brain_dir_selected(sub: &Path) -> bool {
+    let mut components = sub.components();
+    match components.next() {
+        None => true,
+        Some(Component::Normal(first)) if first == "scratch" => false,
+        Some(Component::Normal(first)) if first == ".system_generated" => match components.next() {
+            None => true,
+            Some(Component::Normal(second)) if second == "logs" => components.next().is_none(),
+            _ => false,
+        },
+        _ => !sub
+            .components()
+            .any(|component| component == Component::Normal(".system_generated".as_ref())),
+    }
+}
+
+fn antigravity_brain_file_selected(sub: &Path) -> bool {
+    let mut components = sub.components();
+    match components.next() {
+        None => false,
+        Some(Component::Normal(first)) if first == "scratch" => false,
+        Some(Component::Normal(first)) if first == ".system_generated" => {
+            matches!(
+                (components.next(), components.next(), components.next()),
+                (
+                    Some(Component::Normal(second)),
+                    Some(Component::Normal(file)),
+                    None
+                ) if second == "logs"
+                    && (file == "transcript.jsonl" || file == "transcript_full.jsonl")
+            )
+        }
+        _ => !sub
+            .components()
+            .any(|component| component == Component::Normal(".system_generated".as_ref())),
+    }
+}
+
+#[cfg(test)]
 fn antigravity_scratch(session_id: &str) -> PathBuf {
     Path::new(ANTIGRAVITY_BRAIN)
         .join(session_id)

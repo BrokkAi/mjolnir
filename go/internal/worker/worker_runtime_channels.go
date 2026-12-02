@@ -41,9 +41,13 @@ type boundedChannel[T any] struct {
 }
 
 // boundedPermit is one reserved slot of a boundedChannel (Rust:
-// mpsc::Permit). Exactly one of send or release must be called.
+// mpsc::Permit, which send consumes). Exactly one of send or release must be
+// called; a second use panics, since it would free a slot twice and let the
+// channel overfill.
 type boundedPermit[T any] struct {
 	channel *boundedChannel[T]
+	// used is set under channel.mu by send or release.
+	used bool
 }
 
 var (
@@ -123,14 +127,14 @@ func (c *boundedChannel[T]) availableCapacity() int {
 }
 
 // tryReserve reserves one slot; false when the channel is full or closed.
-func (c *boundedChannel[T]) tryReserve() (boundedPermit[T], bool) {
+func (c *boundedChannel[T]) tryReserve() (*boundedPermit[T], bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.isClosedLocked() || c.availableLocked() <= 0 {
-		return boundedPermit[T]{}, false
+		return nil, false
 	}
 	c.reserved++
-	return boundedPermit[T]{channel: c}, true
+	return &boundedPermit[T]{channel: c}, true
 }
 
 // trySend sends without waiting: errChannelFull or errChannelClosed when it
@@ -186,19 +190,28 @@ func (c *boundedChannel[T]) send(ctx context.Context, value T) error {
 // Sender::reserve); errChannelClosed once the receiver is gone, ctx.Err()
 // once ctx ends. A caller reserves before it records anything the value
 // reports, so a failed reservation leaves nothing recorded.
-func (c *boundedChannel[T]) reserve(ctx context.Context) (boundedPermit[T], error) {
+func (c *boundedChannel[T]) reserve(ctx context.Context) (*boundedPermit[T], error) {
 	if err := c.waitFor(ctx, func() { c.reserved++ }); err != nil {
-		return boundedPermit[T]{}, err
+		return nil, err
 	}
-	return boundedPermit[T]{channel: c}, nil
+	return &boundedPermit[T]{channel: c}, nil
+}
+
+// useLocked marks the permit used, panicking on a second use.
+func (p *boundedPermit[T]) useLocked() {
+	if p.used {
+		panic("bounded channel permit used twice")
+	}
+	p.used = true
+	p.channel.reserved--
 }
 
 // send queues value in the reserved slot without waiting.
-func (p boundedPermit[T]) send(value T) {
+func (p *boundedPermit[T]) send(value T) {
 	c := p.channel
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.reserved--
+	p.useLocked()
 	if c.isClosedLocked() {
 		// Rust's Permit::send to a dropped receiver drops the value.
 		c.notifyLocked()
@@ -209,11 +222,11 @@ func (p boundedPermit[T]) send(value T) {
 }
 
 // release gives the reserved slot back unused.
-func (p boundedPermit[T]) release() {
+func (p *boundedPermit[T]) release() {
 	c := p.channel
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.reserved--
+	p.useLocked()
 	c.notifyLocked()
 }
 
@@ -224,7 +237,7 @@ func (p boundedPermit[T]) release() {
 type runtimeEventQueue = boundedChannel[core.RuntimeEvent]
 
 // runtimeEventPermit is one reserved slot of the runtime event channel.
-type runtimeEventPermit = boundedPermit[core.RuntimeEvent]
+type runtimeEventPermit = *boundedPermit[core.RuntimeEvent]
 
 func newRuntimeEventQueue(capacity int) *runtimeEventQueue {
 	return newBoundedChannel[core.RuntimeEvent](capacity)

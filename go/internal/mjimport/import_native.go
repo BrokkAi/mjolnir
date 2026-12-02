@@ -3,22 +3,27 @@
 package mjimport
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // cachedNativeMetadata is what one scanned native session file parsed into,
 // keyed by the file itself. One of cachedNativeMetadataClaude,
-// cachedNativeMetadataCodex or cachedNativeMetadataIndexEligible.
+// cachedNativeMetadataCodex, cachedNativeMetadataIndexEligible or
+// cachedNativeMetadataMetadata.
 type cachedNativeMetadata interface {
 	isCachedNativeMetadata()
 }
@@ -37,9 +42,16 @@ type cachedNativeMetadataCodex struct {
 
 type cachedNativeMetadataIndexEligible bool
 
+// cachedNativeMetadataMetadata is NativeMetadata read from a file, including
+// its "no session" verdict (a nil metadata).
+type cachedNativeMetadataMetadata struct {
+	metadata *NativeMetadata
+}
+
 func (cachedNativeMetadataClaude) isCachedNativeMetadata()        {}
 func (cachedNativeMetadataCodex) isCachedNativeMetadata()         {}
 func (cachedNativeMetadataIndexEligible) isCachedNativeMetadata() {}
+func (cachedNativeMetadataMetadata) isCachedNativeMetadata()      {}
 
 type cachedNativeEntry struct {
 	modifiedAt time.Time
@@ -172,6 +184,28 @@ func (c *NativeScanCache) claudeMetadata(
 	return metadata, nil
 }
 
+// nativeMetadata is the NativeMetadata of one file, parsing only on a
+// cache miss.
+func (c *NativeScanCache) nativeMetadata(path string, parse func() (*NativeMetadata, error)) (*NativeMetadata, error) {
+	file, err := os.Stat(path)
+	if err != nil {
+		return nil, importIOError(err)
+	}
+	modifiedAt := file.ModTime()
+	sizeBytes := uint64(file.Size())
+	if cached, ok := c.cached(path, modifiedAt, sizeBytes); ok {
+		if metadata, ok := cached.(cachedNativeMetadataMetadata); ok {
+			return metadata.metadata.clone(), nil
+		}
+	}
+	metadata, err := parse()
+	if err != nil {
+		return nil, err
+	}
+	c.store(path, modifiedAt, sizeBytes, cachedNativeMetadataMetadata{metadata: metadata.clone()})
+	return metadata, nil
+}
+
 // codexMetadata is Codex metadata for one rollout, parsing only on a cache
 // miss.
 func (c *NativeScanCache) codexMetadata(
@@ -199,6 +233,7 @@ func (c *NativeScanCache) codexMetadata(
 type LocatedNativeSession struct {
 	NativeSessionID string
 	SourcePath      string
+	ModifiedAt      time.Time
 }
 
 // NativeSessionListing is one native session as a picker lists it,
@@ -236,31 +271,51 @@ func LocateNativeSession(
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindClaude:
 		located, err := LocateClaudeSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindKimi:
 		located, err := LocateKimiSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindGrok:
 		located, err := LocateGrokSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath}, nil
-	case core.HarnessKindOpenCode:
-		return LocatedNativeSession{}, errors.New("OpenCode keeps its sessions in a SQLite database; Mjolnir cannot import them yet")
-	case core.HarnessKindAntigravity:
-		return LocatedNativeSession{}, errors.New("Mjolnir cannot import Antigravity sessions yet")
-	case core.HarnessKindDsh:
-		return LocatedNativeSession{}, errors.New("Mjolnir cannot import DSH sessions yet")
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath, ModifiedAt: located.ModifiedAt}, nil
+	case core.HarnessKindAntigravity, core.HarnessKindDsh, core.HarnessKindOpenCode:
+		candidates, err := metadataCandidates(harness, home, NativeScanCacheShared())
+		if err != nil {
+			return LocatedNativeSession{}, err
+		}
+		for _, candidate := range candidates {
+			var matches bool
+			switch selection := selection.(type) {
+			case ClaudeSessionSelectionLatest:
+				matches = candidate.listing.UnavailableReason == nil
+			case ClaudeSessionSelectionNativeSessionID:
+				matches = candidate.listing.NativeSessionID == string(selection)
+			}
+			if !matches {
+				continue
+			}
+			if reason := candidate.listing.UnavailableReason; reason != nil {
+				return LocatedNativeSession{}, errors.New(*reason)
+			}
+			return LocatedNativeSession{
+				NativeSessionID: candidate.listing.NativeSessionID,
+				SourcePath:      candidate.sourcePath,
+				ModifiedAt:      candidate.listing.ModifiedAt,
+			}, nil
+		}
+		return LocatedNativeSession{}, fmt.Errorf("no matching %s session in %s", harness.DisplayName(), home)
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
 }
@@ -280,12 +335,11 @@ func NativeSessionIDFromPath(harness core.HarnessKind, path string) (string, boo
 	if harness == core.HarnessKindCodex && strings.ContainsRune(path, '\u001f') {
 		return "", false
 	}
-	adapter, ok := importAdapter(harness)
 	// Rust's `path.to_str()?`: a path that is not UTF-8 has no readable name.
-	if !ok || !utf8.ValidString(path) {
+	if !utf8.ValidString(path) {
 		return "", false
 	}
-	return adapter.NativeID(path)
+	return importAdapter(harness, nil).NativeID(path)
 }
 
 // ReadNativeTranscript projects one native session into the canonical
@@ -302,26 +356,46 @@ func ReadNativeTranscript(harness core.HarnessKind, sourcePath string) (ClaudeTr
 		return ReadKimiTranscript(sourcePath)
 	case core.HarnessKindGrok:
 		return ReadGrokTranscript(sourcePath)
-	case core.HarnessKindOpenCode:
-		return ClaudeTranscript{}, errors.New("OpenCode keeps its sessions in a SQLite database; Mjolnir cannot import them yet")
-	case core.HarnessKindAntigravity:
-		return ClaudeTranscript{}, errors.New("Mjolnir cannot import Antigravity sessions yet")
-	case core.HarnessKindDsh:
-		return ClaudeTranscript{}, errors.New("Mjolnir cannot import DSH sessions yet")
+	case core.HarnessKindAntigravity, core.HarnessKindDsh, core.HarnessKindOpenCode:
+		return readProjection(harness, sourcePath, NativeSourceFile(harness, sourcePath))
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
 }
 
-// NativeSessionsEnumerable reports whether Mjolnir can list this harness's
-// native sessions at all. The harnesses that keep sessions in a database, and
-// DSH, cannot be scanned yet; callers skip them instead of reporting the scan
-// as a failure.
-func NativeSessionsEnumerable(harness core.HarnessKind) bool {
-	switch harness {
-	case core.HarnessKindOpenCode, core.HarnessKindDsh, core.HarnessKindAntigravity:
-		return false
+// NativeSourceFile is the physical artifact for a transcript key, used for
+// filesystem metadata.
+func NativeSourceFile(harness core.HarnessKind, path string) string {
+	if harness == core.HarnessKindOpenCode {
+		if database, _, ok := checkpoint.OpencodeDatabaseKey(path); ok {
+			return database
+		}
 	}
-	return true
+	return path
+}
+
+// NativeSourceImportIssue is an import limitation recognizable from the
+// indexed path alone; nil when there is none.
+func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
+	issue := func(reason string) *string { return &reason }
+	switch harness {
+	case core.HarnessKindCodex:
+		if strings.ContainsRune(path, '\x1f') {
+			return issue("Mjolnir can only import Codex sessions with a rollout log; this row is from the Codex history database")
+		}
+	case core.HarnessKindDsh:
+		if !dshIsACPRecord(path) {
+			return issue("the pinned DSH bridge loads flat ACP session records; this row is from the DSH CLI store")
+		}
+	case core.HarnessKindOpenCode:
+		if _, _, ok := checkpoint.OpencodeDatabaseKey(path); !ok {
+			return issue(opencodeLegacy)
+		}
+	case core.HarnessKindAntigravity:
+		if !antigravityIsCLILog(path) {
+			return issue("Mjolnir imports Antigravity CLI conversations; this row is from the Antigravity IDE")
+		}
+	}
+	return nil
 }
 
 // ScanNativeSessions scans a harness home newest first, reporting after
@@ -392,12 +466,168 @@ func ScanNativeSessions(
 			}
 			forward(progress.Scanned, progress.Total, session)
 		})
-	case core.HarnessKindOpenCode:
-		return errors.New("OpenCode keeps its sessions in a SQLite database; Mjolnir cannot enumerate them yet")
-	case core.HarnessKindAntigravity:
-		return errors.New("Mjolnir cannot enumerate Antigravity sessions yet")
-	case core.HarnessKindDsh:
-		return errors.New("Mjolnir cannot enumerate DSH sessions yet")
+	case core.HarnessKindAntigravity, core.HarnessKindDsh, core.HarnessKindOpenCode:
+		candidates, err := metadataCandidates(harness, home, cache)
+		if err != nil {
+			return err
+		}
+		total := len(candidates)
+		forward(0, total, nil)
+		for index := range candidates {
+			forward(index+1, total, &candidates[index].listing)
+		}
+		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
+}
+
+// NativeMetadata is what a listing reads of one native session record.
+type NativeMetadata struct {
+	Title *string
+	Cwd   *string
+	// UpdatedAt is nil when the record has no update time.
+	UpdatedAt       *time.Time
+	ParentSessionID *string
+}
+
+// clone copies metadata so a cached value shares nothing with its reader.
+func (m *NativeMetadata) clone() *NativeMetadata {
+	if m == nil {
+		return nil
+	}
+	clone := *m
+	return &clone
+}
+
+// UnmarshalJSON decodes the fields serde's derive reads, ignoring every
+// other field of the record. Each is optional; a present updated_at is
+// read as serde reads a chrono DateTime, through chrono's relaxed FromStr.
+func (m *NativeMetadata) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Title           *string          `json:"title"`
+		Cwd             *string          `json:"cwd"`
+		UpdatedAt       *json.RawMessage `json:"updated_at"`
+		ParentSessionID *string          `json:"parent_session_id"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*m = NativeMetadata{Title: wire.Title, Cwd: wire.Cwd, ParentSessionID: wire.ParentSessionID}
+	if wire.UpdatedAt != nil && string(*wire.UpdatedAt) != "null" {
+		var text string
+		if err := json.Unmarshal(*wire.UpdatedAt, &text); err != nil {
+			return fmt.Errorf("updated_at: %w", err)
+		}
+		updated, ok := core.ParseChronoDateTime(text)
+		if !ok {
+			return fmt.Errorf("updated_at: premature end of input or invalid time %q", text)
+		}
+		updated = updated.UTC()
+		m.UpdatedAt = &updated
+	}
+	return nil
+}
+
+// absoluteNativeCwd is cwd when it is a non-blank absolute path.
+func absoluteNativeCwd(cwd string) (string, bool) {
+	if strings.TrimSpace(cwd) == "" || !filepath.IsAbs(cwd) {
+		return "", false
+	}
+	return cwd, true
+}
+
+// nativeCandidate is one native session a metadata scan found.
+type nativeCandidate struct {
+	sourcePath string
+	listing    NativeSessionListing
+}
+
+// nativeCandidateFromMetadata is the candidate a session record describes;
+// nil for a sub-agent's session or a key without a native ID. file is the
+// physical file whose metadata dates and sizes the session.
+func nativeCandidateFromMetadata(adapter sessionwikiAdapter, sourcePath string, file string, metadata NativeMetadata, issue *string) (*nativeCandidate, error) {
+	if metadata.ParentSessionID != nil && *metadata.ParentSessionID != "" {
+		return nil, nil
+	}
+	if !utf8.ValidString(sourcePath) {
+		return nil, nil
+	}
+	nativeSessionID, ok := adapter.NativeID(sourcePath)
+	if !ok {
+		return nil, nil
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return nil, importIOError(err)
+	}
+	var cwd string
+	hasCwd := false
+	if metadata.Cwd != nil {
+		cwd, hasCwd = absoluteNativeCwd(*metadata.Cwd)
+	}
+	unavailableReason := issue
+	if unavailableReason == nil && !hasCwd {
+		reason := "native session has no absolute recorded working directory"
+		unavailableReason = &reason
+	}
+	title := nativeSessionID
+	if metadata.Title != nil && strings.TrimSpace(*metadata.Title) != "" {
+		title = brokksessionwiki.Truncate(brokksessionwiki.Redact(*metadata.Title), 80)
+	}
+	modifiedAt := info.ModTime()
+	if metadata.UpdatedAt != nil {
+		modifiedAt = *metadata.UpdatedAt
+	}
+	return &nativeCandidate{
+		sourcePath: sourcePath,
+		listing: NativeSessionListing{
+			NativeSessionID:   nativeSessionID,
+			Title:             title,
+			ModifiedAt:        modifiedAt,
+			SizeBytes:         uint64(info.Size()),
+			Cwd:               cwd,
+			UnavailableReason: unavailableReason,
+		},
+	}, nil
+}
+
+// metadataCandidates lists the sessions of a harness that is listed from
+// session metadata, newest first.
+func metadataCandidates(harness core.HarnessKind, home string, cache *NativeScanCache) ([]nativeCandidate, error) {
+	adapter := importAdapter(harness, &home)
+	var candidates []nativeCandidate
+	var err error
+	switch harness {
+	case core.HarnessKindAntigravity:
+		candidates, err = antigravityCandidates(home, adapter, cache)
+	case core.HarnessKindDsh:
+		candidates, err = dshCandidates(home, adapter, cache)
+	case core.HarnessKindOpenCode:
+		candidates, err = opencodeCandidates(home, adapter, cache)
+	default:
+		panic("harness already has its own inventory")
+	}
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(candidates, func(a, b nativeCandidate) int {
+		if order := b.listing.ModifiedAt.Compare(a.listing.ModifiedAt); order != 0 {
+			return order
+		}
+		return importComparePaths(a.sourcePath, b.sourcePath)
+	})
+	return candidates, nil
+}
+
+// optionalEntries is the entries of the directory at path; none when it
+// does not exist.
+func optionalEntries(path string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(path)
+	if importIsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, importIOError(err))
+	}
+	return entries, nil
 }

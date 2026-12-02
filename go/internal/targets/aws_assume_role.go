@@ -1,13 +1,6 @@
 // Port of mj-targets/src/aws_assume_role.rs.
 //
-// Scoped, short-lived AWS credentials for one session, minted with STS
-// `AssumeRole` and cached like the GitHub App installation tokens.
-//
-// The controller uses the host's own AWS login (the same
-// AwsCredentialSource the unscoped export uses) to assume the role the
-// profile names. The session receives only the resulting temporary
-// credentials, which are limited to that role and to the session policy
-// passed with the request.
+// Cache host AWS exports and session-scoped STS credentials.
 //
 // Name collisions: the SCOPE_KEY and FIXTURE_SCOPE_KEY statics are
 // scopeKeyStore and fixtureScopeKeyStore beside the scopeKey function.
@@ -37,34 +30,34 @@ import (
 
 type clock func() time.Time
 
-// ScopedAwsCredentials is the cache of role-scoped credentials. One process
-// shares this cache between session launch, resume and the periodic
-// credential sync. Entries are rebuildable: a daemon restart empties the
-// cache and each live session then mints once.
-type ScopedAwsCredentials struct {
+// AwsCredentialCache is the single-flight cache of AWS credentials shared
+// by launch and periodic sync.
+type AwsCredentialCache struct {
 	now clock
 	mu  sync.Mutex
-	// entries is keyed by scopedKey.encode().
-	entries map[string]*scopedCell
+	// entries is keyed by cacheKey.encode().
+	entries map[string]*cacheCell
 }
 
-// scopedKey is what makes two requests the same credentials: the session
-// (it is the role session name), the role and policies, and the environment
-// the AWS CLI runs in, because that selects the host identity that assumes
-// the role (the AWS profile, but also `AWS_CONFIG_FILE`, `HOME` and the
-// like). No String method: the environment is not for logs.
-type scopedKey struct {
-	sessionID   string
-	role        core.AwsRoleConfig
+// cacheKey is what makes two requests the same credentials: the session (it
+// is the role session name), the role and policies, and the environment the
+// AWS CLI runs in, because that selects the host identity that assumes the
+// role (the AWS profile, but also `AWS_CONFIG_FILE`, `HOME` and the like).
+// An unscoped export has no session and no role, so every session with the
+// same environment shares it. No String method: the environment is not for
+// logs.
+type cacheKey struct {
+	sessionID   *string
+	role        *core.AwsRoleConfig
 	environment map[string]string
 }
 
 // encode is the key's identity as a map key: equal keys encode equally.
-func (k *scopedKey) encode() string {
+func (k *cacheKey) encode() string {
 	encoded, err := json.Marshal(struct {
-		SessionID   string             `json:"session_id"`
-		Role        core.AwsRoleConfig `json:"role"`
-		Environment map[string]string  `json:"environment"`
+		SessionID   *string             `json:"session_id"`
+		Role        *core.AwsRoleConfig `json:"role"`
+		Environment map[string]string   `json:"environment"`
 	}{k.sessionID, k.role, k.environment})
 	if err != nil {
 		panic(fmt.Sprintf("encode an AWS credential cache key: %v", err))
@@ -72,17 +65,22 @@ func (k *scopedKey) encode() string {
 	return string(encoded)
 }
 
-// newScopedKey is the key of a request for this session and source, owning
+// newCacheKey is the key of a request for this session and source, owning
 // copies of the role and environment.
-func newScopedKey(sessionID string, role *core.AwsRoleConfig, environment map[string]string) scopedKey {
-	owned := *role
-	owned.SessionPolicyARNs = slices.Clone(role.SessionPolicyARNs)
-	return scopedKey{sessionID: sessionID, role: owned, environment: maps.Clone(environment)}
+func newCacheKey(sessionID string, source *core.AwsCredentialSource) cacheKey {
+	key := cacheKey{environment: maps.Clone(source.Environment)}
+	if source.Role != nil {
+		owned := *source.Role
+		owned.SessionPolicyARNs = slices.Clone(source.Role.SessionPolicyARNs)
+		key.role = &owned
+		key.sessionID = &sessionID
+	}
+	return key
 }
 
 // takeCell is the cell for key, created when missing, counted as held by the
 // caller until it calls releaseCell (Rust: cloning the Arc out of the map).
-func (s *ScopedAwsCredentials) takeCell(key scopedKey, create bool) *scopedCell {
+func (s *AwsCredentialCache) takeCell(key cacheKey, create bool) *cacheCell {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	encoded := key.encode()
@@ -91,7 +89,7 @@ func (s *ScopedAwsCredentials) takeCell(key scopedKey, create bool) *scopedCell 
 		if !create {
 			return nil
 		}
-		cell = &scopedCell{key: key}
+		cell = &cacheCell{key: key}
 		s.entries[encoded] = cell
 	}
 	cell.holders++
@@ -99,67 +97,46 @@ func (s *ScopedAwsCredentials) takeCell(key scopedKey, create bool) *scopedCell 
 }
 
 // releaseCell is the end of a takeCell hold (Rust: dropping the Arc).
-func (s *ScopedAwsCredentials) releaseCell(cell *scopedCell) {
+func (s *AwsCredentialCache) releaseCell(cell *cacheCell) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cell.holders--
 }
 
-// scopedCell is one key's entry. mu is held while minting into it; holders
+// cacheCell is one key's entry. mu is held while refreshing it; holders
 // counts the callers that have taken the cell from the map and not yet
 // finished with it (Rust: the Arc's strong count above the map's own), and
 // is guarded by the map's lock.
-type scopedCell struct {
-	key     scopedKey
+type cacheCell struct {
+	key     cacheKey
 	mu      sync.Mutex
-	entry   *scopedEntry
+	entry   *cacheEntry
 	holders int
 }
 
-type scopedEntry struct {
+type cacheEntry struct {
 	credentials core.AwsCredentials
-	mintedAt    time.Time
-	expiresAt   time.Time
+	// expiresAt is nil for static credentials, which never expire.
+	expiresAt *time.Time
+	refreshAt time.Time
 }
 
-// refreshAt is when to refresh: once half of the granted lifetime has
-// elapsed. That is derived from the lifetime AWS granted, so it scales with
-// `duration_seconds`, and it leaves at least half of the shortest STS
-// lifetime (15 minutes) for retries. The one place the half-life is
-// computed: reuse and renewal scheduling both ask it.
-func (e *scopedEntry) refreshAt() time.Time {
-	lifetime := e.expiresAt.Sub(e.mintedAt)
-	if lifetime < 0 {
-		lifetime = 0
-	}
-	return e.mintedAt.Add(lifetime / 2)
-}
-
-func (e *scopedEntry) freshAt(now time.Time) bool {
-	return now.Before(e.refreshAt())
-}
-
-// SweepExpired drops expired credentials. Called once per periodic
-// credential sync pass and not on each call, which would make a pass
-// quadratic in its sessions: the daemon holds a session's credentials for at
-// most their own lifetime after the session stops being synced, and no
-// expired secret survives a pass.
-func (s *ScopedAwsCredentials) SweepExpired() {
+// SweepExpired drops expired credentials and static exports due for
+// refresh. Run once per periodic pass to keep the scan linear in the number
+// of entries.
+func (s *AwsCredentialCache) SweepExpired() {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sweep(s.entries, now)
 }
 
-// scopedPeek reads the entry cached for this session and source, when there
-// is one and nobody is minting into it (Rust: ScopedAwsCredentials::peek).
-func scopedPeek[T any](s *ScopedAwsCredentials, sessionID string, source *core.AwsCredentialSource, read func(entry *scopedEntry, now time.Time) (T, bool)) (T, bool) {
+// cachePeek reads the entry cached for this session and source, when there
+// is one and nobody is refreshing it (Rust: AwsCredentialCache::peek).
+func cachePeek[T any](s *AwsCredentialCache, sessionID string, source *core.AwsCredentialSource, read func(entry *cacheEntry, now time.Time) (T, bool)) (T, bool) {
 	var zero T
-	if source.Role == nil {
-		return zero, false
-	}
 	now := s.now()
-	cell := s.takeCell(newScopedKey(sessionID, source.Role, source.Environment), false)
+	cell := s.takeCell(newCacheKey(sessionID, source), false)
 	if cell == nil {
 		return zero, false
 	}
@@ -176,19 +153,22 @@ func scopedPeek[T any](s *ScopedAwsCredentials, sessionID string, source *core.A
 
 // RenewIn is how long until the credentials cached for this session and
 // source are no longer fresh and are due to be renewed; false when none are
-// cached (or another caller is minting into the entry), or when they are due
+// cached (or another caller is refreshing the entry), or when they are due
 // already: no wait is a reason to retry, not to renew again at once.
-func (s *ScopedAwsCredentials) RenewIn(sessionID string, source *core.AwsCredentialSource) (time.Duration, bool) {
-	return scopedPeek(s, sessionID, source, func(entry *scopedEntry, now time.Time) (time.Duration, bool) {
-		wait := entry.refreshAt().Sub(now)
+func (s *AwsCredentialCache) RenewIn(sessionID string, source *core.AwsCredentialSource) (time.Duration, bool) {
+	return cachePeek(s, sessionID, source, func(entry *cacheEntry, now time.Time) (time.Duration, bool) {
+		wait := entry.refreshAt.Sub(now)
 		return wait, wait > 0
 	})
 }
 
 // RemainingValidity is how long the cached credentials stay valid; false
-// when none are cached or they have expired.
-func (s *ScopedAwsCredentials) RemainingValidity(sessionID string, source *core.AwsCredentialSource) (time.Duration, bool) {
-	return scopedPeek(s, sessionID, source, func(entry *scopedEntry, now time.Time) (time.Duration, bool) {
+// when none are cached or they have expired or have no expiration.
+func (s *AwsCredentialCache) RemainingValidity(sessionID string, source *core.AwsCredentialSource) (time.Duration, bool) {
+	return cachePeek(s, sessionID, source, func(entry *cacheEntry, now time.Time) (time.Duration, bool) {
+		if entry.expiresAt == nil {
+			return 0, false
+		}
 		left := entry.expiresAt.Sub(now)
 		return left, left > 0
 	})
@@ -198,11 +178,8 @@ func (s *ScopedAwsCredentials) RemainingValidity(sessionID string, source *core.
 // next request mints new ones: for a session whose credentials may have
 // been refused, or lost from the worker. Blocking, like CredentialsFor: it
 // waits for a mint in progress for the key.
-func (s *ScopedAwsCredentials) Forget(sessionID string, source *core.AwsCredentialSource) {
-	if source.Role == nil {
-		return
-	}
-	cell := s.takeCell(newScopedKey(sessionID, source.Role, source.Environment), false)
+func (s *AwsCredentialCache) Forget(sessionID string, source *core.AwsCredentialSource) {
+	cell := s.takeCell(newCacheKey(sessionID, source), false)
 	if cell == nil {
 		return
 	}
@@ -213,11 +190,11 @@ func (s *ScopedAwsCredentials) Forget(sessionID string, source *core.AwsCredenti
 }
 
 // Holds reports whether the cache holds credentials for the session.
-func (s *ScopedAwsCredentials) Holds(sessionID string) bool {
+func (s *AwsCredentialCache) Holds(sessionID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, cell := range s.entries {
-		if cell.key.sessionID == sessionID {
+		if cell.key.sessionID != nil && *cell.key.sessionID == sessionID {
 			return true
 		}
 	}
@@ -225,41 +202,62 @@ func (s *ScopedAwsCredentials) Holds(sessionID string) bool {
 }
 
 var (
-	sharedScopedOnce sync.Once
-	sharedScoped     *ScopedAwsCredentials
+	sharedCacheOnce sync.Once
+	sharedCache     *AwsCredentialCache
 )
 
-func ScopedAwsCredentialsShared() *ScopedAwsCredentials {
-	sharedScopedOnce.Do(func() { sharedScoped = scopedAwsCredentialsWithClock(time.Now) })
-	return sharedScoped
+func AwsCredentialCacheShared() *AwsCredentialCache {
+	sharedCacheOnce.Do(func() { sharedCache = awsCredentialCacheWithClock(time.Now) })
+	return sharedCache
 }
 
-func scopedAwsCredentialsWithClock(now clock) *ScopedAwsCredentials {
-	return &ScopedAwsCredentials{now: now, entries: map[string]*scopedCell{}}
+func awsCredentialCacheWithClock(now clock) *AwsCredentialCache {
+	return &AwsCredentialCache{now: now, entries: map[string]*cacheCell{}}
 }
 
-// CredentialsFor is credentials for one session, from the cache while
-// enough of their lifetime remains and otherwise from a new `AssumeRole`
-// call. Blocking: run it off the event loop. Callers for one key wait for
-// the first caller's mint instead of minting again.
+// CredentialsFor gets fresh credentials, exporting once per unscoped
+// environment or assuming the role once per session and environment.
+// Blocking: callers for the same key wait for the first caller's refresh.
 //
-// A failed mint is an error even when the previous credentials have not yet
-// expired. The session keeps what it has installed, and the caller reports
-// the failure; nothing widens the scope.
-func (s *ScopedAwsCredentials) CredentialsFor(sessionID string, source *core.AwsCredentialSource, executor core.CommandExecutor) (core.AwsCredentials, error) {
-	role := source.Role
-	if role == nil {
-		return core.AwsCredentials{}, errors.New("no AWS role is configured for this profile")
-	}
-	hostProfile := selectedProfile(source)
-	now := s.now()
-	cell := s.takeCell(newScopedKey(sessionID, role, source.Environment), true)
+// A failed refresh leaves the credentials already installed on the worker
+// until they expire or are withdrawn by sync.
+func (s *AwsCredentialCache) CredentialsFor(sessionID string, source *core.AwsCredentialSource, executor core.CommandExecutor, staticRefreshInterval time.Duration) (core.AwsCredentials, error) {
+	cell := s.takeCell(newCacheKey(sessionID, source), true)
 	defer s.releaseCell(cell)
 	cell.mu.Lock()
 	defer cell.mu.Unlock()
-	if cell.entry != nil && cell.entry.freshAt(now) {
+	if cell.entry != nil && s.now().Before(cell.entry.refreshAt) {
 		return cell.entry.credentials, nil
 	}
+	var minted core.AwsCredentials
+	var err error
+	if source.Role != nil {
+		minted, err = mintScoped(sessionID, source, source.Role, executor)
+	} else {
+		minted, err = Export(source, executor)
+	}
+	if err != nil {
+		return core.AwsCredentials{}, err
+	}
+	mintedAt := s.now()
+	var expiresAt *time.Time
+	if millis, ok := minted.ExpiresAtEpochMillis(); ok && millis >= 0 {
+		expiration := time.UnixMilli(millis)
+		expiresAt = &expiration
+	}
+	if source.Role != nil && expiresAt == nil {
+		return core.AwsCredentials{}, errors.New("AWS returned credentials without an expiration")
+	}
+	refreshAfter := staticRefreshInterval
+	if expiresAt != nil {
+		refreshAfter = max(expiresAt.Sub(mintedAt), 0) / 2
+	}
+	cell.entry = &cacheEntry{credentials: minted, expiresAt: expiresAt, refreshAt: mintedAt.Add(refreshAfter)}
+	return minted, nil
+}
+
+func mintScoped(sessionID string, source *core.AwsCredentialSource, role *core.AwsRoleConfig, executor core.CommandExecutor) (core.AwsCredentials, error) {
+	hostProfile := selectedProfile(source)
 	name := SessionName(sessionID)
 	command := AssumeRoleCommand(role, hostProfile, name, source.Environment)
 	// Only the call to AWS (and reading its answer) is the role's to
@@ -280,25 +278,19 @@ func (s *ScopedAwsCredentials) CredentialsFor(sessionID string, source *core.Aws
 			role.RoleARN, hostProfile, err)
 	}
 	// ...and authenticated with a key the session cannot compute.
-	minted, err := issued.SignScope(SignScope)
+	signed, err := issued.SignScope(SignScope)
 	if err != nil {
 		return core.AwsCredentials{}, fmt.Errorf("could not sign the session's AWS scope record with the controller's signing key: %w", err)
 	}
-	mintedAt := s.now()
-	millis, ok := minted.ExpiresAtEpochMillis()
-	if !ok || millis < 0 {
-		return core.AwsCredentials{}, errors.New("AWS returned credentials without an expiration")
-	}
-	cell.entry = &scopedEntry{credentials: minted, mintedAt: mintedAt, expiresAt: time.UnixMilli(millis)}
-	return minted, nil
+	return signed, nil
 }
 
-// sweep drops entries whose credentials have expired, and empty cells nobody
-// holds. A cell another caller holds (it is minting into it, or waiting to)
-// is left alone, expired or not: removing it would let that caller mint into
-// a cell the map no longer knows. The map lock is held, so nobody can newly
-// take a cell while this counts them.
-func sweep(entries map[string]*scopedCell, now time.Time) {
+// sweep drops expired credentials, static credentials due for refresh, and
+// empty cells. A cell another caller holds (it is minting into it, or
+// waiting to) is left alone, expired or not: removing it would let that
+// caller mint into a cell the map no longer knows. The map lock is held, so
+// nobody can newly take a cell while this counts them.
+func sweep(entries map[string]*cacheCell, now time.Time) {
 	for encoded, cell := range entries {
 		if cell.holders > 0 {
 			continue
@@ -306,7 +298,14 @@ func sweep(entries map[string]*scopedCell, now time.Time) {
 		if !cell.mu.TryLock() {
 			continue
 		}
-		live := cell.entry != nil && cell.entry.expiresAt.After(now)
+		live := false
+		if entry := cell.entry; entry != nil {
+			until := entry.refreshAt
+			if entry.expiresAt != nil {
+				until = *entry.expiresAt
+			}
+			live = until.After(now)
+		}
 		cell.mu.Unlock()
 		if !live {
 			delete(entries, encoded)
@@ -478,34 +477,15 @@ func ScopeIsAuthentic(ctx context.Context, scope *core.AwsCredentialScope, secre
 const stsDefaultDuration = 3600 * time.Second
 
 // CredentialHalfLife is half the lifetime a role's credentials are granted,
-// which is when they are renewed (scopedEntry.refreshAt). A renewal that
-// keeps failing is retried no more slowly than this, because slower than
-// this the credentials would run out between attempts.
+// which is when they are renewed by the cache. A renewal that keeps failing
+// is retried no more slowly than this, because slower than this the
+// credentials would run out between attempts.
 func CredentialHalfLife(role *core.AwsRoleConfig) time.Duration {
 	lifetime := stsDefaultDuration
 	if role.DurationSeconds != nil {
 		lifetime = time.Duration(*role.DurationSeconds) * time.Second
 	}
 	return lifetime / 2
-}
-
-// ForWorkerProfile is role-scoped credentials installed under the profile
-// name the worker's configuration already has, which can differ from the
-// host profile the mint ran as. The name is part of the secret, so the scope
-// is signed again.
-func ForWorkerProfile(credentials core.AwsCredentials, profile string) (core.AwsCredentials, error) {
-	if credentials.Profile() == profile {
-		return credentials, nil
-	}
-	renamed, err := credentials.WithProfile(profile)
-	if err != nil {
-		return core.AwsCredentials{}, err
-	}
-	signed, err := renamed.SignScope(SignScope)
-	if err != nil {
-		return core.AwsCredentials{}, fmt.Errorf("could not sign the session's AWS scope record with the controller's signing key: %w", err)
-	}
-	return signed, nil
 }
 
 // SessionName is the role session name: it appears in the assumed-role ARN
@@ -629,12 +609,11 @@ func Probe(source *core.AwsCredentialSource, executor core.CommandExecutor) (cor
 }
 
 // Obtain is the unscoped export for a profile without a role, the scoped
-// mint for one with a role. Launch calls this; the credential sync calls the
-// same two functions, because it exports once per profile and mints once
-// per session.
+// mint for one with a role. Launch always resolves unscoped credentials
+// immediately.
 func Obtain(sessionID string, source *core.AwsCredentialSource, executor core.CommandExecutor) (core.AwsCredentials, error) {
 	if source.Role != nil {
-		return ScopedAwsCredentialsShared().CredentialsFor(sessionID, source, executor)
+		return AwsCredentialCacheShared().CredentialsFor(sessionID, source, executor, 0)
 	}
 	return Export(source, executor)
 }

@@ -417,7 +417,8 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 			}
 			d.focus = FocusQuota
 			d.setSelectionFor(FocusQuota, index)
-			if _, pool := d.selectedQuotaRow().(QuotaRowPool); pool {
+			switch hit.(type) {
+			case QuotaRowPool, QuotaRowProviderText:
 				d.toggleQuotaPool()
 			}
 			d.recordEventHandled()

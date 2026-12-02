@@ -74,13 +74,14 @@ func (c *assumeRoleTestClock) advance(by time.Duration) {
 // assumeRoleFakeAws plays the AWS CLI: grants lifetime, counts calls, can fail.
 type assumeRoleFakeAws struct {
 	core.CommandExecutorDefaults
-	t        testing.TB
-	clock    *assumeRoleTestClock
-	lifetime time.Duration
-	calls    atomic.Int64
-	mu       sync.Mutex
-	commands []core.CommandSpec
-	stderr   *string
+	t            testing.TB
+	clock        *assumeRoleTestClock
+	lifetime     time.Duration
+	staticExport bool
+	calls        atomic.Int64
+	mu           sync.Mutex
+	commands     []core.CommandSpec
+	stderr       *string
 }
 
 func newAssumeRoleFakeAws(t testing.TB, clock *assumeRoleTestClock, lifetime time.Duration) *assumeRoleFakeAws {
@@ -122,7 +123,8 @@ func (a *assumeRoleFakeAws) ExecuteCleanupWithTimeout(command *core.CommandSpec,
 }
 
 func (a *assumeRoleFakeAws) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	if !slices.Equal(command.Args[:2], []string{"sts", "assume-role"}) {
+	export := slices.Equal(command.Args[:2], []string{"configure", "export-credentials"})
+	if !export && !slices.Equal(command.Args[:2], []string{"sts", "assume-role"}) {
 		panic(fmt.Sprintf("unexpected command %q", command.Args))
 	}
 	if !command.SensitiveOutput {
@@ -136,11 +138,29 @@ func (a *assumeRoleFakeAws) Execute(command *core.CommandSpec) (core.CommandOutp
 	if stderr != nil {
 		return core.CommandOutput{Status: 254, Stdout: []byte("private-key-material"), Stderr: []byte(*stderr)}, nil
 	}
-	return core.CommandOutput{Status: 0, Stdout: recordedAssumeRoleOutput(a.t, a.clock.Now(), a.lifetime), Stderr: []byte{}}, nil
+	stdout := recordedAssumeRoleOutput(a.t, a.clock.Now(), a.lifetime)
+	if export {
+		var reply map[string]any
+		if err := json.Unmarshal(stdout, &reply); err != nil {
+			panic(err)
+		}
+		credentials := reply["Credentials"].(map[string]any)
+		credentials["Version"] = 1
+		if a.staticExport {
+			delete(credentials, "Expiration")
+			delete(credentials, "SessionToken")
+		}
+		encoded, err := json.Marshal(credentials)
+		if err != nil {
+			panic(err)
+		}
+		stdout = encoded
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
 }
 
-func assumeRoleCache(clock *assumeRoleTestClock) *ScopedAwsCredentials {
-	return scopedAwsCredentialsWithClock(clock.Now)
+func assumeRoleCache(clock *assumeRoleTestClock) *AwsCredentialCache {
+	return awsCredentialCacheWithClock(clock.Now)
 }
 
 func assumeRoleEncode(t testing.TB, credentials core.AwsCredentials) string {
@@ -152,6 +172,99 @@ func assumeRoleEncode(t testing.TB, credentials core.AwsCredentials) string {
 	return string(encoded)
 }
 
+func TestExpiringExportsShareTheCacheUntilHalfLife(t *testing.T) {
+	clock := newAssumeRoleTestClock()
+	aws := newAssumeRoleFakeAws(t, clock, 900*time.Second)
+	cache := assumeRoleCache(clock)
+	source := assumeRoleTestSource(assumeRoleTestRole())
+	source.Role = nil
+	interval := 3600 * time.Second
+	first, err := cache.CredentialsFor(assumeRoleSession, &source, aws, interval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Scope() != nil {
+		t.Fatal("an unscoped export carries a scope")
+	}
+	renewIn, ok := cache.RenewIn("peer", &source)
+	if !ok || renewIn > 450*time.Second || renewIn <= 449*time.Second {
+		t.Fatalf("renew in %v (%v), want just under 450s", renewIn, ok)
+	}
+	if _, err := cache.CredentialsFor("peer", &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	if calls := aws.calls.Load(); calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	clock.advance(renewIn)
+	if _, err := cache.CredentialsFor("peer", &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	if calls := aws.calls.Load(); calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestStaticExportsAreSharedAndForgetInvalidatesTheSharedEntry(t *testing.T) {
+	clock := newAssumeRoleTestClock()
+	aws := newAssumeRoleFakeAws(t, clock, 0)
+	aws.staticExport = true
+	cache := assumeRoleCache(clock)
+	source := assumeRoleTestSource(assumeRoleTestRole())
+	source.Role = nil
+	interval := 60 * time.Second
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.CredentialsFor("peer", &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	if wait, ok := cache.RenewIn("peer", &source); !ok || wait != interval {
+		t.Fatalf("renew in %v (%v), want Some(%v)", wait, ok, interval)
+	}
+	if left, ok := cache.RemainingValidity("peer", &source); ok {
+		t.Fatalf("remaining validity %v, want None", left)
+	}
+	if calls := aws.calls.Load(); calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	cache.Forget("peer", &source)
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	if calls := aws.calls.Load(); calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}
+
+func TestSweepRetainsStaticExportsUntilTheyAreDueAndUnheld(t *testing.T) {
+	clock := newAssumeRoleTestClock()
+	aws := newAssumeRoleFakeAws(t, clock, 0)
+	aws.staticExport = true
+	cache := assumeRoleCache(clock)
+	source := assumeRoleTestSource(assumeRoleTestRole())
+	source.Role = nil
+	interval := 60 * time.Second
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, interval); err != nil {
+		t.Fatal(err)
+	}
+	cache.SweepExpired()
+	held := cache.takeCell(newCacheKey(assumeRoleSession, &source), false)
+	if held == nil {
+		t.Fatal("the static export was swept before it was due")
+	}
+	clock.advance(interval)
+	cache.SweepExpired()
+	if count := assumeRoleEntryCount(cache); count != 1 {
+		t.Fatalf("held cells stay: entries = %d", count)
+	}
+	cache.releaseCell(held)
+	cache.SweepExpired()
+	if count := assumeRoleEntryCount(cache); count != 0 {
+		t.Fatalf("entries = %d, want 0", count)
+	}
+}
+
 func TestCredentialsAreReusedUntilHalfTheirLifetimeHasPassed(t *testing.T) {
 	for _, lifetime := range []time.Duration{900 * time.Second, 3600 * time.Second} {
 		clock := newAssumeRoleTestClock()
@@ -159,7 +272,7 @@ func TestCredentialsAreReusedUntilHalfTheirLifetimeHasPassed(t *testing.T) {
 		cache := assumeRoleCache(clock)
 		source := assumeRoleTestSource(assumeRoleTestRole())
 		mint := func() core.AwsCredentials {
-			credentials, err := cache.CredentialsFor(assumeRoleSession, &source, aws)
+			credentials, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -207,7 +320,7 @@ func TestASigningKeyFailureIsNotReportedAsAFailedRoleAssumption(t *testing.T) {
 	cache := assumeRoleCache(clock)
 	source := assumeRoleTestSource(assumeRoleTestRole())
 	SigningKeyUnavailable.Store(true)
-	_, err := cache.CredentialsFor(assumeRoleSession, &source, aws)
+	_, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0)
 	SigningKeyUnavailable.Store(false)
 	if err == nil {
 		t.Fatal("a mint without the signing key succeeded")
@@ -227,7 +340,7 @@ func TestVerificationKeepsTheDerivedKeyForLaterUse(t *testing.T) {
 	clock := newAssumeRoleTestClock()
 	aws := newAssumeRoleFakeAws(t, clock, 3600*time.Second)
 	source := assumeRoleTestSource(assumeRoleTestRole())
-	issued, err := assumeRoleCache(clock).CredentialsFor(assumeRoleSession, &source, aws)
+	issued, err := assumeRoleCache(clock).CredentialsFor(assumeRoleSession, &source, aws, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +378,7 @@ func TestEachSessionHasItsOwnCredentialsAndSessionName(t *testing.T) {
 	source := assumeRoleTestSource(assumeRoleTestRole())
 	other := "fedcba9876543210fedcba9876543210"
 	for _, session := range []string{assumeRoleSession, other, assumeRoleSession} {
-		if _, err := cache.CredentialsFor(session, &source, aws); err != nil {
+		if _, err := cache.CredentialsFor(session, &source, aws, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -284,13 +397,13 @@ func TestAFailedRenewalIsAnErrorAndKeepsTheEntryUntilItExpires(t *testing.T) {
 	aws := newAssumeRoleFakeAws(t, clock, 900*time.Second)
 	cache := assumeRoleCache(clock)
 	source := assumeRoleTestSource(assumeRoleTestRole())
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(450 * time.Second)
 	denied := TestFixturesAccessDenied
 	aws.setStderr(&denied)
-	_, err := cache.CredentialsFor(assumeRoleSession, &source, aws)
+	_, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0)
 	if err == nil {
 		t.Fatal("a refused renewal succeeded")
 	}
@@ -312,7 +425,7 @@ func TestAFailedRenewalIsAnErrorAndKeepsTheEntryUntilItExpires(t *testing.T) {
 	}
 	// AWS recovered: the next pass renews without needing the old entry.
 	aws.setStderr(nil)
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	if calls := aws.calls.Load(); calls != 3 {
@@ -320,7 +433,7 @@ func TestAFailedRenewalIsAnErrorAndKeepsTheEntryUntilItExpires(t *testing.T) {
 	}
 }
 
-func assumeRoleEntryCount(cache *ScopedAwsCredentials) int {
+func assumeRoleEntryCount(cache *AwsCredentialCache) int {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	return len(cache.entries)
@@ -331,14 +444,14 @@ func TestExpiredEntriesAreDroppedByThePassAndNotByEveryCall(t *testing.T) {
 	aws := newAssumeRoleFakeAws(t, clock, 900*time.Second)
 	cache := assumeRoleCache(clock)
 	source := assumeRoleTestSource(assumeRoleTestRole())
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	if count := assumeRoleEntryCount(cache); count != 1 {
 		t.Fatalf("entries = %d, want 1", count)
 	}
 	clock.advance(901 * time.Second)
-	if _, err := cache.CredentialsFor("fedcba9876543210fedcba9876543210", &source, aws); err != nil {
+	if _, err := cache.CredentialsFor("fedcba9876543210fedcba9876543210", &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	// A call scans nothing but its own key...
@@ -365,7 +478,7 @@ func TestConcurrentCallersForOneSessionShareOneMint(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+			if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -382,7 +495,7 @@ func TestAChangedCredentialSourceMintsAgain(t *testing.T) {
 	cache := assumeRoleCache(clock)
 	source := assumeRoleTestSource(assumeRoleTestRole())
 	for range 2 {
-		if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+		if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -391,7 +504,7 @@ func TestAChangedCredentialSourceMintsAgain(t *testing.T) {
 	}
 	// The same AWS profile name now resolves through another config file.
 	source.Environment["AWS_CONFIG_FILE"] = "/elsewhere/config"
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	if calls := aws.calls.Load(); calls != 2 {
@@ -407,11 +520,11 @@ func TestTheSweepLeavesAnExpiredEntryACallerStillHolds(t *testing.T) {
 	aws := newAssumeRoleFakeAws(t, clock, 900*time.Second)
 	cache := assumeRoleCache(clock)
 	source := assumeRoleTestSource(assumeRoleTestRole())
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	// A racing caller has taken the cell and waits for its lock.
-	held := cache.takeCell(newScopedKey(assumeRoleSession, source.Role, source.Environment), false)
+	held := cache.takeCell(newCacheKey(assumeRoleSession, &source), false)
 	clock.advance(901 * time.Second)
 	cache.SweepExpired()
 	if count := assumeRoleEntryCount(cache); count != 1 {
@@ -420,7 +533,7 @@ func TestTheSweepLeavesAnExpiredEntryACallerStillHolds(t *testing.T) {
 	// That caller finds the expired entry in its own cell and mints again,
 	// into the cell the cache still holds.
 	cache.releaseCell(held)
-	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws); err != nil {
+	if _, err := cache.CredentialsFor(assumeRoleSession, &source, aws, 0); err != nil {
 		t.Fatal(err)
 	}
 	if count := assumeRoleEntryCount(cache); count != 1 {

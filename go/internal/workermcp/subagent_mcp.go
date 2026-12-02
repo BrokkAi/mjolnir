@@ -52,6 +52,18 @@ const reviewUnansweredAdvice = "The review may still be preparing. Call request_
 // twice. list_agents shows what actually happened.
 const unansweredAdviceText = "It may still run; call list_agents to see the children's state before repeating this call."
 
+// spawnLookupAdvice: an unanswered spawn may still run, and the two places
+// list_agents can show it name its request.
+const spawnLookupAdvice = "Use list_agents to look up this exact request_id in pending_spawns[].request_id or agents[].spawn_request_id before spawning a replacement."
+
+func isSpawn(action core.SubagentToolAction) bool {
+	switch action.(type) {
+	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
+		return true
+	}
+	return false
+}
+
 // unansweredAdvice is what to do about a request Mjolnir has not answered,
 // for this action.
 func unansweredAdvice(action core.SubagentToolAction) string {
@@ -62,6 +74,9 @@ func unansweredAdvice(action core.SubagentToolAction) string {
 		return "The fetch is safe to repeat; call fetch again for its result."
 	case core.SubagentToolActionRequestReview:
 		return reviewUnansweredAdvice
+	}
+	if isSpawn(action) {
+		return spawnLookupAdvice
 	}
 	return unansweredAdviceText
 }
@@ -120,6 +135,9 @@ func (c DaemonContact) notPickedUp() (string, bool) {
 // up. It stays saved and runs once a daemon reads the queue, which can be
 // long after this call.
 func notPickedUpAdvice(action core.SubagentToolAction) string {
+	if isSpawn(action) {
+		return "The request is saved and may still run, so do not repeat it. " + spawnLookupAdvice
+	}
 	switch action.(type) {
 	case core.SubagentToolActionHandback:
 		return handbackUnansweredAdvice
@@ -127,8 +145,6 @@ func notPickedUpAdvice(action core.SubagentToolAction) string {
 		return "The fetch is safe to repeat; call fetch again later."
 	case core.SubagentToolActionListAgents, core.SubagentToolActionListTargets, core.SubagentToolActionListProfiles:
 		return "It changes nothing, so call it again later."
-	case core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator:
-		return "The request is saved and runs when the daemon picks it up, which can be much later, so do not repeat it. Continue without this child or call list_agents later to see whether it started; close it if you no longer need it."
 	}
 	return "The request is saved and runs when the daemon picks it up, which can be much later, so do not repeat it. Call list_agents later to see whether it ran."
 }
@@ -153,11 +169,15 @@ func pendingReply(requestID string, action core.SubagentToolAction, daemon *Daem
 	if daemon != nil {
 		status = "Mjolnir picked up this request but has not finished it."
 	}
-	return subagentObject(
+	reply := subagentObject(
 		"request_id", requestID,
 		"accepted", true,
 		"note", status+" "+unansweredAdvice(action),
-	), false
+	)
+	if isSpawn(action) {
+		reply.Set("status", "pending")
+	}
+	return reply, false
 }
 
 // ReplyTimeout is how long an action may take to be answered. The daemon
@@ -203,10 +223,14 @@ func unansweredReply(requestID string, action core.SubagentToolAction, waited ti
 			"Mjolnir did not confirm this close within %d seconds. The close may still be running, so this child is not known to be gone.",
 			seconds)), false
 	}
-	return subagentObject(
+	reply := subagentObject(
 		"request_id", requestID,
 		"error", fmt.Sprintf("Mjolnir did not answer this request within %d seconds. %s", seconds, unansweredAdvice(action)),
-	), true
+	)
+	if isSpawn(action) {
+		reply.Set("status", "confirmation_timed_out")
+	}
+	return reply, true
 }
 
 // modelFacing is what the model reads for one answer. The daemon and the

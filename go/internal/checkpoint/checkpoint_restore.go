@@ -507,12 +507,14 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	return true, nil
 }
 
-// restoreMissingSqliteFamilies collapses a legacy database/WAL family before
+// restoreSqliteFamilies collapses a legacy database/WAL family before
 // publishing any authoritative file. A retry can then treat a present
 // database as complete, with no receipt or partially published sidecars to
-// reconcile. It returns whether anything changed and the family paths it
-// owns (a Rust BTreeSet<PathBuf>, keyed here by normalized path).
-func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string) (bool, map[string]struct{}, error) {
+// reconcile. A full restore collapses only the databases archived with a
+// sidecar; missing-only recovery collapses every absent database. It
+// returns whether anything changed and the family paths it owns (a Rust
+// BTreeSet<PathBuf>, keyed here by normalized path).
+func restoreSqliteFamilies(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, missingOnly bool) (bool, map[string]struct{}, error) {
 	changed := false
 	families := map[string]struct{}{}
 	harness := archive.Manifest.Session.HarnessKind
@@ -526,18 +528,41 @@ func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *Check
 			continue
 		}
 		sidecars := sqliteSidecars(relativePath)
+		var archivedSidecars []*core.PayloadDescriptor
+		for j := range archive.Manifest.Payloads {
+			payload := &archive.Manifest.Payloads[j]
+			if payload.Role.Kind == core.PayloadRoleNativeArtifact &&
+				slices.ContainsFunc(sidecars[:], func(sidecar string) bool { return checkpointPathEqual(payload.Role.RelativePath, sidecar) }) {
+				archivedSidecars = append(archivedSidecars, payload)
+			}
+		}
+		if !missingOnly && len(archivedSidecars) == 0 {
+			continue
+		}
+
 		families[checkpointNormalize(relativePath)] = struct{}{}
 		for _, sidecar := range sidecars {
 			families[checkpointNormalize(sidecar)] = struct{}{}
 		}
-		present, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
-		if err != nil {
-			return false, nil, err
+		if missingOnly {
+			present, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
+			if err != nil {
+				return false, nil, err
+			}
+			if present {
+				continue
+			}
+			for _, sidecar := range sidecars {
+				present, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
+				if err != nil {
+					return false, nil, err
+				}
+				if present {
+					return false, nil, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
+				}
+			}
 		}
-		if present {
-			continue
-		}
-		written, err := recoverMissingSqliteFamily(archive, payloadReader, spec, targetCwd, database, sidecars)
+		written, err := restoreSqliteFamily(archive, payloadReader, spec, targetCwd, database, archivedSidecars, missingOnly)
 		if err != nil {
 			return false, nil, err
 		}
@@ -546,22 +571,13 @@ func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *Check
 	return changed, families, nil
 }
 
-// recoverMissingSqliteFamily is one absent database of
-// restoreMissingSqliteFamilies: its archived database and sidecars are
-// collapsed into one snapshot in a scratch directory, which is then
-// published if the database is still absent.
-func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, database *core.PayloadDescriptor, sidecars [2]string) (bool, error) {
+// restoreSqliteFamily is one database of restoreSqliteFamilies: its
+// archived database and sidecars are collapsed into one snapshot in a
+// scratch directory, which is then published (only while the database is
+// still absent, for missing-only recovery).
+func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, database *core.PayloadDescriptor, archivedSidecars []*core.PayloadDescriptor, missingOnly bool) (bool, error) {
 	harness := archive.Manifest.Session.HarnessKind
 	relativePath := database.Role.RelativePath
-	for _, sidecar := range sidecars {
-		present, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
-		if err != nil {
-			return false, err
-		}
-		if present {
-			return false, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
-		}
-	}
 	scratch, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return false, err
@@ -575,15 +591,9 @@ func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *Checkpo
 	if _, err := writePrivateWith(scratch, relativePath, database.Mode, copyPayload(database)); err != nil {
 		return false, err
 	}
-	for _, sidecar := range sidecars {
-		for i := range archive.Manifest.Payloads {
-			payload := &archive.Manifest.Payloads[i]
-			if payload.Role.Kind == core.PayloadRoleNativeArtifact && checkpointPathEqual(payload.Role.RelativePath, sidecar) {
-				if _, err := writePrivateWith(scratch, sidecar, payload.Mode, copyPayload(payload)); err != nil {
-					return false, err
-				}
-				break
-			}
+	for _, payload := range archivedSidecars {
+		if _, err := writePrivateWith(scratch, payload.Role.RelativePath, payload.Mode, copyPayload(payload)); err != nil {
+			return false, err
 		}
 	}
 	// The collapsed copy stays a file; only a relocating provider needs its
@@ -593,26 +603,41 @@ func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *Checkpo
 		return false, err
 	}
 	defer removeSqliteSnapshotFile(snapshot)
-	if _, relocates := nativeArtifactRelocation(harness, relativePath); targetCwd == nil || !relocates {
-		return writeMissingPrivateWith(spec.HarnessHome, relativePath, database.Mode, func(file *os.File) error {
-			source, err := os.Open(snapshot.Name())
-			if err != nil {
-				return err
-			}
-			defer source.Close()
-			_, err = io.Copy(file, source)
+	if _, relocates := nativeArtifactRelocation(harness, relativePath); targetCwd != nil && relocates {
+		data, err := os.ReadFile(snapshot.Name())
+		if err != nil {
+			return false, err
+		}
+		complete, err := restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relativePath, data, targetCwd, spec.HarnessHome)
+		if err != nil {
+			return false, err
+		}
+		if missingOnly {
+			return writeMissingPrivateFile(spec.HarnessHome, relativePath, complete, database.Mode)
+		}
+		if err := writePrivateFile(spec.HarnessHome, relativePath, complete, database.Mode); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	copySnapshot := func(file *os.File) error {
+		source, err := os.Open(snapshot.Name())
+		if err != nil {
 			return err
-		})
+		}
+		defer source.Close()
+		_, err = io.Copy(file, source)
+		return err
 	}
-	data, err := os.ReadFile(snapshot.Name())
-	if err != nil {
+	if missingOnly {
+		return writeMissingPrivateWith(spec.HarnessHome, relativePath, database.Mode, copySnapshot)
+	}
+	if _, err := writePrivateWith(spec.HarnessHome, relativePath, database.Mode, func(file *os.File) (struct{}, error) {
+		return struct{}{}, copySnapshot(file)
+	}); err != nil {
 		return false, err
 	}
-	complete, err := restoredNativeArtifactBytes(harness, relativePath, data, targetCwd, spec.HarnessHome)
-	if err != nil {
-		return false, err
-	}
-	return writeMissingPrivateFile(spec.HarnessHome, relativePath, complete, database.Mode)
+	return true, nil
 }
 
 func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, nativeState NativeCheckpointState, missingOnly bool) (bool, error) {
@@ -622,46 +647,24 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		targetCwd = &root
 	}
 	harness := archive.Manifest.Session.HarnessKind
-	changed := false
-	sqliteFamilies := map[string]struct{}{}
-	if missingOnly {
-		var err error
-		if changed, sqliteFamilies, err = restoreMissingSqliteFamilies(archive, payloadReader, spec, targetCwd); err != nil {
-			return false, err
-		}
-	}
-	// A restored database replaces the one in the home, and SQLite would
-	// replay a write-ahead log left beside the old one over it. An archive
-	// from before OpenCode snapshots carries its own log, which the loop
-	// below writes after this.
-	for i := range archive.Manifest.Payloads {
-		descriptor := &archive.Manifest.Payloads[i]
-		if descriptor.Role.Kind != core.PayloadRoleNativeArtifact || !isSqliteNativeDatabase(harness, descriptor.Role.RelativePath) {
-			continue
-		}
-		relativePath := descriptor.Role.RelativePath
-		for _, sidecar := range sqliteSidecars(relativePath) {
-			if !missingOnly {
+	// Remove stale sidecars before replacing any database. Archived sidecars
+	// are replayed in scratch before the restored database is published.
+	if !missingOnly {
+		for i := range archive.Manifest.Payloads {
+			descriptor := &archive.Manifest.Payloads[i]
+			if descriptor.Role.Kind != core.PayloadRoleNativeArtifact || !isSqliteNativeDatabase(harness, descriptor.Role.RelativePath) {
+				continue
+			}
+			for _, sidecar := range sqliteSidecars(descriptor.Role.RelativePath) {
 				if err := removePrivateFile(spec.HarnessHome, sidecar); err != nil {
 					return false, err
 				}
-				continue
-			}
-			sidecarPresent, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
-			if err != nil {
-				return false, err
-			}
-			if !sidecarPresent {
-				continue
-			}
-			databasePresent, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
-			if err != nil {
-				return false, err
-			}
-			if !databasePresent {
-				return false, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
 			}
 		}
+	}
+	changed, sqliteFamilies, err := restoreSqliteFamilies(archive, payloadReader, spec, targetCwd, missingOnly)
+	if err != nil {
+		return false, err
 	}
 	for i := range archive.Manifest.Payloads {
 		descriptor := &archive.Manifest.Payloads[i]
@@ -673,7 +676,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			checkpointPathStartsWith(relativePath, core.ArchiveReportDir) {
 			continue
 		}
-		if _, family := sqliteFamilies[checkpointNormalize(relativePath)]; missingOnly && family {
+		if _, family := sqliteFamilies[checkpointNormalize(relativePath)]; family {
 			continue
 		}
 		copyPayload := func(file *os.File) error { return payloadReader.CopyPayload(descriptor, file) }
@@ -682,9 +685,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			if err != nil {
 				return false, err
 			}
-			// Provider relocation rewrites Kimi/Grok/Muse/DSH records and
-			// agy's SQLite database. Claude and Codex transcripts only remap
-			// paths.
+			// Claude and Codex transcripts need only path remapping.
 			if _, relocates := nativeArtifactRelocation(harness, destination); targetCwd == nil || !relocates {
 				if missingOnly {
 					written, err := writeMissingPrivateWith(spec.HarnessHome, destination, descriptor.Mode, copyPayload)
@@ -733,7 +734,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		if err != nil {
 			return false, err
 		}
-		if nativeData, err = restoredNativeArtifactBytes(harness, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
+		if nativeData, err = restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
 			return false, err
 		}
 		if err := validateRelativePath(relocated); err != nil {
@@ -1175,6 +1176,7 @@ const (
 	nativeRelocationMuse nativeRelocation = iota
 	nativeRelocationDsh
 	nativeRelocationAntigravity
+	nativeRelocationOpenCode
 	nativeRelocationGrokSummary
 	nativeRelocationKimiRegistry
 	nativeRelocationKimiIndex
@@ -1197,6 +1199,10 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 		if isSqliteNativeDatabase(harness, path) {
 			return nativeRelocationAntigravity, true
 		}
+	case core.HarnessKindOpenCode:
+		if isSqliteNativeDatabase(harness, path) {
+			return nativeRelocationOpenCode, true
+		}
 	case core.HarnessKindGrok:
 		if isGrokSessionSummary(path) {
 			return nativeRelocationGrokSummary, true
@@ -1214,7 +1220,7 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 	return 0, false
 }
 
-func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
+func restoredNativeArtifactBytes(harness core.HarnessKind, nativeSessionID string, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
 	if targetCwd == nil {
 		return slices.Clone(data), nil
 	}
@@ -1232,6 +1238,12 @@ func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, 
 		relocated, err := Relocate(data, cwd)
 		if err != nil {
 			return nil, fmt.Errorf("relocate Antigravity conversation %s to %s: %w", relativePath, cwd, err)
+		}
+		return relocated, nil
+	case nativeRelocationOpenCode:
+		relocated, err := opencodeRelocate(data, nativeSessionID, cwd)
+		if err != nil {
+			return nil, fmt.Errorf("relocate OpenCode session %s to %s: %w", nativeSessionID, cwd, err)
 		}
 		return relocated, nil
 	case nativeRelocationGrokSummary:

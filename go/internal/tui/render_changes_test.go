@@ -5,6 +5,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -52,8 +53,14 @@ func TestQuotaReadingCrossingItsResetChangesTheClock(t *testing.T) {
 			"duration_seconds": 604800,
 			"remaining_percent": 50,
 			"resets_at_epoch_seconds": %d
+		}, {
+			"label": "Week (Fable)",
+			"duration_seconds": 604800,
+			"model_scope": "fable",
+			"remaining_percent": 20,
+			"resets_at_epoch_seconds": %d
 		}]
-	}`, now-3600, now+1)), &quota); err != nil {
+	}`, now-3600, now+1, now+121)), &quota); err != nil {
 		t.Fatal(err)
 	}
 	config := dashboard.config.Mut()
@@ -62,7 +69,8 @@ func TestQuotaReadingCrossingItsResetChangesTheClock(t *testing.T) {
 	}
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, "/x")
 	dashboard.quotas["claude"] = quota
-	dashboard.AcknowledgeRender()
+	pool := dashboard.quotaPools()[0].Pools[0].Key
+	quotaGroupsInsert(&dashboard.quotaExpanded, QuotaGroupPool{Key: pool})
 	before := dashboard.quotaClockSignature(now)
 	after := dashboard.quotaClockSignature(now + 2)
 	awaiting := func(clocks []DisplayedClock) (string, bool) {
@@ -73,10 +81,28 @@ func TestQuotaReadingCrossingItsResetChangesTheClock(t *testing.T) {
 		}
 		return "", false
 	}
-	if value, ok := awaiting(before); !ok || value != "0/0" {
-		t.Fatalf("before = %q (%v), want 0/0", value, ok)
+	if value, ok := awaiting(before); !ok || value != "0/0/0" {
+		t.Fatalf("before = %q (%v), want 0/0/0", value, ok)
 	}
-	if value, ok := awaiting(after); !ok || value != "1/0" {
-		t.Fatalf("after = %q (%v), want 1/0", value, ok)
+	if value, ok := awaiting(after); !ok || value != "1/0/0" {
+		t.Fatalf("after = %q (%v), want 1/0/0", value, ok)
+	}
+	fable := func(clocks []DisplayedClock) (string, bool) {
+		for _, clock := range clocks {
+			if strings.HasSuffix(clock.key, ":claude:fable") {
+				return clock.value, true
+			}
+		}
+		return "", false
+	}
+	if value, ok := fable(before); !ok || value != "2m" {
+		t.Fatalf("Fable before = %q (%v), want 2m", value, ok)
+	}
+	if value, ok := fable(after); !ok || value != "1m" {
+		t.Fatalf("Fable after = %q (%v), want 1m", value, ok)
+	}
+	afterFable := dashboard.quotaClockSignature(now + 122)
+	if value, ok := awaiting(afterFable); !ok || value != "1/0/1" {
+		t.Fatalf("after Fable = %q (%v), want 1/0/1", value, ok)
 	}
 }

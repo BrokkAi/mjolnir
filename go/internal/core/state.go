@@ -2566,7 +2566,10 @@ type SessionRecord struct {
 	Title       string      `json:"title"`
 	HarnessKind HarnessKind `json:"harness_kind"`
 	LastProfile string      `json:"last_profile"`
-	BundleID    string      `json:"bundle_id"`
+	// StagedAwsProfile is the AWS profile selected when this worker's AWS
+	// configuration was staged.
+	StagedAwsProfile *string `json:"staged_aws_profile,omitempty"`
+	BundleID         string  `json:"bundle_id"`
 	// Project is the accepted bundle for every target, including a raw
 	// directory's bundle of one.
 	Project *ProjectBundleSnapshot `json:"project,omitempty"`

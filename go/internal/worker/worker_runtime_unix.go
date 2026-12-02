@@ -625,13 +625,24 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	if antigravityTaskHome != nil {
 		antigravityTasks = newAntigravityTaskMonitor(*antigravityTaskHome)
 	}
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, kimiTasks, antigravityTasks, capture)
+	return started, nil
+}
+
+// spawnEventCoordinator starts the relay coordinator on setup's runtime
+// events, outside any preparation's token, and returns its task and abort.
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, kimiTasks *KimiTaskMonitor, antigravityTasks *AntigravityTaskMonitor, capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
-	started.eventAbort = eventAbort
-	started.eventTask = core.Spawn(func() error {
-		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, commands,
+	events := setup.eventsTx
+	task := core.Spawn(func() error {
+		// The coordinator owns the receiving side: once it stops, a sender's
+		// reservation fails and nothing it would report gets recorded, as
+		// when Rust drops the receiver with the coordinator.
+		defer events.closeReceiver()
+		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
 			setup.userShells, kimiTasks, antigravityTasks, capture, newHarnessStartup())
 	})
-	return started, nil
+	return task, eventAbort
 }
 
 // abortTaskOnDrop aborts a task when closed (Rust's Drop) and waits for it to
@@ -3360,7 +3371,7 @@ type commandChannel = boundedChannel[CommandRequest]
 
 // commandPermit is one reserved slot of a commandChannel (Rust:
 // mpsc::Permit).
-type commandPermit = boundedPermit[CommandRequest]
+type commandPermit = *boundedPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
 	return newBoundedChannel[CommandRequest](capacity)

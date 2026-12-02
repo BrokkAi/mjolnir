@@ -463,23 +463,32 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 
 	outcome := waitForReadyDaemon(ctx,
 		launched.isAlive,
-		func(ctx context.Context) (*client.DaemonClient, error) {
+		func(ctx context.Context) (readyLaunch, error) {
 			if launched.container != nil {
-				return connectReadyContainer(ctx, &launched.container.metadata)
+				daemon, err := connectReadyContainer(ctx, &launched.container.metadata)
+				if err != nil {
+					return readyLaunch{}, err
+				}
+				identity, err := requestDaemonIdentity(ctx, daemon)
+				if err != nil {
+					daemon.Close()
+					return readyLaunch{}, err
+				}
+				return readyLaunch{client: daemon, identity: &identity}, nil
 			}
 			daemon, err := client.ConnectExisting(ctx)
 			if err != nil {
-				return nil, err
+				return readyLaunch{}, err
 			}
 			if err := pingDaemon(ctx, daemon); err != nil {
 				daemon.Close()
-				return nil, err
+				return readyLaunch{}, err
 			}
 			if err := checkStoreReadiness(ctx); err != nil {
 				daemon.Close()
-				return nil, err
+				return readyLaunch{}, err
 			}
-			return daemon, nil
+			return readyLaunch{client: daemon}, nil
 		},
 		func(waited time.Duration) {
 			startupNotice(fmt.Sprintf("Mjolnir daemon %s has been starting for %ds; still waiting.", label, int64(waited/time.Second)))
@@ -488,14 +497,27 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	var reason string
 	switch outcome.kind {
 	case startupOutcomeReady:
-		if launched.container != nil {
-			if err := writeLauncherMetadata(&launched.container.metadata); err != nil {
-				outcome.ready.Close()
+		ready := outcome.ready
+		if container := launched.container; container != nil && ready.identity != nil {
+			if container.apiAddress != nil && container.apiToken != nil {
+				if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+					Address:         *container.apiAddress,
+					Token:           *container.apiToken,
+					Pid:             0,
+					InstanceID:      ready.identity.InstanceID,
+					ProtocolVersion: container.metadata.ProtocolVersion,
+				}); err != nil {
+					ready.Close()
+					return nil, err
+				}
+			}
+			if err := writeLauncherMetadata(&container.metadata); err != nil {
+				ready.Close()
 				return nil, err
 			}
 		}
 		slog.Info("the launched daemon is ready", "daemon", label, "ready_ms", time.Since(launchedAt).Milliseconds())
-		return outcome.ready, nil
+		return ready.client, nil
 	// A daemon that fails to initialize explains itself in its log and
 	// exits without ever publishing an endpoint. That explanation is the
 	// answer; the client's own failure to reach the absent endpoint is not.
@@ -508,6 +530,20 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	}
 	outputPath, output := launched.outputSinceLaunch(ctx, logPath)
 	return nil, launched.failure(reason, output, outputPath)
+}
+
+// readyLaunch is a launched daemon's first ready connection, with the
+// identity a container daemon reported on it.
+type readyLaunch struct {
+	client   *client.DaemonClient
+	identity *client.DaemonIdentity
+}
+
+// Close drops the connection of a ready answer nobody took.
+func (r readyLaunch) Close() {
+	if r.client != nil {
+		r.client.Close()
+	}
 }
 
 func startupWaitFailure(label string, lastError error, probePending bool) string {
@@ -833,7 +869,7 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		return &launchedDaemon{pid: 0, logOffset: 0, container: launched}, nil
 	}
 	if priorUnpublished != nil {
-		if err := client.RemoveContainerOwnerIfMatching(priorUnpublished.Address, priorUnpublished.Token); err != nil {
+		if err := clearContainerOwner(priorUnpublished); err != nil {
 			return nil, err
 		}
 	}
@@ -1596,6 +1632,17 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 	switch outcome.kind {
 	case startupOutcomeReady:
 		identity := outcome.ready
+		if record.APIAddress != nil && record.APIToken != nil {
+			if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+				Address:         *record.APIAddress,
+				Token:           *record.APIToken,
+				Pid:             0,
+				InstanceID:      identity.InstanceID,
+				ProtocolVersion: metadata.ProtocolVersion,
+			}); err != nil {
+				return 0, err
+			}
+		}
 		published := metadata
 		published.Placement = daemonPlacement(&metadata, &identity.Placement)
 		published.BuildVersion = identity.BuildVersion
@@ -1706,7 +1753,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 	switch {
 	case status.kind == containerDaemonExited && !status.containerRunning:
 		// A stopped or absent container cannot start a delayed exec.
-		if err := client.RemoveContainerOwnerIfMatching(record.Address, record.Token); err != nil {
+		if err := clearContainerOwner(record); err != nil {
 			return false, err
 		}
 		return false, nil
@@ -1714,7 +1761,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 		if err := stopContainer(ctx, record.Runtime, record.ContainerID); err != nil {
 			return false, err
 		}
-		if err := client.RemoveContainerOwnerIfMatching(record.Address, record.Token); err != nil {
+		if err := clearContainerOwner(record); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -2496,13 +2543,44 @@ func handoffOwnerChange(ctx context.Context, metadata *client.DaemonMetadata) (h
 // clearExitedDaemon removes the exited daemon's records. The caller holds
 // the startup lock across the compare and removal.
 func clearExitedDaemon(metadata *client.DaemonMetadata) error {
+	var owner *client.ContainerDaemonRecord
+	if metadata.Pid == 0 {
+		var err error
+		if owner, err = matchingContainerOwner(metadata); err != nil {
+			return err
+		}
+	}
+	if owner != nil {
+		if err := removeContainerAPIEndpoint(owner); err != nil {
+			return err
+		}
+	}
 	if _, err := removeMatchingMetadata(metadata); err != nil {
 		return err
 	}
-	if metadata.Pid == 0 {
-		return client.RemoveContainerOwnerIfMatching(metadata.Address, metadata.Token)
+	if owner != nil {
+		return client.RemoveContainerOwnerIfMatching(owner.Address, owner.Token)
 	}
 	return nil
+}
+
+// removeContainerAPIEndpoint removes the api-endpoint.json record's
+// container daemon published, leaving another owner's alone.
+func removeContainerAPIEndpoint(record *client.ContainerDaemonRecord) error {
+	if record.APIAddress == nil || record.APIToken == nil {
+		return nil
+	}
+	address, token := *record.APIAddress, *record.APIToken
+	return client.RemoveAPIEndpointIfMatching(func(endpoint *client.APIEndpointMetadata) bool {
+		return endpoint.Pid == 0 && endpoint.Address == address && endpoint.Token == token
+	})
+}
+
+func clearContainerOwner(record *client.ContainerDaemonRecord) error {
+	if err := removeContainerAPIEndpoint(record); err != nil {
+		return err
+	}
+	return client.RemoveContainerOwnerIfMatching(record.Address, record.Token)
 }
 
 func removeMatchingMetadata(previous *client.DaemonMetadata) (bool, error) {
@@ -2766,13 +2844,12 @@ func (e stopAborted) Error() string { return e.err.Error() }
 // record. The caller holds the startup lock and has explicitly forced
 // legacy recovery.
 func clearUnreachableContainerRecord(ctx context.Context, metadata *client.DaemonMetadata) (bool, error) {
-	record, err := matchingContainerOwner(metadata)
-	unreadable := false
-	switch {
-	case err == nil && record != nil:
+	otherOwner, ownerErr := client.ReadContainerOwner()
+	if ownerErr != nil {
+		otherOwner = nil
+	}
+	if otherOwner != nil && otherOwner.Matches(metadata) {
 		return false, nil
-	case err != nil:
-		unreadable = true
 	}
 	connecting, cancel := context.WithTimeout(ctx, 2*time.Second)
 	daemon, err := connectReadyContainer(connecting, metadata)
@@ -2788,8 +2865,15 @@ func clearUnreachableContainerRecord(ctx context.Context, metadata *client.Daemo
 	if !removed {
 		return false, errors.New("The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.")
 	}
+	if err := client.RemoveAPIEndpointIfMatching(func(endpoint *client.APIEndpointMetadata) bool {
+		return endpoint.Pid == 0 && !(otherOwner != nil &&
+			otherOwner.APIAddress != nil && *otherOwner.APIAddress == endpoint.Address &&
+			otherOwner.APIToken != nil && *otherOwner.APIToken == endpoint.Token)
+	}); err != nil {
+		return false, err
+	}
 	fmt.Fprintf(os.Stderr, "Cleared the stale container daemon record in %s.\n", client.MetadataPath())
-	if unreadable {
+	if ownerErr != nil {
 		if err := clearUnreadableContainerOwner(); err != nil {
 			return false, err
 		}

@@ -1,0 +1,275 @@
+// Port of mj-client/src/http/sessions.rs.
+
+package client
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// SessionWorkingContext is a session's working directory and branch.
+type SessionWorkingContext struct {
+	Cwd    string `json:"cwd"`
+	Branch string `json:"branch"`
+}
+
+func (v *SessionWorkingContext) UnmarshalJSON(data []byte) error {
+	type plain SessionWorkingContext
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+// WikiRestoreBody is the fields of a start request a restore needs. The
+// archived session decides the rest: its title, and the project it ran in
+// when the caller names none. Rust: deny_unknown_fields.
+type WikiRestoreBody struct {
+	WorkspaceID      *string                `json:"workspace_id,omitempty"`
+	ProfileID        string                 `json:"profile_id"`
+	TargetID         string                 `json:"target_id"`
+	ProjectDirectory *string                `json:"project_directory,omitempty"`
+	Model            *string                `json:"model,omitempty"`
+	Effort           *string                `json:"effort,omitempty"`
+	AdditionalMounts []core.AdditionalMount `json:"additional_mounts,omitempty"`
+	// ResourceAllocation is nil for none (Rust's Option).
+	ResourceAllocation core.SessionResourceAllocation `json:"resource_allocation,omitempty"`
+	// IncludeRegistration: direct daemon clients use the full registration
+	// to follow creation.
+	IncludeRegistration bool `json:"include_registration,omitempty"`
+}
+
+func (v *WikiRestoreBody) UnmarshalJSON(data []byte) error {
+	type plain WikiRestoreBody
+	return daemonDecodeStruct(data, (*plain)(v), true)
+}
+
+// WikiRestoreResponse answers a restore: the new session, and its full
+// registration when the request asked for it.
+type WikiRestoreResponse struct {
+	SessionID  string             `json:"session_id"`
+	Registered *RegisteredSession `json:"registered,omitempty"`
+}
+
+func (v *WikiRestoreResponse) UnmarshalJSON(data []byte) error {
+	type plain WikiRestoreResponse
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+// StopBackgroundTaskRequest is the body of
+// `POST /sessions/{id}/background-tasks/stop`. Rust: deny_unknown_fields.
+type StopBackgroundTaskRequest struct {
+	BackgroundTaskID string `json:"background_task_id"`
+}
+
+func (v *StopBackgroundTaskRequest) UnmarshalJSON(data []byte) error {
+	type plain StopBackgroundTaskRequest
+	return daemonDecodeStruct(data, (*plain)(v), true)
+}
+
+func encodeSegment(segment string) (string, error) {
+	// The URL parser resolves dot segments even when percent-encoded.
+	if segment == "" || segment == "." || segment == ".." {
+		return "", errors.New("invalid API path segment")
+	}
+	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
+}
+
+func sessionPath(id, suffix string) (string, error) {
+	segment, err := encodeSegment(id)
+	if err != nil {
+		return "", err
+	}
+	return "/api/v1/sessions/" + segment + suffix, nil
+}
+
+func wikiPath(id, suffix string) (string, error) {
+	segment, err := encodeSegment(id)
+	if err != nil {
+		return "", err
+	}
+	return "/api/v1/wiki/sessions/" + segment + suffix, nil
+}
+
+// httpOptional is a 404 answer as nil, any other result as it is.
+func httpOptional[T any](value T, err error) (*T, error) {
+	var apiError *HttpApiError
+	if errors.As(err, &apiError) && apiError.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
+// uploadedAttachment is the reply to an attachment upload.
+type uploadedAttachment struct {
+	Attachment core.AttachmentRef `json:"attachment"`
+}
+
+func (v *uploadedAttachment) UnmarshalJSON(data []byte) error {
+	type plain uploadedAttachment
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+func (c *HttpDaemonClient) UploadAttachment(ctx context.Context, id string, bytes []byte, mimeType string) (core.AttachmentRef, error) {
+	path, err := sessionPath(id, "/attachments")
+	if err != nil {
+		return core.AttachmentRef{}, err
+	}
+	answer, err := HttpPostBytes[uploadedAttachment](ctx, c, path, bytes, mimeType, nil)
+	if err != nil {
+		return core.AttachmentRef{}, err
+	}
+	return answer.Attachment, nil
+}
+
+func (c *HttpDaemonClient) StartTurnReview(ctx context.Context, id string) error {
+	path, err := sessionPath(id, "/review")
+	if err != nil {
+		return err
+	}
+	return c.PostEmptyNoContent(ctx, path)
+}
+
+func (c *HttpDaemonClient) StopBackgroundTask(ctx context.Context, id string, backgroundTaskID string) error {
+	path, err := sessionPath(id, "/background-tasks/stop")
+	if err != nil {
+		return err
+	}
+	return c.PostJSONNoContent(ctx, path, &StopBackgroundTaskRequest{BackgroundTaskID: backgroundTaskID})
+}
+
+func (c *HttpDaemonClient) PreviewContainerUpgrade(ctx context.Context, id string) (core.ContainerUpgradePreview, error) {
+	path, err := sessionPath(id, "/container-upgrade")
+	if err != nil {
+		return core.ContainerUpgradePreview{}, err
+	}
+	return HttpGetJSON[core.ContainerUpgradePreview](ctx, c, path)
+}
+
+func (c *HttpDaemonClient) UpgradeContainer(ctx context.Context, request *core.ContainerUpgradeRequest) error {
+	path, err := sessionPath(request.Selection.SessionID, "/container-upgrade")
+	if err != nil {
+		return err
+	}
+	return c.PostJSONNoContent(ctx, path, request)
+}
+
+func (c *HttpDaemonClient) CancelContainerUpgrade(ctx context.Context, id string) error {
+	path, err := sessionPath(id, "/container-upgrade")
+	if err != nil {
+		return err
+	}
+	return c.DeleteNoContent(ctx, path)
+}
+
+func (c *HttpDaemonClient) SessionWorkingContext(ctx context.Context, id string) (SessionWorkingContext, error) {
+	path, err := sessionPath(id, "/working-context")
+	if err != nil {
+		return SessionWorkingContext{}, err
+	}
+	return HttpGetJSON[SessionWorkingContext](ctx, c, path)
+}
+
+func (c *HttpDaemonClient) SessionGitStatus(ctx context.Context, id string) (core.SessionGitStatus, error) {
+	path, err := sessionPath(id, "/git-status")
+	if err != nil {
+		return core.SessionGitStatus{}, err
+	}
+	return HttpGetJSON[core.SessionGitStatus](ctx, c, path)
+}
+
+func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus, error) {
+	return HttpPostEmpty[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
+}
+
+func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {
+	return HttpGetJSONQuery[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync/watch",
+		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
+}
+
+func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int) (WikiSearchPage, error) {
+	return HttpGetJSONQuery[WikiSearchPage](ctx, c, "/api/v1/wiki/search",
+		[][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}})
+}
+
+// wikiBrief is the reply to a wiki brief request.
+type wikiBrief struct {
+	Markdown string `json:"markdown"`
+}
+
+func (v *wikiBrief) UnmarshalJSON(data []byte) error {
+	type plain wikiBrief
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+// WikiBrief is the markdown briefing for one indexed session; nil when the
+// index holds no session with that id.
+func (c *HttpDaemonClient) WikiBrief(ctx context.Context, id string, maxChars int) (*string, error) {
+	path, err := wikiPath(id, "/brief")
+	if err != nil {
+		return nil, err
+	}
+	answer, err := httpOptional(HttpGetJSONQuery[wikiBrief](ctx, c, path, [][2]string{{"max_chars", strconv.Itoa(maxChars)}}))
+	if err != nil || answer == nil {
+		return nil, err
+	}
+	return &answer.Markdown, nil
+}
+
+// WikiHits is the passages of one indexed session that match a query, each
+// matching message with contextMessages neighbours on either side and its
+// text capped at perMessageChars; nil when the index holds no session with
+// that id.
+func (c *HttpDaemonClient) WikiHits(ctx context.Context, id, query string, contextMessages, perMessageChars int) (*WikiHitTranscript, error) {
+	path, err := wikiPath(id, "/hits")
+	if err != nil {
+		return nil, err
+	}
+	return httpOptional(HttpGetJSONQuery[WikiHitTranscript](ctx, c, path, [][2]string{
+		{"q", query},
+		{"context_messages", strconv.Itoa(contextMessages)},
+		{"per_message_chars", strconv.Itoa(perMessageChars)},
+	}))
+}
+
+// WikiSession is what the index knows about one session; nil when the index
+// holds no session with that id.
+func (c *HttpDaemonClient) WikiSession(ctx context.Context, id string) (*WikiSessionInfo, error) {
+	path, err := wikiPath(id, "")
+	if err != nil {
+		return nil, err
+	}
+	return httpOptional(HttpGetJSON[WikiSessionInfo](ctx, c, path))
+}
+
+// WikiRestore starts a new session carrying a hand-off compacted from an
+// archived one. It answers like any other session start: the record exists
+// and is provisioning, and the hand-off follows once the harness is ready.
+func (c *HttpDaemonClient) WikiRestore(ctx context.Context, request WikiRestoreRequest) (RegisteredSession, error) {
+	path, err := wikiPath(request.WikiID, "/restore")
+	if err != nil {
+		return RegisteredSession{}, err
+	}
+	workspaceID := request.WorkspaceID
+	restored, err := HttpPostJSON[WikiRestoreResponse](ctx, c, path, &WikiRestoreBody{
+		WorkspaceID:         &workspaceID,
+		ProfileID:           request.ProfileID,
+		TargetID:            request.TargetTemplateID,
+		ProjectDirectory:    request.ProjectDirectory,
+		AdditionalMounts:    request.AdditionalMounts,
+		ResourceAllocation:  request.ResourceAllocation,
+		IncludeRegistration: true,
+	})
+	if err != nil {
+		return RegisteredSession{}, err
+	}
+	if restored.Registered == nil {
+		return RegisteredSession{}, errors.New("wiki restore response omits the registered session")
+	}
+	return *restored.Registered, nil
+}

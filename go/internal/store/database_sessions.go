@@ -2095,12 +2095,14 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 
 // MarkSessionWorkerConnected commits the successful handshake for a newly
 // provisioned worker without replacing checkpoint or display metadata owned
-// by other controller tasks.
-func MarkSessionWorkerConnected(sessionID string, nativeSessionID *string, updatedAt string) error {
-	_, err := submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (unitResult, error) {
-		return unitResult{}, markSessionWorkerConnectedTo(DatabasePath(), sessionID, nativeSessionID, updatedAt)
+// by other controller tasks, and returns the session's staged AWS profile.
+// When ctx carries the session's worker permit, the boot's pending staged
+// AWS profile is published in the same write.
+func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (*string, error) {
+	ownsWorker := Current(ctx, sessionID) != nil
+	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (*string, error) {
+		return markSessionWorkerConnectedTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker)
 	})
-	return err
 }
 
 // AdoptNativeSessionID points a session at a native session its worker
@@ -2122,24 +2124,46 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 	return updateOneSession(connection, sessionID, "UPDATE sessions SET native_session_id = ?2 WHERE session_id = ?1", sessionID, nativeSessionID)
 }
 
-func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string) error {
+func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (*string, error) {
 	if isRustBlank(updatedAt) {
-		return errors.New("worker connection timestamp is empty")
+		return nil, errors.New("worker connection timestamp is empty")
 	}
 	connection, err := open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	if ownsWorker {
+		var boot string
+		found, err := valuesOptional(tx.QueryRow("SELECT operation_id FROM worker_restart_intents WHERE session_id=?1 AND phase != 'prepared'", sessionID).Scan(&boot))
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if err := publishWorkerRestartAwsProfile(tx, sessionID, boot); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var staged sql.NullString
+	if err := tx.QueryRow("SELECT staged_aws_profile FROM sessions WHERE session_id=?1", sessionID).Scan(&staged); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if !staged.Valid {
+		return nil, nil
+	}
+	return &staged.String, nil
 }
 
 func markSessionWorkerConnectedWith(tx *sql.Tx, sessionID string, nativeSessionID *string, updatedAt string) error {
@@ -2344,6 +2368,9 @@ func saveCheckpointedSessionTo(path string, session *core.SessionRecord) error {
 }
 
 func validateSessionRecord(session *core.SessionRecord) error {
+	if session.StagedAwsProfile != nil && !core.AwsCredentialsValidProfileName(*session.StagedAwsProfile) {
+		return errors.New("invalid staged AWS profile name")
+	}
 	validation := core.NewStateState()
 	validation.Sessions.Insert(session.ID, *session)
 	return validation.Validate()

@@ -97,6 +97,9 @@ type apiClient struct {
 	// stderr outside tests.
 	waitNotice func(line string)
 	http       *http.Client
+	// sshLease keeps an SSH daemon's forward alive while this client is
+	// reachable.
+	sshLease *client.SshLease
 }
 
 // apiRequest is one request to send, as a reqwest RequestBuilder holds it.
@@ -171,10 +174,6 @@ func (r *apiRequest) fullURL() string {
 	if len(r.query) == 0 {
 		return r.url
 	}
-	encoded := make([]string, len(r.query))
-	for index, pair := range r.query {
-		encoded[index] = formURLEncode(pair[0]) + "=" + formURLEncode(pair[1])
-	}
 	separator := "?"
 	if strings.Contains(r.url, "?") {
 		separator = "&"
@@ -182,24 +181,7 @@ func (r *apiRequest) fullURL() string {
 			separator = ""
 		}
 	}
-	return r.url + separator + strings.Join(encoded, "&")
-}
-
-// formURLEncode is form_urlencoded::byte_serialize, as reqwest's `query`
-// writes each name and value.
-func formURLEncode(text string) string {
-	var encoded strings.Builder
-	for index := 0; index < len(text); index++ {
-		switch b := text[index]; {
-		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
-			encoded.WriteByte(b)
-		case b == ' ':
-			encoded.WriteByte('+')
-		default:
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
+	return r.url + separator + core.FormURLEncodePairs(r.query)
 }
 
 // apiClientConnect resolves the daemon's viewer URL and the bearer token,
@@ -290,27 +272,24 @@ func apiClientConnectRunning(ctx context.Context) (*apiClient, error) {
 }
 
 func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identity *client.DaemonIdentity) (*apiClient, error) {
-	if connector := daemon.Connector(); (connector == nil || !connector.IsSSH()) &&
-		identity.Placement.Kind == client.DaemonPlacementKindHost {
-		endpoint, err := client.ReadAPIEndpoint()
+	baseURL, token, direct, err := daemon.DirectAPIEndpoint(identity)
+	if err != nil {
+		return nil, err
+	}
+	if direct {
+		http, err := httpClient(nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		if endpoint != nil && endpoint.Pid == daemon.Pid() && endpoint.InstanceID == identity.InstanceID {
-			baseURL := "http://" + endpoint.Address.String()
-			http, err := httpClient(nil, nil)
-			if err != nil {
-				return nil, err
-			}
-			if err := probeAPI(ctx, http, baseURL); err != nil {
-				return nil, err
-			}
-			api := apiClientWithHTTP(baseURL, endpoint.Token, http)
-			api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
-			instance := identity.InstanceID
-			api.instance = &instance
-			return api, nil
+		if err := probeAPI(ctx, http, baseURL); err != nil {
+			return nil, err
 		}
+		api := apiClientWithHTTP(baseURL, token, http)
+		api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
+		instance := identity.InstanceID
+		api.instance = &instance
+		api.sshLease = daemon.SSHLease()
+		return api, nil
 	}
 	access, err := WaitForWebAccess(ctx, daemon)
 	if err != nil {
@@ -342,11 +321,11 @@ func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identi
 	if err := probeAPI(ctx, http, viewerURL); err != nil {
 		return nil, err
 	}
-	token, err := daemon.APICredential(ctx)
+	credential, err := daemon.APICredential(ctx)
 	if err != nil {
 		return nil, err
 	}
-	api := apiClientWithHTTP(viewerURL, token, http)
+	api := apiClientWithHTTP(viewerURL, credential, http)
 	api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
 	instance := identity.InstanceID
 	api.instance = &instance

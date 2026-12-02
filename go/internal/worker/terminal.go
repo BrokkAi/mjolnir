@@ -510,9 +510,8 @@ func terminalReport(events *runtimeEventQueue, message string) {
 }
 
 // terminalReportEvent sends event to the relay coordinator, waiting for room
-// as Rust's bounded channel does. A Go channel cannot tell the sender that
-// its receiver went away, so a supervisor's report waits for the coordinator
-// for as long as the worker runs.
+// as Rust's bounded channel does. Once the coordinator stops, the channel's
+// receiver is closed and the report is dropped (logged at debug level).
 func terminalReportEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
 	terminalReportEventWithin(context.Background(), events, event)
 }

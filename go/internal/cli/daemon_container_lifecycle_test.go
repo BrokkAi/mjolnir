@@ -7,8 +7,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
 const (
@@ -33,6 +36,8 @@ const (
 const fakePodmanScript = `
 printf '%s\n' "$*" >> "$MJ_DATA_DIR/engine.calls"
 state=$(cat "$MJ_DATA_DIR/engine.state")
+id=test-container-id
+[ ! -e "$MJ_DATA_DIR/engine.recreated" ] || id=recreated-container-id
 case "$1" in
   image) printf 'test-image|%s\n' "$MJ_TEST_IMAGE_REVISION" ;;
   ps)
@@ -43,38 +48,71 @@ case "$1" in
     case "$*" in
       *--format={{.Names}}*) if [ "$state" = "inspect-error" ]; then echo predecessor; fi ;;
       *id=old-container-id*) ;;
-      *id=test-container-id*) echo test-container-id ;;
+      *id="$id"*) echo "$id" ;;
       *'name=^/?'*)
         # Podman matches names without a leading slash; require ` + "`^/?`" + ` so a
         # Docker-only ` + "`^/`" + ` filter fails the suite.
         filter=$(printf '%s\n' "$*" | sed -n 's/.*name=\^\/?\([^$]*\)\$.*/\1/p' | sed 's/\[\.\]/./g')
         [ -n "$filter" ] || exit 64
-        printf 'test-container-id\t%s\n' "$filter" ;;
+        if [ "$state" != removed ]; then printf '%s\t%s\n' "$id" "$filter"; fi ;;
       *) exit 64 ;;
     esac ;;
   inspect)
-    [ "$2 $3" = "--format={{.State.Running}} test-container-id" ] || exit 64
+    [ "$2 $3" = "--format={{.State.Running}} $id" ] || exit 64
     case "$state" in
       inspect-error) echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
       stopped) echo false ;;
       *) echo true ;;
     esac ;;
   top)
-    [ "$2 $3" = 'test-container-id args' ] || exit 64
-    printf 'COMMAND\nsleep infinity\n'
-    case "$state" in
-      daemon) echo '/opt/mjolnir/mj daemon-run' ;;
-      *) printf 'hel worker\ncodex app-server\n' ;;
+    [ "$2" = "$id" ] || exit 64
+    case "$3" in
+      args)
+        printf 'COMMAND\nsleep infinity\n'
+        case "$state" in
+          daemon) echo '/opt/mjolnir/mj daemon-run' ;;
+          legacy-idle) ;;
+          *) printf 'hel worker\ncodex app-server\n' ;;
+        esac ;;
+      pid)
+        printf 'PID\n1\n'
+        [ "$state" = legacy-idle ] || printf '2\n3\n' ;;
+      *) exit 64 ;;
     esac ;;
   start)
     [ "$2" = 'test-container-id' ] || exit 64
     echo worker > "$MJ_DATA_DIR/engine.state" ;;
-  port) cat "$MJ_DATA_DIR/engine.endpoint" ;;
+  port)
+    [ -z "$3" ] || exit 64
+    printf '8787/tcp -> %s\n' "$(cat "$MJ_DATA_DIR/engine.endpoint")"
+    case "$state" in
+      legacy-idle|legacy-workers) ;;
+      *)
+        api=127.0.0.1:8788
+        if [ -e "$MJ_DATA_DIR/engine.api-endpoint" ]; then
+          api=$(cat "$MJ_DATA_DIR/engine.api-endpoint")
+        fi
+        printf '8788/tcp -> %s\n' "$api" ;;
+    esac ;;
+  rm)
+    [ "$2 $3 $state" = '--force test-container-id legacy-idle' ] || exit 64
+    echo removed > "$MJ_DATA_DIR/engine.state" ;;
+  volume)
+    [ "$2 $state" = 'create removed' ] || exit 64 ;;
+  run)
+    [ "$state" = removed ] || exit 64
+    case "$*" in
+      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*) ;;
+      *) exit 64 ;;
+    esac
+    touch "$MJ_DATA_DIR/engine.recreated"
+    echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
     [ "$2" = '--detach' ] || exit 64
     [ -s "$MJ_DATA_DIR/daemon-container.json" ] || exit 65
     [ ! -e "$MJ_DATA_DIR/daemon.json" ] || exit 66
     printf '%s' "$MJ_DAEMON_TOKEN" > "$MJ_DATA_DIR/exec.token"
+    printf '%s' "$MJ_DAEMON_API_TOKEN" > "$MJ_DATA_DIR/exec.api-token"
     echo daemon > "$MJ_DATA_DIR/engine.state" ;;
   stop)
     [ "$2" = 'test-container-id' ] || exit 64
@@ -151,43 +189,46 @@ func setEndpoint(t *testing.T, listener net.Listener) {
 }
 
 // serveContainerReadiness answers one readiness probe: a Ping carrying the
-// owner record's token and, when identity is set, the Identity request
-// after it. Failures are reported with t.Errorf.
-func serveContainerReadiness(t *testing.T, listener net.Listener, identity *client.DaemonIdentity) {
+// owner record's token and the Identity request after it. It returns the
+// connection, still open, or nil after a failure reported with t.Errorf.
+func serveContainerReadiness(t *testing.T, listener net.Listener, identity client.DaemonIdentity) net.Conn {
 	stream, err := listener.Accept()
 	if err != nil {
 		t.Errorf("accept the readiness probe: %v", err)
-		return
+		return nil
 	}
-	defer stream.Close()
 	ping, ok := readRequest(t, stream)
 	if !ok {
-		return
+		stream.Close()
+		return nil
 	}
 	if _, isPing := ping.Action.(client.DaemonActionPing); !isPing {
 		t.Errorf("expected Ping, got %#v", ping.Action)
-		return
+		stream.Close()
+		return nil
 	}
 	record, err := client.ReadContainerOwner()
 	if err != nil || record == nil {
 		t.Errorf("read the owner record: %v, %v", record, err)
-		return
+		stream.Close()
+		return nil
 	}
 	if ping.Token != record.Token {
 		t.Errorf("ping token %q is not the owner's %q", ping.Token, record.Token)
 	}
 	answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
-	if identity != nil {
-		request, ok := readRequest(t, stream)
-		if !ok {
-			return
-		}
-		if _, isIdentity := request.Action.(client.DaemonActionIdentity); !isIdentity {
-			t.Errorf("expected Identity, got %#v", request.Action)
-			return
-		}
-		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: *identity}))
+	request, ok := readRequest(t, stream)
+	if !ok {
+		stream.Close()
+		return nil
 	}
+	if _, isIdentity := request.Action.(client.DaemonActionIdentity); !isIdentity {
+		t.Errorf("expected Identity, got %#v", request.Action)
+		stream.Close()
+		return nil
+	}
+	answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
+	return stream
 }
 
 // runBeside runs peer in a goroutine and returns a wait for it, bounded by
@@ -218,6 +259,117 @@ func countLines(calls, prefix string) int {
 	return count
 }
 
+func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_SINGLE_PORT_CONTAINER") {
+		return
+	}
+	ctx := context.Background()
+	for _, step := range []struct {
+		state    string
+		pending  bool
+		recreate bool
+	}{
+		{"legacy-workers", false, false},
+		{"legacy-idle", true, false},
+		{"legacy-idle", false, true},
+	} {
+		engineState(t, step.state)
+		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
+		spec := configureContainer(t)
+		listener, pendingMetadata := fakeDaemon(t, 0)
+		setEndpoint(t, listener)
+		if step.pending {
+			record := testOwner(&pendingMetadata, testContainerID, spec.name)
+			check(t, client.WriteContainerOwner(&record))
+		}
+		runtime := testContainerRuntime
+		identity := client.DaemonIdentity{
+			InstanceID:   step.state,
+			BuildVersion: client.ThisBuild().Published(),
+			Placement: client.DaemonPlacement{
+				Kind:    client.DaemonPlacementKindContainer,
+				Name:    spec.name,
+				Runtime: &runtime,
+			},
+		}
+		startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+		check(t, err)
+		var stream net.Conn
+		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity) })
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		opened, err := connectOrStartHolding(bounded, startup)
+		cancel()
+		wait(10 * time.Second)
+		check(t, err)
+		opened.Close()
+		if stream != nil {
+			stream.Close()
+		}
+		metadata, err := client.ReadMetadataAny()
+		check(t, err)
+		owner, err := client.ReadContainerOwner()
+		check(t, err)
+		if owner == nil || !owner.Matches(&metadata) {
+			t.Fatalf("%s: owner = %+v", step.state, owner)
+		}
+		if step.pending && owner.Token != "lifecycle-test" {
+			t.Fatalf("%s: the pending launch's token was replaced by %q", step.state, owner.Token)
+		}
+		calls := engineCalls()
+		if strings.Contains(calls, "top test-container-id pid") == step.pending {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "stop test-container-id") {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		wantID := testContainerID
+		if step.recreate {
+			wantID = "recreated-container-id"
+		}
+		if owner.ContainerID != wantID {
+			t.Fatalf("%s: container id %q, want %q", step.state, owner.ContainerID, wantID)
+		}
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_LISTEN=0.0.0.0:8788") != step.recreate {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_TOKEN") != step.recreate {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		endpoint, err := client.ReadAPIEndpoint()
+		check(t, err)
+		if step.recreate {
+			if endpoint == nil || endpoint.InstanceID != step.state {
+				t.Fatalf("%s: api endpoint = %+v", step.state, endpoint)
+			}
+			if owner.APIAddress == nil || *owner.APIAddress != endpoint.Address {
+				t.Fatalf("%s: owner api address %v, endpoint %s", step.state, owner.APIAddress, endpoint.Address)
+			}
+			if owner.APIToken == nil || *owner.APIToken != endpoint.Token {
+				t.Fatalf("%s: owner api token %v, endpoint %q", step.state, owner.APIToken, endpoint.Token)
+			}
+			if !strings.Contains(calls, "recreated-container-id sh -c") {
+				t.Fatalf("%s: %s", step.state, calls)
+			}
+		} else {
+			if owner.APIAddress != nil || owner.APIToken != nil {
+				t.Fatalf("%s: owner = %+v", step.state, owner)
+			}
+			if endpoint != nil {
+				t.Fatalf("%s: api endpoint = %+v", step.state, endpoint)
+			}
+			if !strings.Contains(calls, "test-container-id sh -c") {
+				t.Fatalf("%s: %s", step.state, calls)
+			}
+		}
+		check(t, clearExitedDaemon(&metadata))
+		startup.release()
+		listener.Close()
+	}
+}
+
 // Hard-won: #1458: stale container metadata prevented relaunch after the daemon exited.
 func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 	if fakePodman(t, "MJ_TEST_RELAUNCH_CONTAINER") {
@@ -235,6 +387,19 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
 		old, metadata := fakeDaemon(t, 0)
 		ready, _ := fakeDaemon(t, 0)
+		api, err := net.Listen("tcp", "127.0.0.1:0")
+		check(t, err)
+		apiAddress := listenerAddress(api)
+		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.api-endpoint"), []byte(apiAddress.String()), 0o644))
+		apiServer := &http.Server{Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.URL.Path != "/api/v1/sessions" || request.Method != http.MethodGet {
+				http.NotFound(writer, request)
+				return
+			}
+			writer.Header().Set(server.APIVersionHeader, server.APIVersion)
+			writer.WriteHeader(http.StatusUnauthorized)
+		})}
+		go func() { _ = apiServer.Serve(api) }()
 		old.Close()
 		setEndpoint(t, ready)
 		check(t, writeLauncherMetadata(&metadata))
@@ -248,9 +413,47 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 
 		startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
 		check(t, err)
-		wait := runBeside(t, func() { serveContainerReadiness(t, ready, nil) })
+		runtime := testContainerRuntime
+		identity := client.DaemonIdentity{
+			InstanceID:   "replacement",
+			BuildVersion: client.ThisBuild().Published(),
+			Placement: client.DaemonPlacement{
+				Kind:    client.DaemonPlacementKindContainer,
+				Name:    spec.name,
+				Runtime: &runtime,
+			},
+		}
+		wait := runBeside(t, func() {
+			stream := serveContainerReadiness(t, ready, identity)
+			if stream == nil {
+				return
+			}
+			defer stream.Close()
+			request, ok := readRequest(t, stream)
+			if !ok {
+				return
+			}
+			if _, isAccess := request.Action.(client.DaemonActionWebViewerAccess); !isAccess {
+				t.Errorf("expected WebViewerAccess, got %#v", request.Action)
+				return
+			}
+			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyWebViewerAccess{
+				Access: client.WebViewerAccessUnavailable{Message: "viewer disabled"},
+			}))
+		})
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		opened, err := connectOrStartHolding(bounded, startup)
+		if err == nil {
+			_, err = apiClientConnectTo(bounded, opened, &identity)
+		}
+		if err == nil {
+			stale := identity
+			stale.InstanceID = "old"
+			_, staleErr := apiClientConnectTo(bounded, opened, &stale)
+			if staleErr == nil || !strings.Contains(staleErr.Error(), "viewer disabled") {
+				err = fmt.Errorf("a stale identity connected directly: %v", staleErr)
+			}
+		}
 		cancel()
 		wait(10 * time.Second)
 		check(t, err)
@@ -278,7 +481,32 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 		if strings.Contains(calls, "start test-container-id") != (step.state == "stopped") {
 			t.Fatalf("%s", calls)
 		}
+		endpoint, err := client.ReadAPIEndpoint()
+		check(t, err)
+		if endpoint == nil || endpoint.Address != apiAddress || endpoint.InstanceID != identity.InstanceID ||
+			endpoint.Pid != 0 {
+			t.Fatalf("api endpoint = %+v", endpoint)
+		}
+		if owner.APIToken == nil || *owner.APIToken != endpoint.Token {
+			t.Fatalf("owner api token = %v, endpoint token %q", owner.APIToken, endpoint.Token)
+		}
+		execAPIToken, err := os.ReadFile(filepath.Join(core.DataDir(), "exec.api-token"))
+		check(t, err)
+		if string(execAPIToken) != endpoint.Token {
+			t.Fatalf("exec api token = %q", execAPIToken)
+		}
+		preserve := step.state == "worker"
+		if preserve {
+			endpoint.Token = "another-owner"
+			check(t, client.WriteAPIEndpoint(endpoint))
+		}
 		check(t, clearExitedDaemon(&published))
+		remaining, err := client.ReadAPIEndpoint()
+		check(t, err)
+		if (remaining != nil) != preserve {
+			t.Fatalf("%s: api endpoint after clearing = %+v", step.state, remaining)
+		}
+		_ = apiServer.Close()
 		startup.release()
 		ready.Close()
 	}
@@ -448,10 +676,14 @@ func TestSuccessorAdoptsAContainerAfterTheLauncherLosesItsLock(t *testing.T) {
 		if pathExists(client.MetadataPath()) {
 			t.Errorf("daemon.json was published before the adoption answered")
 		}
-		serveContainerReadiness(t, listener, &identity)
+		if stream := serveContainerReadiness(t, listener, identity); stream != nil {
+			stream.Close()
+		}
 		// The published record now goes back through build/placement
 		// discovery.
-		serveContainerReadiness(t, listener, &identity)
+		if stream := serveContainerReadiness(t, listener, identity); stream != nil {
+			stream.Close()
+		}
 	})
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	opened, err := connectOrStartLocal(bounded)
@@ -466,6 +698,12 @@ func TestSuccessorAdoptsAContainerAfterTheLauncherLosesItsLock(t *testing.T) {
 	}
 	if published.BuildVersion != "999.0.0" {
 		t.Fatalf("build = %q", published.BuildVersion)
+	}
+	endpoint, err := client.ReadAPIEndpoint()
+	check(t, err)
+	if endpoint == nil || endpoint.InstanceID != "adopted" || launch.apiAddress == nil ||
+		endpoint.Address != *launch.apiAddress || launch.apiToken == nil || endpoint.Token != *launch.apiToken {
+		t.Fatalf("api endpoint = %+v", endpoint)
 	}
 	if count := countLines(engineCalls(), "exec --detach"); count != 1 {
 		t.Fatalf("%s", engineCalls())
@@ -482,6 +720,9 @@ func TestRetryReusesCredentialsOfAnInterruptedContainerExec(t *testing.T) {
 	listener, metadata := fakeDaemon(t, 0)
 	defer listener.Close()
 	prior := testOwner(&metadata, testContainerID, spec.name)
+	priorAPIAddress := netip.MustParseAddrPort("127.0.0.1:8788")
+	priorAPIToken := "prior-http-token"
+	prior.APIAddress, prior.APIToken = &priorAPIAddress, &priorAPIToken
 	setEndpoint(t, listener)
 	check(t, client.WriteContainerOwner(&prior))
 	if pathExists(client.MetadataPath()) {
@@ -546,10 +787,35 @@ func TestRetryReusesCredentialsOfAnInterruptedContainerExec(t *testing.T) {
 		if err != nil || string(execToken) != prior.Token {
 			t.Errorf("exec token = %q, %v", execToken, err)
 		}
-		if record, err := client.ReadContainerOwner(); err != nil || record == nil || record.Token != prior.Token {
+		record, err := client.ReadContainerOwner()
+		if err != nil || record == nil || record.Token != prior.Token {
 			t.Errorf("owner = %+v, %v", record, err)
+			return
+		}
+		if record.APIToken == nil || *record.APIToken != *prior.APIToken {
+			t.Errorf("owner api token = %v", record.APIToken)
+		}
+		apiToken, err := os.ReadFile(filepath.Join(core.DataDir(), "exec.api-token"))
+		if err != nil || string(apiToken) != *prior.APIToken {
+			t.Errorf("exec api token = %q, %v", apiToken, err)
+		}
+		if strings.Contains(engineCalls(), string(apiToken)) {
+			t.Errorf("the api token reached the engine's arguments: %s", engineCalls())
 		}
 		answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
+		request, ok := readRequest(t, stream)
+		if !ok {
+			return
+		}
+		if _, isIdentity := request.Action.(client.DaemonActionIdentity); !isIdentity {
+			t.Errorf("expected Identity, got %#v", request.Action)
+			return
+		}
+		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
+			InstanceID:   "retried",
+			BuildVersion: client.ThisBuild().Published(),
+			Placement:    metadata.Placement,
+		}}))
 	})
 	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
 	check(t, err)

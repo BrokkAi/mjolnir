@@ -3,14 +3,17 @@
 package chat
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +206,10 @@ func TestImageBytesReachTheSessionActorAndOversizedPromptsAreRefusedIntact(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	metadata := client.DaemonMetadata{
 		ProtocolVersion: client.ProtocolVersion,
 		Pid:             uint32(os.Getpid()),
@@ -223,78 +231,159 @@ func TestImageBytesReachTheSessionActorAndOversizedPromptsAreRefusedIntact(t *te
 	if err := os.WriteFile(metadataPath, encodedMetadata, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	started, legacyStarted, receiptStarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	uploads := core.Spawn(func() struct{} {
-		for attempt := range 6 {
+	if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         netip.MustParseAddrPort(httpListener.Addr().String()),
+		Token:           "test-http-token",
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: client.ProtocolVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	discovery := core.Spawn(func() struct{} {
+		for range 7 {
 			stream, err := listener.Accept()
 			if err != nil {
 				panic(err)
 			}
-			var body []byte
+			request, err := client.ReadFrame[client.RequestEnvelope](stream)
+			if err != nil {
+				panic(err)
+			}
+			if request.Token != metadata.Token {
+				panic("wrong token")
+			}
+			if _, ok := request.Action.(client.DaemonActionIdentity); !ok {
+				panic(fmt.Sprintf("expected an identity request, got %#v", request.Action))
+			}
+			if err := client.WriteFrame(stream, client.ResponseEnvelope{
+				ProtocolVersion: client.ProtocolVersion,
+				RequestID:       request.RequestID,
+				Result: client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
+					InstanceID:   metadata.InstanceID,
+					BuildVersion: metadata.BuildVersion,
+					Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+				}}),
+			}); err != nil {
+				panic(err)
+			}
+		}
+		return struct{}{}
+	})
+	started, legacyStarted, receiptStarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	uploads := core.Spawn(func() struct{} {
+		cancellationChecks := []struct {
+			attempt int
+			started chan struct{}
+		}{{0, started}, {1, legacyStarted}, {4, receiptStarted}}
+		for attempt := range 7 {
+			connection, err := httpListener.Accept()
+			if err != nil {
+				panic(err)
+			}
+			stream := bufio.NewReader(connection)
+			line, err := stream.ReadString('\n')
+			if err != nil {
+				panic(err)
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				panic(fmt.Sprintf("request line %q", line))
+			}
+			path := fields[1]
+			if !strings.HasPrefix(line, "POST ") {
+				panic(fmt.Sprintf("request line %q", line))
+			}
+			length := -1
+			authorized := false
 			for {
-				request, err := client.ReadFrame[client.RequestEnvelope](stream)
-				if err != nil {
-					panic(err)
+				line, err = stream.ReadString('\n')
+				if err != nil || line == "" {
+					panic(fmt.Sprintf("headers ended early: %v", err))
 				}
-				if request.Token != metadata.Token {
-					panic("wrong token")
-				}
-				chunk, ok := request.Action.(client.DaemonActionUploadChunk)
-				if !ok {
-					panic("expected upload fragment")
-				}
-				body = append(body, chunk.Bytes...)
-				if chunk.Sha256 == nil {
-					continue
-				}
-				if attempt < 2 || attempt == 4 {
-					switch attempt {
-					case 0:
-						close(started)
-					case 1:
-						close(legacyStarted)
-					default:
-						close(receiptStarted)
-					}
-					if n, _ := stream.Read(make([]byte, 1)); n != 0 {
-						panic("cancel drops the upload connection")
-					}
+				if line == "\r\n" {
 					break
 				}
-				if err := client.WriteFrame(stream, client.ResponseEnvelope{
-					ProtocolVersion: client.ProtocolVersion,
-					RequestID:       request.RequestID,
-					Result:          client.DaemonOk[client.DaemonReply](client.DaemonReplyBlobUploaded{Blob: "fixture-blob"}),
-				}); err != nil {
-					panic(err)
-				}
-				request, err = client.ReadFrame[client.RequestEnvelope](stream)
-				if err != nil {
-					panic(err)
-				}
-				install, ok := request.Action.(client.DaemonActionInstallAttachment)
+				name, value, ok := strings.Cut(line, ":")
 				if !ok {
-					panic("expected attachment installation")
+					panic(fmt.Sprintf("header %q", line))
 				}
-				if install.Blob != "fixture-blob" {
-					panic("wrong blob")
+				switch strings.ToLower(name) {
+				case "content-length":
+					length, err = strconv.Atoi(strings.TrimSpace(value))
+					if err != nil {
+						panic(err)
+					}
+				case "authorization":
+					authorized = strings.TrimSpace(value) == "Bearer test-http-token"
 				}
-				store, err := core.AttachmentStoreController(install.SessionID)
-				if err != nil {
-					panic(err)
-				}
-				if err := store.Install(&install.Reference, body); err != nil {
-					panic(err)
-				}
-				if err := client.WriteFrame(stream, client.ResponseEnvelope{
-					ProtocolVersion: client.ProtocolVersion,
-					RequestID:       request.RequestID,
-					Result:          client.DaemonOk[client.DaemonReply](client.DaemonReplyAttachmentInstalled{Reference: install.Reference}),
-				}); err != nil {
-					panic(err)
-				}
-				break
 			}
+			if !authorized {
+				panic("the upload is not authorized")
+			}
+			if length < 0 {
+				panic("the upload has no Content-Length")
+			}
+			body := make([]byte, length)
+			if _, err := io.ReadFull(stream, body); err != nil {
+				panic(err)
+			}
+			if attempt == 6 {
+				if path != "/api/v1/sessions/image-session/background-tasks/stop" {
+					panic(fmt.Sprintf("path %q", path))
+				}
+				var stop client.StopBackgroundTaskRequest
+				if err := json.Unmarshal(body, &stop); err != nil {
+					panic(err)
+				}
+				if stop.BackgroundTaskID != "terminal:provider-task" {
+					panic(fmt.Sprintf("background task %q", stop.BackgroundTaskID))
+				}
+				if _, err := connection.Write([]byte("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")); err != nil {
+					panic(err)
+				}
+				_ = connection.Close()
+				continue
+			}
+			sessionID, ok := strings.CutPrefix(path, "/api/v1/sessions/")
+			if ok {
+				sessionID, ok = strings.CutSuffix(sessionID, "/attachments")
+			}
+			if !ok {
+				panic(fmt.Sprintf("path %q", path))
+			}
+			if len(cancellationChecks) > 0 && cancellationChecks[0].attempt == attempt {
+				close(cancellationChecks[0].started)
+				cancellationChecks = cancellationChecks[1:]
+				if n, _ := stream.Read(make([]byte, 1)); n != 0 {
+					panic("cancel drops the upload connection")
+				}
+				_ = connection.Close()
+				continue
+			}
+			optimized, err := client.OptimizeImage(body)
+			if err != nil {
+				panic(err)
+			}
+			reference, err := core.NewAttachmentRef(optimized.Bytes, optimized.MimeType, optimized.Width, optimized.Height)
+			if err != nil {
+				panic(err)
+			}
+			store, err := core.AttachmentStoreController(sessionID)
+			if err != nil {
+				panic(err)
+			}
+			if err := store.Install(&reference, optimized.Bytes); err != nil {
+				panic(err)
+			}
+			answer, err := json.Marshal(map[string]any{"attachment": reference})
+			if err != nil {
+				panic(err)
+			}
+			if _, err := fmt.Fprintf(connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(answer), answer); err != nil {
+				panic(err)
+			}
+			_ = connection.Close()
 		}
 		return struct{}{}
 	})
@@ -574,7 +663,15 @@ func TestImageBytesReachTheSessionActorAndOversizedPromptsAreRefusedIntact(t *te
 	if _, delivered := fixture.Submitted.Recv(remoteTryRecvContext); delivered {
 		t.Fatal("an extra command reached the actor")
 	}
+	remoteSend(t, remote, chatRemoteOperationStopBackgroundTask{ID: "terminal:provider-task"})
+	if result, ok := remoteRecv(t, remote, 10*time.Second).(chatRemoteResultStopBackgroundTask); !ok ||
+		result.ID != "terminal:provider-task" || result.Err != nil {
+		t.Fatalf("result = %#v", result)
+	}
 	if _, err := uploads.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discovery.Join(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }

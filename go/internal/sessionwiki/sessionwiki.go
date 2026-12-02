@@ -592,8 +592,7 @@ func writeSessionTags(conn *store.Connection, sessionTags map[string]MjTags) err
 // neither trigger a home-directory walk nor add unrelated search results.
 //
 // Kimi Code, Grok Build, Muse, DSH and Antigravity CLI use SessionWiki's
-// public adapters directly, one per enabled profile home. DSH histories are
-// searchable even though Mjolnir does not yet import them for native resume.
+// public adapters directly, one per enabled profile home.
 //
 // Each per-home adapter reports a reconcile scope covering only its own
 // root, so a sync of one install never archives the rows of another.

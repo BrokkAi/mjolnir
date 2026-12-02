@@ -73,6 +73,14 @@ func paneControlsRenderMenu(d *DashboardState, width, height int) (*uv.Buffer, [
 // Clear; Clear is disabled while no preference is set.
 func TestQuotaRowRightClickOffersLoadBalancingPreferenceAndClear(t *testing.T) {
 	d := dashboardWithSession(runningSession())
+	openAI := slices.IndexFunc(d.quotaRows(), func(row QuotaRow) bool {
+		return row == QuotaRow(QuotaRowProviderText{Provider: core.QuotaProviderOpenAI{}})
+	})
+	if openAI < 0 {
+		t.Fatal("OpenAI status group")
+	}
+	d.quotaSelection = d.quotaRows()[openAI]
+	d.toggleQuotaPool()
 	drawn(d, 140, 40)
 	index := slices.IndexFunc(d.quotaRowAreas, func(entry client.DaemonPair[string, uv.Rectangle]) bool {
 		return entry.First == "codex-1"

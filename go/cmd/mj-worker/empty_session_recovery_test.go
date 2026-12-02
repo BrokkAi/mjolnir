@@ -411,3 +411,94 @@ func TestANeverPromptedSessionResumesFreshFromItsCheckpoint(t *testing.T) {
 func TestCodexLoadsARestoredThreadMarkedUnusedByTheSeed(t *testing.T) {
 	recoverNativeSessionFrom(t, originRestoredSeed, "codex", nil, false)
 }
+
+func TestRejectedSeededConfigExitsWithStartupFailureBeforeTheBrief(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "worker")
+	home := filepath.Join(temp, "harness-home")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(temp, "methods.log")
+	script := filepath.Join(temp, "bridge.py")
+	if err := os.WriteFile(script, []byte(`import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    with open(sys.argv[1], "a") as log:
+        log.write(method + "\n")
+    if "id" not in request:
+        continue
+    response = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        response["result"] = {"protocolVersion": 1}
+    elif method == "session/new":
+        response["result"] = {"sessionId": "test", "modes": {
+            "currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}]},
+            "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "default",
+             "options": [{"value": "default", "name": "Default"},
+                         {"value": "selected", "name": "Selected"}]}]}
+    elif method == "session/set_config_option":
+        assert request["params"]["value"] == "selected", request
+        response["error"] = {"code": -32603, "message": "selected model refused"}
+    else:
+        response["result"] = {}
+    print(json.dumps(response), flush=True)
+`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(temp, "launch.json")
+	writeJSON(t, config, map[string]any{
+		"session_id": recoverySession, "harness": "codex",
+		"bridge_command": "python3", "bridge_args": []string{script, log},
+		"environment": map[string]any{}, "target_environment": map[string]any{"MJ_INSTANCE": "qa-seeded-config-refusal"},
+		"cwd": temp, "execution_policy": "configured_approvals",
+		"harness_home": home,
+		"initial_commands": []core.InitialWorkerCommand{
+			{CommandID: "seed-model", Command: core.RelayCommandSetConfig{Key: "model", Value: "selected"}},
+			{CommandID: "seed-brief", Command: textPrompt("do the work")},
+		},
+	})
+
+	command := core.NewCommandSpec(workerExecutable, []string{
+		"worker", "run", "--root", root, "--config", config,
+	})
+	// The first run exits through dispatch. The second finds the persisted
+	// refusal while opening the relay and must never reach the bridge.
+	for range 2 {
+		output, err := core.NewBoundedProcessExecutor(ioTimeout).Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status == 0 {
+			t.Fatalf("the worker succeeded: %s", output.Stderr)
+		}
+		data, err := os.ReadFile(filepath.Join(root, core.WorkerExitFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		failure, _ := record["harness_startup_failure"].(map[string]any)
+		message, ok := failure["message"].(string)
+		if !ok {
+			t.Fatalf("missing typed startup failure: %s", data)
+		}
+		if !strings.Contains(message, "selected model refused") {
+			t.Fatal(message)
+		}
+		methods, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(string(methods), "session/set_config_option"); count != 1 {
+			t.Fatalf("%d config requests: %s", count, methods)
+		}
+		if strings.Contains(string(methods), "session/prompt") {
+			t.Fatalf("the brief reached the bridge: %s", methods)
+		}
+	}
+}

@@ -222,7 +222,8 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 		// agy's `brain` files only support the conversation, which lives in
 		// its database; agy loads a conversation without one and fails at
 		// the next prompt, so the files alone are no history.
-		if harness != core.HarnessKindAntigravity || isSqliteNativeDatabase(harness, path) {
+		if harness != core.HarnessKindAntigravity || isSqliteNativeDatabase(harness, path) ||
+			isAntigravityLegacyConversation(path) {
 			return true
 		}
 	}
@@ -259,6 +260,33 @@ func isProjectMemoryArtifact(relativePath string) bool {
 // standalone JSONL files, so this avoids probing every historical rollout
 // (and any unrelated corrupt one).
 func CollectImportNativeArtifacts(harness core.HarnessKind, home string, sessionID string, sourcePath string) ([]core.NativeArtifact, error) {
+	if harness == core.HarnessKindOpenCode {
+		database, id, ok := OpencodeDatabaseKey(sourcePath)
+		if !ok {
+			return nil, errors.New("OpenCode import requires a migrated SQLite session")
+		}
+		if id != sessionID {
+			return nil, errors.New("OpenCode native ID does not match its source")
+		}
+		metadata, err := os.Lstat(database)
+		if err != nil {
+			return nil, err
+		}
+		if !metadata.Mode().IsRegular() {
+			return nil, errors.New("OpenCode database is not a regular file")
+		}
+		data, err := sqliteSnapshot(database, "OpenCode", func(copy *sql.Conn) error {
+			return opencodeRetainSession(copy, id)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return []core.NativeArtifact{{
+			RelativePath: OpencodeDatabase,
+			Data:         core.NativeArtifactDataBytes(data),
+			Mode:         0o600,
+		}}, nil
+	}
 	if harness == core.HarnessKindMuse {
 		return collectMuseImportArtifacts(home, sessionID, sourcePath)
 	}
@@ -689,14 +717,14 @@ func isDshSessionRecord(relativePath string, sessionID string) bool {
 	return checkpointPathEqual(relativePath, core.Join("sessions", sessionID+".json"))
 }
 
-// opencodeDatabase is OpenCode's database within a session home.
-const opencodeDatabase = ".data/opencode/opencode.db"
+// OpencodeDatabase, OpenCode's database within a session home, is in
+// native_opencode.go (Rust re-exports it here as OPENCODE_DATABASE).
 
 // isOpencodeNativeArtifact: OpenCode keeps every session of a data directory
-// in one SQLite database, opencodeDatabase. A session home has exactly one
+// in one SQLite database, OpencodeDatabase. A session home has exactly one
 // data directory, so the database is the session's native state.
 func isOpencodeNativeArtifact(relativePath string) bool {
-	return checkpointPathEqual(relativePath, opencodeDatabase)
+	return checkpointPathEqual(relativePath, OpencodeDatabase)
 }
 
 // antigravityConversations is where agy keeps one SQLite database per
@@ -716,7 +744,14 @@ const (
 // already holds their pages.
 func isAntigravityNativeArtifact(relativePath string, sessionID string) bool {
 	return checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".db")) ||
+		checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".pb")) ||
 		checkpointPathStartsWith(relativePath, core.Join(antigravityBrain, sessionID))
+}
+
+func isAntigravityLegacyConversation(path string) bool {
+	parent, hasParent := checkpointParent(path)
+	extension, hasExtension := checkpointExtension(path)
+	return hasParent && checkpointPathEqual(parent, antigravityConversations) && hasExtension && extension == "pb"
 }
 
 // isSqliteNativeDatabase is whether relativePath is a SQLite database a

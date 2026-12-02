@@ -783,12 +783,12 @@ func TestRefusedBlobConsumerReuploadsBeforeSingleAcceptance(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			install, ok := consume.Action.(DaemonActionInstallAttachment)
+			transcribe, ok := consume.Action.(DaemonActionTranscribeAudio)
 			if !ok {
 				return errors.New("expected consumer")
 			}
-			if install.Blob != blob {
-				return fmt.Errorf("consumed %q, uploaded %q", install.Blob, blob)
+			if transcribe.Blob != blob {
+				return fmt.Errorf("consumed %q, uploaded %q", transcribe.Blob, blob)
 			}
 			if attempt == 2 {
 				// Lost ACK must not reconnect or replay.
@@ -810,15 +810,8 @@ func TestRefusedBlobConsumerReuploadsBeforeSingleAcceptance(t *testing.T) {
 		}
 		return nil
 	})
-	reference := core.AttachmentRef{
-		Sha256:   strings.Repeat("a", 64),
-		MimeType: "image/png",
-		Size:     len(payload),
-		Width:    1,
-		Height:   1,
-	}
 	action := func(blob string) DaemonAction {
-		return DaemonActionInstallAttachment{SessionID: "session", Reference: reference, Blob: blob}
+		return DaemonActionTranscribeAudio{PreferredProfile: "test", Blob: blob}
 	}
 	reader := bytes.NewReader(payload)
 	client := daemonTestConnect(t, metadata)

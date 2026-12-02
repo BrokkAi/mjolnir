@@ -221,7 +221,7 @@ func TestDshCheckpointKeepsTheSessionRecordAndRestoresItAtTheNewWorkspace(t *tes
 	if path := checkpointMust(restoredNativeRelativePath(core.HarnessKindDsh, relative, &moved))(t); !checkpointPathEqual(path, relative) {
 		t.Fatalf("relative path = %s", path)
 	}
-	restoredBytes := checkpointMust(restoredNativeArtifactBytes(core.HarnessKindDsh, relative, artifactBytes(t, &artifacts[0]), &moved, temp))(t)
+	restoredBytes := checkpointMust(restoredNativeArtifactBytes(core.HarnessKindDsh, dshNative, relative, artifactBytes(t, &artifacts[0]), &moved, temp))(t)
 	restored := checkpointMust(jsonvalue.Parse(restoredBytes))(t)
 	expectedValue := checkpointMust(jsonvalue.Parse([]byte(record)))(t)
 	expected := expectedValue.(jsonvalue.Object)
@@ -260,7 +260,7 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
              refresh_token text, token_expiry integer, time_created integer, time_updated integer);
          CREATE TABLE control_account (email text, url text, access_token text, refresh_token text,
              token_expiry integer, active integer, time_created integer, time_updated integer);
-         CREATE TABLE session_v2 (id text PRIMARY KEY, title text);`)
+         CREATE TABLE session_v2 (id text PRIMARY KEY, title text, directory text);`)
 	credential := func(id, key string) {
 		execTestDatabase(t, live,
 			"INSERT INTO credential VALUES (?1, 'deepseek', 'DeepSeek', ?2, NULL, NULL, 1, 1, 1)",
@@ -273,12 +273,12 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
 	execTestDatabase(t, live,
 		"INSERT INTO control_account VALUES ('me@example.com', 'https://opencode.ai', ?1, ?2, 0, 1, 1, 1)",
 		secrets[1], secrets[2])
-	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_old', 'in the file')")
+	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_old', 'in the file', '/work/app')")
 	// These logins reach the database file itself; the newest login and
 	// session are only in the log.
 	execTestDatabase(t, live, "PRAGMA wal_checkpoint(TRUNCATE);")
 	credential("cred_newer", secrets[3])
-	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_live', 'still in the log')")
+	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_live', 'still in the log', '/work/app')")
 	if info := checkpointMust(os.Stat(filepath.Join(data, "opencode.db-wal")))(t); info.Size() == 0 {
 		t.Fatal("the newest pages are not in the log")
 	}
@@ -979,6 +979,7 @@ func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing
 
 	summary := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		path,
 		[]byte(`{"info":{"id":"01a00c3a","cwd":"/home/jonathan/Projects/app"},"grok_home":"/home/jonathan/.grok","num_messages":3}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -997,6 +998,7 @@ func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing
 	// Transcript files travel unchanged.
 	history := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		"sessions/%2Fworkspace%2Fapp/"+native+"/chat_history.jsonl",
 		[]byte(`{"role":"user"}`+"\n"),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1055,6 +1057,7 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 	}
 	rewritten := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		summary,
 		[]byte(`{"info":{"id":"`+native+`","cwd":"/old/project/.mj/clones/s1/"},"grok_home":"/old/profile"}`),
 		&launchCwd,
@@ -1075,6 +1078,7 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 	}
 	state := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		native,
 		"sessions/key/session_"+native+"/state.json",
 		[]byte(`{"workDir":"/old"}`),
 		&launchCwd,
@@ -1249,6 +1253,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 	}
 	state := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		path,
 		[]byte(`{"workDir":"/home/jonathan/Projects/kimi-code","cwd":"/home/jonathan/Projects/kimi-code"}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1262,6 +1267,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 	}
 	registry := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		"workspaces.json",
 		[]byte(`{"version":1,"deleted_workspace_ids":[],"workspaces":{"wd_kimi-code_78153cfca00c":{"root":"/home/jonathan/Projects/kimi-code","name":"kimi-code"}}}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1276,6 +1282,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 
 	index := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		"session_index.jsonl",
 		[]byte(`{"sessionId":"session_1b6c3192-2480-48e0-8f49-4b8a1572f5b2","workDir":"/home/jonathan/Projects/kimi-code","sessionDir":"/home/jonathan/.kimi-code/sessions/wd_kimi-code_78153cfca00c/session_1b6c3192-2480-48e0-8f49-4b8a1572f5b2"}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),

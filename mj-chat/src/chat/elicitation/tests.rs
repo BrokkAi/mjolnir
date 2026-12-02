@@ -1622,3 +1622,88 @@ fn simultaneous_surfaces_keep_hitboxes_capture_and_scroll_independent() {
         })
     );
 }
+
+#[test]
+fn antigravity_elicitation_presents_choices_and_other_on_one_page_like_codex() {
+    let request = ElicitationRequest::from_acp_params(
+        "agy-questions",
+        serde_json::json!({
+            "sessionId": "session-1",
+            "mode": "form",
+            "message": "The agent has 2 questions.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Which cache?",
+                        "oneOf": [
+                            {"const": "opt_redis", "title": "Redis"},
+                            {"const": "opt_memcached", "title": "Memcached"}
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: Which cache?"
+                    },
+                    "q2": {
+                        "type": "array",
+                        "title": "Which targets?",
+                        "items": {
+                            "anyOf": [
+                                {"const": "t_linux", "title": "Linux"},
+                                {"const": "t_macos", "title": "macOS"}
+                            ]
+                        }
+                    },
+                    "q2_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: Which targets?"
+                    }
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    let mut dialog = ElicitationDialog::new(request);
+    assert_eq!(
+        dialog.display_fields.len(),
+        2,
+        "qN and qN_other must share one page per question"
+    );
+
+    let first_page = rendered(&dialog);
+    assert!(first_page.contains("Redis"), "{first_page}");
+    assert!(first_page.contains("Memcached"), "{first_page}");
+    assert!(first_page.contains("Other"), "{first_page}");
+
+    // Move past the two prefilled options to Other, type a free-form answer,
+    // and advance directly to question 2 without selecting a prefilled option.
+    dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    dialog.paste("Valkey");
+    assert_eq!(dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE), None);
+    assert_eq!(dialog.current_question, 1);
+
+    // On multi-select question 2, move to Other and submit a free-form answer.
+    dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
+    dialog.paste("FreeBSD");
+    let answer = dialog
+        .handle_key(KeyCode::Enter, KeyModifiers::NONE)
+        .expect("submitting the last question answers the form");
+
+    let expected = ElicitationResponse::Accept {
+        content: BTreeMap::from([
+            ("q1_other".into(), ElicitationValue::String("Valkey".into())),
+            (
+                "q2_other".into(),
+                ElicitationValue::String("FreeBSD".into()),
+            ),
+        ]),
+    };
+    assert_eq!(answer, expected);
+    assert_eq!(dialog.request().harness_response(answer), Ok(expected));
+}

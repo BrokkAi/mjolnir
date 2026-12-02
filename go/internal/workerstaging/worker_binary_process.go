@@ -382,6 +382,13 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 // just automatic upgrades. ctx is the context the owner's restart records
 // are written under (Rust: worker_lifecycle's task-local).
 func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
+	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil)
+}
+
+// StartWorkerDurablyWithAwsProfile is StartWorkerDurably that first binds
+// the staged AWS profile to the boot, when stagedAwsProfile is non-nil (it
+// may point at nil, which clears the pin).
+func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string) error {
 	if err := owner.VerifyTarget(target); err != nil {
 		return err
 	}
@@ -433,6 +440,11 @@ func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target c
 	}
 	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
 		return errors.New("worker replacement has already launched")
+	}
+	if stagedAwsProfile != nil {
+		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.OperationID(), *stagedAwsProfile); err != nil {
+			return err
+		}
 	}
 	if err := StartWorker(owner, executor, locator, workerRoot, github); err != nil {
 		return err

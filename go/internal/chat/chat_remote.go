@@ -847,7 +847,19 @@ func enqueueChatRemoteOperation(
 		})
 	case chatRemoteOperationStopBackgroundTask:
 		pending.spawn(func() {
-			publish(chatRemoteResultStopBackgroundTask{ID: operation.ID, Err: session.StopBackgroundTask(ctx, operation.ID)})
+			err := func() error {
+				daemon, err := client.ConnectExisting(ctx)
+				if err != nil {
+					return err
+				}
+				api, err := daemon.HTTP(ctx)
+				daemon.Close()
+				if err != nil {
+					return err
+				}
+				return api.StopBackgroundTask(ctx, session.SessionID(), operation.ID)
+			}()
+			publish(chatRemoteResultStopBackgroundTask{ID: operation.ID, Err: err})
 		})
 	case chatRemoteOperationGoalControl:
 		response, err := session.EnqueueSubmit(ctx, operation.CommandID, core.RelayCommandGoalControl{Action: operation.Action})

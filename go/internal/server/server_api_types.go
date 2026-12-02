@@ -150,10 +150,8 @@ type ApiSession struct {
 }
 
 // StopBackgroundTaskRequest is the body of
-// `POST /sessions/{id}/background-tasks/stop`. Rust: deny_unknown_fields.
-type StopBackgroundTaskRequest struct {
-	BackgroundTaskID string `json:"background_task_id"`
-}
+// `POST /sessions/{id}/background-tasks/stop`, shared with the client.
+type StopBackgroundTaskRequest = client.StopBackgroundTaskRequest
 
 // SessionListResponse answers `GET /sessions`.
 type SessionListResponse struct {
@@ -605,15 +603,11 @@ type FinishedReviewResponse struct {
 
 // WikiRestoreBody is the fields of a start request a restore needs. The
 // archived session decides the rest: its title, and the project it ran in
-// when the caller names none. Rust: deny_unknown_fields.
-type WikiRestoreBody struct {
-	WorkspaceID      *string `json:"workspace_id" serde:"default"`
-	ProfileID        string  `json:"profile_id"`
-	TargetID         string  `json:"target_id"`
-	ProjectDirectory *string `json:"project_directory" serde:"default"`
-	Model            *string `json:"model" serde:"default"`
-	Effort           *string `json:"effort" serde:"default"`
-}
+// when the caller names none. Shared with the client, as is
+// WikiRestoreResponse.
+type WikiRestoreBody = client.WikiRestoreBody
+
+type WikiRestoreResponse = client.WikiRestoreResponse
 
 // LaunchOptions is what a caller may choose when it starts a session, and
 // which pair to use when it chooses nothing.

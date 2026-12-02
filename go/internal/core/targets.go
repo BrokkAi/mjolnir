@@ -221,7 +221,7 @@ func (s ProvisionStage) Label() string {
 	case ProvisionStageWaitingForSshConnection:
 		return "Waiting for an SSH connection to open"
 	case ProvisionStageWaitingForStartSlot:
-		return "Waiting for a container start slot"
+		return "Waiting for a start slot"
 	case ProvisionStageProvisioning:
 		return "Provision"
 	case ProvisionStageBooting:

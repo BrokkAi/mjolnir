@@ -2010,10 +2010,10 @@ func transcriptValueEqual(a, b any) bool {
 	return jsonvalue.Equal(a, b)
 }
 
-// transcriptValuesEqual compares two Go values as Rust's derived PartialEq
+// TranscriptValuesEqual compares two Go values as Rust's derived PartialEq
 // compares the types they port: by their serialized JSON values, so stored
 // serde_json::Value members compare as Values.
-func transcriptValuesEqual(a, b any) bool {
+func TranscriptValuesEqual(a, b any) bool {
 	left, leftErr := transcriptMarshal(a)
 	right, rightErr := transcriptMarshal(b)
 	if leftErr != nil || rightErr != nil {

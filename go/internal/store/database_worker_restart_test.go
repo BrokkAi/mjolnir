@@ -90,13 +90,15 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		}
 		ctx := permit.ScopeBlocking(context.Background())
 		if unpark {
-			if err := BeginSubagentUnpark(ctx, record.ID, &intent, nil); err != nil {
+			team := "team"
+			staged := &team
+			if err := BeginSubagentUnpark(ctx, record.ID, &intent, nil, &staged); err != nil {
 				return err
 			}
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 			return err
 		}
-		return FinishWorkerRestart(ctx, record.ID, intent.OperationID)
+		return ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
 	}
 	mustRestart := func(record *core.SessionRecord, unpark bool) {
 		t.Helper()
@@ -129,6 +131,13 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 	// A parked worker may wake before commit. The resulting running peer
 	// prevents the upgrade from crossing into recreation.
 	mustRestart(&borrowed, true)
+	state, err := LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged := state.Sessions.Index(borrowed.ID).StagedAwsProfile; staged == nil || *staged != "team" {
+		t.Fatalf("staged AWS profile = %v, want Some(team)", staged)
+	}
 	if commitUpgrade(&parent) {
 		t.Fatal("a running peer must hold the upgrade back")
 	}

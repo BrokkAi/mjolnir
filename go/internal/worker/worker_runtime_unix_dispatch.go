@@ -60,19 +60,41 @@ func (systemCoordinatorClock) at(deadline time.Time) (<-chan time.Time, func()) 
 type harnessStartup struct {
 	// deadline is zero when no startup is pending.
 	deadline time.Time
+	phase    startupPhase
 	clock    coordinatorClock
 }
+
+// startupPhase is how far the harness has come opening its session; the
+// phases are ordered.
+type startupPhase int
+
+const (
+	startupPhaseLaunching startupPhase = iota
+	startupPhaseInitialized
+	startupPhaseOpened
+)
 
 func newHarnessStartup() harnessStartup {
 	return newHarnessStartupOn(systemCoordinatorClock{})
 }
 
 func newHarnessStartupOn(clock coordinatorClock) harnessStartup {
-	return harnessStartup{deadline: clock.now().Add(core.NativeSessionStartupTimeout), clock: clock}
+	return harnessStartup{
+		deadline: clock.now().Add(core.NativeSessionStartupTimeout),
+		phase:    startupPhaseLaunching,
+		clock:    clock,
+	}
 }
 
-func (s *harnessStartup) observeEvent(restarting, ready bool) {
+// observeEvent takes one recorded event: a restart, the startup milestone
+// it reached (nil for none), and whether the session is now ready.
+func (s *harnessStartup) observeEvent(restarting bool, phase *startupPhase, ready bool) {
+	// The ACP runtime serializes bridge retirement, restart, and milestones
+	// on one event stream. A restart begins the next launch's sequence.
 	if restarting {
+		*s = newHarnessStartupOn(s.clock)
+	} else if !s.deadline.IsZero() && phase != nil && *phase > s.phase {
+		s.phase = *phase
 		s.deadline = s.clock.now().Add(core.NativeSessionStartupTimeout)
 	}
 	if ready {
@@ -506,7 +528,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				}
 				return false, dispatch()
 			}
-			cause := fmt.Sprintf("the harness did not open its session within %ds; use Restart agent to retry in the existing environment",
+			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
 			guard := relay.Lock()
 			// A control request may have acquired a cut since cutHeld was
@@ -1042,6 +1064,17 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 	case core.RuntimeEventSessionConfigured:
 		configured = true
 	}
+	var milestone *startupPhase
+	switch event := event.(type) {
+	case core.RuntimeEventConnected:
+		if event.ProtocolVersion != nil && event.Capabilities != nil {
+			initialized := startupPhaseInitialized
+			milestone = &initialized
+		}
+	case core.RuntimeEventSessionStarted, core.RuntimeEventContextCleared:
+		opened := startupPhaseOpened
+		milestone = &opened
+	}
 	var failure error
 	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil && *sessionConfiguration == sessionConfigurationOpening {
 		cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
@@ -1083,7 +1116,7 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 			guard.Unlock()
 			ready = state.NativeSessionIsReady()
 		}
-		startup.observeEvent(restarting, ready)
+		startup.observeEvent(restarting, milestone, ready)
 	}
 	return stopped, nil
 }
