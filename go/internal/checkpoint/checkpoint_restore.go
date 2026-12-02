@@ -621,6 +621,16 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		root := *spec.PrimaryRepositoryRoot
 		targetCwd = &root
 	}
+	// A full restore of a legacy OpenCode archive replays its archived WAL.
+	// Rewriting the main file before that replay would mix two snapshots.
+	// Missing-only recovery already collapses the family before relocation.
+	if !missingOnly && archive.Manifest.Session.HarnessKind == core.HarnessKindOpenCode &&
+		slices.ContainsFunc(archive.Manifest.Payloads, func(payload core.PayloadDescriptor) bool {
+			return payload.Role.Kind == core.PayloadRoleNativeArtifact &&
+				checkpointPathEqual(payload.Role.RelativePath, sqliteSidecars(opencodeDatabase)[0])
+		}) {
+		targetCwd = nil
+	}
 	harness := archive.Manifest.Session.HarnessKind
 	changed := false
 	sqliteFamilies := map[string]struct{}{}
