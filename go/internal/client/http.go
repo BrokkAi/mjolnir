@@ -17,7 +17,6 @@ import (
 	"hash"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -290,13 +289,35 @@ func HttpGetJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (
 	return httpDecodeJSON[T](c, request, err)
 }
 
-// HttpGetJSONQuery sends query as the URL's query string.
-func HttpGetJSONQuery[T any](ctx context.Context, c *HttpDaemonClient, path string, query url.Values) (T, error) {
+// HttpGetJSONQuery sends query as the URL's query string, its pairs in
+// order and form-urlencoded, as reqwest's `query` writes them.
+func HttpGetJSONQuery[T any](ctx context.Context, c *HttpDaemonClient, path string, query [][2]string) (T, error) {
 	request, err := c.request(ctx, http.MethodGet, path, nil)
 	if err == nil {
-		request.URL.RawQuery = query.Encode()
+		encoded := make([]string, len(query))
+		for index, pair := range query {
+			encoded[index] = httpFormURLEncode(pair[0]) + "=" + httpFormURLEncode(pair[1])
+		}
+		request.URL.RawQuery = strings.Join(encoded, "&")
 	}
 	return httpDecodeJSON[T](c, request, err)
+}
+
+// httpFormURLEncode is form_urlencoded::byte_serialize: unreserved bytes
+// as they are, a space as `+`, every other byte percent-encoded.
+func httpFormURLEncode(text string) string {
+	var encoded strings.Builder
+	for index := 0; index < len(text); index++ {
+		switch b := text[index]; {
+		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
+			encoded.WriteByte(b)
+		case b == ' ':
+			encoded.WriteByte('+')
+		default:
+			fmt.Fprintf(&encoded, "%%%02X", b)
+		}
+	}
+	return encoded.String()
 }
 
 func HttpPostJSON[T any](ctx context.Context, c *HttpDaemonClient, path string, body any) (T, error) {
@@ -317,6 +338,34 @@ func HttpPutJSON[T any](ctx context.Context, c *HttpDaemonClient, path string, b
 func HttpDeleteJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (T, error) {
 	request, err := c.request(ctx, http.MethodDelete, path, nil)
 	return httpDecodeJSON[T](c, request, err)
+}
+
+// httpNoContent sends request and discards a successful answer's body.
+func (c *HttpDaemonClient) httpNoContent(request *http.Request, err error) error {
+	if err != nil {
+		return err
+	}
+	response, err := c.send(request)
+	if err != nil {
+		return err
+	}
+	return response.Body.Close()
+}
+
+func (c *HttpDaemonClient) PostJSONNoContent(ctx context.Context, path string, body any) error {
+	return c.httpNoContent(c.jsonRequest(ctx, http.MethodPost, path, body))
+}
+
+func (c *HttpDaemonClient) PostEmptyNoContent(ctx context.Context, path string) error {
+	return c.httpNoContent(c.request(ctx, http.MethodPost, path, nil))
+}
+
+func (c *HttpDaemonClient) PutJSONNoContent(ctx context.Context, path string, body any) error {
+	return c.httpNoContent(c.jsonRequest(ctx, http.MethodPut, path, body))
+}
+
+func (c *HttpDaemonClient) DeleteNoContent(ctx context.Context, path string) error {
+	return c.httpNoContent(c.request(ctx, http.MethodDelete, path, nil))
 }
 
 // HttpPostBytes posts body with contentType and any further headers.

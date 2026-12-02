@@ -112,6 +112,17 @@ func spawnIO[T any](
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_io")
 }
 
+// spawnAsyncIO runs one network job off the loop and reports its outcome
+// on the dashboard's I/O channel, as spawnIO does for blocking work.
+func spawnAsyncIO[T any](
+	operation string,
+	updates *core.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_async_io")
+}
+
 // spawnCriticalIO runs a user-authored mutation off the event loop and
 // keeps dashboard exit pending until the mutation has reached its durable
 // boundary.
@@ -713,7 +724,7 @@ func spawnWikiSync(dialog bool, episode uint64, updates *core.Unbounded[dashboar
 // request.
 func followWikiSync(
 	ctx context.Context,
-	daemonClient *client.DaemonClient,
+	api *client.HttpDaemonClient,
 	answer func(client.WikiSyncStatus),
 ) error {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs follow_wiki_sync")

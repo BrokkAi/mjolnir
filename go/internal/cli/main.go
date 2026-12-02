@@ -1279,11 +1279,15 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 // upgrade and queues it once the person acknowledges the writable-layer
 // loss, or cancels a pending one.
 func upgradeContainer(ctx context.Context, parsed commandUpgradeContainer) error {
-	daemon, err := ConnectOrStart(ctx)
+	connected, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
 	}
-	defer daemon.Close()
+	daemon, err := connected.HTTP(ctx)
+	connected.Close()
+	if err != nil {
+		return err
+	}
 	if parsed.cancel {
 		if err := daemon.CancelContainerUpgrade(ctx, parsed.session); err != nil {
 			return err
@@ -1305,7 +1309,7 @@ func upgradeContainer(ctx context.Context, parsed commandUpgradeContainer) error
 		fmt.Println("Review this preview, then pass --acknowledge-writable-layer-loss to queue the upgrade.")
 		return nil
 	}
-	if err := daemon.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}); err != nil {
+	if err := daemon.UpgradeContainer(ctx, &core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}); err != nil {
 		return err
 	}
 	fmt.Println("container upgrade pending; accepted work will finish first")
@@ -1465,7 +1469,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 				return errors.New("container settings replacement cancelled")
 			}
 		}
-		if err := daemon.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: *preview, AcknowledgeWritableLayerLoss: true}); err != nil {
+		api, err := daemon.HTTP(ctx)
+		if err != nil {
+			return err
+		}
+		if err := api.UpgradeContainer(ctx, &core.ContainerUpgradeRequest{Selection: *preview, AcknowledgeWritableLayerLoss: true}); err != nil {
 			return err
 		}
 		if args.json {

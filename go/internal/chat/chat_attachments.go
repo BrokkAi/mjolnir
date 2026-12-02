@@ -9,7 +9,6 @@
 package chat
 
 import (
-	stdbytes "bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -404,30 +403,20 @@ func uploadPreparedImage(ctx context.Context, sessionID string, image ClipboardI
 	if err != nil {
 		return ClipboardImage{}, err
 	}
-	optimized, err := client.OptimizeImage(bytes)
-	if err != nil {
-		return ClipboardImage{}, err
-	}
-	reference, err := core.NewAttachmentRef(bytes, image.MimeType, optimized.Width, optimized.Height)
-	if err != nil {
-		return ClipboardImage{}, err
-	}
 	daemon, err := client.ConnectExisting(ctx)
 	if err != nil {
 		return ClipboardImage{}, err
 	}
-	defer daemon.Close()
-	reply, err := daemon.UploadAndConsume(ctx, stdbytes.NewReader(bytes), func(blob string) client.DaemonAction {
-		return client.DaemonActionInstallAttachment{SessionID: sessionID, Reference: reference, Blob: blob}
-	})
+	api, err := daemon.HTTP(ctx)
+	daemon.Close()
 	if err != nil {
 		return ClipboardImage{}, err
 	}
-	installed, ok := reply.(client.DaemonReplyAttachmentInstalled)
-	if !ok {
-		return ClipboardImage{}, fmt.Errorf("unexpected attachment upload reply %s", client.DaemonReplyDebug(reply))
+	reference, err := api.UploadAttachment(ctx, sessionID, bytes, image.MimeType)
+	if err != nil {
+		return ClipboardImage{}, err
 	}
-	return ClipboardImageFromReference(installed.Reference)
+	return ClipboardImageFromReference(reference)
 }
 
 func marker(number uint64) string {
