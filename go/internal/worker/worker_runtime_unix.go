@@ -627,7 +627,12 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	}
 	eventContext, eventAbort := context.WithCancel(context.Background())
 	started.eventAbort = eventAbort
+	events := setup.eventsTx
 	started.eventTask = core.Spawn(func() error {
+		// The coordinator owns the receiving side: once it stops, a sender's
+		// reservation fails and nothing it would report gets recorded, as
+		// when Rust drops the receiver with the coordinator.
+		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, commands,
 			setup.userShells, kimiTasks, antigravityTasks, capture, newHarnessStartup())
 	})
@@ -3360,7 +3365,7 @@ type commandChannel = boundedChannel[CommandRequest]
 
 // commandPermit is one reserved slot of a commandChannel (Rust:
 // mpsc::Permit).
-type commandPermit = boundedPermit[CommandRequest]
+type commandPermit = *boundedPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
 	return newBoundedChannel[CommandRequest](capacity)
