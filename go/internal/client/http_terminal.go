@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -48,7 +50,7 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 
 func (c *HttpDaemonClient) DashboardStartup(ctx context.Context, clientID, workspaceID string) (DashboardStartup, error) {
 	return HttpPostJSON[DashboardStartup](ctx, c, "/api/v1/dashboard/startup",
-		map[string]any{"client_id": clientID, "workspace_id": workspaceID})
+		jsonvalue.Object{{Key: "client_id", Value: clientID}, {Key: "workspace_id", Value: workspaceID}})
 }
 
 func (c *HttpDaemonClient) WorkspaceLayouts(ctx context.Context, workspaceIDs []string) (WorkspaceLayouts, error) {
