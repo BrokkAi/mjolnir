@@ -118,6 +118,24 @@ func MaterializedSession(sessionID string) core.MaterializedSession {
 	}
 }
 
+// RetireTestHarness gives a session fixture a harness this build does not
+// support, as an earlier release could have written it.
+func RetireTestHarness(sessionID string) error {
+	_, err := submitDatabaseWrite("install retired harness fixture", func(connection *Connection) (unitResult, error) {
+		result, err := connection.Exec("UPDATE sessions SET harness_kind='legacy-test-harness' WHERE session_id=?1", sessionID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return unitResult{}, err
+		} else if changed != 1 {
+			return unitResult{}, fmt.Errorf("missing session fixture %s", sessionID)
+		}
+		return unitResult{}, nil
+	})
+	return err
+}
+
 // CheckpointTestSession is a running Podman session with no target or
 // checkpoint yet.
 func CheckpointTestSession(sessionID string) core.SessionRecord {

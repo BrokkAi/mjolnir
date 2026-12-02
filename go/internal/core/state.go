@@ -2814,6 +2814,14 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 	return AppliedContainerSettingsOf(session).ResourceAllocation
 }
 
+// RetainedContainerAllocation is one container owner for
+// ComputeHostContainerCapacity: its target and the size it is charged at
+// (nil when unknown). Rust passes these as (target id, allocation) pairs.
+type RetainedContainerAllocation struct {
+	TargetID   string
+	Allocation SessionResourceAllocation
+}
+
 // ComputeHostContainerCapacity is state.rs host_container_capacity (renamed:
 // the function and its result type share a name). It sums the owning
 // container allocations for one physical host.
@@ -2821,8 +2829,9 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 // A new or resuming owner has no target locator while provisioning, so
 // those states reserve their requested size. Once a target exists, a
 // container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, targetIDs []string, sessions []*SessionRecord) HostContainerCapacity {
+// already consumes the parent's allocation. Retained allocations account
+// for physical owners that have no typed session record.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, targetIDs []string, sessions []*SessionRecord, retained []RetainedContainerAllocation) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -2846,11 +2855,17 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ta
 	}
 	var committed HostContainerSize
 	complete := true
+	active := make([]RetainedContainerAllocation, 0, len(sessions)+len(retained))
 	for _, session := range sessions {
-		if !slices.Contains(targetIDs, session.TargetTemplateID) || !SessionOwnsContainer(session) {
+		if SessionOwnsContainer(session) {
+			active = append(active, RetainedContainerAllocation{session.TargetTemplateID, CountedContainerAllocation(session)})
+		}
+	}
+	for _, owner := range append(active, retained...) {
+		if !slices.Contains(targetIDs, owner.TargetID) {
 			continue
 		}
-		container, ok := CountedContainerAllocation(session).(SessionResourceAllocationContainer)
+		container, ok := owner.Allocation.(SessionResourceAllocationContainer)
 		if !ok {
 			complete = false
 			continue

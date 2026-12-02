@@ -1687,6 +1687,59 @@ func loadCheckpoints(connection Queryer, state *core.StateState) error {
 }
 
 func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *string) error {
+	checkpoints, err := readCheckpoints(connection, id)
+	if err != nil {
+		return err
+	}
+	updated := map[string]core.SessionRecord{}
+	for _, stored := range checkpoints {
+		session, ok := updated[stored.SessionID]
+		if !ok {
+			session, ok = state.Sessions.Get(stored.SessionID)
+			if !ok {
+				continue
+			}
+		}
+		checkpoint := stored.Checkpoint
+		session.Checkpoint = &checkpoint
+		updated[stored.SessionID] = session
+	}
+	if len(updated) != 0 {
+		state.Sessions.Extend(maps.All(updated))
+	}
+	return nil
+}
+
+// SessionCheckpointRow is one stored checkpoint and the session it belongs
+// to (Rust returns these as (session id, checkpoint) pairs).
+type SessionCheckpointRow struct {
+	SessionID  string
+	Checkpoint core.CheckpointMetadata
+}
+
+func LoadSessionCheckpoints() ([]SessionCheckpointRow, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return readCheckpoints(reader, nil)
+}
+
+func LoadSessionCheckpoint(id string) (*core.CheckpointMetadata, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	checkpoints, err := readCheckpoints(reader, &id)
+	if err != nil || len(checkpoints) == 0 {
+		return nil, err
+	}
+	return &checkpoints[len(checkpoints)-1].Checkpoint, nil
+}
+
+func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, error) {
 	predicate := ""
 	var arguments []any
 	if id != nil {
@@ -1695,51 +1748,37 @@ func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *str
 	}
 	rows, err := connection.Query("SELECT session_id, archive_path, sha256, created_at, event_frontier FROM session_checkpoints"+predicate, arguments...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	updated := map[string]core.SessionRecord{}
+	var checkpoints []SessionCheckpointRow
 	for rows.Next() {
 		row, err := scanSQLRow(rows, 5)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		sessionID, err := sqlRowText(row, 0)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		archivePath, err := sqlRowBlob(row, 1)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var checkpoint core.CheckpointMetadata
 		checkpoint.ArchivePath = blobToPath(archivePath)
 		if checkpoint.Sha256, err = sqlRowText(row, 2); err != nil {
-			return err
+			return nil, err
 		}
 		if checkpoint.CreatedAt, err = sqlRowText(row, 3); err != nil {
-			return err
+			return nil, err
 		}
 		if checkpoint.EventFrontier, err = sqlRowUint64(row, 4); err != nil {
-			return err
+			return nil, err
 		}
-		session, ok := updated[sessionID]
-		if !ok {
-			session, ok = state.Sessions.Get(sessionID)
-			if !ok {
-				continue
-			}
-		}
-		session.Checkpoint = &checkpoint
-		updated[sessionID] = session
+		checkpoints = append(checkpoints, SessionCheckpointRow{sessionID, checkpoint})
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(updated) != 0 {
-		state.Sessions.Extend(maps.All(updated))
-	}
-	return nil
+	return checkpoints, rows.Err()
 }
 
 // BackfillTargetRuntime fills a missing snapshot without overwriting a
@@ -1822,20 +1861,14 @@ func decodeOptionalColumnJSON[T any](row []any, column int) (*T, error) {
 // as scanned (rusqlite's Row); a NULL column is nil.
 func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, error) {
 	// A harness Mjolnir no longer supports can still own rows an earlier
-	// release wrote. Skip such a session with a warning rather than failing
-	// the whole listing and hiding every other session with it.
+	// release wrote. Retired sessions are visible through their separate
+	// store projection and have no typed runtime record.
 	harnessText, err := sqlRowText(row, 2)
 	if err != nil {
 		return nil, err
 	}
 	harnessKind, err := core.ParseHarnessKind(harnessText)
 	if err != nil {
-		sessionID, err := sqlRowText(row, 0)
-		if err != nil {
-			return nil, err
-		}
-		slog.Warn("session harness is no longer supported; the session is not listed",
-			"session_id", sessionID, "harness", harnessText)
 		return nil, nil
 	}
 	var record core.SessionRecord

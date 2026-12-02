@@ -1,0 +1,373 @@
+// Port of mj-store/src/database/retired_harnesses.rs.
+//
+// Read and remove sessions whose stored harness no longer has a runtime.
+
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type RetiredHarnessSession struct {
+	SessionID          string
+	HarnessKind        string
+	Title              string
+	State              core.SessionState
+	TargetTemplateID   string
+	ResourceAllocation core.SessionResourceAllocation
+	// OwnedEnvironment prefers an outstanding environment over a reclaimed
+	// one. An interrupted Move can leave multiple placements; teardown checks
+	// them all.
+	OwnedEnvironment *EnvironmentRecord
+}
+
+const retiredSessionFields = `SELECT session_id, harness_kind, title, state, target_template_id, resource_allocation
+     FROM sessions`
+
+func retiredReadSessions(connection Queryer, id *string) ([]RetiredHarnessSession, error) {
+	suffix := "ORDER BY session_id"
+	var arguments []any
+	if id != nil {
+		suffix = "WHERE session_id=?1"
+		arguments = append(arguments, *id)
+	}
+	rows, err := connection.Query(retiredSessionFields+" "+suffix, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	type stored struct {
+		sessionID, harnessKind, title, state, targetTemplateID string
+		resourceAllocation                                     *string
+	}
+	var candidates []stored
+	for rows.Next() {
+		var row stored
+		if err := rows.Scan(&row.sessionID, &row.harnessKind, &row.title, &row.state, &row.targetTemplateID, &row.resourceAllocation); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if _, err := core.ParseHarnessKind(row.harnessKind); err == nil {
+			continue
+		}
+		candidates = append(candidates, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	var retired []RetiredHarnessSession
+	for _, row := range candidates {
+		var ownedID string
+		err := connection.QueryRow(`SELECT environment_id FROM environments WHERE owner_session_id=?1
+                 ORDER BY phase='reclaimed', rowid DESC LIMIT 1`, row.sessionID).Scan(&ownedID)
+		var ownedEnvironment *EnvironmentRecord
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return nil, err
+		default:
+			if ownedEnvironment, err = readEnvironment(connection, ownedID); err != nil {
+				return nil, err
+			}
+		}
+		retired = append(retired, RetiredHarnessSession{
+			SessionID:          row.sessionID,
+			HarnessKind:        row.harnessKind,
+			Title:              row.title,
+			State:              storedSessionState(row.state),
+			TargetTemplateID:   row.targetTemplateID,
+			ResourceAllocation: retiredResourceAllocation(row.sessionID, row.resourceAllocation),
+			OwnedEnvironment:   ownedEnvironment,
+		})
+	}
+	return retired, nil
+}
+
+func retiredResourceAllocation(sessionID string, stored *string) core.SessionResourceAllocation {
+	if stored == nil {
+		return nil
+	}
+	allocation, err := core.UnmarshalSessionResourceAllocationJSON([]byte(*stored))
+	if err != nil {
+		slog.Warn("retired-harness resource allocation is unreadable", "session_id", sessionID, "error", err.Error())
+		return nil
+	}
+	return allocation
+}
+
+func LoadRetiredHarnessSessions() ([]RetiredHarnessSession, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	snapshot, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer snapshot.Rollback()
+	return retiredReadSessions(snapshot, nil)
+}
+
+func LoadRetiredHarnessSession(sessionID string) (*RetiredHarnessSession, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	snapshot, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer snapshot.Rollback()
+	retired, err := retiredReadSessions(snapshot, &sessionID)
+	if err != nil || len(retired) == 0 {
+		return nil, err
+	}
+	return &retired[len(retired)-1], nil
+}
+
+func retiredHarnessIsRetired(connection Queryer, id string) (bool, error) {
+	var harness string
+	err := connection.QueryRow("SELECT harness_kind FROM sessions WHERE session_id=?1", id).Scan(&harness)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = core.ParseHarnessKind(harness)
+	return err != nil, nil
+}
+
+func retiredChildren(connection Queryer, id string) ([]string, error) {
+	return committedStrings(connection, "SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1 ORDER BY child_session_id", id)
+}
+
+// RetiredHarnessDestroyOrder checks the entire subtree before any teardown.
+// Old relations may be absent from the controller's typed snapshot, so it
+// reads the durable ancestry.
+func RetiredHarnessDestroyOrder(sessionID string) ([]string, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	snapshot, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer snapshot.Rollback()
+	return retiredDestroyOrderWith(snapshot, sessionID)
+}
+
+func retiredDestroyOrderWith(connection Queryer, sessionID string) ([]string, error) {
+	pending := []string{sessionID}
+	seen := map[string]struct{}{}
+	var order []string
+	for len(pending) > 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if _, ok := seen[id]; ok {
+			return nil, fmt.Errorf("cyclic sub-agent ancestry at %s", id)
+		}
+		seen[id] = struct{}{}
+		retired, err := retiredHarnessIsRetired(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		if !retired {
+			return nil, core.RefusalPrecondition(fmt.Sprintf(
+				"Cannot destroy retired-harness session %s while supported-harness child %s depends on it.", sessionID, id))
+		}
+		children, err := retiredChildren(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		pending = append(pending, children...)
+		order = append(order, id)
+	}
+	for i, j := 0, len(order)-1; i < j; i, j = i+1, j-1 {
+		order[i], order[j] = order[j], order[i]
+	}
+	return order, nil
+}
+
+func DeleteRetiredHarnessSession(sessionID string) (bool, error) {
+	return retiredRemoveSession(sessionID, true)
+}
+
+// DeleteReclaimedRetiredHarnessSession: orphan recovery cleans up one
+// environment at a time. Leave the session addressable if it has more
+// environments or children to settle.
+func DeleteReclaimedRetiredHarnessSession(sessionID string) (bool, error) {
+	return retiredRemoveSession(sessionID, false)
+}
+
+func retiredRemoveSession(sessionID string, strict bool) (bool, error) {
+	return submitDatabaseWrite("delete retired-harness session", func(connection *Connection) (bool, error) {
+		return retiredRemoveSessionWith(connection, DatabasePath(), sessionID, strict)
+	})
+}
+
+func retiredRemoveSessionWith(connection *Connection, path string, id string, strict bool) (bool, error) {
+	if err := core.ValidateID("session", id); err != nil {
+		return false, err
+	}
+	transaction, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return false, err
+	}
+	defer transaction.Rollback()
+	retired, err := retiredHarnessIsRetired(transaction, id)
+	if err != nil || !retired {
+		return false, err
+	}
+	children, err := retiredChildren(transaction, id)
+	if err != nil {
+		return false, err
+	}
+	if len(children) != 0 {
+		if strict {
+			return false, fmt.Errorf("cannot delete retired-harness session %s while it has child sessions: %s",
+				id, strings.Join(children, ", "))
+		}
+		return false, nil
+	}
+	var ownsEnvironment bool
+	if err := transaction.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM environments WHERE owner_session_id=?1 AND phase<>'reclaimed')", id,
+	).Scan(&ownsEnvironment); err != nil {
+		return false, err
+	}
+	if ownsEnvironment {
+		if strict {
+			return false, fmt.Errorf("retired-harness session %s still owns an unreclaimed environment", id)
+		}
+		return false, nil
+	}
+	if _, err := transaction.Exec("DELETE FROM sessions WHERE session_id=?1", id); err != nil {
+		return false, err
+	}
+	if err := transaction.Commit(); err != nil {
+		return false, err
+	}
+	removeDeletedSessionToolDetails(path, id)
+	return true, nil
+}
+
+// retiredContainerAllocations is Rust's ContainerAllocations: each
+// unreclaimed container environment's target, charged at the session's
+// recorded allocation.
+type retiredContainerAllocations = []core.RetainedContainerAllocation
+
+// RetiredContainerAllocations holds every retired session, including those
+// with no remaining container allocations.
+type RetiredContainerAllocations = core.SnapshotMap[string, retiredContainerAllocations]
+
+// retiredContainerAllocationsWith is nil (Rust's None) for a session that is
+// not retired.
+func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*retiredContainerAllocations, error) {
+	retired, err := retiredHarnessIsRetired(connection, sessionID)
+	if err != nil || !retired {
+		return nil, err
+	}
+	var stored *string
+	if err := connection.QueryRow("SELECT resource_allocation FROM sessions WHERE session_id=?1", sessionID).Scan(&stored); err != nil {
+		return nil, err
+	}
+	allocation := retiredResourceAllocation(sessionID, stored)
+	rows, err := connection.Query(`SELECT w.target_template_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
+                w.worker_id, w.workspace_storage, w.borrowed_from
+         FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
+         WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	containers := retiredContainerAllocations{}
+	for rows.Next() {
+		row, err := scanSQLRow(rows, 9)
+		if err != nil {
+			return nil, err
+		}
+		target, err := decodeTarget(row, 1)
+		if err != nil {
+			return nil, err
+		}
+		if target.OwnsContainer() {
+			targetID, err := sqlRowText(row, 0)
+			if err != nil {
+				return nil, err
+			}
+			containers = append(containers, core.RetainedContainerAllocation{TargetID: targetID, Allocation: allocation})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &containers, nil
+}
+
+func loadRetiredContainerAllocationsWith(connection Queryer) (RetiredContainerAllocations, error) {
+	capacity := core.NewSnapshotMap[string, retiredContainerAllocations]()
+	rows, err := connection.Query("SELECT session_id, harness_kind FROM sessions")
+	if err != nil {
+		return capacity, err
+	}
+	var retired []string
+	for rows.Next() {
+		var id, harness string
+		if err := rows.Scan(&id, &harness); err != nil {
+			rows.Close()
+			return capacity, err
+		}
+		if _, err := core.ParseHarnessKind(harness); err == nil {
+			continue
+		}
+		retired = append(retired, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return capacity, err
+	}
+	rows.Close()
+	for _, id := range retired {
+		allocations, err := retiredContainerAllocationsWith(connection, id)
+		if err != nil {
+			return capacity, err
+		}
+		if allocations != nil {
+			capacity.Insert(id, *allocations)
+		}
+	}
+	return capacity, nil
+}
+
+func LoadRetiredContainerAllocations() (RetiredContainerAllocations, error) {
+	committed, err := WriterCommittedState()
+	if err != nil {
+		return RetiredContainerAllocations{}, err
+	}
+	if committed != nil {
+		return committed.RetiredContainerAllocations, nil
+	}
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return RetiredContainerAllocations{}, err
+	}
+	defer reader.Close()
+	snapshot, err := reader.Begin()
+	if err != nil {
+		return RetiredContainerAllocations{}, err
+	}
+	defer snapshot.Rollback()
+	return loadRetiredContainerAllocationsWith(snapshot)
+}

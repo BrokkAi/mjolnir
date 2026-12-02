@@ -2274,10 +2274,14 @@ func deleteSessionFrom(path string, sessionID string) error {
 	if _, err := connection.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
 		return err
 	}
+	removeDeletedSessionToolDetails(path, sessionID)
+	return nil
+}
+
+func removeDeletedSessionToolDetails(path string, sessionID string) {
 	if err := RemoveSessionToolDetails(dataDirFrom(path), sessionID); err != nil {
 		slog.Warn("session deleted but its tool detail file could not be removed", "session_id", sessionID, "error", err.Error())
 	}
-	return nil
 }
 
 // SetSessionDraftInput overwrites the unsent chat input carried across a

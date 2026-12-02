@@ -157,6 +157,7 @@ var observedTables = [][3]string{
 	{"session_mount_access", "session", "session_id"},
 	{"session_checkpoints", "session", "session_id"},
 	{"environment_bindings", "environment_owner", "session_id"},
+	{"environments", "environment", "owner_session_id"},
 	{"subagent_sessions", "relation", "child_session_id"},
 	{"subagent_preference", "preference", "profile_id"},
 	{"oracle_preference", "oracle_preference", "profile_id"},
@@ -260,10 +261,11 @@ func beginOperation(path string) {
 }
 
 type CommittedState struct {
-	Sequence     uint64
-	State        core.StateState
-	Moves        core.SnapshotMap[string, core.MoveOperation]
-	NativeAgents core.SnapshotMap[string, core.SnapshotMap[string, core.NativeAgentSummary]]
+	Sequence                    uint64
+	State                       core.StateState
+	RetiredContainerAllocations RetiredContainerAllocations
+	Moves                       core.SnapshotMap[string, core.MoveOperation]
+	NativeAgents                core.SnapshotMap[string, core.SnapshotMap[string, core.NativeAgentSummary]]
 	// StartupGroups is each session's latest startup group, keyed by
 	// session. A session with no group has no entry. API status readers ask
 	// this record instead of the store, and a change to it publishes a
@@ -454,15 +456,20 @@ func committedStateBootstrap(connection *Connection) (*CommittedState, error) {
 	if err != nil {
 		return nil, err
 	}
+	retired, err := loadRetiredContainerAllocationsWith(transaction)
+	if err != nil {
+		return nil, err
+	}
 	return &CommittedState{
-		Sequence:        0,
-		State:           state,
-		Moves:           moves,
-		NativeAgents:    nativeAgents,
-		StartupGroups:   startupGroups,
-		SubagentReports: subagentReports,
-		Turns:           turns,
-		WaitRevisions:   core.NewSnapshotMap[string, uint64](),
+		RetiredContainerAllocations: retired,
+		Sequence:                    0,
+		State:                       state,
+		Moves:                       moves,
+		NativeAgents:                nativeAgents,
+		StartupGroups:               startupGroups,
+		SubagentReports:             subagentReports,
+		Turns:                       turns,
+		WaitRevisions:               core.NewSnapshotMap[string, uint64](),
 	}, nil
 }
 
@@ -535,6 +542,13 @@ func finishOperation(connection *Connection, previous *CommittedState) (*Committ
 	changedHistory := core.NewStateState()
 	changed := false
 	relations := map[string]struct{}{}
+	retiredAllocations := previous.RetiredContainerAllocations
+	environmentOwners := map[string]struct{}{}
+	for _, change := range keys {
+		if change[0] == "session" || change[0] == "environment" {
+			environmentOwners[change[1]] = struct{}{}
+		}
+	}
 	for _, change := range keys {
 		kind, key := change[0], change[1]
 		switch kind {
@@ -665,6 +679,7 @@ func finishOperation(connection *Connection, previous *CommittedState) (*Committ
 					relations[child] = struct{}{}
 				}
 			}
+		case "environment":
 		case "environment_owner":
 			owner, err := sessionEnvironmentOwnerWith(transaction, key)
 			if err != nil {
@@ -877,6 +892,22 @@ func finishOperation(connection *Connection, previous *CommittedState) (*Committ
 	for id := range previous.Turns.Changes(turns, (*CommittedTurn).Equal) {
 		waitRevisions.InsertShared(id, next)
 	}
+	for _, id := range slices.Sorted(maps.Keys(environmentOwners)) {
+		var allocations *retiredContainerAllocations
+		if !state.Sessions.ContainsKey(id) {
+			if allocations, err = retiredContainerAllocationsWith(transaction, id); err != nil {
+				return nil, err
+			}
+		}
+		if !committedRecordEqual(retiredAllocations.GetShared(id), allocations) {
+			if allocations != nil {
+				retiredAllocations.Insert(id, *allocations)
+			} else {
+				retiredAllocations.Remove(id)
+			}
+			changed = true
+		}
+	}
 	if err := transaction.Commit(); err != nil {
 		return nil, err
 	}
@@ -884,13 +915,14 @@ func finishOperation(connection *Connection, previous *CommittedState) (*Committ
 		return nil, nil
 	}
 	return &CommittedState{
-		Sequence:        next,
-		State:           state,
-		Moves:           moves,
-		NativeAgents:    nativeAgents,
-		StartupGroups:   startupGroups,
-		SubagentReports: subagentReports,
-		Turns:           turns,
-		WaitRevisions:   waitRevisions,
+		Sequence:                    next,
+		RetiredContainerAllocations: retiredAllocations,
+		State:                       state,
+		Moves:                       moves,
+		NativeAgents:                nativeAgents,
+		StartupGroups:               startupGroups,
+		SubagentReports:             subagentReports,
+		Turns:                       turns,
+		WaitRevisions:               waitRevisions,
 	}, nil
 }
