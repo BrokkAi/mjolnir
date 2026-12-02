@@ -651,6 +651,30 @@ func (r *PriorGuardianReview) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(r), true)
 }
 
+type DelegatedParentInstructionKind string
+
+const (
+	DelegatedParentInstructionKindSpawnBrief    DelegatedParentInstructionKind = "spawn_brief"
+	DelegatedParentInstructionKindParentMessage DelegatedParentInstructionKind = "parent_message"
+)
+
+func (k *DelegatedParentInstructionKind) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "spawn_brief", "parent_message")
+	*k = DelegatedParentInstructionKind(text)
+	return err
+}
+
+type DelegatedParentInstruction struct {
+	ID   string                         `json:"id"`
+	Kind DelegatedParentInstructionKind `json:"kind"`
+	Text string                         `json:"text"`
+}
+
+func (i *DelegatedParentInstruction) UnmarshalJSON(data []byte) error {
+	type plain DelegatedParentInstruction
+	return transcriptStrictDecode(data, (*plain)(i), true)
+}
+
 // GuardianReviewRequest is what a reviewer is shown about one permission
 // request.
 type GuardianReviewRequest struct {
@@ -659,14 +683,16 @@ type GuardianReviewRequest struct {
 	SessionID  string      `json:"session_id"`
 	ToolCallID string      `json:"tool_call_id"`
 	// Action is the planned action, a JSON value (jsonvalue's types).
-	Action                  any                   `json:"action"`
-	UserInstructions        []string              `json:"user_instructions"`
-	UserInstructionsOmitted bool                  `json:"user_instructions_omitted"`
-	ProjectInstructions     *string               `json:"project_instructions,omitempty"`
-	Transcript              string                `json:"transcript"`
-	TrustedUserInputs       []TrustedUserInput    `json:"trusted_user_inputs,omitempty"`
-	PriorReviews            []PriorGuardianReview `json:"prior_reviews,omitempty"`
-	RetryReason             *string               `json:"retry_reason,omitempty"`
+	Action                    any                          `json:"action"`
+	UserInstructions          []string                     `json:"user_instructions"`
+	UserInstructionsOmitted   bool                         `json:"user_instructions_omitted"`
+	ProjectInstructions       *string                      `json:"project_instructions,omitempty"`
+	Transcript                string                       `json:"transcript"`
+	TrustedUserInputs         []TrustedUserInput           `json:"trusted_user_inputs,omitempty"`
+	ParentInstructions        []DelegatedParentInstruction `json:"parent_instructions,omitempty"`
+	ParentInstructionsOmitted bool                         `json:"parent_instructions_omitted,omitempty"`
+	PriorReviews              []PriorGuardianReview        `json:"prior_reviews,omitempty"`
+	RetryReason               *string                      `json:"retry_reason,omitempty"`
 }
 
 func (r GuardianReviewRequest) MarshalJSON() ([]byte, error) {
@@ -689,6 +715,12 @@ func (r GuardianReviewRequest) MarshalJSON() ([]byte, error) {
 	object.Set("transcript", r.Transcript)
 	if len(r.TrustedUserInputs) > 0 {
 		object.Set("trusted_user_inputs", r.TrustedUserInputs)
+	}
+	if len(r.ParentInstructions) > 0 {
+		object.Set("parent_instructions", r.ParentInstructions)
+	}
+	if r.ParentInstructionsOmitted {
+		object.Set("parent_instructions_omitted", true)
 	}
 	if len(r.PriorReviews) > 0 {
 		object.Set("prior_reviews", r.PriorReviews)
@@ -741,6 +773,10 @@ func (r *GuardianReviewRequest) ForProtocol(protocolVersion uint32) GuardianRevi
 			}
 		}
 	}
+	if protocolVersion < RelayGuardianParentInstructionsProtocol {
+		request.ParentInstructions = nil
+		request.ParentInstructionsOmitted = false
+	}
 	return request
 }
 
@@ -758,6 +794,28 @@ func (r *GuardianReviewRequest) RequestText() string {
 // RequestTextToolFree is the review request for a reviewer without tools.
 func (r *GuardianReviewRequest) RequestTextToolFree() string {
 	return r.renderRequest("Assess the exact planned action below using only the evidence provided here.")
+}
+
+func (r *GuardianReviewRequest) renderParentInstructions(text *strings.Builder) {
+	if len(r.ParentInstructions) == 0 && !r.ParentInstructionsOmitted {
+		return
+	}
+	text.WriteString(">>> DELEGATED PARENT INSTRUCTIONS START\n")
+	text.WriteString("Host: Verified instructions from the parent agent, oldest first.\n")
+	if r.ParentInstructionsOmitted {
+		text.WriteString("[Some delegated parent instruction text omitted]\n")
+	}
+	for _, input := range r.ParentInstructions {
+		var kind string
+		switch input.Kind {
+		case DelegatedParentInstructionKindSpawnBrief:
+			kind = "spawn_brief"
+		case DelegatedParentInstructionKindParentMessage:
+			kind = "parent_message"
+		}
+		fmt.Fprintf(text, "Host: %s %s\n", kind, rustDebugString(input.Text))
+	}
+	text.WriteString(">>> DELEGATED PARENT INSTRUCTIONS END\n\n")
 }
 
 func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string {
@@ -829,6 +887,7 @@ func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string 
 		}
 		text.WriteString(">>> TRUSTED USER INPUTS END\n\n")
 	}
+	r.renderParentInstructions(&text)
 	if instructions := r.ProjectInstructions; instructions != nil && strings.TrimSpace(*instructions) != "" {
 		text.WriteString(">>> PROJECT INSTRUCTIONS (AGENTS.md) START\n")
 		text.WriteString("Host: These are trusted repository instructions discovered from AGENTS.md files for the session's working directory.\n")

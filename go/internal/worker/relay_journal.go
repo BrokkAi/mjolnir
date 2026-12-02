@@ -936,6 +936,19 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	case core.RelayObservationHarnessTurnSettled:
 		authorizationChanged = !observed.PromptInFlight
 	}
+	delegatedChanged := false
+	switch observed := event.Observation.(type) {
+	case core.RelayObservationCommandStarted, core.RelayObservationMailboxEventsDelivered:
+		delegatedChanged = true
+	case core.RelayObservationCommandCompleted:
+		switch observed.Outcome.(type) {
+		case core.RelayCommandOutcomeSteered, core.RelayCommandOutcomeContextCleared:
+			delegatedChanged = true
+		}
+	}
+	if delegatedChanged {
+		r.turnContext.SetDelegatedParentInstructions(&r.snapshot)
+	}
 	if authorizationChanged {
 		r.turnContext.SetAuthorizationContext(r.snapshot.AuthorizationContext())
 	}

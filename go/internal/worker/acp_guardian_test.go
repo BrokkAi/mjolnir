@@ -437,7 +437,7 @@ func TestAVerdictReachedWhileThePersonWroteAgainIsReviewedAgain(t *testing.T) {
 	if len(prompts) != 2 {
 		t.Fatalf("%d prompts", len(prompts))
 	}
-	if !strings.Contains(prompts[1].(string), "Retry reason:\nNew user authorization arrived while the previous review was in flight.") {
+	if !strings.Contains(prompts[1].(string), "Retry reason:\nNew authorization arrived while the previous review was in flight.") {
 		t.Fatal(prompts[1])
 	}
 	if count := len(session.context.PriorGuardianReviews()); count != 1 {
@@ -501,6 +501,13 @@ func TestNativeGuardianHarnessesSendSurfacedRequestsToTheDaemonOnlyWithConfigure
 }
 
 func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEntry(t *testing.T) {
+	for _, parent := range []bool{false, true} {
+		guardianRechecksAfterDeliveredAuthorization(t, parent)
+	}
+}
+
+func guardianRechecksAfterDeliveredAuthorization(t *testing.T, parent bool) {
+	t.Helper()
 	temp := t.TempDir()
 	relay, err := DurableRelayOpen(t.TempDir(), "guardian-authorization", "test")
 	if err != nil {
@@ -515,21 +522,51 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 			spec.TurnContext = relay.TurnContext()
 		})
 	old := guardianWaitForRequest(t, endpoint)
-	elicitationID := "tool-permission-deploy"
-	if _, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
-		ID:      elicitationID,
-		Message: "Deploy to staging?",
-		Fields:  []core.ElicitationField{},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	reply := "Only to staging."
-	if _, err := relay.RecordObservation(core.RelayObservationElicitationResolved{
-		ElicitationID: elicitationID,
-		Action:        "accept",
-		Reply:         &reply,
-	}); err != nil {
-		t.Fatal(err)
+	if parent {
+		submitRelay(relay, "deliver-parent", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+			Key:         "deploy-staging",
+			Source:      "parent",
+			Wake:        true,
+			CreatedAtMs: 1,
+			Body:        core.MailboxEventBodyParentMessage{Text: "Only to staging."},
+		}})
+		payload, err := relay.DrainMailbox("PostToolBatch", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+		if !ok || drained.LeaseID == nil {
+			t.Fatalf("expected a leased parent instruction: %#v", payload)
+		}
+		if instructions, _ := session.context.DelegatedParentInstructions(); len(instructions) != 0 {
+			t.Fatalf("instructions before the acknowledgement: %+v", instructions)
+		}
+		ack := relay.Handle(relayRequest("ack-parent", core.RelayRequestAckMailbox{LeaseID: *drained.LeaseID}))
+		body, isOk := ack.Body.(core.RelayResponseBodyOk)
+		acknowledged, isAcknowledged := body.Payload.(core.RelayResponsePayloadMailboxAcknowledged)
+		if !isOk || !isAcknowledged || !acknowledged.Acknowledged {
+			t.Fatalf("mailbox acknowledgement failed: %#v", ack.Body)
+		}
+		if instructions, _ := session.context.DelegatedParentInstructions(); len(instructions) == 0 || instructions[0].Text != "Only to staging." {
+			t.Fatalf("instructions after the acknowledgement: %+v", instructions)
+		}
+	} else {
+		elicitationID := "tool-permission-deploy"
+		if _, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
+			ID:      elicitationID,
+			Message: "Deploy to staging?",
+			Fields:  []core.ElicitationField{},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		reply := "Only to staging."
+		if _, err := relay.RecordObservation(core.RelayObservationElicitationResolved{
+			ElicitationID: elicitationID,
+			Action:        "accept",
+			Reply:         &reply,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	endpoint.Complete(core.GuardianReviewResult{
 		RequestID: old.RequestID,
@@ -544,15 +581,30 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 	if fresh.RequestID == old.RequestID {
 		t.Fatal("the stale request was not replaced")
 	}
-	if len(fresh.TrustedUserInputs) != 1 {
-		t.Fatalf("expected one human permission answer: %+v", fresh.TrustedUserInputs)
+	if parent {
+		if len(old.ParentInstructions) != 0 {
+			t.Fatalf("old parent instructions %+v", old.ParentInstructions)
+		}
+		if len(fresh.ParentInstructions) != 1 {
+			t.Fatalf("expected delivered parent authorization to restart the review: %+v", fresh.ParentInstructions)
+		}
+		if instruction := fresh.ParentInstructions[0]; instruction.Text != "Only to staging." {
+			t.Fatalf("instruction %+v", instruction)
+		}
+		if len(fresh.TrustedUserInputs) != 0 {
+			t.Fatalf("trusted inputs %+v", fresh.TrustedUserInputs)
+		}
+	} else {
+		if len(fresh.TrustedUserInputs) != 1 {
+			t.Fatalf("expected one human permission answer: %+v", fresh.TrustedUserInputs)
+		}
+		answer := fresh.TrustedUserInputs[0]
+		if answer.Kind != core.TrustedUserInputKindManualPermission || answer.Prompt != "Deploy to staging?" ||
+			answer.LegacyReply == nil || *answer.LegacyReply != "Only to staging." {
+			t.Fatalf("answer %+v", answer)
+		}
 	}
-	answer := fresh.TrustedUserInputs[0]
-	if answer.Kind != core.TrustedUserInputKindManualPermission || answer.Prompt != "Deploy to staging?" ||
-		answer.LegacyReply == nil || *answer.LegacyReply != "Only to staging." {
-		t.Fatalf("answer %+v", answer)
-	}
-	if fresh.RetryReason == nil || *fresh.RetryReason != "New user authorization arrived while the previous review was in flight." {
+	if fresh.RetryReason == nil || *fresh.RetryReason != "New authorization arrived while the previous review was in flight." {
 		t.Fatalf("retry reason %v", fresh.RetryReason)
 	}
 	if len(fresh.PriorReviews) != 0 {

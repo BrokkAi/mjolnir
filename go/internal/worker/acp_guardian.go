@@ -55,29 +55,32 @@ func reviewEvidenceCollect(
 	for index, input := range trustedUserInputs {
 		trustedUserInputIDs[index] = input.ID
 	}
+	parentInstructions, parentInstructionsOmitted := turnContext.DelegatedParentInstructions()
 	return ReviewEvidence{
 		request: core.GuardianReviewRequest{
-			RequestID:               toolCallID,
-			Harness:                 harness,
-			SessionID:               turnContext.SessionID(),
-			ToolCallID:              toolCallID,
-			UserInstructions:        userInstructions,
-			UserInstructionsOmitted: omitted,
-			ProjectInstructions:     projectInstructions,
-			Transcript:              turnContext.RenderTranscript(core.GuardianTranscriptBytes),
-			Action:                  action,
-			TrustedUserInputs:       trustedUserInputs,
-			PriorReviews:            turnContext.PriorGuardianReviews(),
+			RequestID:                 toolCallID,
+			Harness:                   harness,
+			SessionID:                 turnContext.SessionID(),
+			ToolCallID:                toolCallID,
+			UserInstructions:          userInstructions,
+			UserInstructionsOmitted:   omitted,
+			ProjectInstructions:       projectInstructions,
+			Transcript:                turnContext.RenderTranscript(core.GuardianTranscriptBytes),
+			Action:                    action,
+			TrustedUserInputs:         trustedUserInputs,
+			ParentInstructions:        parentInstructions,
+			ParentInstructionsOmitted: parentInstructionsOmitted,
+			PriorReviews:              turnContext.PriorGuardianReviews(),
 		},
 		userMessageIDs:      userMessageIDs,
 		trustedUserInputIDs: trustedUserInputIDs,
 	}
 }
 
-// personWroteSince reports whether the person wrote something this evidence
-// does not hold, such as a new grant or a revocation. The history's window
-// moving on, or the relay republishing it, is not new authorization.
-func (e *ReviewEvidence) personWroteSince(earlier *ReviewEvidence) bool {
+// authorizationChangedSince detects a new instruction or answer, including a
+// grant or a revocation. Republishing the same retained evidence does not
+// trigger another review.
+func (e *ReviewEvidence) authorizationChangedSince(earlier *ReviewEvidence) bool {
 	for _, id := range e.userMessageIDs {
 		if !slices.Contains(earlier.userMessageIDs, id) {
 			return true
@@ -85,6 +88,13 @@ func (e *ReviewEvidence) personWroteSince(earlier *ReviewEvidence) bool {
 	}
 	for _, id := range e.trustedUserInputIDs {
 		if !slices.Contains(earlier.trustedUserInputIDs, id) {
+			return true
+		}
+	}
+	for _, input := range e.request.ParentInstructions {
+		if !slices.ContainsFunc(earlier.request.ParentInstructions, func(previous core.DelegatedParentInstruction) bool {
+			return previous.ID == input.ID
+		}) {
 			return true
 		}
 	}

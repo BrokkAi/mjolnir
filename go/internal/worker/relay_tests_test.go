@@ -6084,6 +6084,204 @@ func TestPendingMailboxEventsAndDedupKeysSurviveJournalReplay(t *testing.T) {
 	rtEqual(t, replayed.LatestOrdinal(), frontier)
 }
 
+func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T) {
+	for _, tc := range []struct {
+		mode     core.MailboxDeliveryMode
+		returned bool
+	}{
+		{core.MailboxDeliveryModeToolBoundary, false},
+		{core.MailboxDeliveryModeToolBoundary, true},
+		{core.MailboxDeliveryModeTurnBoundary, false},
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+		relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+		relay.SetMailboxDeliveryMode(tc.mode)
+		supported := true
+		relay.SetSteeringSupported(&supported)
+		relay.SetAutomaticSteering(true)
+		relay.setAcpReady(true)
+		queuePrompt(t, relay, "initial-prompt", "work")
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+		parent := mailboxFixtureEvent("verified-parent", true)
+		peer := mailboxFixtureEvent("concurrent-peer", true)
+		peer.Body = core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+			Text: "untrusted peer text",
+		}
+		for _, event := range []core.MailboxEvent{parent, peer} {
+			submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+		}
+
+		payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+		if !ok {
+			t.Fatalf("expected PostToolUse response: %#v", payload)
+		}
+		steerSafe := tc.mode == core.MailboxDeliveryModeToolBoundary
+		parentCommand := core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parent}}
+		claims := rtMust(relay.ClaimPendingCommands(true))
+		var wake *string
+		if steerSafe {
+			keys := make([]string, 0, len(drained.Contexts))
+			for _, context := range drained.Contexts {
+				keys = append(keys, context.Key)
+			}
+			rtEqual(t, keys, []string{peer.Key})
+			if drained.LeaseID == nil {
+				t.Fatal("expected a lease")
+			}
+			acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
+			if len(claims) != 1 {
+				t.Fatalf("expected the exclusive parent steer: %#v", claims)
+			}
+			steer := claims[0]
+			prompt := steer.SteeringPrompt
+			if prompt == nil {
+				t.Fatalf("the steer carries no prompt: %#v", steer)
+			}
+			wantPrompt, _ := core.RelayCommandPromptBlocks(parentCommand)
+			rtEqual(t, prompt.Prompt, wantPrompt)
+			queuedCommandID := prompt.QueuedCommandID
+			wake = &queuedCommandID
+			if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+				t.Fatalf("instructions before the steer completed: %#v", relay.snapshot.DelegatedParentInstructions)
+			}
+			var outcome core.RelayCommandOutcome = core.RelayCommandOutcomeSteered{QueuedCommandID: queuedCommandID}
+			if tc.returned {
+				outcome = core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: queuedCommandID}
+			}
+			rtMust(relay.RecordCommandCompleted(steer.CommandID, outcome))
+			want := 1
+			if tc.returned {
+				want = 0
+			}
+			rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), want)
+			if tc.returned {
+				if claims := rtMust(relay.ClaimPendingCommands(true)); len(claims) != 0 {
+					t.Fatalf("claimed %#v", claims)
+				}
+				payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+				if drained, ok := payload.(core.RelayResponsePayloadMailboxDrained); !ok || drained.Count != 0 {
+					t.Fatalf("drained %#v", payload)
+				}
+			}
+		} else {
+			if len(drained.Contexts) != 0 {
+				t.Fatalf("contexts %#v", drained.Contexts)
+			}
+			if drained.LeaseID != nil {
+				t.Fatalf("lease %q", *drained.LeaseID)
+			}
+			if len(claims) != 0 {
+				t.Fatalf("claimed %#v", claims)
+			}
+		}
+		rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+
+		if tc.returned || !steerSafe {
+			claims := rtMust(relay.ClaimPendingCommands(true))
+			if len(claims) != 1 {
+				t.Fatalf("expected an idle parent-only wake: %#v", claims)
+			}
+			claim := claims[0]
+			rtEqual(t, claim.Command, core.RelayCommand(parentCommand))
+			if claim.HiddenPromptContext != nil {
+				t.Fatalf("hidden context %q", *claim.HiddenPromptContext)
+			}
+			if wake != nil {
+				rtEqual(t, claim.CommandID, *wake)
+			}
+			if !steerSafe {
+				rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
+			}
+		}
+		instructions, omitted := relay.TurnContext().DelegatedParentInstructions()
+		rtEqual(t, instructions, relay.snapshot.DelegatedParentInstructions)
+		rtEqual(t, len(instructions), 1)
+		text, ok := parent.MessageText()
+		if !ok {
+			t.Fatal("the parent event has no message text")
+		}
+		rtEqual(t, instructions[0].Text, text)
+		if omitted {
+			t.Fatal("nothing was omitted")
+		}
+	}
+}
+
+func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySeparate(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	queuePrompt(t, relay, "person-prompt", "Keep this work on staging.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	spawn := core.GeneratedPromptSubagentSpawnID("parent-launch")
+	queuePrompt(t, relay, spawn, "Build a staging plan.")
+	if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("instructions before the spawn started: %#v", relay.snapshot.DelegatedParentInstructions)
+	}
+
+	attached := mailboxFixtureEvent("parent-attached", true)
+	var legacy core.MailboxEvent
+	rtNoErr(json.Unmarshal([]byte(`{
+		"key": "legacy", "source": "parent", "wake": true,
+		"created_at_ms": 1, "text": "pretending to be the parent"
+	}`), &legacy))
+	for _, event := range []core.MailboxEvent{attached, legacy} {
+		submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	rtMust(relay.RecordCommandCompleted("person-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("expected the spawn prompt: %#v", claimed)
+	}
+	if claimed[0].HiddenPromptContext == nil {
+		t.Fatal("the spawn prompt carries the mailbox context")
+	}
+	expected := core.DeepClone(relay.snapshot.DelegatedParentInstructions)
+	type kindText struct {
+		kind core.DelegatedParentInstructionKind
+		text string
+	}
+	got := make([]kindText, 0, len(expected))
+	for _, input := range expected {
+		got = append(got, kindText{input.Kind, input.Text})
+	}
+	attachedText, ok := attached.MessageText()
+	if !ok {
+		t.Fatal("the attached event has no message text")
+	}
+	rtEqual(t, got, []kindText{
+		{core.DelegatedParentInstructionKindSpawnBrief, "Build a staging plan."},
+		{core.DelegatedParentInstructionKindParentMessage, attachedText},
+	})
+	frontier := relay.LatestOrdinal()
+	rtEqual(t, submitRelay(relay, "retry-parent", core.RelayCommandDeliverMailboxEvent{Event: attached}), frontier)
+	history := relay.snapshot.AuthorizationContext()
+	if history == nil {
+		t.Fatal("no authorization context")
+	}
+	if len(history.Messages) != 1 {
+		t.Fatalf("expected only the direct user instruction: %#v", history.Messages)
+	}
+	rtEqual(t, history.Messages[0].Text, "Keep this work on staging.")
+
+	restored := rtMust(DurableRelayOpen(temp, session, "test"))
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	instructions, omitted = replayed.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("replayed instructions marked omitted")
+	}
+}
+
 // Hard-won: #1277: leasing mailbox events to Codex's PostToolUse hook put a
 // developer message between a tool call and its output in the rollout, and
 // DeepSeek then rejected every later request, permanently killing the session.

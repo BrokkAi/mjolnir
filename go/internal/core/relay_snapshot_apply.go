@@ -602,15 +602,26 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 		if len(uniqueKeys) != len(lease.Events) {
 			return errors.New("mailbox hook lease repeats an event key")
 		}
-		if !mailboxEventsEqual(snapshot.PendingMailboxEvents, lease.Events) {
-			return errors.New("mailbox hook lease does not claim all pending events in order")
+		pending := snapshot.PendingMailboxEvents
+		if !mailboxEventsEqual(pending, lease.Events) &&
+			!(lease.HookEvent == "PostToolUse" &&
+				mailboxEventsEqual(slices.DeleteFunc(slices.Clone(pending), func(event MailboxEvent) bool {
+					return event.IsParentMessage()
+				}), lease.Events)) {
+			return errors.New("mailbox hook lease does not claim its pending partition in order")
 		}
 		if lease.Steering != nil {
 			if _, err := hookSteeringPrompt(snapshot, lease.Steering); err != nil {
 				return err
 			}
 		}
-		snapshot.PendingMailboxEvents = nil
+		remaining := slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
+			return uniqueKeys[event.Key]
+		})
+		if len(remaining) == 0 {
+			remaining = nil
+		}
+		snapshot.PendingMailboxEvents = remaining
 		snapshot.MailboxHookLease = &lease
 	case RelayObservationMailboxHookLeaseReturned:
 		lease := snapshot.MailboxHookLease
@@ -1899,6 +1910,9 @@ func applyMailboxEventsDelivered(snapshot *RelaySnapshot, event *RelayEvent, del
 		return errors.New("leased hook delivery is missing its event details")
 	}
 	recordHandbackMailboxAssignments(snapshot, claimed)
+	// Prompt attachment is claimed only after CommandStarted, when the
+	// worker is about to send the owning prompt to the harness.
+	recordDelegatedMailboxInstructions(snapshot, claimed)
 	if delivered.Path == MailboxDeliveryPathToolHook && delivered.LeaseID != nil {
 		snapshot.MailboxHookLease = nil
 	} else {
@@ -2057,6 +2071,50 @@ func recordHandbackMailboxAssignments(snapshot *RelaySnapshot, events []MailboxE
 	}
 }
 
+func recordDelegatedParentInstruction(snapshot *RelaySnapshot, instruction DelegatedParentInstruction) {
+	if slices.ContainsFunc(snapshot.DelegatedParentInstructions, func(input DelegatedParentInstruction) bool {
+		return input.ID == instruction.ID
+	}) {
+		return
+	}
+	if len(instruction.ID) > UserBytes {
+		snapshot.DelegatedParentInstructionsOmitted = true
+		return
+	}
+	textBudget := UserBytes - len(instruction.ID)
+	if len(instruction.Text) > textBudget {
+		instruction.Text = instruction.Text[:floorCharBoundary(instruction.Text, textBudget)]
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	// Published snapshots may share the old slice, so append to a copy.
+	instructions := append(slices.Clone(snapshot.DelegatedParentInstructions), instruction)
+	bytes, retained := 0, 0
+	for index := len(instructions) - 1; index >= 0 && retained < MaxMessages; index-- {
+		bytes += len(instructions[index].ID) + len(instructions[index].Text)
+		if bytes > UserBytes {
+			break
+		}
+		retained++
+	}
+	if removed := len(instructions) - retained; removed > 0 {
+		instructions = slices.Clone(instructions[removed:])
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	snapshot.DelegatedParentInstructions = instructions
+}
+
+func recordDelegatedMailboxInstructions(snapshot *RelaySnapshot, events []MailboxEvent) {
+	for i := range events {
+		if body, ok := events[i].Body.(MailboxEventBodyParentMessage); ok {
+			recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{
+				ID:   "parent-mailbox:" + events[i].Key,
+				Kind: DelegatedParentInstructionKindParentMessage,
+				Text: body.Text,
+			})
+		}
+	}
+}
+
 // handbackContext is the handback instructions history, allocated on first
 // use (Rust's get_or_insert_default).
 func handbackContext(snapshot *RelaySnapshot) *ContextHistory {
@@ -2120,7 +2178,9 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		id := *delivered
 		dispatch, known := snapshot.Dispatches[id]
 		if wake, ok := dispatch.Command.(RelayCommandMailboxWake); known && ok && !IsRestartContinuation(id) {
-			recordHandbackMailboxAssignments(snapshot, slices.Clone(wake.Events))
+			events := slices.Clone(wake.Events)
+			recordHandbackMailboxAssignments(snapshot, events)
+			recordDelegatedMailboxInstructions(snapshot, events)
 		}
 		if prompt, ok := relayDispatchPrompt(snapshot, id); ok {
 			// The initial assignment can be queued before the worker records
@@ -2137,6 +2197,21 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			}
 			if snapshot.HandbackChecks.Context != nil {
 				snapshot.HandbackChecks.Context.HandbackUser(id, prompt)
+			}
+			_, started := event.Observation.(RelayObservationCommandStarted)
+			_, isPrompt := snapshot.Dispatches[id].Command.(RelayCommandPrompt)
+			if started && generated && producer == GeneratedPromptSubagentSpawn && isPrompt {
+				var texts []string
+				for _, block := range prompt {
+					if block.Kind == acpschema.ContentBlockKindText && block.Text != nil {
+						texts = append(texts, block.Text.Text)
+					}
+				}
+				recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{
+					ID:   id,
+					Kind: DelegatedParentInstructionKindSpawnBrief,
+					Text: strings.Join(texts, "\n"),
+				})
 			}
 		}
 		switch dispatch.Command.(type) {
@@ -2238,6 +2313,8 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			context := DefaultContextHistory()
 			snapshot.AssessmentContext = &context
 			snapshot.TrustedUserInputs = nil
+			snapshot.DelegatedParentInstructions = nil
+			snapshot.DelegatedParentInstructionsOmitted = false
 			snapshot.PriorGuardianReviews = nil
 			snapshot.Assessment = nil
 			// The conversation that held any open request is gone, so fence

@@ -182,6 +182,10 @@ func NewGuardianClassifier(dataDirectory string, useGPU bool) *GuardianClassifie
 
 // Classify scores request, or says why it cannot.
 func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) GuardianStage1Result {
+	// Wolf's calibrated packet has no representation of delegated authority.
+	if len(request.ParentInstructions) > 0 || request.ParentInstructionsOmitted {
+		return GuardianStage1ResultUnavailable{Reason: "delegated parent instructions require full review"}
+	}
 	if reason, ok := core.WolfStage1SkipReasonFor(request); ok {
 		return GuardianStage1ResultEscalated{Reason: reason}
 	}

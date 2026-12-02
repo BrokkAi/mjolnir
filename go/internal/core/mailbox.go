@@ -88,8 +88,13 @@ func (e *MailboxEvent) UnmarshalJSON(data []byte) error {
 	return errors.New("data did not match any variant of untagged enum Representation")
 }
 
-// HandbackAssignment: parent instructions are assignments only for the
-// child's handback check. It returns the assignment id and text.
+func (e *MailboxEvent) IsParentMessage() bool {
+	_, ok := e.Body.(MailboxEventBodyParentMessage)
+	return ok
+}
+
+// HandbackAssignment is the stable assignment identity and parent text for
+// the child's handback check.
 func (e *MailboxEvent) HandbackAssignment() (string, string, bool) {
 	if body, ok := e.Body.(MailboxEventBodyParentMessage); ok {
 		return "subagent-input-mailbox-" + e.Key, body.Text, true

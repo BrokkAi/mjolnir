@@ -81,7 +81,7 @@ func acpReviewErrorReviewFailed(err error) *acpReviewError {
 // without a verdict.
 const maxReviewAttempts = 3
 
-const staleAuthorizationRetryReason = "New user authorization arrived while the previous review was in flight."
+const staleAuthorizationRetryReason = "New authorization arrived while the previous review was in flight."
 
 // reviewerExitGrace is how long a retiring reviewer bridge gets to reap its
 // process group after its stdin closes, the grace runBridge gives the
@@ -241,13 +241,13 @@ func (g *Guardian) reviewRemotely(
 			return result.Decision, nil
 		}
 		current := g.collectEvidence(toolCallID, action, projectInstructions)
-		if !current.personWroteSince(&evidence) {
+		if !current.authorizationChangedSince(&evidence) {
 			return result.Decision, nil
 		}
 		evidence = current
 		reason := staleAuthorizationRetryReason
 		evidence.request.RetryReason = &reason
-		slog.Info("the person wrote during a guardian review; reviewing again", "target", "mj_guardian")
+		slog.Info("authorization changed during a guardian review; reviewing again", "target", "mj_guardian")
 	}
 }
 
@@ -338,10 +338,10 @@ func (g *Guardian) collectEvidence(toolCallID string, action any, projectInstruc
 	return reviewEvidenceCollect(g.spec.Harness, g.spec.TurnContext, toolCallID, action, projectInstructions)
 }
 
-// decide reviews action against the evidence as it stands. If the person
-// wrote while it was reviewed, the verdict may rest on stale authorization,
-// so it is reviewed again on what they now say, as Codex discards a stale
-// verdict (`review_request.rs`). Each repeat follows a new message; the
+// decide reviews action against the evidence as it stands. If new
+// authorization arrived while it was reviewed, the verdict may rest on stale
+// authorization, so it is reviewed again with the new evidence, as Codex
+// discards a stale verdict (`review_request.rs`). Each repeat follows a new message; the
 // review deadline bounds them.
 func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID string, action any, projectInstructions *string) (core.Assessment, *acpReviewError) {
 	slot := first
@@ -362,13 +362,13 @@ func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID strin
 			return core.Assessment{}, failure
 		}
 		current := g.collectEvidence(toolCallID, action, projectInstructions)
-		if !current.personWroteSince(&evidence) {
+		if !current.authorizationChangedSince(&evidence) {
 			return assessment, nil
 		}
 		evidence = current
 		reason := staleAuthorizationRetryReason
 		evidence.request.RetryReason = &reason
-		slog.Info("the person wrote during a guardian review; reviewing again", "target", "mj_guardian")
+		slog.Info("authorization changed during a guardian review; reviewing again", "target", "mj_guardian")
 	}
 }
 

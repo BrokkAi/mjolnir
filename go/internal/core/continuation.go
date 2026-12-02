@@ -451,8 +451,8 @@ func GeneratedPromptOf(commandID string) (GeneratedPrompt, bool) {
 	return 0, false
 }
 
-// GeneratedPromptIsSubagentAssignment: parent assignments are authorization
-// only for the handback check.
+// GeneratedPromptIsSubagentAssignment: prompts carrying a parent assignment
+// for the child's handback check.
 func GeneratedPromptIsSubagentAssignment(commandID string) bool {
 	producer, ok := GeneratedPromptOf(commandID)
 	return ok && (producer == GeneratedPromptSubagentSpawn || producer == GeneratedPromptSubagentInput)

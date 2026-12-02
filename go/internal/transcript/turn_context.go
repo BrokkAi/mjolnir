@@ -39,9 +39,13 @@ type turnContextState struct {
 	// guardianReviews are Mjolnir guardian reviews in this request. A new
 	// request starts with none; a recovery continues the same request and
 	// keeps them.
-	guardianReviews      guardianReviews
-	trustedUserInputs    guardianUserInputs
-	priorGuardianReviews []core.PriorGuardianReview
+	guardianReviews   guardianReviews
+	trustedUserInputs guardianUserInputs
+	// delegatedParentInstructions and its omitted flag are the relay
+	// snapshot's projection (Rust's (Vec, bool) pair).
+	delegatedParentInstructions        []core.DelegatedParentInstruction
+	delegatedParentInstructionsOmitted bool
+	priorGuardianReviews               []core.PriorGuardianReview
 	// These verdicts have settled but their journal events have not arrived.
 	pendingPriorGuardianReviews []core.PriorGuardianReview
 }
@@ -182,20 +186,22 @@ func (c *TurnContext) resetRequest(commandID *string, prompt *string) bool {
 		return false
 	}
 	*state = turnContextState{
-		generation:                  generation,
-		parentActivity:              &now,
-		decisionLog:                 state.decisionLog,
-		authorization:               state.authorization,
-		userPromptTail:              userPromptTail,
-		backgroundCommands:          state.backgroundCommands,
-		queuedCommands:              state.queuedCommands,
-		backgroundInventory:         state.backgroundInventory,
-		nativeAgentIDs:              state.nativeAgentIDs,
-		sessionID:                   state.sessionID,
-		summary:                     state.summary,
-		trustedUserInputs:           state.trustedUserInputs,
-		priorGuardianReviews:        state.priorGuardianReviews,
-		pendingPriorGuardianReviews: state.pendingPriorGuardianReviews,
+		generation:                         generation,
+		parentActivity:                     &now,
+		decisionLog:                        state.decisionLog,
+		authorization:                      state.authorization,
+		userPromptTail:                     userPromptTail,
+		backgroundCommands:                 state.backgroundCommands,
+		queuedCommands:                     state.queuedCommands,
+		backgroundInventory:                state.backgroundInventory,
+		nativeAgentIDs:                     state.nativeAgentIDs,
+		sessionID:                          state.sessionID,
+		summary:                            state.summary,
+		trustedUserInputs:                  state.trustedUserInputs,
+		delegatedParentInstructions:        state.delegatedParentInstructions,
+		delegatedParentInstructionsOmitted: state.delegatedParentInstructionsOmitted,
+		priorGuardianReviews:               state.priorGuardianReviews,
+		pendingPriorGuardianReviews:        state.pendingPriorGuardianReviews,
 	}
 	return true
 }
@@ -465,6 +471,19 @@ func (c *TurnContext) RenderTranscript(limit int) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.state.summary.Render(limit)
+}
+
+func (c *TurnContext) SetDelegatedParentInstructions(snapshot *core.RelaySnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.delegatedParentInstructions = core.DeepClone(snapshot.DelegatedParentInstructions)
+	c.state.delegatedParentInstructionsOmitted = snapshot.DelegatedParentInstructionsOmitted
+}
+
+func (c *TurnContext) DelegatedParentInstructions() ([]core.DelegatedParentInstruction, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return core.DeepClone(c.state.delegatedParentInstructions), c.state.delegatedParentInstructionsOmitted
 }
 
 func (c *TurnContext) SetTrustedUserInputs(durable []core.TrustedUserInput) {
