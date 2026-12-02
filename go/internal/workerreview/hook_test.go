@@ -74,6 +74,9 @@ func hookTestRead(t *testing.T, path string) string {
 
 func hookTestCommitFile(t *testing.T, root, path string, contents []byte) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o777); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, path), contents, 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +194,14 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		"page.mdx",
 		"requirements.txt",
 		"code\nwith a newline.rs",
+		"AGENTS.md",
+		"nested/CLAUDE.md",
+		"assets/skills/mj/SKILL.md",
+		".github/instructions/code.instructions.md",
+		".claude/rules/conventions.md",
+		"README/build.sh",
+		"LICENSE/main.rs",
+		"nested.md/main.rs",
 	} {
 		hookTestCommitFile(t, root, path, []byte("Needs review\n"))
 		hookTestCommitFile(t, root, "README.md", []byte("Documentation on top of code\n"))
@@ -227,6 +238,19 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 	testsGit(root, "commit", "-qm", "rename code as documentation")
 	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
 		t.Fatal("code renamed as documentation was exempt")
+	}
+}
+
+func TestHookDocumentationExemptionDoesNotUseFetchHistoryForAnotherPushURL(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	destination := filepath.Join(temp, "different-origin.git")
+	testsGit(temp, "init", "--bare", "-q", destination)
+	testsGit(root, "remote", "set-url", "--push", "origin", destination)
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "README.md", []byte("Documentation after code from another repository\n"))
+	if hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status == 0 {
+		t.Fatal("fetch history exempted a push to another repository")
 	}
 }
 
