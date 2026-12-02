@@ -640,6 +640,11 @@ pub enum DashboardAction {
     ProbeQuotaProfile {
         profile_id: String,
     },
+    /// Pin or unpin a profile as preferred for load balancing until weekly quota hits the floor.
+    SetQuotaPreferredProfile {
+        profile_id: String,
+        preferred: bool,
+    },
     OpenResumeDialog,
     OpenFilteredResumeDialog {
         query: String,
@@ -1033,6 +1038,7 @@ pub struct DashboardState {
     pub(crate) state: Tracked<State>,
     pub(crate) quotas: BTreeMap<String, ProfileQuota>,
     pub(crate) quota_refreshing: BTreeSet<String>,
+    pub quota_preferred: BTreeSet<String>,
     pub(crate) session_details: Tracked<BTreeMap<String, SessionDetail>>,
     /// Sessions whose relay worker the controller currently cannot reach. Their
     /// summary band renders red so an unreachable target is obvious at a glance.
@@ -1387,6 +1393,7 @@ impl DashboardState {
             state: state.into(),
             quotas,
             quota_refreshing: BTreeSet::new(),
+            quota_preferred: BTreeSet::new(),
             session_details: Default::default(),
             unreachable_sessions: Default::default(),
             session_reviews: Default::default(),

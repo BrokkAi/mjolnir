@@ -30,6 +30,9 @@ pub fn antigravity_pool_of_window(window: &QuotaWindow) -> Option<AntigravityQuo
 /// consumption of one weekly window is a single cycle.
 pub const WEEKLY_PERIOD_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// Reserve floor in percentage points shared by scheduling, auto-expiry, and UI eligibility.
+pub const RESERVE_FLOOR_PCT: f64 = 1.0;
+
 /// A quota window reported by a harness.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuotaWindow {
@@ -97,12 +100,27 @@ impl QuotaWindow {
                 .duration_seconds
                 .is_some_and(|seconds| seconds >= WEEKLY_PERIOD_SECONDS)
     }
+
+    /// Exact remaining percentage before display rounding, preferring
+    /// `(used, limit)` over the integer `remaining_percent`.
+    pub fn remaining_pct(&self) -> Option<f64> {
+        if let (Some(used), Some(limit)) = (self.used, self.limit)
+            && limit > 0
+        {
+            let rem = limit.saturating_sub(used);
+            return Some((100.0 * rem as f64 / limit as f64).clamp(0.0, 100.0));
+        }
+        self.remaining_percent.map(f64::from)
+    }
 }
 
 /// What the daemon publishes about quota. The daemon is the only process that
 /// asks a provider for quota; every surface reads this instead.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuotaSnapshot {
+    /// Profiles pinned as preferred for load balancing until weekly quota reaches the reserve floor.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub preferred_profiles: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_projections: Vec<mj_core::usage::ProfileQuotaProjection>,
     /// The latest report for each enabled profile.
@@ -207,6 +225,23 @@ impl ProfileQuota {
             });
         }
         None
+    }
+
+    /// True when the primary weekly allowance is at or below
+    /// [`RESERVE_FLOOR_PCT`] with its reset still ahead (or unknown).
+    pub fn primary_weekly_at_floor(&self, now_seconds: i64) -> bool {
+        let Some(window) = self.primary_weekly_window() else {
+            return false;
+        };
+        if window
+            .resets_at_epoch_seconds
+            .is_some_and(|reset| reset <= now_seconds)
+        {
+            return false;
+        }
+        window
+            .remaining_pct()
+            .is_some_and(|rem| rem <= RESERVE_FLOOR_PCT)
     }
 
     /// What people see of an Antigravity report: only the windows of `pools`,
@@ -651,6 +686,26 @@ pub fn merge_reset_windows(windows: &mut Vec<QuotaWindow>, cached: &[QuotaWindow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_snapshot_accepts_older_wire_data_and_round_trips_preferences() {
+        let legacy = serde_json::json!({"reports": {}, "probing": [], "cycles": 7});
+        let mut snapshot: QuotaSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(snapshot.preferred_profiles.is_empty());
+        assert!(
+            serde_json::to_value(&snapshot)
+                .unwrap()
+                .get("preferred_profiles")
+                .is_none()
+        );
+        snapshot.preferred_profiles.insert("pinned".into());
+        let wire = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(wire["preferred_profiles"], serde_json::json!(["pinned"]));
+        assert_eq!(
+            serde_json::from_value::<QuotaSnapshot>(wire).unwrap(),
+            snapshot
+        );
+    }
 
     #[test]
     fn reset_display_matches_shared_browser_cases() {

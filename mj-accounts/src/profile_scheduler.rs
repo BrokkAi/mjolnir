@@ -280,7 +280,7 @@ pub struct SubagentCandidates {
 
 /// Reserve floor in percentage points: usable remaining fraction `H_w` is
 /// `(remaining_pct - RESERVE_FLOOR_PCT).max(0.0) / 100.0`.
-pub const RESERVE_FLOOR_PCT: f64 = 1.0;
+pub use mj_client::quota::RESERVE_FLOOR_PCT;
 
 /// Pace exponent locked from the 2026-11-21 20-seed offline simulation.
 pub const PACE_EXPONENT_ALPHA: f64 = 2.0;
@@ -453,6 +453,7 @@ pub fn order_scheduled_candidates_by_draw_with_decision<T: AsRef<ScheduledCandid
         left.1
             .tier
             .cmp(&right.1.tier)
+            .then_with(|| right.1.is_preferred.cmp(&left.1.is_preferred))
             .then_with(|| {
                 left.1
                     .paid_cost_usd
@@ -543,6 +544,7 @@ struct ScoredPool<T> {
     tier: u8,
     weight: f64,
     is_anchor: bool,
+    is_preferred: bool,
     paid_cost_usd: Option<f64>,
     estimated_cost_usd: Option<f64>,
     binding_failure: Option<BindingWindowFailure>,
@@ -564,13 +566,7 @@ struct WindowEval {
 }
 
 fn window_remaining_pct(window: &crate::quota::QuotaWindow) -> Option<f64> {
-    if let (Some(used), Some(limit)) = (window.used, window.limit)
-        && limit > 0
-    {
-        let rem = limit.saturating_sub(used);
-        return Some((100.0 * rem as f64 / limit as f64).clamp(0.0, 100.0));
-    }
-    window.remaining_percent.map(f64::from)
+    window.remaining_pct()
 }
 
 fn evaluate_applying_windows(
@@ -965,6 +961,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
     let mut scored = Vec::with_capacity(pool_items.len());
     for (item, lookup, cand_est_usd, subscription, paid_estimate) in pool_items {
         let cand = item.as_ref();
+        let is_preferred = ctx.telemetry.preferred_profiles.contains(&cand.profile_id);
         let is_anchor = ctx.ranking_anchor == Some(cand.profile_id.as_str());
 
         let (tier, weight, binding_failure, cross_role_reserved) = match &cand.quota {
@@ -1217,21 +1214,24 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
                     // what demoted it: it must sit above the floor and pass
                     // its own weekly runway unaided.
                     let weekly_safe = unreserved_weekly_safe && !cross_role_reserve_failed;
-                    let cross_role_reserved =
-                        all_above_reserve && unreserved_weekly_safe && cross_role_reserve_failed;
+                    let cross_role_reserved = !is_preferred
+                        && all_above_reserve
+                        && unreserved_weekly_safe
+                        && cross_role_reserve_failed;
                     // Tier 2 (Unified Paid) intentionally precedes Tier 3/4
                     // single-task runway-unsafe and 1%-floor subscriptions so
-                    // bursts spill before stranding turns. A pool whose only
+                    // bursts spill before stranding turns. An unpinned pool whose only
                     // failure is the cross-role reserve is demoted below Paid
                     // (Tier 4) so flexible roles route to unreserved
                     // subscriptions and paid API first.
-                    let (tier, binding_failure) = if !all_above_reserve || !weekly_safe {
-                        (4u8, failing_tier4)
-                    } else if five_hour_safe {
-                        (0u8, None)
-                    } else {
-                        (3u8, failing_tier3)
-                    };
+                    let (tier, binding_failure) =
+                        if !all_above_reserve || (!weekly_safe && !is_preferred) {
+                            (4u8, failing_tier4)
+                        } else if five_hour_safe {
+                            (0u8, None)
+                        } else {
+                            (3u8, failing_tier3)
+                        };
                     (tier, weight, binding_failure, cross_role_reserved)
                 }
             }
@@ -1250,6 +1250,7 @@ fn prepare_scored_pools<T: AsRef<ScheduledCandidate>>(
             tier,
             weight,
             is_anchor,
+            is_preferred,
             binding_failure,
             cross_role_reserved,
         });
@@ -1264,6 +1265,7 @@ fn sort_scored_pools<T: AsRef<ScheduledCandidate>>(scored: &mut [ScoredPool<T>])
     scored.sort_by(|left, right| {
         left.tier
             .cmp(&right.tier)
+            .then_with(|| right.is_preferred.cmp(&left.is_preferred))
             .then_with(|| {
                 left.paid_cost_usd
                     .unwrap_or(f64::INFINITY)
@@ -1291,6 +1293,13 @@ fn google_account_key(
         .iter()
         .find_map(|((pid, _), pool)| (pid == profile_id).then(|| pool.account_key.clone()))
         .unwrap_or_else(|| profile_id.to_owned())
+}
+
+/// True when the report's primary weekly allowance is at or below
+/// `RESERVE_FLOOR_PCT` with its reset still ahead (or unknown), meaning
+/// a load-balancing preference on this profile should expire.
+pub fn primary_weekly_at_floor(report: &crate::quota::ProfileQuota, now_seconds: i64) -> bool {
+    report.primary_weekly_at_floor(now_seconds)
 }
 
 /// True when the subscription has no usable headroom above `RESERVE_FLOOR_PCT`
@@ -1410,19 +1419,26 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
         })
         .collect();
 
-    // 1. Follow the in-memory store-latched active Google account while it
+    // 1. Prefer a pinned account, choosing its key deterministically.
+    // 2. Follow the in-memory store-latched active Google account while it
     //    remains in this group (resolving through the current reserve plan so
     //    refreshes never drift keys).
-    // 2. Across a daemon restart (when `active_google_profile` is unset),
+    // 3. Across a daemon restart (when `active_google_profile` is unset),
     //    reconstruct the active account from the most recent durable placement
     //    in `telemetry.recent_placements` (rebuilt from SQLite on startup).
-    // 3. Otherwise fall back to the most-drained account.
-    let active_account = ctx
-        .telemetry
-        .active_google_profile
-        .as_deref()
-        .map(|profile_id| google_account_key(profile_id, reserves))
-        .filter(|active| keyed.iter().any(|(acct, _)| acct == active))
+    // 4. Otherwise fall back to the most-drained account.
+    let active_account = keyed
+        .iter()
+        .filter(|(_, pool)| pool.is_preferred)
+        .map(|(acct, _)| acct.clone())
+        .min()
+        .or_else(|| {
+            ctx.telemetry
+                .active_google_profile
+                .as_deref()
+                .map(|profile_id| google_account_key(profile_id, reserves))
+                .filter(|active| keyed.iter().any(|(acct, _)| acct == active))
+        })
         .or_else(|| {
             keyed
                 .iter()
@@ -1454,8 +1470,8 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
     let active_profile = keyed
         .iter()
         .filter(|(acct, _)| *acct == active_account)
+        .min_by_key(|(_, pool)| (!pool.is_preferred, pool.item.as_ref().profile_id.as_str()))
         .map(|(_, pool)| pool.item.as_ref().profile_id.as_str())
-        .min()
         .expect("active_account is present in group")
         .to_owned();
 
@@ -1798,6 +1814,261 @@ mod tests {
             resets: None,
             resets_at_epoch_seconds: Some(resets_at),
         }
+    }
+
+    #[test]
+    fn preferred_profiles_rank_within_tiers_and_share_weighted_draws() {
+        use crate::quota_telemetry::{QuotaTelemetryStore, WindowKey, WindowKind, WindowTelemetry};
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let store = QuotaTelemetryStore::new();
+        store.replace_preferred_profiles(["pin".into()].into());
+        assert!(!store.set_preferred_profile("pin", true));
+        assert!(store.set_preferred_profile("second", true));
+        assert!(store.is_preferred("second"));
+        assert_eq!(
+            store.preferred_profiles(),
+            store.snapshot().preferred_profiles
+        );
+        assert!(store.set_preferred_profile("second", false));
+        let mut telemetry = store.snapshot();
+        let make = |id: &str, price, short, weekly| {
+            scheduled_sub(
+                id,
+                HarnessKind::Codex,
+                "gpt-6.1-terra",
+                None,
+                Some(price),
+                vec![
+                    claude_window(short, Some(now + 3600), None)
+                        .windows
+                        .remove(0),
+                    week_window(weekly, now + 6 * 86_400),
+                ],
+                None,
+                false,
+            )
+        };
+        let pinned = make("pin", 20, 100, 100);
+        let peer = make("peer", 200, 100, 100);
+        fn context(
+            telemetry: &crate::quota_telemetry::QuotaTelemetrySnapshot,
+        ) -> SchedulingContext<'_> {
+            SchedulingContext {
+                placement: Placement::Child,
+                category: Some("subtle"),
+                ranking_anchor: None,
+                telemetry,
+                power_ranking: crate::power_ranking::PowerRankingSnapshot::baseline(),
+                now_seconds: 1_000_000,
+                session_id: None,
+            }
+        }
+        let scores = prepare_scored_pools(vec![peer.clone(), pinned.clone()], &context(&telemetry));
+        assert_eq!(scores[0].item.profile_id, "pin");
+        assert_eq!(scores[0].tier, 0);
+        assert!(scores[0].weight < scores[1].weight);
+        let mut drawn = vec![peer.clone(), pinned.clone()];
+        order_scheduled_candidates_by_draw(&mut drawn, &[0.00001, 1.0], &context(&telemetry));
+        assert_eq!(drawn[0].profile_id, "pin");
+
+        // A pin cannot bypass either reserve floor or exhaustion.
+        for (short, weekly, expected) in [
+            (1, 100, Some(4)),
+            (100, 1, Some(4)),
+            (0, 100, None),
+            (100, 0, None),
+        ] {
+            let bad = make("pin", 20, short, weekly);
+            let scores =
+                prepare_scored_pools(vec![bad.clone(), peer.clone()], &context(&telemetry));
+            assert_eq!(
+                scores
+                    .iter()
+                    .find(|p| p.item.profile_id == "pin")
+                    .map(|p| p.tier),
+                expected
+            );
+            let mut drawn = vec![bad, peer.clone()];
+            order_scheduled_candidates_by_draw(&mut drawn, &[0.5, 0.5], &context(&telemetry));
+            assert_eq!(drawn[0].profile_id, "peer");
+        }
+        // Measured short-window burn makes the pin runway-unsafe.
+        telemetry.windows.insert(
+            WindowKey {
+                profile_id: "pin".into(),
+                cache_identity: "id-pin".into(),
+                window_kind: WindowKind::Short5h,
+                model_scope: None,
+            },
+            WindowTelemetry {
+                trailing_60m_pct_per_hour: 1000.0,
+                ..Default::default()
+            },
+        );
+        let mut drawn = vec![pinned.clone(), peer.clone()];
+        let scores = prepare_scored_pools(drawn.clone(), &context(&telemetry));
+        assert_eq!(
+            scores
+                .iter()
+                .find(|p| p.item.profile_id == "pin")
+                .unwrap()
+                .tier,
+            3
+        );
+        order_scheduled_candidates_by_draw(&mut drawn, &[0.5, 0.5], &context(&telemetry));
+        assert_eq!(drawn[0].profile_id, "peer");
+        telemetry.windows.clear();
+        telemetry.preferred_profiles.insert("second".into());
+        let second = make("second", 200, 100, 100);
+        let scores = prepare_scored_pools(
+            vec![peer.clone(), pinned.clone(), second.clone()],
+            &context(&telemetry),
+        );
+        assert!(scores[0].is_preferred && scores[1].is_preferred && !scores[2].is_preferred);
+        // Equal uniforms preserve weight ordering; opposing uniforms let the lighter pin win.
+        for (units, winner) in [([0.5, 0.5, 1.0], "second"), ([0.00001, 1.0, 1.0], "pin")] {
+            let mut drawn = vec![peer.clone(), pinned.clone(), second.clone()];
+            order_scheduled_candidates_by_draw(&mut drawn, &units, &context(&telemetry));
+            assert_eq!(drawn[0].profile_id, winner);
+            assert!(telemetry.preferred_profiles.contains(&drawn[1].profile_id));
+        }
+    }
+
+    #[test]
+    fn preferred_bypasses_weekly_pacing_and_cross_role_reserve() {
+        use crate::quota_telemetry::{WindowKey, WindowKind, WindowTelemetry};
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let pool = reserve_pool("acct:pin", None);
+        let group = reserve_group(std::slice::from_ref(&pool));
+        let mut telemetry = reserve_snapshot(
+            &[("subtle", RoleReserveMembership::Flexible)],
+            &[],
+            &[("pin", None, pool.clone())],
+            &[(pool, reserve_allocation(50.0, &group))],
+        );
+        let ranking = crate::power_ranking::PowerRankingSnapshot::baseline();
+        let candidate = scheduled_sub(
+            "pin",
+            HarnessKind::Codex,
+            "gpt-6.1-terra",
+            None,
+            Some(200),
+            vec![
+                claude_window(100, Some(now + 3600), None).windows.remove(0),
+                week_window(51, now + 6 * 86_400),
+            ],
+            None,
+            false,
+        );
+        let score = |telemetry: &crate::quota_telemetry::QuotaTelemetrySnapshot| {
+            prepare_scored_pools(
+                vec![candidate.clone()],
+                &SchedulingContext {
+                    placement: Placement::Child,
+                    category: Some("subtle"),
+                    ranking_anchor: None,
+                    telemetry,
+                    power_ranking: ranking,
+                    now_seconds: now,
+                    session_id: None,
+                },
+            )
+            .remove(0)
+        };
+        assert_eq!(score(&telemetry).tier, 4);
+        telemetry.preferred_profiles.insert("pin".into());
+        assert_eq!(score(&telemetry).tier, 0);
+        assert!(!score(&telemetry).cross_role_reserved);
+        // Isolate ordinary weekly runway failure from the cross-role reserve.
+        telemetry.weekly_reserves = Arc::default();
+        telemetry.windows.insert(
+            WindowKey {
+                profile_id: "pin".into(),
+                cache_identity: "id-pin".into(),
+                window_kind: WindowKind::Long,
+                model_scope: None,
+            },
+            WindowTelemetry {
+                trailing_60m_pct_per_hour: 1000.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(score(&telemetry).tier, 0);
+        telemetry.preferred_profiles.clear();
+        assert_eq!(score(&telemetry).tier, 4);
+    }
+
+    #[test]
+    fn preferred_google_account_and_alias_override_latched_profile() {
+        use mj_core::config::HarnessKind;
+        let now = 1_000_000;
+        let pool = reserve_pool("shared", Some("gemini,!argon"));
+        let mut telemetry = reserve_snapshot(
+            &[],
+            &[],
+            &[
+                ("alias", Some("gemini,!argon"), pool.clone()),
+                ("pin", Some("gemini,!argon"), pool),
+            ],
+            &[],
+        );
+        telemetry.active_google_profile = Some("latched".into());
+        telemetry.preferred_profiles.insert("pin".into());
+        let candidates = ["latched", "alias", "pin"].map(|id| {
+            scheduled_sub(
+                id,
+                HarnessKind::Antigravity,
+                "gemini-4-neon",
+                None,
+                Some(200),
+                vec![scoped_week_window(
+                    80,
+                    now + 6 * 86_400,
+                    Some("gemini,!argon"),
+                )],
+                None,
+                false,
+            )
+        });
+        let context = SchedulingContext {
+            placement: Placement::Child,
+            category: Some("subtle"),
+            ranking_anchor: None,
+            telemetry: &telemetry,
+            power_ranking: crate::power_ranking::PowerRankingSnapshot::baseline(),
+            now_seconds: now,
+            session_id: None,
+        };
+        let mut drawn = candidates.to_vec();
+        order_scheduled_candidates_by_draw(&mut drawn, &[0.5; 3], &context);
+        assert_eq!(drawn[0].profile_id, "pin");
+    }
+
+    #[test]
+    fn primary_weekly_floor_respects_reset_and_antigravity_pool() {
+        let now = 1_000_000;
+        let mut report = claude_window(0, Some(now + 3600), None);
+        assert!(!primary_weekly_at_floor(&report, now));
+        for (remaining, reset, expected) in [
+            (0, Some(now + 1), true),
+            (1, None, true),
+            (2, None, false),
+            (1, Some(now), false),
+        ] {
+            report.windows = vec![week_window(remaining, now + 1)];
+            report.windows[0].resets_at_epoch_seconds = reset;
+            assert_eq!(primary_weekly_at_floor(&report, now), expected);
+        }
+        report.harness = mj_core::config::HarnessKind::Antigravity;
+        report.windows = vec![
+            scoped_week_window(90, now + 1, Some("claude,gpt")),
+            scoped_week_window(1, now + 1, Some("gemini,!argon")),
+        ];
+        assert!(primary_weekly_at_floor(&report, now));
+        report.windows.pop();
+        assert!(!primary_weekly_at_floor(&report, now));
     }
 
     #[test]

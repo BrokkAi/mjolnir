@@ -1,5 +1,6 @@
 use super::*;
 use mj_client::quota::ProfileQuota;
+use std::collections::BTreeSet;
 
 pub fn load_quota_cache(identity: &str) -> Result<Option<ProfileQuota>> {
     load(&*open_reader(&database_path())?, identity)
@@ -151,6 +152,36 @@ pub fn save_quota_report(identity: &str, report: &ProfileQuota) -> Result<()> {
     })
 }
 
+pub fn load_preferred_profiles() -> Result<BTreeSet<String>> {
+    load_preferred(&*open_reader(&database_path())?)
+}
+
+fn load_preferred(connection: &Connection) -> Result<BTreeSet<String>> {
+    Ok(connection
+        .prepare("SELECT profile_id FROM quota_preferred_profiles")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn set_preferred_profile(profile_id: &str, preferred: bool) -> Result<()> {
+    let profile_id = profile_id.to_owned();
+    submit_database_write("set_preferred_profile", move |connection| {
+        set_preferred(connection, &profile_id, preferred)
+    })
+}
+
+fn set_preferred(connection: &Connection, profile_id: &str, preferred: bool) -> Result<()> {
+    connection.execute(
+        if preferred {
+            "INSERT OR IGNORE INTO quota_preferred_profiles(profile_id) VALUES (?1)"
+        } else {
+            "DELETE FROM quota_preferred_profiles WHERE profile_id = ?1"
+        },
+        [profile_id],
+    )?;
+    Ok(())
+}
+
 fn save_report(connection: &mut Connection, identity: &str, report: &ProfileQuota) -> Result<()> {
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -186,6 +217,34 @@ fn save_report(connection: &mut Connection, identity: &str, report: &ProfileQuot
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preferred_profiles_persist_idempotently_and_merge_on_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferred.sqlite3");
+        let connection = open(&path).unwrap();
+        set_preferred(&connection, "old", true).unwrap();
+        set_preferred(&connection, "old", true).unwrap();
+        set_preferred(&connection, "new", true).unwrap();
+        drop(connection);
+        super::super::sessions::rename_profile_references_at(&path, "old", "new").unwrap();
+        let connection = open(&path).unwrap();
+        assert_eq!(
+            load_preferred(&connection).unwrap(),
+            BTreeSet::from(["new".into()])
+        );
+        set_preferred(&connection, "new", false).unwrap();
+        set_preferred(&connection, "new", false).unwrap();
+        assert!(load_preferred(&connection).unwrap().is_empty());
+        set_preferred(&connection, "old", true).unwrap();
+        drop(connection);
+        super::super::sessions::rename_profile_references_at(&path, "old", "renamed").unwrap();
+        let connection = open(&path).unwrap();
+        assert_eq!(
+            load_preferred(&connection).unwrap(),
+            BTreeSet::from(["renamed".into()])
+        );
+    }
+
     #[test]
     fn quota_history_retains_raw_probes_while_the_cache_preserves_reset_times() {
         let dir = tempfile::tempdir().unwrap();

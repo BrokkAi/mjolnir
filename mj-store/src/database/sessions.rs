@@ -1905,6 +1905,15 @@ pub(super) fn rename_profile_references_at(
         "DELETE FROM oracle_preference WHERE profile_id = ?1",
         [old_id],
     )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO quota_preferred_profiles(profile_id)
+         SELECT ?2 FROM quota_preferred_profiles WHERE profile_id = ?1",
+        params![old_id, new_id],
+    )?;
+    tx.execute(
+        "DELETE FROM quota_preferred_profiles WHERE profile_id = ?1",
+        [old_id],
+    )?;
     tx.commit()?;
     Ok(changed)
 }

@@ -1062,6 +1062,17 @@ pub(crate) async fn apply_dashboard_action(
                 context.critical_operations.clone(),
             );
         }
+        DashboardAction::SetQuotaPreferredProfile {
+            profile_id,
+            preferred,
+        } => {
+            super::io::spawn_quota_preferred_save(
+                profile_id,
+                preferred,
+                context.dashboard_io_tx.clone(),
+                context.critical_operations.clone(),
+            );
+        }
         DashboardAction::ProbeQuotaProfile { profile_id } => {
             context
                 .dashboard

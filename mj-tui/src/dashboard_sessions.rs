@@ -1403,18 +1403,19 @@ impl DashboardState {
         self.predicted_profile_for_candidates(&candidates)
     }
 
-    fn profile_prediction_key<'a>(&self, id: &'a str) -> Option<(u8, u8, u8, &'a str)> {
+    fn profile_prediction_key<'a>(&self, id: &'a str) -> Option<(u8, bool, u8, u8, &'a str)> {
+        let unpreferred = !self.quota_preferred.contains(id);
         if self.quota_refreshing.contains(id) {
-            return Some((1, u8::MAX, u8::MAX, id));
+            return Some((1, unpreferred, u8::MAX, u8::MAX, id));
         }
         let Some(quota) = self.quotas.get(id) else {
-            return Some((1, u8::MAX, u8::MAX, id));
+            return Some((1, unpreferred, u8::MAX, u8::MAX, id));
         };
         if quota.error.is_some() {
-            return Some((4, u8::MAX, u8::MAX, id));
+            return Some((4, unpreferred, u8::MAX, u8::MAX, id));
         }
         if quota.is_usage_priced() {
-            return Some((2, u8::MAX, u8::MAX, id));
+            return Some((2, unpreferred, u8::MAX, u8::MAX, id));
         }
         let primary = quota.summary_window().and_then(quota_remaining_percent);
         let five_hour = quota.five_hour_window().and_then(quota_remaining_percent);
@@ -1426,17 +1427,19 @@ impl DashboardState {
             // and usage-priced fallback, matching `profile_scheduler`'s tiering.
             Some(primary) if primary <= 1 || five_hour.is_some_and(|v| v <= 1) => (
                 3,
+                unpreferred,
                 100u8.saturating_sub(primary),
                 100u8.saturating_sub(five_hour.unwrap_or(100)),
                 id,
             ),
             Some(primary) => (
                 0,
+                unpreferred,
                 100u8.saturating_sub(primary),
                 100u8.saturating_sub(five_hour.unwrap_or(100)),
                 id,
             ),
-            None => (1, u8::MAX, u8::MAX, id),
+            None => (1, unpreferred, u8::MAX, u8::MAX, id),
         })
     }
 
@@ -1975,6 +1978,25 @@ mod verdict_tests {
         assert_eq!(
             dashboard.predicted_profile_for_candidates(&["sub-floor", "dsf", "sub-safe"]),
             Some("sub-safe".to_owned())
+        );
+        dashboard
+            .quotas
+            .insert("sub-more".to_owned(), sub_report("sub-more", 90));
+        let candidates = ["sub-safe", "sub-more"];
+        assert_eq!(
+            dashboard.predicted_profile_for_candidates(&candidates),
+            Some("sub-more".into())
+        );
+        dashboard.quota_preferred.insert("sub-safe".into());
+        assert_eq!(
+            dashboard.predicted_profile_for_candidates(&candidates),
+            Some("sub-safe".into())
+        );
+        // A preference never promotes an exhausted tier over usable headroom.
+        dashboard.quota_preferred = ["sub-floor".into()].into();
+        assert_eq!(
+            dashboard.predicted_profile_for_candidates(&["sub-floor", "sub-more"]),
+            Some("sub-more".into())
         );
     }
 }

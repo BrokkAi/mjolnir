@@ -20046,3 +20046,79 @@ async fn first_worker_target_publication_excludes_an_owned_interrupted_create() 
     RuntimeState::wait_lifecycle_result(result).await.unwrap();
     writer.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn preferred_profile_mutations_persist_and_publish_to_the_runtime_feed() {
+    if isolate_runtime_feed_test(
+        module_path!(),
+        "preferred_profile_mutations_persist_and_publish_to_the_runtime_feed",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let state = test_runtime_state();
+    let mut replica = mj_client::runtime_feed::RuntimeReplica::default();
+    replica
+        .apply(state.runtime_changes(None, false).await.unwrap())
+        .unwrap();
+    state.set_preferred_profile_sync("codex", true).unwrap();
+    assert!(state.quota_telemetry.is_preferred("codex"));
+    assert_eq!(
+        mj_controller::database::load_preferred_profiles().unwrap(),
+        BTreeSet::from(["codex".into()])
+    );
+    replica
+        .apply(
+            state
+                .runtime_changes(replica.cursor.clone(), true)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        replica.projection.metadata.quotas.preferred_profiles,
+        BTreeSet::from(["codex".into()])
+    );
+
+    // Reload uses the same publication path, including a profile renamed by the store.
+    mj_controller::database::rename_profile_references("codex", "renamed").unwrap();
+    state.reload_preferred_profiles_from_store();
+    assert!(!state.quota_telemetry.is_preferred("codex"));
+    assert!(state.quota_telemetry.is_preferred("renamed"));
+    replica
+        .apply(
+            state
+                .runtime_changes(replica.cursor.clone(), true)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        replica.projection.metadata.quotas.preferred_profiles,
+        BTreeSet::from(["renamed".into()])
+    );
+
+    state.set_preferred_profile_sync("renamed", false).unwrap();
+    replica
+        .apply(
+            state
+                .runtime_changes(replica.cursor.clone(), true)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(state.quota_telemetry.preferred_profiles().is_empty());
+    assert!(
+        replica
+            .projection
+            .metadata
+            .quotas
+            .preferred_profiles
+            .is_empty()
+    );
+    assert!(
+        mj_controller::database::load_preferred_profiles()
+            .unwrap()
+            .is_empty()
+    );
+}

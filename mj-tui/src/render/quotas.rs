@@ -1164,6 +1164,7 @@ impl PoolDetail {
         readings: &MemberReadings,
         selected: bool,
         refreshing: bool,
+        preferred: bool,
         accent: Color,
     ) -> Vec<Line<'static>> {
         let palette = theme::palette();
@@ -1204,6 +1205,9 @@ impl PoolDetail {
         let mut notes = Vec::new();
         if refreshing {
             notes.push(format!("refreshing{}", theme::glyphs().ellipsis));
+        }
+        if preferred {
+            notes.push("pinned".into());
         }
         if member.awaiting_reading {
             notes.push("reset due, awaiting reading".into());
@@ -1428,6 +1432,14 @@ fn quota_lines(dashboard: &DashboardState, width: usize, now: u64, focused: bool
                 profile_rows.push((pool.members[0].id.clone(), lines.len()));
             }
             lines.push(Line::from(spans));
+            if !expanded
+                && pool.members.len() == 1
+                && dashboard.quota_preferred.contains(&pool.members[0].id)
+            {
+                profile_rows.push((pool.members[0].id.clone(), lines.len()));
+                pool_rows.push((QuotaRow::Pool(pool.key.clone()), lines.len()));
+                lines.push(Line::styled("  pinned", theme::muted()));
+            }
             if pool.missing > 0 {
                 lines.push(Line::styled(
                     format!(
@@ -1447,8 +1459,14 @@ fn quota_lines(dashboard: &DashboardState, width: usize, now: u64, focused: bool
                     let row = QuotaRow::Lane(pool.key.clone(), member.id.clone());
                     let selected = focused && selection.as_ref() == Some(&row);
                     let refreshing = dashboard.quota_refreshing.contains(&member.id);
-                    for line in detail.member_lines(member, readings, selected, refreshing, accent)
-                    {
+                    for line in detail.member_lines(
+                        member,
+                        readings,
+                        selected,
+                        refreshing,
+                        dashboard.quota_preferred.contains(&member.id),
+                        accent,
+                    ) {
                         pool_rows.push((row.clone(), lines.len()));
                         profile_rows.push((member.id.clone(), lines.len()));
                         lines.push(line);
@@ -1459,6 +1477,11 @@ fn quota_lines(dashboard: &DashboardState, width: usize, now: u64, focused: bool
 
         for (id, label) in provider.text.into_iter().filter(|_| text_expanded) {
             let label = profile_status(&id, &label, &dashboard.quota_refreshing);
+            let label = if dashboard.quota_preferred.contains(&id) {
+                format!("{label} · pinned")
+            } else {
+                label.into_owned()
+            };
             let row = QuotaRow::Profile(id.clone());
             let selected = focused && selection.as_ref() == Some(&row);
             for (index, text) in wrap_note(&format!("{id}: {label}"), width.saturating_sub(2))
@@ -1581,6 +1604,49 @@ mod tests {
             }
             writeln!(output, "{y}: {}", runs.join(", ")).unwrap();
         }
+    }
+
+    #[test]
+    fn preferred_profile_is_marked_in_expanded_quota_rows() {
+        let (mut dashboard, now) = fixture();
+        dashboard.config.profiles.retain(|id, _| id == "claude2");
+        dashboard.set_quota_snapshot(mj_client::quota::QuotaSnapshot {
+            reports: dashboard.quotas.clone(),
+            preferred_profiles: ["claude2".into()].into(),
+            ..Default::default()
+        });
+        dashboard.quota_expanded = dashboard
+            .quota_pools()
+            .into_iter()
+            .flat_map(|provider| {
+                provider
+                    .pools
+                    .into_iter()
+                    .map(|pool| QuotaGroup::Pool(pool.key))
+            })
+            .collect();
+        let mut output = String::new();
+        capture(
+            &mut output,
+            "preferred expanded profile",
+            &mut dashboard,
+            now,
+            132,
+            30,
+        );
+        assert!(output.contains("claude2"), "{output}");
+        assert!(output.contains("pinned"), "{output}");
+        dashboard.quota_preferred.clear();
+        output.clear();
+        capture(
+            &mut output,
+            "unpreferred profile",
+            &mut dashboard,
+            now,
+            132,
+            30,
+        );
+        assert!(!output.contains("pinned"), "{output}");
     }
 
     // Hard-won: quota review: an indexed accent cannot be tinted, so filled and spent cells matched.

@@ -12,6 +12,16 @@ use mj_core::targets::{
 use std::io::Read;
 
 impl SetupOperations for RuntimeState {
+    fn set_quota_preferred(
+        self: Arc<Self>,
+        request: SetQuotaPreferredRequest,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            self.set_preferred_profile(request.profile_id, request.preferred)
+                .await
+        })
+    }
+
     fn config(self: Arc<Self>) -> BoxFuture<'static, Result<Config>> {
         Box::pin(async move { Ok(self.with_config(Clone::clone)) })
     }
@@ -268,6 +278,12 @@ impl SetupOperations for RuntimeState {
             })
             .await?;
             install_renamed_controller(&self, controller);
+            let state = self.clone();
+            terminal_blocking(move || {
+                state.reload_preferred_profiles_from_store();
+                Ok(())
+            })
+            .await?;
             Ok(())
         })
     }

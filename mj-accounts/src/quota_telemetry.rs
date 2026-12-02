@@ -207,6 +207,7 @@ pub struct PaidSpillCounters {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QuotaTelemetrySnapshot {
+    pub preferred_profiles: BTreeSet<String>,
     pub projections: Vec<mj_core::usage::ProfileQuotaProjection>,
     pub paid_spill_counters: PaidSpillCounters,
     pub windows: BTreeMap<WindowKey, WindowTelemetry>,
@@ -1574,6 +1575,7 @@ struct PendingReservation {
 
 #[derive(Default)]
 struct QuotaTelemetryStoreInner {
+    preferred_profiles: BTreeSet<String>,
     projections: Vec<StampedQuotaProjection>,
     paid_spill_counters: PaidSpillCounters,
     windows: BTreeMap<WindowKey, WindowTelemetry>,
@@ -1624,6 +1626,7 @@ impl QuotaTelemetryStoreInner {
                 .push(pending.placement.clone());
         }
         QuotaTelemetrySnapshot {
+            preferred_profiles: self.preferred_profiles.clone(),
             projections: self
                 .projections
                 .iter()
@@ -1756,6 +1759,38 @@ pub struct QuotaTelemetryStore {
 impl QuotaTelemetryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn replace_preferred_profiles(&self, profiles: BTreeSet<String>) {
+        self.inner
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .preferred_profiles = profiles;
+    }
+
+    pub fn set_preferred_profile(&self, profile_id: &str, preferred: bool) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        if preferred {
+            guard.preferred_profiles.insert(profile_id.to_owned())
+        } else {
+            guard.preferred_profiles.remove(profile_id)
+        }
+    }
+
+    pub fn preferred_profiles(&self) -> BTreeSet<String> {
+        self.inner
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .preferred_profiles
+            .clone()
+    }
+
+    pub fn is_preferred(&self, profile_id: &str) -> bool {
+        self.inner
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .preferred_profiles
+            .contains(profile_id)
     }
 
     pub fn snapshot(&self) -> QuotaTelemetrySnapshot {

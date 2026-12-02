@@ -1146,6 +1146,7 @@ impl DashboardState {
     pub fn set_quota_snapshot(&mut self, snapshot: mj_client::quota::QuotaSnapshot) {
         self.quotas = snapshot.reports;
         self.quota_refreshing = snapshot.probing;
+        self.quota_preferred = snapshot.preferred_profiles;
         self.clamp_selections();
         self.refresh_review_choices();
     }

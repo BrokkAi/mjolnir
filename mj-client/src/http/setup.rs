@@ -33,6 +33,12 @@ pub struct SetQuotaPreferencesRequest {
     pub prefer: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SetQuotaPreferredRequest {
+    pub profile_id: String,
+    pub preferred: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProbeQuotaProfilesRequest {
     pub profile_ids: Vec<String>,
@@ -133,6 +139,21 @@ impl HttpDaemonClient {
         self.post_json(
             "/api/v1/terminal/quota/preferences",
             &SetQuotaPreferencesRequest { prefer },
+        )
+        .await
+    }
+
+    pub async fn set_quota_preferred(
+        &self,
+        profile_id: String,
+        preferred: bool,
+    ) -> anyhow::Result<()> {
+        self.post_json(
+            "/api/v1/terminal/quota/preferred",
+            &SetQuotaPreferredRequest {
+                profile_id,
+                preferred,
+            },
         )
         .await
     }

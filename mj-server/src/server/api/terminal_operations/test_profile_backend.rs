@@ -24,9 +24,13 @@ use tokio_util::sync::CancellationToken;
 pub(in crate::server::api) type RecordedCancelMoves =
     Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
 
+pub(in crate::server::api) type RecordedPreferredProfiles =
+    Arc<std::sync::Mutex<Vec<(String, bool)>>>;
+
 #[derive(Default)]
 pub(in crate::server::api) struct ProfileBackend {
     pub(in crate::server::api) cancel_moves: RecordedCancelMoves,
+    pub(in crate::server::api) preferred_profiles: RecordedPreferredProfiles,
 }
 
 #[allow(unused_variables)]
@@ -328,6 +332,18 @@ impl SetupOperations for ProfileBackend {
     }
     fn refresh_capacity(self: Arc<Self>) -> BoxFuture<'static, AnyResult<()>> {
         unimplemented!()
+    }
+    fn set_quota_preferred(
+        self: Arc<Self>,
+        request: SetQuotaPreferredRequest,
+    ) -> BoxFuture<'static, AnyResult<()>> {
+        Box::pin(async move {
+            self.preferred_profiles
+                .lock()
+                .unwrap()
+                .push((request.profile_id, request.preferred));
+            Ok(())
+        })
     }
     fn refresh_quota(self: Arc<Self>) -> BoxFuture<'static, AnyResult<()>> {
         unimplemented!()

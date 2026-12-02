@@ -564,6 +564,7 @@ impl Policy {
                 reports: surfaced,
                 // Filled under `RuntimeState::quota` lock inside `publish_quotas_with_stamps`.
                 quota_projections: Vec::new(),
+                preferred_profiles: std::collections::BTreeSet::new(),
                 probing: self.probing.clone(),
                 cycles: self.cycles,
                 reserve_solver_error: None,
@@ -698,6 +699,32 @@ impl Policy {
                         &QuotaUpdate::Report(outcome.clone()),
                     );
                     if outcome.report.error.is_none() {
+                        let now_seconds =
+                            i64::try_from(mj_core::clock::epoch_seconds()).unwrap_or(i64::MAX);
+                        if self.state.quota_telemetry.is_preferred(&profile_id)
+                            && mj_controller::profile_scheduler::primary_weekly_at_floor(
+                                &outcome.report,
+                                now_seconds,
+                            )
+                        {
+                            if mj_controller::database::database_writer_installed()
+                                && tokio::runtime::Handle::try_current().is_ok()
+                            {
+                                let state = self.state.clone();
+                                let id = profile_id.clone();
+                                mj_core::runtime::spawn_blocking(move || {
+                                    if let Err(error) = state.set_preferred_profile_sync(&id, false)
+                                    {
+                                        tracing::warn!(profile_id = %id, %error, "could not expire preferred quota profile");
+                                    }
+                                });
+                            } else if let Err(error) =
+                                self.state.set_preferred_profile_sync(&profile_id, false)
+                            {
+                                tracing::warn!(profile_id = %profile_id, %error, "could not expire preferred quota profile");
+                            }
+                        }
+
                         // A usage-priced profile has no allowance to run out of.
                         let windows = if outcome.report.is_usage_priced() {
                             Vec::new()
@@ -999,6 +1026,136 @@ mod tests {
     use super::*;
 
     // Hard-won: 53cccd856: a later auth warning replaced the failed turn's reconciliation
+    #[tokio::test]
+    async fn preferred_profile_expiry_is_level_triggered_by_clean_current_weekly_reports() {
+        if crate::daemon::tests::isolate_runtime_feed_test(
+            module_path!(),
+            "preferred_profile_expiry_is_level_triggered_by_clean_current_weekly_reports",
+        ) {
+            return;
+        }
+        // No database writer: exercise the synchronous publication branch.
+        assert!(!mj_controller::database::database_writer_installed());
+        let state = crate::daemon::tests::test_runtime_state();
+        let stop = CancellationToken::new();
+        let mut policy = Policy::new(
+            state.clone(),
+            &state.session_manager,
+            &stop,
+            Arc::new(|_| Vec::new()),
+        );
+        policy.reports.lock().unwrap().insert(
+            "codex".into(),
+            QuotaReportPublication {
+                cache_identity: "account".into(),
+                login_error: None,
+                report: None,
+                last_good: None,
+            },
+        );
+        let now = mj_core::clock::epoch_seconds();
+        let report = ProfileQuota {
+            profile_id: "codex".into(),
+            harness: mj_core::config::HarnessKind::Codex,
+            windows: vec![mj_controller::quota::QuotaWindow {
+                label: "Week".into(),
+                remaining_percent: Some(1),
+                duration_seconds: Some(604_800),
+                model_scope: None,
+                used: None,
+                limit: None,
+                resets: None,
+                resets_at_epoch_seconds: Some(i64::try_from(now).unwrap() + 604_800),
+            }],
+            account_identity_hash: None,
+            paid_credits: None,
+            monthly_price_usd: None,
+            banked_resets: None,
+            extra: None,
+            error: None,
+            refreshed_at_epoch_seconds: now,
+            rate_limited_until_epoch_seconds: None,
+            next_check_at_epoch_seconds: None,
+        };
+        let mut replica = mj_client::runtime_feed::RuntimeReplica::default();
+        replica
+            .apply(state.runtime_changes(None, false).await.unwrap())
+            .unwrap();
+        // Re-pin at the floor: the next identical reading still expires it.
+        for remaining in [1, 1, 0] {
+            state.set_preferred_profile_sync("codex", true).unwrap();
+            let mut report = report.clone();
+            report.windows[0].remaining_percent = Some(remaining);
+            policy.quota(QuotaUpdate::Report(
+                mj_controller::quota::QuotaRefreshOutcome {
+                    cache_identity: "account".into(),
+                    report,
+                    credentials_changed: false,
+                },
+            ));
+            assert!(!state.quota_telemetry.is_preferred("codex"));
+            replica
+                .apply(
+                    state
+                        .runtime_changes(replica.cursor.clone(), false)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+            assert!(
+                replica
+                    .projection
+                    .metadata
+                    .quotas
+                    .preferred_profiles
+                    .is_empty()
+            );
+        }
+        for (error, reset, identity) in [
+            (
+                Some("probe failed".to_owned()),
+                i64::try_from(now).unwrap() + 604_800,
+                "account",
+            ),
+            (None, i64::try_from(now).unwrap() - 1, "account"),
+            (
+                None,
+                i64::try_from(now).unwrap() + 604_800,
+                "obsolete-account",
+            ),
+        ] {
+            state.set_preferred_profile_sync("codex", true).unwrap();
+            let mut report = report.clone();
+            report.error = error;
+            report.windows[0].resets_at_epoch_seconds = Some(reset);
+            policy.quota(QuotaUpdate::Report(
+                mj_controller::quota::QuotaRefreshOutcome {
+                    cache_identity: identity.into(),
+                    report,
+                    credentials_changed: false,
+                },
+            ));
+            assert!(state.quota_telemetry.is_preferred("codex"));
+            replica
+                .apply(
+                    state
+                        .runtime_changes(replica.cursor.clone(), false)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+            assert!(
+                replica
+                    .projection
+                    .metadata
+                    .quotas
+                    .preferred_profiles
+                    .contains("codex")
+            );
+        }
+        stop.cancel();
+    }
+
     #[test]
     fn a_later_auth_warning_does_not_displace_the_failed_turns_reconciliation() {
         use mj_core::config::{HarnessKind, HarnessProfile};

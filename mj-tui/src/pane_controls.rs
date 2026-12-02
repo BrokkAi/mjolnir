@@ -32,6 +32,7 @@ enum PaneOperation {
     RefreshProfile(String),
     /// Open Usage Dashboard filtered to this profile.
     ProfileUsage(String),
+    SetPreferredProfile(String, bool),
     /// Runs a session command for the session whose row was right-clicked,
     /// through the same entry point its menu row uses.
     SessionCommand(String, CommandId),
@@ -214,10 +215,9 @@ impl DashboardState {
         }
     }
 
-    /// The right-click menu on a Quota profile row: refresh and usage for
-    /// that profile.
+    /// The right-click menu on a Quota profile row.
     pub(crate) fn begin_quota_row_menu(&mut self, profile_id: &str, at: (u16, u16)) {
-        let entries = vec![
+        let mut entries = vec![
             (
                 "Refresh".to_owned(),
                 PaneOperation::RefreshProfile(profile_id.to_owned()),
@@ -227,10 +227,42 @@ impl DashboardState {
                 PaneOperation::ProfileUsage(profile_id.to_owned()),
             ),
         ];
+        if self.quota_preferred.contains(profile_id) {
+            entries.push((
+                "Unpin preferred".to_owned(),
+                PaneOperation::SetPreferredProfile(profile_id.to_owned(), false),
+            ));
+        } else if self.can_prefer_quota_profile(profile_id) {
+            entries.push((
+                "Pin as preferred".to_owned(),
+                PaneOperation::SetPreferredProfile(profile_id.to_owned(), true),
+            ));
+        }
         self.show_pane_menu(profile_id, entries, false);
         if let Some(menu) = self.pane_menu.as_mut() {
             menu.anchor = Some(Rect::new(at.0, at.1, 1, 1));
         }
+    }
+
+    fn can_prefer_quota_profile(&self, profile_id: &str) -> bool {
+        let Some(profile) = self.config.profiles.get(profile_id) else {
+            return false;
+        };
+        let quota = self.quotas.get(profile_id);
+        if !profile.enabled
+            || ProfileQuota::billing_for(profile.kind, quota)
+                == mj_client::quota::QuotaBilling::Usage
+        {
+            return false;
+        }
+        let now = i64::try_from(mj_core::clock::epoch_seconds()).unwrap_or(i64::MAX);
+        if let Some(quota) = quota
+            && quota.error.is_none()
+            && quota.primary_weekly_at_floor(now)
+        {
+            return false;
+        }
+        true
     }
 
     /// The right-click menu on a session row. Its entries act on that row's
@@ -537,6 +569,12 @@ impl DashboardState {
             PaneOperation::Information => DashboardAction::None,
             PaneOperation::RefreshProfile(profile_id) => {
                 DashboardAction::ProbeQuotaProfile { profile_id }
+            }
+            PaneOperation::SetPreferredProfile(profile_id, preferred) => {
+                DashboardAction::SetQuotaPreferredProfile {
+                    profile_id,
+                    preferred,
+                }
             }
             PaneOperation::ProfileUsage(profile_id) => {
                 self.begin_session_usage_report(Some(profile_id));
@@ -996,7 +1034,7 @@ mod tests {
                 .iter()
                 .map(|(label, _)| label.as_str())
                 .collect();
-            assert_eq!(labels, ["Refresh", "Usage…"]);
+            assert_eq!(labels, ["Refresh", "Usage…", "Pin as preferred"]);
         }
         // Refresh probes just this profile.
         assert_eq!(
@@ -1019,6 +1057,109 @@ mod tests {
             other => panic!("Usage… did not open the usage dialog: {other:?}"),
         }
         d.cancel_modal();
+    }
+
+    #[test]
+    fn quota_preference_menu_emits_pin_and_unpin_actions() {
+        let mut d = dashboard_with_session(running_session());
+        for preferred in [false, true] {
+            d.set_quota_snapshot(mj_client::quota::QuotaSnapshot {
+                preferred_profiles: if preferred {
+                    ["codex-1".into()].into()
+                } else {
+                    BTreeSet::new()
+                },
+                ..Default::default()
+            });
+            d.begin_quota_row_menu("codex-1", (10, 10));
+            let labels: Vec<_> = d
+                .pane_menu
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect();
+            assert_eq!(
+                labels,
+                [
+                    "Refresh",
+                    "Usage…",
+                    if preferred {
+                        "Unpin preferred"
+                    } else {
+                        "Pin as preferred"
+                    }
+                ]
+            );
+            assert_eq!(
+                d.handle_pane_menu_event(Event::Key(key(KeyCode::Char('3')))),
+                DashboardAction::SetQuotaPreferredProfile {
+                    profile_id: "codex-1".into(),
+                    preferred: !preferred,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn quota_preference_menu_excludes_ineligible_profiles_but_always_allows_unpin() {
+        let reports: BTreeMap<String, ProfileQuota> = serde_json::from_str(include_str!(
+            "../tests/fixtures/quota-provider-readings.json"
+        ))
+        .unwrap();
+        let mut d = dashboard_with_session(running_session());
+        let mut report = reports["claude"].clone();
+        report.profile_id = "codex-1".into();
+        report.harness = mj_core::config::HarnessKind::Codex;
+        report.windows.truncate(1);
+        report.windows[0].resets_at_epoch_seconds = Some(i64::MAX);
+        for case in ["usage", "floor", "empty", "exact floor", "disabled"] {
+            let mut quota = report.clone();
+            quota.windows[0].remaining_percent = Some(50);
+            match case {
+                "usage" => {
+                    quota.windows.clear();
+                    quota.extra = Some(mj_client::quota::API_LABEL.into());
+                }
+                "floor" => quota.windows[0].remaining_percent = Some(1),
+                "empty" => quota.windows[0].remaining_percent = Some(0),
+                "exact floor" => {
+                    quota.windows[0].used = Some(990);
+                    quota.windows[0].limit = Some(1000);
+                }
+                "disabled" => {}
+                _ => unreachable!(),
+            }
+            d.config.profiles.get_mut("codex-1").unwrap().enabled = case != "disabled";
+            d.quotas.insert("codex-1".into(), quota);
+            d.quota_preferred.clear();
+            d.begin_quota_row_menu("codex-1", (10, 10));
+            let labels: Vec<_> = d
+                .pane_menu
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect();
+            assert_eq!(labels, ["Refresh", "Usage…"], "{case}");
+            d.quota_preferred.insert("codex-1".into());
+            d.begin_quota_row_menu("codex-1", (10, 10));
+            assert_eq!(
+                d.pane_menu.as_ref().unwrap().entries[2].0,
+                "Unpin preferred",
+                "{case}"
+            );
+            assert_eq!(
+                d.handle_pane_menu_event(Event::Key(key(KeyCode::Char('3')))),
+                DashboardAction::SetQuotaPreferredProfile {
+                    profile_id: "codex-1".into(),
+                    preferred: false,
+                },
+                "{case}"
+            );
+        }
     }
 
     /// Launch campaign finding D-10: the empty-pane chooser opens in the

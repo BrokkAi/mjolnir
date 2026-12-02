@@ -4020,6 +4020,21 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
         )?;
         transaction.commit()?;
     }
+    // Revision 170 is compatible: an additive preference table that older
+    // readers and writers leave untouched.
+    if version < 170 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS quota_preferred_profiles (
+                 profile_id TEXT PRIMARY KEY NOT NULL
+             );
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (170, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=170;",
+        )?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6216,6 +6231,35 @@ mod reader_tests {
                 .count()
                 <= 256
         );
+    }
+
+    #[test]
+    fn revision_170_preferences_are_additive_and_survive_reopening() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("170.sqlite3");
+        let connection = open_writer(&path).unwrap();
+        connection.execute_batch("DROP TABLE quota_preferred_profiles; DELETE FROM schema_migrations WHERE version=170; PRAGMA user_version=169;").unwrap();
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, 170);
+        assert_eq!(state.minimum_compatible, Some(169));
+        state.ensure_supported_by(169).unwrap();
+        connection
+            .execute(
+                "INSERT INTO quota_preferred_profiles(profile_id) VALUES (?1)",
+                ["pinned"],
+            )
+            .unwrap();
+        drop(connection);
+        let connection = open_writer(&path).unwrap();
+        let profile: String = connection
+            .query_row(
+                "SELECT profile_id FROM quota_preferred_profiles",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(profile, "pinned");
     }
 
     #[test]

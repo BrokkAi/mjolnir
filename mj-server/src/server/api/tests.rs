@@ -1472,6 +1472,7 @@ type FakeToolDetails =
 #[derive(Default)]
 struct FakeBackend {
     profile_backend: bool,
+    preferred_profiles: terminal_operations::test_profile_backend::RecordedPreferredProfiles,
     cancel_moves: terminal_operations::test_profile_backend::RecordedCancelMoves,
     bundle_calls: Mutex<Option<mpsc::Sender<BundleCall>>>,
     purge_calls: Mutex<Option<mpsc::Sender<PurgeCall>>>,
@@ -1570,6 +1571,7 @@ impl SubagentBackend for FakeBackend {
         self.profile_backend.then(|| {
             Arc::new(terminal_operations::test_profile_backend::ProfileBackend {
                 cancel_moves: Arc::clone(&self.cancel_moves),
+                preferred_profiles: Arc::clone(&self.preferred_profiles),
             }) as Arc<dyn DashboardBackend>
         })
     }
@@ -10275,5 +10277,47 @@ async fn cancel_move_reads_body_without_content_type_and_rejects_unreadable_json
             ("session-1".to_owned(), Some("move-old".to_owned())),
             ("session-1".to_owned(), None),
         ]
+    );
+}
+
+#[tokio::test]
+async fn quota_preferred_endpoint_dispatches_profile_and_flag_to_setup_backend() {
+    let backend = Arc::new(FakeBackend {
+        profile_backend: true,
+        ..Default::default()
+    });
+    let (mut options, _actions, _snapshots, _bundles, _client_state) =
+        api_options_with_client_state(
+            Arc::clone(&backend),
+            |_| {},
+            absent_preferences_path(),
+            None,
+        );
+    options.set_loopback_token("terminal-token".into());
+    let app = router(options);
+    for preferred in [true, false] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/terminal/quota/preferred")
+                    .header(AUTHORIZATION, "Bearer terminal-token")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "profile_id": "codex",
+                            "preferred": preferred,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await, serde_json::Value::Null);
+    }
+    assert_eq!(
+        *backend.preferred_profiles.lock().unwrap(),
+        [("codex".to_owned(), true), ("codex".to_owned(), false)]
     );
 }

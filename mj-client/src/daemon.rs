@@ -1853,6 +1853,14 @@ impl DaemonClient {
             .await
     }
 
+    /// Pin or unpin a profile as preferred for load balancing until its weekly quota hits the floor.
+    pub async fn set_quota_preferred(&mut self, profile_id: String, preferred: bool) -> Result<()> {
+        self.http()
+            .await?
+            .set_quota_preferred(profile_id, preferred)
+            .await
+    }
+
     /// Compatibility no-op for older servers and clients.
     pub async fn set_quota_preferences(&mut self, prefer: Vec<String>) -> Result<()> {
         self.http().await?.set_quota_preferences(prefer).await

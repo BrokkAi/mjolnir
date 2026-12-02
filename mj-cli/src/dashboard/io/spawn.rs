@@ -686,6 +686,27 @@ pub(crate) fn spawn_setup_save(
     )
 }
 
+pub(crate) fn spawn_quota_preferred_save(
+    profile_id: String,
+    preferred: bool,
+    updates: UnboundedSender<DashboardIoUpdate>,
+    tracker: CriticalOperationTracker,
+) -> JoinHandle<()> {
+    spawn_critical_async(
+        tracker,
+        "saving load-balancing preference",
+        updates,
+        SAVE_ACK_TIMEOUT,
+        async move {
+            daemon::connect_existing()
+                .await?
+                .set_quota_preferred(profile_id, preferred)
+                .await
+        },
+        |result| DashboardIoUpdate::QuotaPreferredSaved { result },
+    )
+}
+
 pub(crate) fn spawn_spinner_style_save(
     style: mj_core::config::SpinnerStyle,
     updates: UnboundedSender<DashboardIoUpdate>,

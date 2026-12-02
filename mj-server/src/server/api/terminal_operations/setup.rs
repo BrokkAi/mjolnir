@@ -37,6 +37,10 @@ pub trait SetupOperations: Send + Sync {
     fn host_capacity(self: Arc<Self>) -> BoxFuture<'static, AnyResult<Vec<HostCapacityRow>>>;
     fn refresh_capacity(self: Arc<Self>) -> BoxFuture<'static, AnyResult<()>>;
     fn refresh_quota(self: Arc<Self>) -> BoxFuture<'static, AnyResult<()>>;
+    fn set_quota_preferred(
+        self: Arc<Self>,
+        request: SetQuotaPreferredRequest,
+    ) -> BoxFuture<'static, AnyResult<()>>;
     fn probe_quota_profiles(
         self: Arc<Self>,
         request: ProbeQuotaProfilesRequest,
@@ -72,6 +76,7 @@ pub(super) fn routes() -> Router<ServerState> {
         .route("/terminal/web-viewer/listeners", get(inspect_web_listener))
         .route("/terminal/spinner-style", post(save_spinner_style))
         .route("/terminal/quota/preferences", post(set_quota_preferences))
+        .route("/terminal/quota/preferred", post(set_quota_preferred))
         .route("/terminal/availability/check", post(check_availability))
         .route("/terminal/capacity", get(host_capacity))
         .route("/terminal/capacity/refresh", post(refresh_capacity))
@@ -168,6 +173,18 @@ async fn save_spinner_style(
 
 async fn set_quota_preferences(Json(_request): Json<SetQuotaPreferencesRequest>) -> Json<()> {
     Json(())
+}
+
+async fn set_quota_preferred(
+    State(state): State<ServerState>,
+    Json(request): Json<SetQuotaPreferredRequest>,
+) -> Result<Json<()>, ApiFailure> {
+    let backend = dashboard_backend(&state)?;
+    run_admitted_mutation(&state, "quota preferred profile", async move {
+        Ok(backend.set_quota_preferred(request).await?)
+    })
+    .await
+    .map(Json)
 }
 
 async fn check_availability(State(state): State<ServerState>) -> Result<Json<()>, ApiFailure> {

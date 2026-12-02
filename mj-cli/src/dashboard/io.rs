@@ -361,6 +361,9 @@ pub(crate) enum DashboardIoUpdate {
         older_than_days: Option<u32>,
         result: std::result::Result<mj_core::state::ArchiveSpacePreview, String>,
     },
+    QuotaPreferredSaved {
+        result: std::result::Result<(), String>,
+    },
     SpinnerStyleSaved {
         result: std::result::Result<Config, String>,
     },
@@ -1497,6 +1500,13 @@ impl DashboardContext {
                 self.dashboard.setup_saved(generation, result);
                 if saved && let Some(profile_id) = login_profile {
                     self.dashboard.queue_setup_login(generation, profile_id);
+                }
+            }
+            DashboardIoUpdate::QuotaPreferredSaved { result } => {
+                if let Err(error) = result {
+                    self.dashboard.set_notice(format!(
+                        "Could not update load-balancing preference: {error}"
+                    ));
                 }
             }
             DashboardIoUpdate::SpinnerStyleSaved { result } => match result {
