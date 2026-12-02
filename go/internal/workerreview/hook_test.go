@@ -72,6 +72,146 @@ func hookTestRead(t *testing.T, path string) string {
 	return string(contents)
 }
 
+func hookTestCommitFile(t *testing.T, root, path string, contents []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, path), contents, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "add", "--", path)
+	testsGit(root, "commit", "-qm", "change a file")
+}
+
+func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	if err := os.Mkdir(filepath.Join(root, "docs"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"README.md", "docs/notes with\na newline.rst", "LICENSE"} {
+		hookTestCommitFile(t, root, path, []byte("Plain documentation\n"))
+	}
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/main").Status; status != 0 {
+		t.Fatal(status)
+	}
+	hookTestCommitFile(t, root, "docs/guide.adoc", []byte("More documentation\n"))
+	testsGit(root, "mv", "docs/guide.adoc", "docs/renamed.markdown")
+	testsGit(root, "rm", "docs/notes with\na newline.rst")
+	testsGit(root, "commit", "-qm", "rename and delete documentation")
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status; status != 0 {
+		t.Fatal(status)
+	}
+	// The code has been reviewed but has never been published.
+	pushTestCommit(t, root, "reviewed code")
+	hookTestReviewed(t, root)
+	hookTestCommitFile(t, root, "README.md", []byte("Updated documentation\n"))
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/reviewed-docs").Status; status != 0 {
+		t.Fatal(status)
+	}
+	// Documentation exemptions must not manufacture review approval refs.
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if strings.Contains(testsGit(root, "for-each-ref", "refs/mj/reviewed/"), tree) {
+		t.Fatal("the exempt tree was recorded as reviewed")
+	}
+}
+
+func TestHookExemptsDocumentationRootsButNotReplacingCodeWithThem(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	testsGit(root, "checkout", "--orphan", "documentation")
+	testsGit(root, "rm", "-rf", ".")
+	hookTestCommitFile(t, root, "README.md", []byte("An independent documentation history\n"))
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status; status != 0 {
+		t.Fatal(status)
+	}
+	// Another published branch is no license to delete the destination's code.
+	if hookTestPush(t, root, true, "+HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("documentation replaced the destination's code without review")
+	}
+}
+
+func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	base := testsGit(root, "rev-parse", "HEAD")
+	for _, path := range []string{
+		"main.rs",
+		"Cargo.toml",
+		"Cargo.lock",
+		"build.sh",
+		"page.mdx",
+		"requirements.txt",
+		"code\nwith a newline.rs",
+	} {
+		hookTestCommitFile(t, root, path, []byte("Needs review\n"))
+		hookTestCommitFile(t, root, "README.md", []byte("Documentation on top of code\n"))
+		if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+			t.Fatalf("%q", path)
+		}
+		if hookTestPush(t, root, true, "HEAD:refs/heads/new").Status == 0 {
+			t.Fatalf("%q", path)
+		}
+		testsGit(root, "reset", "--hard", base)
+	}
+	hookTestCommitFile(t, root, "binary.md", []byte("binary\x00data\n"))
+	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("binary data under a documentation name was exempt")
+	}
+	testsGit(root, "reset", "--hard", base)
+	hookTestCommitFile(t, root, "executable.md", []byte("#!/bin/sh\nexit 0\n"))
+	testsGit(root, "update-index", "--chmod=+x", "executable.md")
+	testsGit(root, "commit", "-qm", "make documentation executable")
+	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("an executable under a documentation name was exempt")
+	}
+	testsGit(root, "reset", "--hard", base)
+	if err := os.Symlink("tracked.txt", filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "add", "link.md")
+	testsGit(root, "commit", "-qm", "add a symbolic link")
+	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("a symbolic link under a documentation name was exempt")
+	}
+	testsGit(root, "reset", "--hard", base)
+	testsGit(root, "mv", "tracked.txt", "renamed.md")
+	testsGit(root, "commit", "-qm", "rename code as documentation")
+	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("code renamed as documentation was exempt")
+	}
+}
+
+func TestHookDocumentationExemptionChecksAllRefsAndPreservesUserHooks(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	pushTestWrite(t, filepath.Join(root, ".git/hooks/pre-push"), "#!/bin/sh\ncat > hook-input\nexit 23\n")
+	if err := os.Chmod(filepath.Join(root, ".git/hooks/pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "README.md", []byte("Documentation\n"))
+	// An exempt push still runs the user's hook and obeys its refusal.
+	if hookTestPush(t, root, true, "HEAD:refs/heads/docs").Status == 0 {
+		t.Fatal("the user's hook did not control the exit status")
+	}
+	if !hookTestExists(filepath.Join(root, "hook-input")) {
+		t.Fatal("the user's hook did not run for an exempt push")
+	}
+	if err := os.Remove(filepath.Join(root, "hook-input")); err != nil {
+		t.Fatal(err)
+	}
+	docs := testsGit(root, "rev-parse", "HEAD")
+	pushTestCommit(t, root, "unreviewed code")
+	if hookTestPush(t, root, true, docs+":refs/heads/docs", "HEAD:refs/heads/code").Status == 0 {
+		t.Fatal("unreviewed code was pushed beside exempt documentation")
+	}
+	if hookTestExists(filepath.Join(root, "hook-input")) {
+		t.Fatal("the user's hook ran for a refused push")
+	}
+}
+
 func TestHookGatesPushesByTreeAllowsDeletionAndIsIdempotent(t *testing.T) {
 	temp := pushTestRepository(t)
 	root := hookTestCheckout(t, temp)
@@ -120,6 +260,7 @@ func TestHookAcceptsAnOverriddenTreeAndAReinstallReplacesTheOldScript(t *testing
 	hookTestInstall(t, root)
 	hook := filepath.Join(root, ".git/hooks/pre-push")
 	old := strings.ReplaceAll(script, ` && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"`, "")
+	old = strings.ReplaceAll(old, "refs/mj/reviewed/ refs/mj/overridden/", "refs/mj/reviewed/")
 	if old == script {
 		t.Fatal("the old script is the current one")
 	}

@@ -27,9 +27,56 @@ const script = `#!/bin/sh
 # mj-review-gate
 hooks_dir=$(dirname "$0")
 tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
-trap 'rm -f "$tmp"' 0
+trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
+# Let Git match paths, including names containing whitespace or newlines.
+# Disable renames so moving code to a documentation name still exposes its deletion.
+documentation_only() {
+  git diff --quiet --no-ext-diff --no-textconv --no-renames "$1" "$2" -- ':(top)**' \
+    ':(top,exclude,glob)**/*.md' ':(top,exclude,glob)**/*.markdown' \
+    ':(top,exclude,glob)**/*.rst' ':(top,exclude,glob)**/*.adoc' \
+    ':(top,exclude,glob)**/*.asciidoc' \
+    ':(top,exclude,literal)README' ':(top,exclude,literal)LICENSE' \
+    ':(top,exclude,literal)COPYING' ':(top,exclude,literal)AUTHORS' \
+    ':(top,exclude,literal)CONTRIBUTORS' ':(top,exclude,literal)CHANGELOG' \
+    ':(top,exclude,literal)NEWS' || return 1
+  # A documentation extension cannot exempt executables, links, or binary data.
+  git diff --raw --numstat --no-abbrev --no-ext-diff --no-textconv --no-renames \
+    "$1" "$2" -- > "$tmp.diff" || return 1
+  awk '
+    /^:/ && ($1 !~ /^:(000000|100644)$/ || $2 !~ /^(000000|100644)$/) { exit 1 }
+    $1 == "-" || $2 == "-" { exit 1 }
+  ' "$tmp.diff"
+}
+documentation_only_push() {
+  case "$2" in
+    *[!0]*)
+      documentation_only "$2" "$1" && return 0
+      ;;
+  esac
+  # A new branch can build on published history or a reviewed/overridden ancestor.
+  # Compare whole trees, never just the tip commit, to include earlier code edits.
+  git for-each-ref --merged="$1" --format='%(objectname)' \
+    refs/mj/reviewed/ refs/mj/overridden/ > "$tmp.bases" || return 1
+  case "$2" in
+    *[!0]*) ;;
+    *)
+      git for-each-ref --merged="$1" --format='%(objectname)' \
+        "refs/remotes/$3/" >> "$tmp.bases" || return 1
+      ;;
+  esac
+  while read -r base; do
+    documentation_only "$base" "$1" && return 0
+  done < "$tmp.bases"
+  # A repository containing only documentation needs no initial code review.
+  case "$2" in
+    *[!0]*) return 1 ;;
+  esac
+  [ ! -s "$tmp.bases" ] || return 1
+  empty_tree=$(git hash-object -w -t tree --stdin < /dev/null) || return 1
+  documentation_only "$empty_tree" "$1"
+}
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do
     case "$local_sha" in
@@ -38,6 +85,10 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     esac
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
     if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
+      if documentation_only_push "$local_sha" "$remote_sha" "$1"; then
+        echo "mj: $local_ref changes only plain documentation; review is not required." >&2
+        continue
+      fi
       echo "mj: $local_ref (tree $tree) has not been reviewed." >&2
       echo "mj: call the mj-review request_review tool for the worktree \"$(git rev-parse --show-toplevel)\", wait for the verdict message, then push again." >&2
       exit 1
