@@ -145,6 +145,46 @@ func httpTestWaitServer(t *testing.T, ctx context.Context, done <-chan error) {
 	}
 }
 
+func TestAttachmentRenewalAndDetachReturnWithoutReconnectingDuringHandoff(t *testing.T) {
+	initial := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, initial, nil)
+	serverDone := httpTestServe(func() error {
+		for _, action := range []string{"attach", "detach"} {
+			request, err := httpTestReadRequest(initial)
+			if err != nil {
+				return err
+			}
+			expected := fmt.Sprintf("POST /api/v1/terminal-clients/display-client/%s HTTP/1.1", action)
+			if request.line != expected {
+				request.conn.Close()
+				return fmt.Errorf("request line %q, want %q", request.line, expected)
+			}
+			if err := httpTestRespond(request, httpTestUnavailable, httpTestHandoff); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	attached, err := client.TryAttach(ctx, "display-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attached {
+		t.Fatal("a handoff refusal renewed the attachment")
+	}
+	err = client.Detach(ctx, "display-client")
+	var failure *HttpApiError
+	if !errors.As(err, &failure) || !failure.IsHandoff() {
+		t.Fatalf("error %v is not a handoff refusal", err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
 func TestConcurrentHandoffRefusalsRefreshOnceAndReplayExactRequests(t *testing.T) {
 	initial := httpTestListen(t)
 	replacement := httpTestListen(t)

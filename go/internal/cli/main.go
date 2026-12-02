@@ -1418,7 +1418,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		// With no policy or model flags, the opt-in only changes the
 		// orchestrator choice in the session's existing policy.
 		if args.orchestrators && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
-			record, err := daemon.SessionRecord(ctx, args.session)
+			api, err := daemon.HTTP(ctx)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			record, err := api.SessionRecord(ctx, args.session)
 			if err != nil {
 				return core.MovePreparation{}, err
 			}
@@ -2044,7 +2048,7 @@ func printNoninteractiveWelcome() {
 
 // dashboardStartup is what the dashboard needs before it can draw.
 type dashboardStartup struct {
-	daemon *client.DaemonClient
+	http   *client.HttpDaemonClient
 	goMode *tui.GoMode
 	// loaded is the store as the dashboard first shows it; nil without a
 	// terminal.
@@ -2321,15 +2325,31 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		defer daemon.Close()
+		defer func() { daemon.Close() }()
 		if command.command != afkCommandStatus {
 			away := command.command == afkCommandOn
-			reply, err := daemon.Request(ctx, client.DaemonActionSetOperatorAway{Away: away})
+			api, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}
-			if _, done := reply.(client.DaemonReplyDone); !done {
-				return fmt.Errorf("unexpected operator away reply: %s", client.DaemonReplyDebug(reply))
+			instance, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if err := api.SetOperatorAway(ctx, away); err != nil {
+				return err
+			}
+			current, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if (current == nil) != (instance == nil) || (current != nil && *current != *instance) {
+				reconnected, err := client.ConnectExisting(ctx)
+				if err != nil {
+					return err
+				}
+				daemon.Close()
+				daemon = reconnected
 			}
 		}
 		frame, err := daemon.RuntimeChanges(ctx, nil, false)
