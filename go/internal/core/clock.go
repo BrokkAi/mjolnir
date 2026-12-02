@@ -6,8 +6,10 @@
 package core
 
 import (
+	"math"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // EpochSeconds is the number of seconds since the Unix epoch. Reads before
@@ -94,11 +96,22 @@ func ParseChronoRFC3339(text string) (time.Time, bool) {
 	default:
 		return time.Time{}, false
 	}
+	if month < 1 || month > 12 || day < 1 {
+		return time.Time{}, false
+	}
+	return chronoInstant(year, month, day, hour, minute, second, nanos, offset)
+}
+
+// chronoInstant is the instant of a parsed date, time and offset in
+// seconds, or false when chrono finds it out of range: a day the month does
+// not have, an hour, minute or second past its range (a second of 60 is a
+// leap second), or an offset of a day or more.
+func chronoInstant(year, month, day, hour, minute, second, nanos, offset int) (time.Time, bool) {
 	leap := second == 60
 	if leap {
 		second = 59
 	}
-	if month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 {
+	if hour > 23 || minute > 59 || second > 59 || offset <= -86400 || offset >= 86400 {
 		return time.Time{}, false
 	}
 	zone := time.UTC
@@ -114,6 +127,164 @@ func ParseChronoRFC3339(text string) (time.Time, bool) {
 		// chrono keeps a leap second as 59 seconds and a second's worth of
 		// nanoseconds; its timestamps count that second.
 		instant = instant.Add(time.Second)
+	}
+	return instant, true
+}
+
+// chronoMinYear and chronoMaxYear bound the years chrono's NaiveDate
+// represents (MIN_YEAR and MAX_YEAR in chrono's naive/date).
+const (
+	chronoMinYear = (math.MinInt32 >> 13) + 1
+	chronoMaxYear = (math.MaxInt32 >> 13) - 1
+)
+
+// ParseChronoDateTime parses a timestamp as chrono's `FromStr` for
+// `DateTime<FixedOffset>` and `DateTime<Utc>` does, which is how serde
+// deserializes a chrono DateTime field: chrono's parse_rfc3339_relaxed
+// (chrono 0.4 format/parse.rs). Unlike ParseChronoRFC3339 it allows
+// whitespace before each number and around the separators, one to four
+// year digits or a signed year of any length, one or two digits for the
+// other fields, `T`, `t` or a space between date and time, `UTC` in any
+// case as an offset, `±HH[:]MM` with any colons or whitespace between hours
+// and minutes (and U+2212 as the minus sign), and trailing whitespace. The
+// result keeps the instant; its location is the offset as given.
+func ParseChronoDateTime(text string) (time.Time, bool) {
+	s := text
+	trim := func() { s = strings.TrimLeftFunc(s, unicode.IsSpace) }
+	// number is chrono's scan::number(s, 1, width).
+	number := func(width int) (int64, bool) {
+		if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+			return 0, false
+		}
+		var value int64
+		at := 0
+		for ; at < len(s) && at < width && s[at] >= '0' && s[at] <= '9'; at++ {
+			digit := int64(s[at] - '0')
+			if value > (math.MaxInt64-digit)/10 {
+				return 0, false
+			}
+			value = value*10 + digit
+		}
+		s = s[at:]
+		return value, true
+	}
+	// field is Item::Numeric: whitespace, then an unsigned number of up to
+	// width digits, or for the year a sign and any number of digits.
+	field := func(width int, signed bool) (int64, bool) {
+		trim()
+		if signed && len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+			negative := s[0] == '-'
+			s = s[1:]
+			value, ok := number(math.MaxInt)
+			if negative {
+				value = -value
+			}
+			return value, ok
+		}
+		return number(width)
+	}
+	// literal is Item::Space("") then Item::Literal(text).
+	literal := func(text string) bool {
+		trim()
+		if !strings.HasPrefix(s, text) {
+			return false
+		}
+		s = s[len(text):]
+		return true
+	}
+	year, ok := field(4, true)
+	if !ok || year < math.MinInt32 || year > math.MaxInt32 || !literal("-") {
+		return time.Time{}, false
+	}
+	month, ok := field(2, false)
+	if !ok || month < 1 || month > 12 || !literal("-") {
+		return time.Time{}, false
+	}
+	day, ok := field(2, false)
+	if !ok || day < 1 || day > 31 {
+		return time.Time{}, false
+	}
+	if len(s) == 0 || (s[0] != 't' && s[0] != 'T' && s[0] != ' ') {
+		return time.Time{}, false
+	}
+	s = s[1:]
+	hour, ok := field(2, false)
+	if !ok || hour > 23 || !literal(":") {
+		return time.Time{}, false
+	}
+	minute, ok := field(2, false)
+	if !ok || minute > 59 || !literal(":") {
+		return time.Time{}, false
+	}
+	second, ok := field(2, false)
+	if !ok || second > 60 {
+		return time.Time{}, false
+	}
+	nanos := 0
+	if strings.HasPrefix(s, ".") {
+		// scan::nanosecond: one to nine digits, scaled; later digits are
+		// skipped.
+		s = s[1:]
+		start := len(s)
+		value, ok := number(9)
+		if !ok {
+			return time.Time{}, false
+		}
+		nanos = int(value)
+		for range 9 - (start - len(s)) {
+			nanos *= 10
+		}
+		s = strings.TrimLeft(s, "0123456789")
+	}
+	trim()
+	offset := 0
+	switch {
+	case len(s) >= 3 && strings.EqualFold(s[:3], "UTC"):
+		s = s[3:]
+	case len(s) > 0 && (s[0] == 'Z' || s[0] == 'z'):
+		s = s[1:]
+	default:
+		// scan::timezone_offset with colon_or_space, no missing minutes,
+		// and U+2212 as a minus sign.
+		negative := false
+		switch {
+		case strings.HasPrefix(s, "+"):
+			s = s[1:]
+		case strings.HasPrefix(s, "-"):
+			s, negative = s[1:], true
+		case strings.HasPrefix(s, "\u2212"):
+			s, negative = s[len("\u2212"):], true
+		default:
+			return time.Time{}, false
+		}
+		if len(s) < 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' {
+			return time.Time{}, false
+		}
+		hours := int(s[0]-'0')*10 + int(s[1]-'0')
+		s = strings.TrimLeftFunc(s[2:], func(r rune) bool { return r == ':' || unicode.IsSpace(r) })
+		if len(s) < 2 || s[0] < '0' || s[0] > '5' || s[1] < '0' || s[1] > '9' {
+			return time.Time{}, false
+		}
+		minutes := int(s[0]-'0')*10 + int(s[1]-'0')
+		s = s[2:]
+		offset = hours*3600 + minutes*60
+		if negative {
+			offset = -offset
+		}
+	}
+	if strings.TrimLeftFunc(s, unicode.IsSpace) != "" {
+		return time.Time{}, false
+	}
+	if year < chronoMinYear || year > chronoMaxYear {
+		return time.Time{}, false
+	}
+	instant, ok := chronoInstant(int(year), int(month), int(day), int(hour), int(minute), int(second), nanos, offset)
+	if !ok {
+		return time.Time{}, false
+	}
+	if utcYear := instant.UTC().Year(); utcYear < chronoMinYear || utcYear > chronoMaxYear {
+		// chrono refuses an offset that moves the time out of its range.
+		return time.Time{}, false
 	}
 	return instant, true
 }

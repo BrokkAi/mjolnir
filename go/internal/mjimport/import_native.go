@@ -500,8 +500,8 @@ func (m *NativeMetadata) clone() *NativeMetadata {
 }
 
 // UnmarshalJSON decodes the fields serde's derive reads, ignoring every
-// other field of the record. Each is optional; a present updated_at must be
-// an RFC 3339 time.
+// other field of the record. Each is optional; a present updated_at is
+// read as serde reads a chrono DateTime, through chrono's relaxed FromStr.
 func (m *NativeMetadata) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		Title           *string          `json:"title"`
@@ -518,7 +518,7 @@ func (m *NativeMetadata) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(*wire.UpdatedAt, &text); err != nil {
 			return fmt.Errorf("updated_at: %w", err)
 		}
-		updated, ok := core.ParseChronoRFC3339(text)
+		updated, ok := core.ParseChronoDateTime(text)
 		if !ok {
 			return fmt.Errorf("updated_at: premature end of input or invalid time %q", text)
 		}
