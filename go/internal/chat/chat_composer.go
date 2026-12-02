@@ -7,7 +7,6 @@ package chat
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -20,9 +19,9 @@ const maxAttachmentTasks = 2
 type attachmentResult struct {
 	sequence uint64
 	fallback attachmentFallback
-	// result is the installed image when err is nil.
-	result ClipboardImage
-	err    error
+	// result is the ready attachment when err is nil.
+	result readyAttachment
+	err    *AttachmentFailure
 }
 
 type attachmentSource interface {
@@ -31,12 +30,39 @@ type attachmentSource interface {
 
 type attachmentSourceClipboard ClipboardImage
 
-type attachmentSourcePath struct {
+// attachmentSourceImagePath is a path read and optimized as an image.
+type attachmentSourceImagePath struct {
+	path PastedPath
+}
+
+// attachmentSourceFilePath is a path uploaded as a file.
+type attachmentSourceFilePath struct {
 	path PastedPath
 }
 
 func (attachmentSourceClipboard) isAttachmentSource() {}
-func (attachmentSourcePath) isAttachmentSource()      {}
+func (attachmentSourceImagePath) isAttachmentSource() {}
+func (attachmentSourceFilePath) isAttachmentSource()  {}
+
+// readyAttachment is a prepared attachment: readyAttachmentImage or
+// readyAttachmentFile.
+type readyAttachment interface {
+	isReadyAttachment()
+}
+
+type readyAttachmentImage struct{ image ClipboardImage }
+
+type readyAttachmentFile struct{ file AttachedFile }
+
+func (readyAttachmentImage) isReadyAttachment() {}
+func (readyAttachmentFile) isReadyAttachment()  {}
+
+// pendingMarker is the marker a background attachment job fills: an image
+// or a file, by number.
+type pendingMarker struct {
+	file   bool
+	number uint64
+}
 
 // composerIoUpdate is a background result delivered to the composer. A
 // Rust `Result<T, String>` is carried as the value plus err.
@@ -247,21 +273,27 @@ type LiveComposer struct {
 	input                       string
 	inputCursor                 int
 	inputImages                 []PromptImage
+	inputFiles                  []PromptFile
 	nextImageNumber             uint64
+	nextFileNumber              uint64
 	submittingImages            []PromptImage
-	pendingAttachmentMarkers    map[uint64]uint64
+	submittingFiles             []PromptFile
+	pendingAttachmentMarkers    map[uint64]pendingMarker
 	inputGeneration             uint64
 	promptHistory               []string
 	historyIndex                *int
 	historyDraft                string
 	historyDraftImages          []PromptImage
+	historyDraftFiles           []PromptFile
 	killBuffer                  string
 	killImages                  []PromptImage
+	killFiles                   []PromptFile
 	chainKill                   bool
 	preferredColumn             *int
 	queuedPrompts               []QueuedPrompt
 	pendingQueueRemovals        map[string]struct{}
 	pendingQueueImages          map[string][]PromptImage
+	pendingQueueFiles           map[string][]PromptFile
 	historySearch               *historySearch
 	nextHistorySearchGeneration uint64
 	composerRequests            []composerRequest
@@ -299,6 +331,8 @@ func (c *ChatState) RestoreStartupPrompt(prompt StartupPrompt) error {
 	wasEmpty := c.input == ""
 	c.input = payload.Text
 	c.inputImages = payload.Images
+	c.inputFiles = payload.Files
+	c.advanceFileNumber()
 	if wasEmpty {
 		c.inputCursor = len(c.input)
 	}
@@ -324,6 +358,7 @@ func (c *ChatState) SettleStartupPreview(commandID string) {
 	})
 	delete(c.pendingQueueRemovals, commandID)
 	delete(c.pendingQueueImages, commandID)
+	delete(c.pendingQueueFiles, commandID)
 	delete(c.composerRuntime.previewOrigins, commandID)
 }
 
@@ -332,10 +367,11 @@ func (c *ChatState) RecalledStartupPrompt(commandID string, text string) Startup
 	if images == nil {
 		images = []PromptImage{}
 	}
+	files := append([]PromptFile(nil), c.pendingQueueFiles[commandID]...)
 	return StartupPrompt{
 		CommandID:       commandID,
 		MoveOperationID: c.composerRuntime.previewOrigins[commandID],
-		Payload:         PromptPayload{Text: text, Images: images},
+		Payload:         PromptPayload{Text: text, Images: images, Files: files},
 	}
 }
 
@@ -344,6 +380,7 @@ func (c *ChatState) RecalledStartupPrompt(commandID string, text string) Startup
 func (c *ChatState) StartupPromptWithdrawn(prompt StartupPrompt, withdrawn bool, err error) (bool, error) {
 	delete(c.pendingQueueRemovals, prompt.CommandID)
 	delete(c.pendingQueueImages, prompt.CommandID)
+	delete(c.pendingQueueFiles, prompt.CommandID)
 	if err == nil {
 		if withdrawn {
 			return false, nil
@@ -366,6 +403,7 @@ func (c *ChatState) StartupPromptWithdrawn(prompt StartupPrompt, withdrawn bool,
 			id:                     prompt.CommandID,
 			text:                   prompt.Payload.Text,
 			images:                 images,
+			files:                  prompt.Payload.Files,
 			kind:                   core.QueuedCommandKindPrompt{},
 			attachmentsUnsupported: false,
 		})
@@ -380,10 +418,11 @@ func (c *ChatState) StartupPrompts() []StartupPrompt {
 		if images == nil {
 			images = []PromptImage{}
 		}
+		files := append([]PromptFile(nil), queued.files...)
 		prompts = append(prompts, StartupPrompt{
 			CommandID:       queued.id,
 			MoveOperationID: c.composerRuntime.previewOrigins[queued.id],
-			Payload:         PromptPayload{Text: queued.text, Images: images},
+			Payload:         PromptPayload{Text: queued.text, Images: images, Files: files},
 		})
 	}
 	return prompts
@@ -420,21 +459,27 @@ func (c *ChatState) TakeLiveComposer() *LiveComposer {
 		input:                       c.input,
 		inputCursor:                 c.inputCursor,
 		inputImages:                 c.inputImages,
+		inputFiles:                  c.inputFiles,
 		nextImageNumber:             c.nextImageNumber,
+		nextFileNumber:              c.nextFileNumber,
 		submittingImages:            c.submittingImages,
+		submittingFiles:             c.submittingFiles,
 		pendingAttachmentMarkers:    c.pendingAttachmentMarkers,
 		inputGeneration:             c.inputGeneration,
 		promptHistory:               c.promptHistory,
 		historyIndex:                c.historyIndex,
 		historyDraft:                c.historyDraft,
 		historyDraftImages:          c.historyDraftImages,
+		historyDraftFiles:           c.historyDraftFiles,
 		killBuffer:                  c.killBuffer,
 		killImages:                  c.killImages,
+		killFiles:                   c.killFiles,
 		chainKill:                   c.chainKill,
 		preferredColumn:             c.preferredColumn,
 		queuedPrompts:               c.queuedPrompts,
 		pendingQueueRemovals:        c.pendingQueueRemovals,
 		pendingQueueImages:          c.pendingQueueImages,
+		pendingQueueFiles:           c.pendingQueueFiles,
 		historySearch:               c.historySearch,
 		nextHistorySearchGeneration: c.nextHistorySearchGeneration,
 		composerRequests:            c.composerRequests,
@@ -454,21 +499,27 @@ func (c *ChatState) TakeLiveComposer() *LiveComposer {
 	c.input = ""
 	c.inputCursor = 0
 	c.inputImages = nil
+	c.inputFiles = nil
 	c.nextImageNumber = 0
+	c.nextFileNumber = 0
 	c.submittingImages = nil
-	c.pendingAttachmentMarkers = map[uint64]uint64{}
+	c.submittingFiles = nil
+	c.pendingAttachmentMarkers = map[uint64]pendingMarker{}
 	c.inputGeneration = 0
 	c.promptHistory = nil
 	c.historyIndex = nil
 	c.historyDraft = ""
 	c.historyDraftImages = nil
+	c.historyDraftFiles = nil
 	c.killBuffer = ""
 	c.killImages = nil
+	c.killFiles = nil
 	c.chainKill = false
 	c.preferredColumn = nil
 	c.queuedPrompts = nil
 	c.pendingQueueRemovals = map[string]struct{}{}
 	c.pendingQueueImages = map[string][]PromptImage{}
+	c.pendingQueueFiles = map[string][]PromptFile{}
 	c.historySearch = nil
 	c.nextHistorySearchGeneration = 0
 	c.composerRequests = nil
@@ -490,21 +541,27 @@ func (c *ChatState) AdoptLiveComposer(composer *LiveComposer) {
 	c.input = composer.input
 	c.inputCursor = composer.inputCursor
 	c.inputImages = composer.inputImages
+	c.inputFiles = composer.inputFiles
 	c.nextImageNumber = composer.nextImageNumber
+	c.nextFileNumber = composer.nextFileNumber
 	c.submittingImages = composer.submittingImages
+	c.submittingFiles = composer.submittingFiles
 	c.pendingAttachmentMarkers = composer.pendingAttachmentMarkers
 	c.inputGeneration = composer.inputGeneration
 	c.promptHistory = composer.promptHistory
 	c.historyIndex = composer.historyIndex
 	c.historyDraft = composer.historyDraft
 	c.historyDraftImages = composer.historyDraftImages
+	c.historyDraftFiles = composer.historyDraftFiles
 	c.killBuffer = composer.killBuffer
 	c.killImages = composer.killImages
+	c.killFiles = composer.killFiles
 	c.chainKill = composer.chainKill
 	c.preferredColumn = composer.preferredColumn
 	c.queuedPrompts = composer.queuedPrompts
 	c.pendingQueueRemovals = composer.pendingQueueRemovals
 	c.pendingQueueImages = composer.pendingQueueImages
+	c.pendingQueueFiles = composer.pendingQueueFiles
 	c.historySearch = composer.historySearch
 	c.nextHistorySearchGeneration = composer.nextHistorySearchGeneration
 	c.composerRequests = composer.composerRequests
@@ -594,19 +651,46 @@ func (c *ChatState) DispatchComposerAction(action ChatAction) {
 	case ChatActionPasteFromClipboard:
 		c.readClipboard()
 	case ChatActionAttach:
-		c.queueAttachment(attachmentSourcePath{path: action.Path}, attachmentFallbackCommand(action.Command))
+		isImage := pastedPathIsImageExtension(action.Path)
+		source := c.attachmentSource(action.Path, isImage)
+		c.queueAttachment(source, attachmentFallbackCommand(action.Command))
 	case ChatActionAttachPaste:
 		cursor := 0
-		for _, image := range action.Images {
-			c.pastePlain(action.Text[cursor:image.byteRange.Start])
-			pasted := action.Text[image.byteRange.Start:image.byteRange.End]
-			if !c.queueAttachment(attachmentSourcePath{path: image.path}, attachmentFallbackText(pasted)) {
+		var rejection *string
+		for _, path := range action.Paths {
+			c.pastePlain(action.Text[cursor:path.byteRange.Start])
+			pasted := action.Text[path.byteRange.Start:path.byteRange.End]
+			source := c.attachmentSource(path.path, path.isImage)
+			if !c.queueAttachment(source, attachmentFallbackText(pasted)) {
+				if notice, ok := c.Notice(); ok {
+					rejection = &notice
+				} else {
+					rejection = nil
+				}
 				c.pastePlain(pasted)
 			}
-			cursor = image.byteRange.End
+			cursor = path.byteRange.End
 		}
 		c.pastePlain(action.Text[cursor:])
+		if rejection != nil {
+			c.SetNotice(*rejection)
+		}
 	}
+}
+
+func (c *ChatState) pathUsesImageMode(path PastedPath) bool {
+	return c.usesImageMode(pastedPathIsImageExtension(path))
+}
+
+func (c *ChatState) usesImageMode(isImage bool) bool {
+	return isImage && (c.standby || c.composerRuntime.acceptingStaged || c.promptImagesSupported)
+}
+
+func (c *ChatState) attachmentSource(path PastedPath, isImage bool) attachmentSource {
+	if c.usesImageMode(isImage) {
+		return attachmentSourceImagePath{path: path}
+	}
+	return attachmentSourceFilePath{path: path}
 }
 
 // clipboardReadResult is one clipboard read's content or failure.
@@ -699,9 +783,7 @@ func (c *ChatState) DrainComposer() (StartupPrompt, bool) {
 	if deferred == nil {
 		return StartupPrompt{}, false
 	}
-	if c.composerRuntime.pasteInFlight || slices.ContainsFunc(c.inputImages, func(image PromptImage) bool {
-		return image.Image.isPending()
-	}) {
+	if c.composerRuntime.pasteInFlight || c.hasPendingAttachments() {
 		return StartupPrompt{}, false
 	}
 	if _, preparing := deferred.origin.(promptOriginPreparingMove); preparing {
@@ -713,13 +795,17 @@ func (c *ChatState) DrainComposer() (StartupPrompt, bool) {
 	c.composerRuntime.origin = origin
 	wasStandby := c.standby
 	c.standby = true
-	action := c.submitInput()
+	var prompt StartupPrompt
+	found := false
+	switch action := c.submitInput().(type) {
+	case ChatActionPrompt:
+		prompt, found = c.LatestStartupPrompt()
+	default:
+		c.DispatchComposerAction(action)
+	}
 	c.standby = wasStandby
 	c.composerRuntime.origin = currentOrigin
-	if _, prompt := action.(ChatActionPrompt); prompt {
-		return c.LatestStartupPrompt()
-	}
-	return StartupPrompt{}, false
+	return prompt, found
 }
 
 func (c *ChatState) applyComposerUpdate(update composerIoUpdate) {
@@ -789,7 +875,13 @@ func (c *ChatState) applyComposerUpdate(update composerIoUpdate) {
 // behind it. False when no marker could be reserved; the notice says why.
 func (c *ChatState) queueAttachment(source attachmentSource, fallback attachmentFallback) bool {
 	sequence := c.composerRuntime.nextAttachmentSequence
-	if !c.reserveAttachment(sequence) {
+	var reserved bool
+	if file, ok := source.(attachmentSourceFilePath); ok {
+		reserved = c.reserveFileAttachment(sequence, file.path)
+	} else {
+		reserved = c.reserveAttachment(sequence)
+	}
+	if !reserved {
 		return false
 	}
 	c.composerRuntime.nextAttachmentSequence++
@@ -802,7 +894,7 @@ func (c *ChatState) queueAttachment(source attachmentSource, fallback attachment
 func (c *ChatState) pumpAttachmentQueue() {
 	runtime := &c.composerRuntime
 	if c.pendingAttachmentMarkers == nil {
-		c.pendingAttachmentMarkers = map[uint64]uint64{}
+		c.pendingAttachmentMarkers = map[uint64]pendingMarker{}
 	}
 	if runtime.attachmentCancellations == nil {
 		runtime.attachmentCancellations = map[uint64]context.CancelFunc{}
@@ -818,7 +910,7 @@ func (c *ChatState) pumpAttachmentQueue() {
 		runtime.nextAttachmentSequence++
 		source := image.Image
 		image.Image = clipboardImagePending()
-		c.pendingAttachmentMarkers[sequence] = image.Number
+		c.pendingAttachmentMarkers[sequence] = pendingMarker{number: image.Number}
 		runtime.attachmentQueue = append(runtime.attachmentQueue, queuedAttachment{
 			sequence: sequence,
 			source:   attachmentSourceClipboard(source),
@@ -826,14 +918,25 @@ func (c *ChatState) pumpAttachmentQueue() {
 		})
 		c.inputGeneration++
 	}
-	// A job whose marker is gone, or no longer pending, is cancelled; Rust
-	// drops its cancellation sender.
-	for sequence, cancel := range runtime.attachmentCancellations {
-		number, ok := c.pendingAttachmentMarkers[sequence]
-		live := ok && slices.ContainsFunc(c.inputImages, func(image PromptImage) bool {
-			return image.Number == number && image.Image.isPending()
-		})
+	// A marker that is gone, or no longer pending, owns no job any more.
+	for sequence, marker := range c.pendingAttachmentMarkers {
+		var live bool
+		if marker.file {
+			live = slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool {
+				return file.Number == marker.number && file.File.IsPending()
+			})
+		} else {
+			live = slices.ContainsFunc(c.inputImages, func(image PromptImage) bool {
+				return image.Number == marker.number && image.Image.isPending()
+			})
+		}
 		if !live {
+			delete(c.pendingAttachmentMarkers, sequence)
+		}
+	}
+	// Its job is cancelled; Rust drops its cancellation sender.
+	for sequence, cancel := range runtime.attachmentCancellations {
+		if _, ok := c.pendingAttachmentMarkers[sequence]; !ok {
 			cancel()
 			delete(runtime.attachmentCancellations, sequence)
 		}
@@ -855,24 +958,25 @@ func (c *ChatState) pumpAttachmentQueue() {
 		runtime.attachmentCancellations[job.sequence] = cancel
 		go func() {
 			type preparation struct {
-				image ClipboardImage
-				err   error
+				ready readyAttachment
+				err   *AttachmentFailure
 			}
 			done := make(chan preparation, 1)
 			go func() {
-				image, err := prepareAttachment(ctx, sessionID, job.source)
-				done <- preparation{image: image, err: err}
+				ready, err := prepareComposerAttachment(ctx, sessionID, job.source)
+				done <- preparation{ready: ready, err: err}
 			}()
 			var result preparation
 			select {
 			case result = <-done:
 			case <-ctx.Done():
-				result = preparation{err: errors.New("attachment cancelled")}
+				failure := attachmentFailureError("attachment cancelled")
+				result = preparation{err: &failure}
 			}
 			if err := updates.Send(composerIoUpdateAttachmentFinished{
 				sequence: job.sequence,
 				fallback: job.fallback,
-				result:   result.image,
+				result:   result.ready,
 				err:      result.err,
 			}); err != nil {
 				slog.Debug("attachment result dropped because the composer closed", "error", err)
@@ -892,27 +996,96 @@ func (c *ChatState) applyAttachmentResult(result attachmentResult) {
 	c.finishAttachment(result.sequence, result.result, result.err, result.fallback)
 }
 
-// prepareAttachment is the shared codec and daemon-install path for composer
-// markers and old receipts.
-func prepareAttachment(ctx context.Context, sessionID string, source attachmentSource) (ClipboardImage, error) {
+// prepareComposerAttachment prepares and installs the attachment off the
+// composer event loop.
+func prepareComposerAttachment(ctx context.Context, sessionID string, source attachmentSource) (readyAttachment, *AttachmentFailure) {
+	var path PastedPath
+	switch source := source.(type) {
+	case attachmentSourceClipboard:
+		image, err := prepareAttachment(ctx, sessionID, ClipboardImage(source))
+		if err != nil {
+			failure := attachmentFailureError(err)
+			return nil, &failure
+		}
+		return readyAttachmentImage{image: image}, nil
+	case attachmentSourceImagePath:
+		type installed struct {
+			image   ClipboardImage
+			failure *AttachmentFailure
+		}
+		install := core.SpawnBlocking(func() installed {
+			resolved, err := source.path.resolve()
+			if err != nil {
+				failure := attachmentFailureError(err)
+				return installed{failure: &failure}
+			}
+			image, failure := installPath(sessionID, resolved)
+			return installed{image: image, failure: failure}
+		})
+		outcome, err := install.Join(ctx)
+		if err != nil {
+			failure := attachmentFailureError(err)
+			return nil, &failure
+		}
+		if outcome.failure != nil {
+			return nil, outcome.failure
+		}
+		image, err := uploadPreparedImage(ctx, sessionID, outcome.image)
+		if err != nil {
+			failure := attachmentFailureError(err)
+			return nil, &failure
+		}
+		return readyAttachmentImage{image: image}, nil
+	case attachmentSourceFilePath:
+		path = source.path
+	default:
+		failure := attachmentFailureError(fmt.Sprintf("unknown attachment source %T", source))
+		return nil, &failure
+	}
+	type read struct {
+		upload  fileUpload
+		failure *AttachmentFailure
+	}
+	reading := core.SpawnBlocking(func() read {
+		resolved, err := path.resolve()
+		if err != nil {
+			failure := attachmentFailureError(err)
+			return read{failure: &failure}
+		}
+		upload, failure := readFile(resolved)
+		return read{upload: upload, failure: failure}
+	})
+	outcome, err := reading.Join(ctx)
+	if err != nil {
+		failure := attachmentFailureError(err)
+		return nil, &failure
+	}
+	if outcome.failure != nil {
+		return nil, outcome.failure
+	}
+	reference, err := uploadFileAttachment(ctx, sessionID, outcome.upload)
+	if err != nil {
+		failure := attachmentFailureError(err)
+		return nil, &failure
+	}
+	file, err := AttachedFileFromReference(reference)
+	if err != nil {
+		failure := attachmentFailureError(err)
+		return nil, &failure
+	}
+	return readyAttachmentFile{file: file}, nil
+}
+
+// prepareAttachment is the shared clipboard codec and daemon-install path
+// for composer markers and old receipts.
+func prepareAttachment(ctx context.Context, sessionID string, image ClipboardImage) (ClipboardImage, error) {
 	type installed struct {
 		image ClipboardImage
 		err   error
 	}
 	install := core.SpawnBlocking(func() installed {
-		switch source := source.(type) {
-		case attachmentSourceClipboard:
-			image, err := installClipboardImage(sessionID, ClipboardImage(source))
-			return installed{image: image, err: err}
-		case attachmentSourcePath:
-			path, err := source.path.resolve()
-			if err != nil {
-				return installed{err: err}
-			}
-			image, err := installPath(sessionID, path)
-			return installed{image: image, err: err}
-		}
-		return installed{err: fmt.Errorf("unknown attachment source %T", source)}
+		image, err := installClipboardImage(sessionID, image)
+		return installed{image: image, err: err}
 	})
 	outcome, err := install.Join(ctx)
 	if err != nil {

@@ -206,3 +206,16 @@ func advertise(chat *ChatState, seq uint64, names []string) {
 	}
 	chat.applySessionUpdate(seq, update)
 }
+
+// takeSubmittingImages is Rust's #[cfg(test)] take_submitting_images.
+func (c *ChatState) takeSubmittingImages() []PromptImage {
+	images := c.submittingImages
+	c.submittingImages = nil
+	return images
+}
+
+// attachmentTestFailure is Rust's AttachmentFailure::error(message).
+func attachmentTestFailure(message string) *AttachmentFailure {
+	failure := attachmentFailureError(message)
+	return &failure
+}

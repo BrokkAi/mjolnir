@@ -4429,23 +4429,39 @@ func TestPastedImagePathsStageInAStartingSessionWithoutAnAttachmentStore(t *test
 		path = `C:\shots\before-start.png`
 	}
 	dashboard.HandleEventResult(tea.PasteMsg{Content: path})
+	path = "/docs/notes.txt"
+	if runtime.GOOS == "windows" {
+		path = `C:\docs\notes.txt`
+	}
+	dashboard.HandleEventResult(tea.PasteMsg{Content: " " + path})
+	command := "/attach /docs/extra.pdf"
+	if runtime.GOOS == "windows" {
+		command = `/attach C:\docs\extra.pdf`
+	}
+	dashboard.HandleEventResult(tea.PasteMsg{Content: command})
+	// A second attachment command can stage while files are already
+	// pending.
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{})
 	draft := requireStandby(t, dashboard, "session-1").Draft()
 	payload, err := chat.PromptPayloadDecodeDraft(draft)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if payload.Text != "[image 1]" {
+	if payload.Text != "[image 1] [file 1: notes.txt][file 2: extra.pdf]" {
 		t.Fatalf("payload text %q", payload.Text)
+	}
+	if !payload.Files[0].File.IsPending() {
+		t.Fatalf("file %#v", payload.Files[0].File)
 	}
 	if payload.Images[0].Image.DataBase64 != "" || payload.Images[0].Image.Reference != nil {
 		t.Fatalf("image %#v", payload.Images[0].Image)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{})
 	if got := requireStandby(t, dashboard, "session-1").Draft(); got != draft {
-		t.Fatalf("Enter must wait for image installation before durable enqueue: %q", got)
+		t.Fatalf("Enter must wait for attachment installation before durable enqueue: %q", got)
 	}
 	notice, _ := requireStandby(t, dashboard, "session-1").Notice()
-	if !strings.Contains(notice, "Preparing images") {
+	if !strings.Contains(notice, "Preparing files") {
 		t.Fatalf("notice %q", notice)
 	}
 }

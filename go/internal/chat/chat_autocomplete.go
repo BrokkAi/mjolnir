@@ -201,7 +201,7 @@ func (c *ChatState) updateAutocomplete() {
 		c.setAutocomplete(nil)
 		return
 	}
-	if len(c.inputImages) > 0 {
+	if c.hasInputAttachments() {
 		c.setAutocomplete(nil)
 		return
 	}
@@ -487,7 +487,7 @@ func builtinCommandChoices() []commandChoice {
 		{"model", "change the active model, queued while the agent is busy", "value"},
 		{"effort", "change the active reasoning effort, queued while the agent is busy", "value"},
 		{"review", "review committed work now, or report how review is configured", "status"},
-		{"attach", "add an image file (PNG, JPEG or WebP) to the prompt", "path"},
+		{"attach", "add a file or image to the prompt", "path"},
 	}
 	choices := make([]commandChoice, 0, len(builtins))
 	for _, builtin := range builtins {

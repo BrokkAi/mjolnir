@@ -395,12 +395,12 @@ type ChatActionAttach struct {
 	Command string
 }
 
-// ChatActionAttachPaste is a paste made only of image paths: attach each
-// path in Images and keep the rest of Text, the whitespace between them, as
+// ChatActionAttachPaste is a paste made only of file paths: attach each
+// path in Paths and keep the rest of Text, the whitespace between them, as
 // typed.
 type ChatActionAttachPaste struct {
-	Text   string
-	Images []PastedImagePath
+	Text  string
+	Paths []PastedFilePath
 }
 
 type ChatActionToggleVoice struct{}
@@ -445,6 +445,7 @@ type QueuedPrompt struct {
 	text   string
 	kind   core.QueuedCommandKind
 	images []PromptImage
+	files  []PromptFile
 	// attachmentsUnsupported: the durable queue contained an image we cannot
 	// safely materialize for terminal editing. Keep the entry visible and
 	// refuse an edit instead of silently dropping that content.
@@ -584,6 +585,8 @@ func (p *QueuedPrompt) queueLabel() string {
 	switch {
 	case isPrompt && p.attachmentsUnsupported:
 		return "queued attachments"
+	case isPrompt && len(p.files) > 0:
+		return "queued file"
 	case isPrompt && len(p.images) > 0:
 		return "queued image"
 	case isPrompt:
@@ -732,15 +735,18 @@ type ChatState struct {
 	// inputImages: image bytes belong to tracked marker ranges in the
 	// composer text.
 	inputImages     []PromptImage
+	inputFiles      []PromptFile
 	nextImageNumber uint64
+	nextFileNumber  uint64
 	// submittingImages is moved out of inputImages while the remote submit is
 	// in flight, so a failed submission can restore the images alongside
 	// their text.
 	submittingImages []PromptImage
+	submittingFiles  []PromptFile
 	// pendingAttachmentMarkers maps background job sequence numbers to their
 	// tracked marker. If the user removes a pending marker, the late result
 	// has nowhere to land.
-	pendingAttachmentMarkers map[uint64]uint64
+	pendingAttachmentMarkers map[uint64]pendingMarker
 	// inputGeneration changes whenever the composer text or tracked images
 	// change. Clipboard reads capture this value so a slow native read cannot
 	// paste into a new draft after the user has continued editing.
@@ -756,8 +762,10 @@ type ChatState struct {
 	historyIndex             *int
 	historyDraft             string
 	historyDraftImages       []PromptImage
+	historyDraftFiles        []PromptFile
 	killBuffer               string
 	killImages               []PromptImage
+	killFiles                []PromptFile
 	// chainKill is set by Ctrl-K so the next Ctrl-K appends instead of
 	// replacing.
 	chainKill                   bool
@@ -777,6 +785,7 @@ type ChatState struct {
 	// removal command is still in flight. Keeping them by queue id makes a
 	// failed removal exact.
 	pendingQueueImages    map[string][]PromptImage
+	pendingQueueFiles     map[string][]PromptFile
 	activeUserShells      []string
 	activeAgentTerminals  []core.ActiveAgentTerminal
 	claimedAgentTerminals map[string]int64
@@ -966,9 +975,11 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		scheduledDiffstats:       map[diffstatKey]struct{}{},
 		composerRuntime:          defaultComposerRuntime(),
 		nextImageNumber:          1,
-		pendingAttachmentMarkers: map[uint64]uint64{},
+		nextFileNumber:           1,
+		pendingAttachmentMarkers: map[uint64]pendingMarker{},
 		pendingQueueRemovals:     map[string]struct{}{},
 		pendingQueueImages:       map[string][]PromptImage{},
+		pendingQueueFiles:        map[string][]PromptFile{},
 		claimedAgentTerminals:    map[string]int64{},
 		reviewConfig:             core.ReviewConfig{},
 		goalState:                goalState,
@@ -1239,6 +1250,11 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 			delete(s.pendingQueueImages, id)
 		}
 	}
+	for id := range s.pendingQueueFiles {
+		if _, projected := projectedQueueIDs[id]; !projected {
+			delete(s.pendingQueueFiles, id)
+		}
+	}
 	queuedPrompts := make([]QueuedPrompt, 0, len(session.QueuedPrompts))
 	for _, prompt := range session.QueuedPrompts {
 		if _, removing := s.pendingQueueRemovals[prompt.CommandID]; removing {
@@ -1254,6 +1270,7 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 			text:                   payload.Text,
 			kind:                   kind,
 			images:                 payload.Images,
+			files:                  payload.Files,
 			attachmentsUnsupported: attachmentsUnsupported,
 		})
 	}
@@ -1300,7 +1317,8 @@ func queuedPromptsEqual(left, right []QueuedPrompt) bool {
 	return slices.EqualFunc(left, right, func(a, b QueuedPrompt) bool {
 		return a.id == b.id && a.text == b.text && a.kind == b.kind &&
 			a.attachmentsUnsupported == b.attachmentsUnsupported &&
-			slices.EqualFunc(a.images, b.images, func(x, y PromptImage) bool { return x.Equal(&y) })
+			slices.EqualFunc(a.images, b.images, func(x, y PromptImage) bool { return x.Equal(&y) }) &&
+			slices.EqualFunc(a.files, b.files, func(x, y PromptFile) bool { return x.Equal(&y) })
 	})
 }
 
@@ -1657,7 +1675,20 @@ func materializedContentPrompt(content []any) (PromptPayload, bool) {
 				continue
 			}
 			number := uint64(len(payload.Images)) + 1
-			insertImage(&payload.Text, &payload.Images, len(payload.Text), number, image)
+			insertImage(&payload.Text, &payload.Images, &payload.Files, len(payload.Text), number, image)
+		case err == nil && block.ResourceLink != nil:
+			reference, referenceErr := core.FileReference(block.ResourceLink)
+			if referenceErr != nil || reference == nil {
+				unsupported = true
+				continue
+			}
+			file, fileErr := AttachedFileFromReference(*reference)
+			if fileErr != nil {
+				unsupported = true
+				continue
+			}
+			number := uint64(len(payload.Files)) + 1
+			insertFile(&payload.Text, &payload.Images, &payload.Files, len(payload.Text), number, file)
 		case err == nil && block.Text != nil:
 			payload.Text += block.Text.Text
 		default:
@@ -1671,8 +1702,8 @@ func materializedContentPrompt(content []any) (PromptPayload, bool) {
 	return payload, unsupported
 }
 
-func promptContentBlocks(text string, images []PromptImage) []any {
-	payload := PromptPayload{Text: text, Images: slices.Clone(images)}
+func promptContentBlocks(text string, images []PromptImage, files []PromptFile) []any {
+	payload := PromptPayload{Text: text, Images: slices.Clone(images), Files: slices.Clone(files)}
 	blocks := payload.ContentBlocks()
 	values := make([]any, 0, len(blocks))
 	for _, block := range blocks {

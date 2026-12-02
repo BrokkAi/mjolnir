@@ -29,6 +29,7 @@ type historySearch struct {
 	originalInput  string
 	originalCursor int
 	originalImages []PromptImage
+	originalFiles  []PromptFile
 	generation     uint64
 	query          TextInput
 	scope          core.HistoryScope
@@ -206,6 +207,7 @@ func (c *ChatState) setSessionHistory(generation uint64, entries []core.PromptHi
 		c.historyIndex = nil
 		c.historyDraft = ""
 		c.historyDraftImages = nil
+		c.historyDraftFiles = nil
 	}
 }
 
@@ -224,6 +226,7 @@ func (c *ChatState) beginHistorySearch() {
 		originalInput:  c.input,
 		originalCursor: c.inputCursor,
 		originalImages: append([]PromptImage(nil), c.inputImages...),
+		originalFiles:  append([]PromptFile(nil), c.inputFiles...),
 		generation:     c.nextHistorySearchGeneration,
 		query:          NewTextInput(),
 		scope:          core.HistoryScopeAll,
@@ -255,7 +258,7 @@ func (c *ChatState) refreshHistorySearch() {
 	search.fetching = false
 	c.dropHistorySearchRequests()
 	searchable := utf8.RuneCountInString(search.query.Value()) >= core.MinHistoryQueryChars
-	original := PromptPayload{Text: search.originalInput, Images: append([]PromptImage(nil), search.originalImages...)}
+	original := PromptPayload{Text: search.originalInput, Images: append([]PromptImage(nil), search.originalImages...), Files: append([]PromptFile(nil), search.originalFiles...)}
 	originalCursor := search.originalCursor
 	c.setInputPayload(original)
 	c.inputCursor = originalCursor
@@ -308,7 +311,7 @@ func (c *ChatState) applyHistorySearchResults(generation uint64, page core.Promp
 	}
 	search.fetching = false
 	if err != nil {
-		original := PromptPayload{Text: search.originalInput, Images: append([]PromptImage(nil), search.originalImages...)}
+		original := PromptPayload{Text: search.originalInput, Images: append([]PromptImage(nil), search.originalImages...), Files: append([]PromptFile(nil), search.originalFiles...)}
 		originalCursor := search.originalCursor
 		c.setInputPayload(original)
 		c.inputCursor = originalCursor
@@ -385,7 +388,7 @@ func (c *ChatState) cancelHistorySearch() {
 		return
 	}
 	c.historySearch = nil
-	c.setInputPayload(PromptPayload{Text: search.originalInput, Images: search.originalImages})
+	c.setInputPayload(PromptPayload{Text: search.originalInput, Images: search.originalImages, Files: search.originalFiles})
 	c.inputCursor = search.originalCursor
 	c.updateAutocomplete()
 }
@@ -435,6 +438,7 @@ func (c *ChatState) RecordPromptHistory(prompt string) {
 	c.historyIndex = nil
 	c.historyDraft = ""
 	c.historyDraftImages = nil
+	c.historyDraftFiles = nil
 }
 
 // navigationHistory is stored prompts, then this visit's, oldest first. A
@@ -468,6 +472,7 @@ func (c *ChatState) moveHistory(delta int) {
 	case c.historyIndex == nil && delta < 0:
 		c.historyDraft = c.input
 		c.historyDraftImages = append([]PromptImage(nil), c.inputImages...)
+		c.historyDraftFiles = append([]PromptFile(nil), c.inputFiles...)
 		last := len(history) - 1
 		next = &last
 	case c.historyIndex == nil:
@@ -487,7 +492,11 @@ func (c *ChatState) moveHistory(delta int) {
 		// into a submission.
 		c.setInput(history[*next])
 	} else {
-		c.setInputPayload(PromptPayload{Text: c.historyDraft, Images: append([]PromptImage(nil), c.historyDraftImages...)})
+		c.setInputPayload(PromptPayload{
+			Text:   c.historyDraft,
+			Images: append([]PromptImage(nil), c.historyDraftImages...),
+			Files:  append([]PromptFile(nil), c.historyDraftFiles...),
+		})
 	}
 	c.historyIndex = next
 	c.inputCursor = len(c.input)

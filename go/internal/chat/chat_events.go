@@ -155,12 +155,14 @@ func (s *ChatState) applyEvent(event *core.SequencedEvent) {
 		})
 		delete(s.pendingQueueRemovals, worker.QueueID)
 		delete(s.pendingQueueImages, worker.QueueID)
+		delete(s.pendingQueueFiles, worker.QueueID)
 	case core.WorkerEventQueuedPromptPromoted:
 		s.queuedPrompts = slices.DeleteFunc(s.queuedPrompts, func(queued QueuedPrompt) bool {
 			return queued.id == worker.Prompt.ID
 		})
 		delete(s.pendingQueueRemovals, worker.Prompt.ID)
 		delete(s.pendingQueueImages, worker.Prompt.ID)
+		delete(s.pendingQueueFiles, worker.Prompt.ID)
 		s.phase = core.WorkerPhaseRunning
 		s.promptInFlight = true
 		s.startTurnClock(event.RecordedAtMs)
