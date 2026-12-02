@@ -3269,10 +3269,29 @@ pub fn session_inventory(
             "duplicate snapshot repository ID {}",
             repository.id
         );
-        result.insert(
-            repository.id.clone(),
-            repository_inventory(runner, repository)?,
-        );
+        let mut inventory = repository_inventory(runner, repository)?;
+        if inventory.in_place_only {
+            // Preflight shows what stays in the checkout. Capturing an in-place
+            // snapshot does not need to inspect those files.
+            inventory.untracked = untracked_git_paths(runner, &repository.checkout)?
+                .into_iter()
+                .map(|path| inspect_untracked_path(&repository.checkout, &inventory.checkout, path))
+                .collect::<Result<_>>()?;
+        }
+        if inventory.raw {
+            // These paths are display-only. Escape non-UTF-8 names before
+            // sending the inventory over the JSON preflight interface.
+            for entry in inventory
+                .untracked
+                .iter_mut()
+                .chain(&mut inventory.nested_repositories)
+            {
+                if entry.path.to_str().is_none() {
+                    entry.path = format!("{:?}", entry.path).into();
+                }
+            }
+        }
+        result.insert(repository.id.clone(), inventory);
     }
     let deletion_roots = session_teardown_roots(runner, repositories)?;
     for repository in repositories {
@@ -3716,6 +3735,44 @@ fn inventory_origin_dependencies(
     Ok(())
 }
 
+fn untracked_git_paths(runner: &dyn GitCommandRunner, checkout: &Path) -> Result<Vec<PathBuf>> {
+    let bytes = git_bytes(
+        runner,
+        checkout,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        &[],
+        "list untracked files",
+    )?;
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(mj_core::path_input::from_git_bytes)
+        .collect()
+}
+
+fn inspect_untracked_path(
+    checkout: &Path,
+    key: &CheckoutKey,
+    path: PathBuf,
+) -> Result<UntrackedPath> {
+    let absolute = checkout.join(&path);
+    let metadata =
+        fs::symlink_metadata(&absolute).with_context(|| format!("inspect {}", path.display()))?;
+    let (bytes, identity) = if metadata.is_dir() {
+        // Git collapses an embedded untracked repository to one path.
+        // Consent must cover its files, not just the directory inode.
+        nested_repository_inventory(&absolute)?
+    } else {
+        (metadata.len(), file_identity(&metadata)?)
+    };
+    Ok(UntrackedPath {
+        checkout: key.clone(),
+        identity,
+        path,
+        bytes,
+    })
+}
+
 fn workspace_inventory_scoped(
     runner: &dyn GitCommandRunner,
     checkout: &Path,
@@ -3736,13 +3793,7 @@ fn workspace_inventory_scoped(
         origin_override: Option<&str>,
         history_cutoff: bool,
     ) -> Result<WorkspaceInventory> {
-        let bytes = git_bytes(
-            runner,
-            checkout,
-            ["ls-files", "--others", "--exclude-standard", "-z"],
-            &[],
-            "list untracked files",
-        )?;
+        let mut paths = untracked_git_paths(runner, checkout)?;
         let submodules = crate::checkpoint::inspect_snapshot_submodules(
             runner,
             checkout,
@@ -3763,11 +3814,6 @@ fn workspace_inventory_scoped(
             })?;
         }
 
-        let mut paths = bytes
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(mj_core::path_input::from_git_bytes)
-            .collect::<Result<Vec<_>>>()?;
         paths.extend(submodules.untracked);
         paths.sort();
         paths.dedup();
@@ -3814,21 +3860,7 @@ fn workspace_inventory_scoped(
             {
                 continue;
             }
-            let metadata = fs::symlink_metadata(checkout.join(&path))
-                .with_context(|| format!("inspect {}", path.display()))?;
-            let (bytes, identity) = if metadata.is_dir() {
-                // Git collapses an embedded untracked repository to one path.
-                // Consent must cover its files, not just the directory inode.
-                nested_repository_inventory(&checkout.join(&path))?
-            } else {
-                (metadata.len(), file_identity(&metadata)?)
-            };
-            untracked.push(UntrackedPath {
-                checkout: key.clone(),
-                identity,
-                path,
-                bytes,
-            });
+            untracked.push(inspect_untracked_path(checkout, key, path)?);
         }
         Ok(WorkspaceInventory {
             notices: Vec::new(),

@@ -705,7 +705,7 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     fs::create_dir_all(&keep_dir).unwrap();
     fs::write(keep_dir.join("evidence.txt"), "keep\n").unwrap();
 
-    let spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
+    let mut spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
         session_id: "s1".to_owned(),
         repositories: vec![mj_core::suspend_consent::WorkerPreflightRepo {
             id: "workspace".to_owned(),
@@ -737,4 +737,28 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     let dry_run = result.dry_run.expect("dry_run estimate");
     assert_eq!(dry_run.session_state_bytes, None);
     assert!(dry_run.git_delta_bytes.is_some());
+
+    let raw_repo = &mut spec.repositories[0];
+    raw_repo.raw = true;
+    raw_repo.exclude_commits = None;
+    raw_repo.keep_dir = None;
+    spec.dry_run = false;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"untracked-\xff");
+        fs::write(repo.join(name), "untracked\n").unwrap();
+    }
+    let result =
+        crate::checkpoint::run_suspend_preflight(&spec, &mj_checkpoint::archive::SystemGit)
+            .unwrap();
+    assert!(result.raw);
+    let json = serde_json::to_value(result).unwrap();
+    assert_eq!(json["untracked"][0]["path"], "scratch.txt");
+    #[cfg(target_os = "linux")]
+    assert_eq!(json["untracked"][1]["path"], r#""untracked-\xFF""#);
+    assert_eq!(
+        json["untracked"].as_array().unwrap().len(),
+        1 + usize::from(cfg!(target_os = "linux"))
+    );
 }

@@ -3189,6 +3189,14 @@ fn raw_git_session_uses_origin_delta_raw_policy_and_removes_launch_record_on_des
             .unwrap(),
         CheckpointExportPolicy::OriginDeltaRaw
     );
+    let scratch = repo.join("scratch.txt");
+    std::fs::write(&scratch, "local work\n").unwrap();
+    let raw_preflight = controller
+        .suspend_preflight("raw-session", false, false, false, &ProcessExecutor)
+        .unwrap();
+    assert_eq!(raw_preflight.untracked_display_paths(), ["scratch.txt"]);
+    assert_eq!(raw_preflight.shown_consent(), Default::default());
+    assert!(scratch.exists());
     assert_eq!(
         controller
             .explicit_suspend_export_policy("plain-session")

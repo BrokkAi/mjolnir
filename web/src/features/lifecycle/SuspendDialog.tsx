@@ -134,7 +134,7 @@ export function SuspendDialog({
   const untrackedItems = preflight ? shownUntrackedItems(preflight) : [];
   const operations = preflight?.operations ?? [];
   const blockers = preflight?.blockers ?? [];
-  const needsUntracked = untrackedItems.length > 0;
+  const needsUntracked = untrackedItems.length > 0 && !preflight?.raw;
   const needsOperations = operations.length > 0;
   const blocked = blockers.length > 0 && !historyOnly;
   const confirmationMissing =
@@ -253,10 +253,10 @@ export function SuspendDialog({
 
             {untrackedItems.length > 0 && (
               <Section
-                title={`${untrackedItems.length} untracked item${untrackedItems.length === 1 ? '' : 's'} will not be kept`}
-                tone="danger"
+                title={`${untrackedItems.length} untracked item${untrackedItems.length === 1 ? '' : 's'} ${preflight.raw ? 'will stay in the raw checkout' : 'will not be kept'}`}
+                tone={preflight.raw ? 'normal' : 'danger'}
               >
-                <p className="text-xs text-muted">Ignored files are never kept.</p>
+                {needsUntracked && <p className="text-xs text-muted">Ignored files are never kept.</p>}
                 {preflight.untracked.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-fg">Files</p>
@@ -295,19 +295,21 @@ export function SuspendDialog({
                     )}
                   </div>
                 )}
-                <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
-                  <input
-                    type="checkbox"
-                    checked={acknowledgeUntracked}
-                    disabled={busy}
-                    onChange={event => setAcknowledgeUntracked(event.target.checked)}
-                    className="mt-0.5 size-4 shrink-0"
-                  />
-                  <span>
-                    I understand these untracked files, nested repositories, stashes and keep
-                    files will be discarded.
-                  </span>
-                </label>
+                {needsUntracked && (
+                  <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
+                    <input
+                      type="checkbox"
+                      checked={acknowledgeUntracked}
+                      disabled={busy}
+                      onChange={event => setAcknowledgeUntracked(event.target.checked)}
+                      className="mt-0.5 size-4 shrink-0"
+                    />
+                    <span>
+                      I understand these untracked files, nested repositories, stashes and keep
+                      files will be discarded.
+                    </span>
+                  </label>
+                )}
               </Section>
             )}
 
