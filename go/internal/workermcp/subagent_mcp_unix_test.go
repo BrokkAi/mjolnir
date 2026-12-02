@@ -368,7 +368,16 @@ func TestASpawnTheDaemonPickedUpButDidNotFinishIsStillPending(t *testing.T) {
 	if isError || subagentValue(value, "accepted") != true {
 		t.Fatal(value)
 	}
+	if status := subagentValue(value, "status"); status != "pending" {
+		t.Fatalf("status = %v", status)
+	}
+	if subagentText(value, "request_id") == "" {
+		t.Fatal(value)
+	}
 	note := subagentText(value, "note")
+	if !strings.Contains(note, "pending_spawns[].request_id") || !strings.Contains(note, "agents[].spawn_request_id") {
+		t.Fatal(note)
+	}
 	if !strings.Contains(note, "picked up this request but has not finished it") || !strings.Contains(note, "list_agents") {
 		t.Fatal(note)
 	}
@@ -397,16 +406,31 @@ func TestAnUnansweredCallBecomesAToolErrorInsteadOfHanging(t *testing.T) {
 	// Fake worker: consume the request, then hold the connection open
 	// without ever answering.
 	subagentSilentWorker(t, socket)
+	options := DefaultParentTools()
+	options.OrchestratorsEnabled = true
 	started := time.Now()
-	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
-		`{"name":"list_agents"}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond)
+	value, isError, err := callWithBudgetAndOptions(socket, core.SubagentMcpRoleParent,
+		json.RawMessage(`{"name":"spawn_orchestrator","arguments":{"task_name":"audit","instructions":"audit deps"}}`),
+		ProgressSilent(50*time.Millisecond),
+		func(core.SubagentToolAction) time.Duration { return 200 * time.Millisecond },
+		options, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(started); elapsed >= 1500*time.Millisecond {
 		t.Fatalf("the call must give up at its budget, took %v", elapsed)
 	}
-	if !isError || subagentText(value, "request_id") == "" {
+	if !isError {
+		t.Fatal(value)
+	}
+	if status := subagentValue(value, "status"); status != "confirmation_timed_out" {
+		t.Fatalf("status = %v", status)
+	}
+	if lookup := subagentText(value, "error"); !strings.Contains(lookup, "pending_spawns[].request_id") ||
+		!strings.Contains(lookup, "agents[].spawn_request_id") {
+		t.Fatal(lookup)
+	}
+	if subagentText(value, "request_id") == "" {
 		t.Fatal(value)
 	}
 	if refusal := subagentText(value, "error"); !strings.Contains(refusal, "did not answer") ||

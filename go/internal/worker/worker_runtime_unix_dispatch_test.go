@@ -172,11 +172,13 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 		checkpointExpiry    arrival = "CheckpointExpiry"
 		checkpointReady     arrival = "CheckpointReady"
 		closeAtReleasedCut  arrival = "CloseAtReleasedCut"
+		advancesThenStalls  arrival = "AdvancesThenStalls"
 	)
 	allowance := core.NativeSessionStartupTimeout
 	for _, arrival := range []arrival{
 		readyThenClear, readyThenRestart, expiryFirst, readyQueuedAtExpiry,
 		batchedRestart, checkpointExpiry, checkpointReady, closeAtReleasedCut,
+		advancesThenStalls,
 	} {
 		t.Run(string(arrival), func(t *testing.T) {
 			temp := t.TempDir()
@@ -239,6 +241,8 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				clock.advance(allowance - time.Second)
 			case readyQueuedAtExpiry:
 				clock.advance(allowance)
+			case advancesThenStalls:
+				clock.advance(allowance / 2)
 			default:
 				clock.advance(allowance + time.Second)
 			}
@@ -268,7 +272,44 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				state := guard.OperationalState()
 				return state.NativeSessionIsReady()
 			}
+			notFinished := func(description string) {
+				t.Helper()
+				time.Sleep(10 * time.Millisecond)
+				select {
+				case <-coordinator.Done():
+					result, _ := coordinator.Join(context.Background())
+					t.Fatalf("%s: the coordinator stopped: %v", description, result)
+				default:
+				}
+			}
 			switch arrival {
+			case advancesThenStalls:
+				initialized := core.RuntimeEventConnected{
+					ProtocolVersion: new(acpschema.ProtocolVersion(1)),
+					Capabilities:    &acpschema.AgentCapabilities{},
+				}
+				opened := core.RuntimeEventSessionStarted{NativeSessionID: "native"}
+				beforeDeadline := allowance - time.Second
+				// Each forward milestone re-arms the deadline from its
+				// arrival; wait for the coordinator to arm it, as the
+				// single-threaded Rust test sees before it advances.
+				sendTestEvent(eventsQueue, initialized)
+				startupConsumed(t, events, coordinator)
+				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
+				clock.advance(beforeDeadline)
+				notFinished("after initialization")
+				sendTestEvent(eventsQueue, opened)
+				startupConsumed(t, events, coordinator)
+				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
+				clock.advance(beforeDeadline)
+				notFinished("after the session opened")
+				// Neither a stale phase nor a duplicate opening extends the
+				// stall window.
+				sendTestEvent(eventsQueue, initialized)
+				sendTestEvent(eventsQueue, opened)
+				startupConsumed(t, events, coordinator)
+				time.Sleep(10 * time.Millisecond)
+				clock.advance(time.Second)
 			case checkpointExpiry:
 				sendTestEvent(eventsQueue, core.RuntimeEventConnected{})
 				startupConsumed(t, events, coordinator)
