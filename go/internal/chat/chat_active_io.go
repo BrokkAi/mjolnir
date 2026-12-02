@@ -366,18 +366,20 @@ func probeVoiceAvailability(ctx context.Context, preferred string) VoiceUpdateAv
 	if err != nil {
 		return VoiceUpdateAvailability{Err: err}
 	}
-	reply, err := daemon.Request(ctx, client.DaemonActionTranscriptionAvailable{PreferredProfile: preferred})
+	defer daemon.Close()
+	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return VoiceUpdateAvailability{Err: err}
 	}
-	if available, ok := reply.(client.DaemonReplyTranscriptionAvailable); ok {
-		if available.Available {
-			return VoiceUpdateAvailability{}
-		}
-		needsProfile := dictationNeedsACodexProfile
-		return VoiceUpdateAvailability{Unavailable: &needsProfile}
+	available, err := api.TranscriptionAvailable(ctx, preferred)
+	if err != nil {
+		return VoiceUpdateAvailability{Err: err}
 	}
-	return VoiceUpdateAvailability{Err: fmt.Errorf("unexpected transcription availability reply: %s", client.DaemonReplyDebug(reply))}
+	if available {
+		return VoiceUpdateAvailability{}
+	}
+	needsProfile := dictationNeedsACodexProfile
+	return VoiceUpdateAvailability{Unavailable: &needsProfile}
 }
 
 func (c *ActiveChat) applyVoiceUpdate(update VoiceUpdate) {

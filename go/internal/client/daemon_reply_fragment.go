@@ -1,4 +1,4 @@
-// Port of mj-client/src/daemon/chunk_bytes.rs.
+// Port of mj-client/src/daemon/reply_fragment.rs.
 
 // Binary reply fragments use one base64 string instead of JSON integers.
 
@@ -9,15 +9,15 @@ import (
 	"encoding/json"
 )
 
-// chunkBytesSerialize writes bytes as one standard, padded base64 JSON
+// replyFragmentSerialize writes bytes as one standard, padded base64 JSON
 // string. An empty or nil slice is "".
-func chunkBytesSerialize(bytes []byte) ([]byte, error) {
+func replyFragmentSerialize(bytes []byte) ([]byte, error) {
 	return daemonMarshalJSON(base64.StdEncoding.EncodeToString(bytes))
 }
 
-// chunkBytesDeserialize reads the base64 JSON string chunkBytesSerialize
+// replyFragmentDeserialize reads the base64 JSON string replyFragmentSerialize
 // writes.
-func chunkBytesDeserialize(data []byte) ([]byte, error) {
+func replyFragmentDeserialize(data []byte) ([]byte, error) {
 	var encoded string
 	if err := json.Unmarshal(data, &encoded); err != nil {
 		return nil, err

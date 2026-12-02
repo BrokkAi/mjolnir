@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -53,19 +57,63 @@ func httpTestReadRequest(listener net.Listener) (*httpTestRequest, error) {
 		conn.Close()
 		return nil, err
 	}
-	length := 0
-	if value := headers.Get("content-length"); value != "" {
-		if length, err = strconv.Atoi(value); err != nil {
-			conn.Close()
-			return nil, err
-		}
-	}
-	body := make([]byte, length)
-	if _, err := io.ReadFull(reader.R, body); err != nil {
+	body, err := httpTestReadBody(reader.R, headers)
+	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return &httpTestRequest{conn: conn, line: line, headers: headers, body: body}, nil
+}
+
+// httpTestReadBody reads a chunked body to its last chunk, or a body of
+// Content-Length bytes.
+func httpTestReadBody(reader *bufio.Reader, headers textproto.MIMEHeader) ([]byte, error) {
+	var body []byte
+	if headers.Get("transfer-encoding") == "chunked" {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return nil, err
+			}
+			length, err := strconv.ParseUint(strings.TrimRight(line, "\r\n"), 16, 64)
+			if err != nil {
+				return nil, err
+			}
+			if length == 0 {
+				end, err := reader.ReadString('\n')
+				if err != nil {
+					return nil, err
+				}
+				if end != "\r\n" {
+					return nil, fmt.Errorf("chunked body ends with %q", end)
+				}
+				return body, nil
+			}
+			offset := len(body)
+			body = append(body, make([]byte, length)...)
+			if _, err := io.ReadFull(reader, body[offset:]); err != nil {
+				return nil, err
+			}
+			end := make([]byte, 2)
+			if _, err := io.ReadFull(reader, end); err != nil {
+				return nil, err
+			}
+			if string(end) != "\r\n" {
+				return nil, fmt.Errorf("chunk ends with %q", end)
+			}
+		}
+	}
+	if value := headers.Get("content-length"); value != "" {
+		length, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, err
+		}
+		body = make([]byte, length)
+		if _, err := io.ReadFull(reader, body); err != nil {
+			return nil, err
+		}
+	}
+	return body, nil
 }
 
 // httpTestRespond answers request and closes its connection.
@@ -142,6 +190,104 @@ func httpTestWaitServer(t *testing.T, ctx context.Context, done <-chan error) {
 		}
 	case <-ctx.Done():
 		t.Fatal("the server did not finish")
+	}
+}
+
+func TestImportRewindsAfterExplicitHandoffAndRefreshesTheEndpoint(t *testing.T) {
+	initial := httpTestListen(t)
+	replacement := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, initial, replacement)
+	var session core.SessionRecord
+	if err := json.Unmarshal([]byte(`{
+		"id": "import-session",
+		"title": "Imported",
+		"harness_kind": "codex",
+		"last_profile": "codex",
+		"bundle_id": "project",
+		"target_template_id": "local",
+		"state": "stopped",
+		"created_at": "2026-01-01T00:00:00Z",
+		"updated_at": "2026-01-01T00:00:00Z"
+	}`), &session); err != nil {
+		t.Fatal(err)
+	}
+	metadata := ImportSessionMetadata{Session: session, Bundle: nil}
+	archive := bytes.Repeat([]byte{0x27}, 128*1024)
+	staged := filepath.Join(t.TempDir(), "archive")
+	if err := os.WriteFile(staged, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var phases []bool
+	serverDone := httpTestServe(func() error {
+		request, err := httpTestReadRequest(initial)
+		if err != nil {
+			return err
+		}
+		first := request.body
+		if request.line != "POST /api/v1/sessions/import HTTP/1.1" {
+			request.conn.Close()
+			return fmt.Errorf("request line %q", request.line)
+		}
+		if authorization := request.headers.Get("Authorization"); authorization != "Bearer endpoint-secret" {
+			request.conn.Close()
+			return fmt.Errorf("authorization %q", authorization)
+		}
+		headerLen := int(binary.BigEndian.Uint32(first[:4]))
+		if !bytes.Equal(first[4+headerLen:], archive) {
+			request.conn.Close()
+			return errors.New("the archive after the header differs")
+		}
+		var header map[string]any
+		if err := json.Unmarshal(first[4:4+headerLen], &header); err != nil {
+			request.conn.Close()
+			return err
+		}
+		if id := header["session"].(map[string]any)["id"]; id != "import-session" {
+			request.conn.Close()
+			return fmt.Errorf("session id %v", id)
+		}
+		if err := httpTestRespond(request, httpTestUnavailable, httpTestHandoff); err != nil {
+			return err
+		}
+
+		request, err = httpTestReadRequest(replacement)
+		if err != nil {
+			return err
+		}
+		if request.line != "POST /replacement/api/v1/sessions/import HTTP/1.1" {
+			request.conn.Close()
+			return fmt.Errorf("replay line %q", request.line)
+		}
+		if authorization := request.headers.Get("Authorization"); authorization != "Bearer replacement-secret" {
+			request.conn.Close()
+			return fmt.Errorf("replay authorization %q", authorization)
+		}
+		if !bytes.Equal(request.body, first) {
+			request.conn.Close()
+			return errors.New("the replay differs from the first request")
+		}
+		return httpTestRespond(request, "204 No Content", "")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = client.ImportSessionObserved(ctx, metadata, file, func(_ context.Context, uploading bool) error {
+		phases = append(phases, uploading)
+		return nil
+	}, nil)
+	httpTestWaitServer(t, ctx, serverDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(phases, []bool{true, false, true, false}) {
+		t.Fatalf("phases %v", phases)
+	}
+	if count := reconnects.Load(); count != 2 {
+		t.Fatalf("%d reconnect probes, want 2", count)
 	}
 }
 
