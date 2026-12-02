@@ -519,9 +519,17 @@ func TestDockerPreflightSaysInOneSentenceWhyDockerCannotRunSessions(t *testing.T
 
 	stopped := newPodmanPreflightExecutor(core.CommandOutput{
 		Status: 1,
+		Stdout: []byte(`{"ServerVersion":"","OSType":"","MemoryLimit":false}`),
 		Stderr: []byte("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n"),
 	})
 	_, err = VerifyLocalDocker(stopped)
+	if err == nil {
+		t.Fatal("a stopped daemon passed the Docker preflight")
+	}
+	unavailable = DockerUnavailable{}
+	if !errors.As(err, &unavailable) || unavailable.Kind != DockerUnavailableNotRunning {
+		t.Fatalf("%#v", err)
+	}
 	message := err.Error()
 	if !strings.HasPrefix(message, "Docker is installed, but its daemon is not running.") {
 		t.Fatal(message)
@@ -532,12 +540,79 @@ func TestDockerPreflightSaysInOneSentenceWhyDockerCannotRunSessions(t *testing.T
 
 	refused := newPodmanPreflightExecutor(core.CommandOutput{
 		Status: 1,
+		Stdout: []byte(`{"ServerVersion":"","OSType":"","MemoryLimit":false}`),
 		Stderr: []byte("permission denied while trying to connect to the Docker daemon socket\n"),
 	})
 	_, err = VerifyLocalDocker(refused)
+	if err == nil {
+		t.Fatal("a refused socket passed the Docker preflight")
+	}
+	unavailable = DockerUnavailable{}
+	if !errors.As(err, &unavailable) || unavailable.Kind != DockerUnavailableNotAnswering || unavailable.Status != 1 {
+		t.Fatalf("%#v", err)
+	}
 	message = err.Error()
-	if !strings.HasPrefix(message, "Docker did not answer its check on this host: `docker version` exited with status 1: permission denied") {
+	if !strings.HasPrefix(message, "Docker did not answer its check on this host: `docker info` exited with status 1: permission denied") {
 		t.Fatal(message)
+	}
+}
+
+func TestDockerPreflightDistinguishesUnenforceableLimitsFromUnknownCapabilities(t *testing.T) {
+	cpu, memory := CgroupLimitCPU, CgroupLimitMemory
+	for _, testCase := range []struct {
+		driver       string
+		version      string
+		rootless     bool
+		capabilities string
+		expected     []CgroupLimit
+	}{
+		{"systemd", "2", true, `{"CpuCfsQuota":false,"CpuCfsPeriod":true,"MemoryLimit":true}`, []CgroupLimit{cpu}},
+		{"systemd", "2", true, `{"CpuCfsQuota":true,"CpuCfsPeriod":true,"MemoryLimit":false}`, []CgroupLimit{memory}},
+		{"systemd", "2", true, `{"CpuCfsPeriod":false,"MemoryLimit":false}`, []CgroupLimit{cpu, memory}},
+		{"none", "2", false, `{"CpuCfsQuota":false,"CpuCfsPeriod":false,"MemoryLimit":false}`, []CgroupLimit{cpu, memory}},
+		{"none", "1", false, `{"CpuCfsQuota":false,"CpuCfsPeriod":false,"MemoryLimit":false}`, []CgroupLimit{cpu, memory}},
+		{"none", "2", false, "{}", []CgroupLimit{}},
+		{"systemd", "2", true, `{"CpuCfsQuota":"false","MemoryLimit":null}`, []CgroupLimit{}},
+		{"systemd", "2", false, `{"CpuCfsQuota":false,"MemoryLimit":false}`, []CgroupLimit{}},
+		{"cgroupfs", "1", true, `{"CpuCfsQuota":false,"MemoryLimit":false}`, []CgroupLimit{}},
+	} {
+		var info map[string]any
+		if err := json.Unmarshal([]byte(testCase.capabilities), &info); err != nil {
+			t.Fatal(err)
+		}
+		info["ServerVersion"] = "27.5.1"
+		info["OSType"] = "linux"
+		info["CgroupDriver"] = testCase.driver
+		info["CgroupVersion"] = testCase.version
+		if testCase.rootless {
+			info["SecurityOptions"] = []string{"name=seccomp,profile=builtin", "name=rootless"}
+		}
+		encoded, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executor := newPodmanPreflightExecutor(podmanOutput(string(encoded)))
+		preflight, err := VerifyLocalDocker(executor)
+		if err != nil {
+			t.Fatalf("%s: %v", encoded, err)
+		}
+		if !slices.Equal(preflight.Cgroups.UnenforceableLimits, testCase.expected) {
+			t.Fatalf("%s: limits %v, want %v", encoded, preflight.Cgroups.UnenforceableLimits, testCase.expected)
+		}
+		if (len(preflight.Warnings) == 0) != (len(testCase.expected) == 0) {
+			t.Fatalf("%s: warnings %v", encoded, preflight.Warnings)
+		}
+		for _, warning := range preflight.Warnings {
+			if !strings.HasPrefix(warning.Detail, "Rootless Docker") {
+				t.Fatal(warning.Detail)
+			}
+			if strings.Contains(warning.Remediation, "Enable cgroup v2") != (testCase.version == "1") {
+				t.Fatal(warning.Remediation)
+			}
+			if !strings.Contains(warning.Remediation, "Delegate=pids memory cpu") {
+				t.Fatal(warning.Remediation)
+			}
+		}
 	}
 }
 

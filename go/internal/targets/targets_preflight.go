@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,22 +44,23 @@ func managedResourceIdentityArgs(kind managedResourceKind, sessionID string) []s
 	panic(fmt.Sprintf("unknown managed resource kind %d", kind))
 }
 
-// PodmanPreflight is what a passing rootless Podman preflight found.
-type PodmanPreflight struct {
+// ContainerPreflight is what a passing container engine preflight found.
+type ContainerPreflight struct {
 	Version string
 	// Warnings are non-fatal host configuration problems that can make
 	// sessions fragile.
-	Warnings []PodmanPreflightWarning
+	Warnings []ContainerPreflightWarning
+	Cgroups  CgroupCapabilities
 }
 
-// PodmanPreflightWarning is one non-fatal host configuration problem.
-type PodmanPreflightWarning struct {
+// ContainerPreflightWarning is one non-fatal host configuration problem.
+type ContainerPreflightWarning struct {
 	Detail      string
 	Remediation string
 }
 
 // Notice is the warning as one notice line.
-func (w PodmanPreflightWarning) Notice() string {
+func (w ContainerPreflightWarning) Notice() string {
 	return w.Detail + " " + w.Remediation
 }
 
@@ -104,13 +107,8 @@ func (h podmanHost) command(args []string, purpose string) core.CommandSpec {
 //
 // This intentionally never pulls an image. Image availability is verified by
 // `mj doctor --smoke` and by the subsequent target creation command.
-func VerifyLocalPodman(executor core.CommandExecutor) (PodmanPreflight, error) {
+func VerifyLocalPodman(executor core.CommandExecutor) (ContainerPreflight, error) {
 	return verifyPodman(podmanHost{}, executor)
-}
-
-// DockerPreflight is what a passing Docker preflight found.
-type DockerPreflight struct {
-	Version string
 }
 
 // VerifyLocalDocker verifies that the Docker CLI can reach a Linux Docker
@@ -118,7 +116,7 @@ type DockerPreflight struct {
 //
 // Image and OverlayFS support are exercised by `mj doctor --smoke`; this fast
 // probe runs before every launch and never pulls an image.
-func VerifyLocalDocker(executor core.CommandExecutor) (DockerPreflight, error) {
+func VerifyLocalDocker(executor core.CommandExecutor) (ContainerPreflight, error) {
 	return verifyDocker(nil, executor)
 }
 
@@ -254,13 +252,13 @@ func appleContainerOutput(output *core.CommandOutput) string {
 
 // VerifySSHDocker verifies that the Docker CLI on an SSH host can reach a
 // Linux Docker daemon.
-func VerifySSHDocker(ssh *core.SshTarget, executor core.CommandExecutor) (DockerPreflight, error) {
+func VerifySSHDocker(ssh *core.SshTarget, executor core.CommandExecutor) (ContainerPreflight, error) {
 	if err := core.ValidateSSH(ssh); err != nil {
-		return DockerPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 	preflight, err := verifyDocker(ssh, executor)
 	if err != nil {
-		return DockerPreflight{}, fmt.Errorf("Docker preflight on %s failed; run docker info on that SSH host: %w", ssh.Destination, err)
+		return ContainerPreflight{}, fmt.Errorf("Docker preflight on %s failed; run docker info on that SSH host: %w", ssh.Destination, err)
 	}
 	return preflight, nil
 }
@@ -540,11 +538,11 @@ func (d DockerUnavailable) Error() string {
 	case DockerUnavailableNotRunning:
 		message := "Docker is installed, but its daemon is not running."
 		if d.Reported != "" {
-			message += " `docker version` said: " + d.Reported
+			message += " `docker info` said: " + d.Reported
 		}
 		return message
 	default:
-		message := fmt.Sprintf("Docker did not answer its check on this host: `docker version` exited with status %d", d.Status)
+		message := fmt.Sprintf("Docker did not answer its check on this host: `docker info` exited with status %d", d.Status)
 		if d.Reported != "" {
 			message += ": " + d.Reported
 		}
@@ -565,17 +563,12 @@ func isMissingProgram(err error) bool {
 	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
 }
 
-// DockerServerVersion is the command the Docker check runs: it answers only
-// when a daemon does.
-var DockerServerVersion = [4]string{
-	"docker",
-	"version",
-	"--format",
-	"{{.Server.Version}} {{.Server.Os}}",
-}
+// DockerServerInfo is the command the Docker check runs: it answers only when
+// a daemon does.
+var DockerServerInfo = [4]string{"docker", "info", "--format", "{{json .}}"}
 
-func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (DockerPreflight, error) {
-	command := core.NewCommandSpec(DockerServerVersion[0], DockerServerVersion[1:]).
+func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (ContainerPreflight, error) {
+	command := core.NewCommandSpec(DockerServerInfo[0], DockerServerInfo[1:]).
 		WithPurpose("check Docker daemon").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
 	if ssh != nil {
@@ -587,35 +580,71 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (DockerPre
 		// checks report; only a local one means Docker is not installed.
 		// The cause stays in the chain for callers that classify it.
 		if ssh == nil && isMissingProgram(err) {
-			return DockerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotInstalled, source: err}
+			return ContainerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotInstalled, source: err}
 		}
-		return DockerPreflight{}, fmt.Errorf("Docker preflight failed: run `docker info` as the user running Mjolnir: %w", err)
+		return ContainerPreflight{}, fmt.Errorf("Docker preflight failed: run `docker info` as the user running Mjolnir: %w", err)
 	}
 	if output.Status != 0 {
 		reported := strings.TrimSpace(preflightLossy(output.Stderr))
 		if ssh == nil {
 			if dockerDaemonNotRunning(reported) {
-				return DockerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotRunning, Reported: reported}
+				return ContainerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotRunning, Reported: reported}
 			}
-			return DockerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotAnswering, Status: output.Status, Reported: reported}
+			return ContainerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotAnswering, Status: output.Status, Reported: reported}
 		}
-		return DockerPreflight{}, fmt.Errorf("Docker preflight failed: `docker version` exited with status %d: %s. Run `docker info` as the user running Mjolnir. See %s.",
+		return ContainerPreflight{}, fmt.Errorf("Docker preflight failed: `docker info` exited with status %d: %s. Run `docker info` as the user running Mjolnir. See %s.",
 			output.Status, reported, DockerDocumentationURL)
 	}
-	reported := preflightLossy(output.Stdout)
-	fields := strings.Fields(reported)
-	var version, os string
-	if len(fields) > 0 {
-		version = fields[0]
+	info, err := preflightDecodeJSON(output.Stdout)
+	if err != nil {
+		return ContainerPreflight{}, fmt.Errorf("Docker preflight failed: `docker info` returned unparsable JSON: %w", err)
 	}
-	if len(fields) > 1 {
-		os = fields[1]
+	version, _ := preflightPointer(info, "ServerVersion").(string)
+	if os, _ := preflightPointer(info, "OSType").(string); version == "" || os != "linux" {
+		return ContainerPreflight{}, fmt.Errorf("Docker preflight failed: expected a Linux Docker daemon, got version %s and OS %s. See %s.",
+			core.RustDebugString(version), preflightDisplayJSON(preflightPointer(info, "OSType")), DockerDocumentationURL)
 	}
-	if version == "" || os != "linux" {
-		return DockerPreflight{}, fmt.Errorf("Docker preflight failed: expected a Linux Docker daemon, got %s. See %s.",
-			core.RustDebugString(strings.TrimSpace(reported)), DockerDocumentationURL)
+	driver, _ := preflightPointer(info, "CgroupDriver").(string)
+	noDriver := driver == "none"
+	rootless := noDriver
+	if options, ok := preflightPointer(info, "SecurityOptions").([]any); ok && !rootless {
+		for _, option := range options {
+			if name, ok := option.(string); ok && name == "name=rootless" {
+				rootless = true
+				break
+			}
+		}
 	}
-	return DockerPreflight{Version: version}, nil
+	cgroupVersion, _ := preflightPointer(info, "CgroupVersion").(string)
+	var cgroups CgroupCapabilities
+	if rootless && (cgroupVersion == "2" || noDriver) {
+		unsupported := func(field string) bool {
+			supported, ok := preflightPointer(info, field).(bool)
+			return ok && !supported
+		}
+		if unsupported("CpuCfsQuota") || unsupported("CpuCfsPeriod") {
+			cgroups.UnenforceableLimits = append(cgroups.UnenforceableLimits, CgroupLimitCPU)
+		}
+		if unsupported("MemoryLimit") {
+			cgroups.UnenforceableLimits = append(cgroups.UnenforceableLimits, CgroupLimitMemory)
+		}
+		cgroups.needsCgroupV2 = cgroupVersion == "1"
+	}
+	var warnings []ContainerPreflightWarning
+	if warning := cgroups.warning("Docker", ssh); warning != nil {
+		warnings = append(warnings, *warning)
+	}
+	return ContainerPreflight{Version: version, Warnings: warnings, Cgroups: cgroups}, nil
+}
+
+// preflightDisplayJSON is serde_json::Value's Display: compact JSON, `null`
+// for an absent member.
+func preflightDisplayJSON(value any) string {
+	encoded, err := core.SerdeJSON(value)
+	if err != nil {
+		panic(fmt.Sprintf("a decoded JSON value serializes: %v", err))
+	}
+	return string(encoded)
 }
 
 // VerifySSHPodman verifies the same rootless Podman preconditions on an SSH
@@ -623,17 +652,17 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (DockerPre
 //
 // The probes run through the noninteractive SSH options, so an unreachable
 // host fails fast instead of blocking doctor or session preflight.
-func VerifySSHPodman(ssh *core.SshTarget, executor core.CommandExecutor) (PodmanPreflight, error) {
+func VerifySSHPodman(ssh *core.SshTarget, executor core.CommandExecutor) (ContainerPreflight, error) {
 	host := podmanHost{ssh: ssh}
 	if err := core.ValidateSSH(ssh); err != nil {
-		return PodmanPreflight{}, fmt.Errorf("%s: the configured SSH destination is unusable (%s). Set a valid `host` (and optional `user`) for this ssh-podman target. See %s.",
+		return ContainerPreflight{}, fmt.Errorf("%s: the configured SSH destination is unusable (%s). Set a valid `host` (and optional `user`) for this ssh-podman target. See %s.",
 			host.failure(), err, PodmanDocumentationURL)
 	}
 	// One SSH round trip carries every probe; a remote shell runs them in
 	// sequence and frames each result so the checks below stay unchanged.
 	probes, err := runSSHPodmanProbes(host, executor)
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 	platform, ok := probes[platformProbeKey]
 	macosHost := ok && platform.Status == 0 && string(preflightTrimASCII(platform.Stdout)) == "Darwin"
@@ -646,7 +675,7 @@ func VerifySSHPodman(ssh *core.SshTarget, executor core.CommandExecutor) (Podman
 		return checkPodmanProbeStatus(host, probe, output)
 	})
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 	// Lingering is systemd's: a Mac has no `loginctl`, and its engine is the
 	// Podman machine rather than a user service.
@@ -824,7 +853,7 @@ func (c PodmanPostcondition) Remediation() string {
 	}
 }
 
-func verifyPodman(host podmanHost, executor core.CommandExecutor) (PodmanPreflight, error) {
+func verifyPodman(host podmanHost, executor core.CommandExecutor) (ContainerPreflight, error) {
 	return verifyPodmanProbes(host, runtime.GOOS == "darwin", func(probe PodmanProbe) (core.CommandOutput, error) {
 		return executePodmanProbe(executor, host, probe)
 	})
@@ -836,27 +865,27 @@ func verifyPodman(host podmanHost, executor core.CommandExecutor) (PodmanPreflig
 //
 // macosHost says the host running `podman` is a Mac, whose engine is always
 // its Podman machine.
-func verifyPodmanProbes(host podmanHost, macosHost bool, probeOutput func(PodmanProbe) (core.CommandOutput, error)) (PodmanPreflight, error) {
+func verifyPodmanProbes(host podmanHost, macosHost bool, probeOutput func(PodmanProbe) (core.CommandOutput, error)) (ContainerPreflight, error) {
 	versionOutput, err := probeOutput(PodmanProbeVersion)
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 	version, err := parsePodmanVersion(host, versionOutput.Stdout)
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 
 	infoOutput, err := probeOutput(PodmanProbeInfo)
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 	info, err := parsePodmanInfo(host, infoOutput.Stdout)
 	if err != nil {
-		return PodmanPreflight{}, err
+		return ContainerPreflight{}, err
 	}
 
 	if !info.rootless {
-		return PodmanPreflight{}, probeFailure(host, PodmanPostconditionRootless, fmt.Sprintf(
+		return ContainerPreflight{}, probeFailure(host, PodmanPostconditionRootless, fmt.Sprintf(
 			"%s: %s was not met. `podman info` reports rootful mode.",
 			host.failure(), PodmanPostconditionRootless.statement()))
 	}
@@ -867,30 +896,28 @@ func verifyPodmanProbes(host podmanHost, macosHost bool, probeOutput func(Podman
 	// connection points this target at another host's engine, whose paths and
 	// containers are not the ones Mjolnir records.
 	if info.serviceIsRemote && !macosHost {
-		return PodmanPreflight{}, probeFailure(host, PodmanPostconditionRemote, fmt.Sprintf(
+		return ContainerPreflight{}, probeFailure(host, PodmanPostconditionRemote, fmt.Sprintf(
 			"%s: %s was not met. `podman info` reports serviceIsRemote=true.",
 			host.failure(), PodmanPostconditionRemote.statement()))
 	}
 
 	for _, containerID := range []uint64{0, 1} {
 		if !info.coversUID(containerID) {
-			return PodmanPreflight{}, probeFailure(host, PodmanPostconditionUIDMap, fmt.Sprintf(
+			return ContainerPreflight{}, probeFailure(host, PodmanPostconditionUIDMap, fmt.Sprintf(
 				"%s: %s was not met. `podman info` reports UID map %s.",
 				host.failure(), PodmanPostconditionUIDMap.statement(), info.uidMapDescription()))
 		}
 	}
 
-	var warnings []PodmanPreflightWarning
-	if len(info.unenforceableLimits) != 0 {
-		warnings = append(warnings, PodmanPreflightWarning{
-			Detail:      UnenforceableLimitsDetail(info.unenforceableLimits),
-			Remediation: host.remediationScope() + CgroupDelegationRemediation,
-		})
+	var warnings []ContainerPreflightWarning
+	cgroups := CgroupCapabilities{UnenforceableLimits: info.unenforceableLimits}
+	if warning := cgroups.warning("Podman", host.ssh); warning != nil {
+		warnings = append(warnings, *warning)
 	}
-	return PodmanPreflight{Version: version, Warnings: warnings}, nil
+	return ContainerPreflight{Version: version, Warnings: warnings, Cgroups: cgroups}, nil
 }
 
-// CgroupLimit is a session container limit that rootless Podman applies
+// CgroupLimit is a session container limit that a rootless engine applies
 // through a cgroup v2 controller, which systemd must delegate to the user's
 // session.
 type CgroupLimit int
@@ -912,8 +939,7 @@ func (l CgroupLimit) controller() string {
 	}
 }
 
-// RunFlagPrefix is the `podman run` flag, as `backend_container` writes it,
-// `--cpus=4`.
+// RunFlagPrefix is the run flag prefix used by `backend_container`.
 func (l CgroupLimit) RunFlagPrefix() string {
 	switch l {
 	case CgroupLimitCPU:
@@ -923,25 +949,91 @@ func (l CgroupLimit) RunFlagPrefix() string {
 	}
 }
 
-// CgroupDelegationRemediation: openSUSE and SLE ship `Delegate=` for
+// cgroupDelegationRemediation: openSUSE and SLE ship `Delegate=` for
 // `user@.service`, so their rootless Podman runs with only the pids
 // controller. runc then fails every container that sets `--cpus` or
 // `--memory`, naming a missing `cpu.max` or `memory.swap.max`.
-const CgroupDelegationRemediation = "To enforce them, have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again."
+const cgroupDelegationRemediation = "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again."
 
-// UnenforceableLimitsDetail says which session limits rootless Podman cannot
-// enforce, and why.
-func UnenforceableLimitsDetail(limits []CgroupLimit) string {
-	names := make([]string, len(limits))
-	for i, limit := range limits {
+// CgroupCapabilities is what an engine's preflight learned about the cgroup
+// limits it can enforce.
+type CgroupCapabilities struct {
+	UnenforceableLimits []CgroupLimit
+	needsCgroupV2       bool
+}
+
+// warning is the preflight warning for the limits engine cannot enforce, or
+// nil when it enforces them all. A nil ssh is this host.
+func (c *CgroupCapabilities) warning(engine string, ssh *core.SshTarget) *ContainerPreflightWarning {
+	if len(c.UnenforceableLimits) == 0 {
+		return nil
+	}
+	names := make([]string, len(c.UnenforceableLimits))
+	for i, limit := range c.UnenforceableLimits {
 		names[i] = limit.controller()
 	}
 	controllers := strings.Join(names, " and ")
-	noun := "controllers"
-	if len(limits) == 1 {
-		noun = "controller"
+	scope := ""
+	if ssh != nil {
+		scope = fmt.Sprintf("On %s: ", ssh.Destination)
 	}
-	return fmt.Sprintf("Rootless Podman cannot enforce session %s limits because systemd does not delegate the %s cgroup %s to this user, so sessions start without them.", controllers, controllers, noun)
+	upgrade := ""
+	if c.needsCgroupV2 {
+		upgrade = "Enable cgroup v2, then configure delegation. "
+	}
+	restart := ""
+	if engine == "Docker" {
+		restart = " Restart the user Docker service after changing delegation."
+	}
+	return &ContainerPreflightWarning{
+		Detail:      fmt.Sprintf("Rootless %s cannot enforce session %s limits with its current cgroup configuration, so sessions start without them.", engine, controllers),
+		Remediation: scope + upgrade + cgroupDelegationRemediation + restart,
+	}
+}
+
+// UnenforceableContainerLimits identifies and reports requested limits the
+// destination engine cannot enforce. Reuse capabilities from launch preflight
+// when the engine was just checked; a nil preflight asks the engine.
+func UnenforceableContainerLimits(host *core.ImageHost, preflight *CgroupCapabilities, requested func(CgroupLimit) bool, executor core.CommandExecutor) []CgroupLimit {
+	var engine string
+	var ssh *core.SshTarget
+	switch host.Kind {
+	case core.ImageHostLocalPodman:
+		engine = "Podman"
+	case core.ImageHostSshPodman:
+		engine, ssh = "Podman", host.SSH
+	case core.ImageHostLocalDocker:
+		engine = "Docker"
+	case core.ImageHostSshDocker:
+		engine, ssh = "Docker", host.SSH
+	default:
+		return nil
+	}
+	if !slices.ContainsFunc(CgroupLimitAll[:], requested) {
+		return nil
+	}
+	var cgroups CgroupCapabilities
+	if preflight != nil {
+		cgroups = CgroupCapabilities{
+			UnenforceableLimits: slices.Clone(preflight.UnenforceableLimits),
+			needsCgroupV2:       preflight.needsCgroupV2,
+		}
+	} else {
+		probed, err := probeContainerUnenforceableLimits(host, executor)
+		if err != nil {
+			slog.Warn("could not read cgroup capabilities; keeping container limits", "host", host.Label(), "error", err.Error())
+			executor.NotifyNotice(fmt.Sprintf("Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s", host.Label(), err))
+			return nil
+		}
+		cgroups = probed
+	}
+	cgroups.UnenforceableLimits = slices.DeleteFunc(cgroups.UnenforceableLimits, func(limit CgroupLimit) bool {
+		return !requested(limit)
+	})
+	if warning := cgroups.warning(engine, ssh); warning != nil {
+		executor.NotifyNotice(warning.Notice())
+	}
+	return cgroups.UnenforceableLimits
 }
 
 // unenforceableLimits is the limits Podman cannot enforce, read from the
@@ -973,22 +1065,42 @@ func unenforceableLimits(host any) []CgroupLimit {
 	return limits
 }
 
-// ProbePodmanUnenforceableLimits asks the Podman that will run a container
-// which limits it cannot enforce. A nil ssh asks this host's Podman.
-func ProbePodmanUnenforceableLimits(ssh *core.SshTarget, executor core.CommandExecutor) ([]CgroupLimit, error) {
-	command := podmanHost{ssh: ssh}.command([]string{"podman", "info", "--format", "{{json .Host}}"}, "check Podman cgroup controllers")
+// probeContainerUnenforceableLimits asks the engine that will run the
+// container which limits it can enforce.
+func probeContainerUnenforceableLimits(host *core.ImageHost, executor core.CommandExecutor) (CgroupCapabilities, error) {
+	var podman podmanHost
+	switch host.Kind {
+	case core.ImageHostLocalPodman:
+	case core.ImageHostSshPodman:
+		podman = podmanHost{ssh: host.SSH}
+	case core.ImageHostLocalDocker:
+		preflight, err := verifyDocker(nil, executor)
+		if err != nil {
+			return CgroupCapabilities{}, err
+		}
+		return preflight.Cgroups, nil
+	case core.ImageHostSshDocker:
+		preflight, err := verifyDocker(host.SSH, executor)
+		if err != nil {
+			return CgroupCapabilities{}, err
+		}
+		return preflight.Cgroups, nil
+	default:
+		return CgroupCapabilities{}, nil
+	}
+	command := podman.command([]string{"podman", "info", "--format", "{{json .Host}}"}, "check Podman cgroup controllers")
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return nil, err
+		return CgroupCapabilities{}, err
 	}
 	if output.Status != 0 {
-		return nil, fmt.Errorf("`podman info` failed with status %d: %s", output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
+		return CgroupCapabilities{}, fmt.Errorf("`podman info` failed with status %d: %s", output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
 	}
-	var host any
-	if err := json.Unmarshal(output.Stdout, &host); err != nil {
-		return nil, fmt.Errorf("`podman info --format '{{json .Host}}'` returned unparsable output: %w", err)
+	var info any
+	if err := json.Unmarshal(output.Stdout, &info); err != nil {
+		return CgroupCapabilities{}, fmt.Errorf("`podman info --format '{{json .Host}}'` returned unparsable output: %w", err)
 	}
-	return unenforceableLimits(host), nil
+	return CgroupCapabilities{UnenforceableLimits: unenforceableLimits(info)}, nil
 }
 
 // podmanInfo is the parts of `podman info` the preflight checks.
@@ -1118,7 +1230,7 @@ func podmanInfoFailure(host podmanHost, observation string) error {
 // sshPodmanLingerWarning reports either an explicitly unsafe systemd setting
 // or an unavailable durability check. Neither condition makes an otherwise
 // usable target fail. A nil output means the probe's result was missing.
-func sshPodmanLingerWarning(ssh *core.SshTarget, output *core.CommandOutput) *PodmanPreflightWarning {
+func sshPodmanLingerWarning(ssh *core.SshTarget, output *core.CommandOutput) *ContainerPreflightWarning {
 	if output == nil {
 		warning := lingerUnavailableWarning(ssh, "the probe could not run: the preflight output did not include it")
 		return &warning
@@ -1129,7 +1241,7 @@ func sshPodmanLingerWarning(ssh *core.SshTarget, output *core.CommandOutput) *Po
 	case output.Status == 0 && value == "yes":
 		return nil
 	case output.Status == 0 && value == "no":
-		return &PodmanPreflightWarning{
+		return &ContainerPreflightWarning{
 			Detail:      fmt.Sprintf("Remote user lingering is disabled on %s; SSH-Podman sessions may be terminated when the last SSH connection closes.", ssh.Destination),
 			Remediation: fmt.Sprintf("On %s, run `sudo loginctl enable-linger \"$(id -un)\"`.", ssh.Destination),
 		}
@@ -1160,8 +1272,8 @@ func preflightASCIILower(text string) string {
 	return string(lowered)
 }
 
-func lingerUnavailableWarning(ssh *core.SshTarget, reason string) PodmanPreflightWarning {
-	return PodmanPreflightWarning{
+func lingerUnavailableWarning(ssh *core.SshTarget, reason string) ContainerPreflightWarning {
+	return ContainerPreflightWarning{
 		Detail:      fmt.Sprintf("Remote user-manager durability check is unavailable on %s because %s. Mjolnir cannot verify whether rootless Podman sessions survive logout.", ssh.Destination, reason),
 		Remediation: fmt.Sprintf("Configure %s's service manager to keep the user and rootless Podman services running after logout; if it uses systemd, make `loginctl` available and enable lingering.", ssh.Destination),
 	}

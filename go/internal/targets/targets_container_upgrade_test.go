@@ -221,6 +221,82 @@ func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testi
 	}
 }
 
+func TestReplacementDropsOnlyTheLimitsTheDestinationCannotEnforce(t *testing.T) {
+	skipOnWindows(t, "Unix only")
+	sessionID := "55555555555555555555555555555555"
+	for _, testCase := range []struct {
+		engine  string
+		info    string
+		dropped string
+		kept    string
+	}{
+		{
+			"podman",
+			`{"cgroupVersion":"v2","cgroupControllers":["pids","cpu"]}`,
+			"--memory",
+			"--cpus",
+		},
+		{
+			"docker",
+			`{"ServerVersion":"27.5.1","OSType":"linux","SecurityOptions":["name=rootless"],"CgroupVersion":"2","CgroupDriver":"systemd","CpuCfsQuota":false,"MemoryLimit":true}`,
+			"--cpus",
+			"--memory",
+		},
+	} {
+		plan := ContainerUpgradeTestPlan(sessionID)
+		plan.SourceID = "source-id"
+		plan.mounts = nil
+		plan.memory = 8 * 1024 * 1024 * 1024
+		plan.nanoCpus = 4_000_000_000
+		if testCase.engine == "docker" {
+			plan.Locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: plan.Name}
+		}
+		var backup []map[string]any
+		if err := json.Unmarshal([]byte(retainedInspection([]string{})), &backup); err != nil {
+			t.Fatal(err)
+		}
+		backup[0]["Config"].(map[string]any)["Labels"].(map[string]any)["dev.mj.session"] = sessionID
+		backup[0]["State"].(map[string]any)["Running"] = false
+		encoded, err := json.Marshal(backup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failure := func(message string) core.CommandOutput {
+			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte(message)}
+		}
+		executor := newPodmanPreflightExecutor(
+			failure("no such container"),
+			podmanOutput(string(encoded)),
+			podmanOutput(testCase.info),
+			failure("fixture stops after capturing the run command"),
+		)
+		err = plan.Replace(sessionID, executor)
+		if err == nil || !strings.Contains(err.Error(), "fixture stops") {
+			t.Fatalf("%s: %v", testCase.engine, err)
+		}
+		commands := executor.seen
+		if commands[2].Program != testCase.engine {
+			t.Fatalf("%s: third command runs %s", testCase.engine, commands[2].Program)
+		}
+		if commands[2].Args[0] != "info" {
+			t.Fatalf("%s: third command is %q", testCase.engine, commands[2].Args)
+		}
+		run := commands[3]
+		if run.Args[0] != "run" {
+			t.Fatalf("%s: fourth command is %q", testCase.engine, run.Args)
+		}
+		if slices.Contains(run.Args, testCase.dropped) {
+			t.Fatalf("%s: %q keeps %s", testCase.engine, run.Args, testCase.dropped)
+		}
+		if !slices.Contains(run.Args, testCase.kept) {
+			t.Fatalf("%s: %q lacks %s", testCase.engine, run.Args, testCase.kept)
+		}
+		if !slices.Contains(run.Args, "--pids-limit") {
+			t.Fatalf("%s: %q lacks --pids-limit", testCase.engine, run.Args)
+		}
+	}
+}
+
 func mustInspect(t *testing.T, host *core.ImageHost, name string) *inspection {
 	t.Helper()
 	record, err := inspect(host, name, core.ProcessExecutor{})

@@ -1153,31 +1153,14 @@ func (r *RetainedContainer) Replace(sessionID string, executor core.CommandExecu
 	}
 	// The source's limits were enforceable when it was created; the host may
 	// have stopped delegating their controllers since.
-	var unenforceable []CgroupLimit
-	if (host.Kind == core.ImageHostLocalPodman || host.Kind == core.ImageHostSshPodman) && (r.memory > 0 || r.nanoCpus > 0) {
-		var ssh *core.SshTarget
-		if host.Kind == core.ImageHostSshPodman {
-			ssh = host.SSH
+	dropped := UnenforceableContainerLimits(&host, nil, func(limit CgroupLimit) bool {
+		switch limit {
+		case CgroupLimitMemory:
+			return r.memory > 0
+		default:
+			return r.nanoCpus > 0
 		}
-		limits, err := ProbePodmanUnenforceableLimits(ssh, executor)
-		if err != nil {
-			slog.Warn("could not read Podman's cgroup controllers; keeping container limits", "error", err.Error())
-		} else {
-			unenforceable = limits
-		}
-	}
-	var dropped []CgroupLimit
-	for _, candidate := range []struct {
-		limit CgroupLimit
-		set   bool
-	}{{CgroupLimitMemory, r.memory > 0}, {CgroupLimitCPU, r.nanoCpus > 0}} {
-		if candidate.set && slices.Contains(unenforceable, candidate.limit) {
-			dropped = append(dropped, candidate.limit)
-		}
-	}
-	if len(dropped) != 0 {
-		executor.NotifyNotice(UnenforceableLimitsDetail(dropped) + " " + CgroupDelegationRemediation)
-	}
+	}, executor)
 	if r.memory > 0 && !slices.Contains(dropped, CgroupLimitMemory) {
 		args = append(args, "--memory", strconv.FormatInt(r.memory, 10))
 	}
