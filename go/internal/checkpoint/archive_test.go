@@ -3015,6 +3015,67 @@ func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *
 	}
 }
 
+func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "upstream")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "source.txt", []byte("first\n"), "first")
+	first := gitLine(origin, "rev-parse", "HEAD")
+	commitFile(t, origin, "source.txt", []byte("second\n"), "second")
+	second := gitLine(origin, "rev-parse", "HEAD")
+
+	root := filepath.Join(temp, "parent")
+	initializeRepository(t, root)
+	git(root, "-c", "protocol.file.allow=always", "submodule", "add", "--", origin, "vendor")
+	git(filepath.Join(root, "vendor"), "checkout", "--detach", first)
+	git(root, "add", "--", "vendor")
+	git(root, "commit", "-qm", "record initial submodule")
+	base := gitLine(root, "rev-parse", "HEAD")
+	git(filepath.Join(root, "vendor"), "checkout", "--detach", second)
+	git(root, "add", "--", "vendor")
+	git(root, "commit", "-qm", "advance submodule")
+	before := objectFiles(t, root)
+
+	for _, setting := range []string{"diff.ignoreSubmodules", "submodule.vendor.ignore"} {
+		git(root, "config", setting, "all")
+
+		summary, err := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(summary.Diff, "vendor |") {
+			t.Fatalf("%s: %+v", setting, summary)
+		}
+		want := []DiffStatFile{{Path: "vendor", Insertions: archiveRef[uint64](1), Deletions: archiveRef[uint64](1), Binary: false}}
+		if !reflect.DeepEqual(summary.TrackedFiles, want) {
+			t.Fatalf("%s: tracked files %+v", setting, summary.TrackedFiles)
+		}
+		selectedDetails, err := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{"vendor"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected := selectedDetails.Diff
+		if !strings.Contains(selected, "-Subproject commit "+first) {
+			t.Fatalf("%s", selected)
+		}
+		if !strings.Contains(selected, "+Subproject commit "+second) {
+			t.Fatalf("%s", selected)
+		}
+		exported, err := SessionDiffPatch(SystemGit{}, root, &base, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exported != selected {
+			t.Fatalf("%s: exported %q, selected %q", setting, exported, selected)
+		}
+		if after := objectFiles(t, root); !slices.Equal(after, before) {
+			t.Fatalf("%s: the diff wrote objects", setting)
+		}
+
+		git(root, "config", "--unset", setting)
+	}
+}
+
 func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t *testing.T) {
 	root := t.TempDir()
 	initializeRepository(t, root)

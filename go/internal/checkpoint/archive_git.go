@@ -3687,6 +3687,9 @@ func (f *DiffStatFile) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(f))
 }
 
+// untrackedDiffstatLimit bounds summary JSON and the web Changed Files DOM
+// for checkouts like the brokkbench checkout with 424,715 untracked files
+// (#1083). The total stays exact.
 const untrackedDiffstatLimit = 500
 
 // sessionDiffConfig keeps diff read-only: Git normally writes refreshed stat
@@ -3861,7 +3864,7 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
 	}
-	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, "--")
+	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", base, "--")
 	if paths != nil {
 		arguments = append(arguments, paths...)
 	} else {
@@ -3892,7 +3895,7 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, result *Se
 	// Textconv can write cached conversions into the object store.
 	diff := func(flags []string, action string) ([]byte, error) {
 		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
-			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", result.Base, "--", ":/"})
+			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--no-renames", result.Base, "--", ":/"})
 		return gitBytesOwned(runner, repository, arguments, action)
 	}
 	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")
