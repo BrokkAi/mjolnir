@@ -17,8 +17,16 @@ import (
 // dropped, `.` and `..` segments are resolved, and each segment is
 // percent-decoded (an invalid escape stays literal). A host other than
 // `localhost` names another machine, which only Windows opens, as a UNC
-// path.
+// path. As the URL parser does first, leading and trailing C0 controls and
+// spaces are trimmed and every ASCII tab and newline is removed.
 func FileURLPath(text string) (string, bool) {
+	text = strings.TrimFunc(text, func(r rune) bool { return r <= ' ' })
+	text = strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, text)
 	rest := text[len("file://"):]
 	if end := strings.IndexAny(rest, "?#"); end >= 0 {
 		rest = rest[:end]

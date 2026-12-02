@@ -802,7 +802,7 @@ func sessionwikiAntigravityStore(home *string) *sessionwikiStore {
 		case err != nil:
 			store.HadError = true
 		case len(paths) > 0:
-			store.Keys = append(store.Keys, strings.ToValidUTF8(dir, "�"))
+			store.Keys = append(store.Keys, core.LossyUTF8([]byte(dir)))
 			store.Files = append(store.Files, paths...)
 		}
 	}

@@ -130,7 +130,7 @@ func antigravityLogWorkspace(path string) (*NativeMetadata, error) {
 		if line == "" {
 			return metadata, nil
 		}
-		if row, parseErr := jsonvalue.Parse([]byte(strings.ToValidUTF8(line, "\uFFFD"))); parseErr == nil {
+		if row, parseErr := jsonvalue.Parse([]byte(core.LossyUTF8([]byte(line)))); parseErr == nil {
 			if workspace, ok := antigravityWorkspaceCwd(row); ok {
 				metadata.Cwd = &workspace
 			}
