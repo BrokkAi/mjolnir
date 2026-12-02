@@ -627,7 +627,9 @@ func SetStartupDeliveryAccepted(commandID string, ordinal *uint64) error {
 
 func FailStartupGroup(sessionID, groupID, err string) error {
 	_, failure := submitDatabaseWrite("record startup rejection", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase='pending' THEN 'failed' ELSE 'rejecting' END,error=?3 WHERE session_id=?1 AND group_id=?2 AND phase IN ('pending','delivering','accepted')",
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?3
+             WHERE session_id=?1 AND group_id=?2
+               AND phase IN ('pending','delivering','accepted','rejecting')`,
 			sessionID, groupID, err)
 		return struct{}{}, err
 	})
