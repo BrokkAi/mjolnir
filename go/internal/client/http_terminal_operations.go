@@ -558,16 +558,23 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 	case <-cancel:
 		stop()
 		<-done
-		return errUploadCancelled
-	case err := <-done:
+		err = errUploadCancelled
+	case err = <-done:
 		// Rust's select is biased towards the cancellation.
 		select {
 		case <-cancel:
-			return errUploadCancelled
+			err = errUploadCancelled
 		default:
 		}
-		return err
 	}
+	// Rust reads through a handle it owns; here the transport may close the
+	// last attempt's body after the request returned. Wait for that close,
+	// so nothing reads file once this returns. stop() ends a request still
+	// writing, which bounds the wait.
+	stop()
+	owner.Lock()
+	owner.Unlock()
+	return err
 }
 
 // importBody is one attempt's request body. It holds the file position
