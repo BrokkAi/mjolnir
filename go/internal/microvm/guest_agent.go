@@ -366,11 +366,6 @@ func microvmResolveUserInGuest(spec string) (MicrovmResolvedUser, error) {
 // ---------------------------------------------------------------------------
 // The agent
 
-// microvmDockerStopGrace: Docker defaults to a ten-second SIGTERM grace for
-// its containers. Give it that long to stop them and clean up overlay
-// mounts before the kill sweep.
-const microvmDockerStopGrace = 10 * time.Second
-
 // microvmDockerdConfig is where the guest's optional dockerd lives and
 // what it writes.
 type microvmDockerdConfig struct {
@@ -601,9 +596,6 @@ func (a *MicrovmAgent) startDockerd(gid uint32) error {
 		return err
 	}
 
-	// Docker is optional. Limit its head start so a daemon wedged restoring
-	// containers cannot prevent the VM's main command from starting.
-	deadline := time.Now().Add(10 * time.Second)
 	for {
 		a.shutdownMu.RLock()
 		shuttingDown := a.shuttingDown
@@ -612,12 +604,7 @@ func (a *MicrovmAgent) startDockerd(gid uint32) error {
 			a.dockerd = child
 			return nil
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			a.dockerd = child
-			return fmt.Errorf("timed out waiting for %s", config.socket)
-		}
-		timer := time.NewTimer(min(remaining, 25*time.Millisecond))
+		timer := time.NewTimer(25 * time.Millisecond)
 		select {
 		case result := <-child.Exit:
 			timer.Stop()
@@ -658,19 +645,14 @@ func (a *MicrovmAgent) stopDockerd() {
 	case !sent:
 		return
 	}
-	timer := time.NewTimer(microvmDockerStopGrace)
-	defer timer.Stop()
-	select {
-	case result := <-child.Exit:
-		switch {
-		case result.Err != nil:
-			MicrovmKlog(fmt.Sprintf("waiting for dockerd shutdown failed: %s", microvmIOError(result.Err)))
-		case !(result.Status.Exited() && result.Status.ExitStatus() == 0):
-			MicrovmKlog("dockerd shut down with " + microvmWaitStatusString(result.Status))
-		}
-	case <-timer.C:
-		// Rust's RecvTimeoutError::Timeout text.
-		MicrovmKlog("waiting for dockerd shutdown: timed out waiting on channel")
+	// Rust's recv also fails when the sender is gone; the exit channel here
+	// always receives its one result.
+	result := <-child.Exit
+	switch {
+	case result.Err != nil:
+		MicrovmKlog(fmt.Sprintf("waiting for dockerd shutdown failed: %s", microvmIOError(result.Err)))
+	case !(result.Status.Exited() && result.Status.ExitStatus() == 0):
+		MicrovmKlog("dockerd shut down with " + microvmWaitStatusString(result.Status))
 	}
 }
 
