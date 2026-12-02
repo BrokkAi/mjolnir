@@ -401,17 +401,39 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		// harness started on its own settles. The relay keeps the session
 		// Running for it, and so does this: the prompt's own result closes
 		// the streams and stops the clock.
+		var autonomousStart *uint64
+		if turn := observation.Autonomous; turn != nil {
+			start := turn.StartOrdinal
+			autonomousStart = &start
+		}
+		var bounds *[2]uint64
+		if observation.PromptInFlight {
+			if prompt := current.ActiveTurn; prompt != nil {
+				end := index.promptStart(prompt)
+				start := autonomousStart
+				if start == nil {
+					start = index.openAutonomousTurnBefore(current, end)
+				}
+				if start != nil && *start < end {
+					bounds = &[2]uint64{index.adoptedAutonomousStart(current, *start), end}
+				}
+			}
+		} else {
+			var start *uint64
+			if autonomousStart != nil {
+				adopted := index.adoptedAutonomousStart(current, *autonomousStart)
+				start = &adopted
+			} else {
+				start = index.runningTurnStart(current)
+			}
+			if start != nil {
+				bounds = &[2]uint64{*start, event.Ordinal}
+			}
+		}
+		settleForegroundToolsInRange(index, mutation, bounds, event)
 		if observation.PromptInFlight {
 			break
 		}
-		var settledStart *uint64
-		if turn := observation.Autonomous; turn != nil {
-			start := turn.StartOrdinal
-			settledStart = &start
-		} else {
-			settledStart = index.runningTurnStart(current)
-		}
-		settleForegroundTools(index, mutation, settledStart, event)
 		if turn := observation.Autonomous; turn != nil {
 			start := turn.StartOrdinal
 			commandID := core.HarnessTurnID(start)

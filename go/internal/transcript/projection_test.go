@@ -1383,16 +1383,28 @@ func TestAHarnessTurnWithoutOutputKeepsItsDividerAndStopsItsClock(t *testing.T) 
 // Hard-won: db2e99a5: a native turn settling beneath an accepted prompt incorrectly made the session idle.
 func TestATurnThatSettlesUnderAnInFlightPromptKeepsTheSessionRunning(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
+	projectionAnnouncePendingTool(t, &session, "pre-marker")
 	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 4_200})
+	projectionAnnouncePendingTool(t, &session, "autonomous-tool")
 	// A prompt typed mid-turn dispatches at once, so it is still running
 	// when the harness reaches the boundary of the turn it started.
 	projectionApplyObservation(t, &session, projectionQueued("prompt-1", projectionPrompt("go"), 10))
 	projectionApplyObservation(t, &session, projectionStarted("prompt-1", 20))
+	projectionAnnouncePendingTool(t, &session, "prompt-tool")
 	projectionApplyObservation(t, &session, projectionAgentChunk("still writing", "answer-1"))
 
 	origin := "task-notification"
 	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnSettled{Origin: &origin, PromptInFlight: true})
 
+	if got := projectionToolStatus(t, &session, "pre-marker"); got != acp.ToolCallStatusFailed {
+		t.Fatalf("pre-marker = %v", got)
+	}
+	if got := projectionToolStatus(t, &session, "autonomous-tool"); got != acp.ToolCallStatusFailed {
+		t.Fatalf("autonomous-tool = %v", got)
+	}
+	if got := projectionToolStatus(t, &session, "prompt-tool"); got != acp.ToolCallStatusPending {
+		t.Fatalf("prompt-tool = %v", got)
+	}
 	if !projectionIsRunning(&session) {
 		t.Fatal("the prompt is still running, so the session is not idle")
 	}
@@ -1404,6 +1416,9 @@ func TestATurnThatSettlesUnderAnInFlightPromptKeepsTheSessionRunning(t *testing.
 
 	if !projectionIsIdle(&session) {
 		t.Fatalf("execution = %#v", session.Execution)
+	}
+	if got := projectionToolStatus(t, &session, "prompt-tool"); got != acp.ToolCallStatusFailed {
+		t.Fatalf("prompt-tool = %v", got)
 	}
 	if projectionStreamingAgent(&session) {
 		t.Fatal("an agent stream stayed open")
@@ -2947,6 +2962,7 @@ func TestForegroundToolProjectionRetiresOnlyTheEndingTurn(t *testing.T) {
 			return projectionToolCall(schema.ToolCall{ToolCallID: schema.ToolCallId(id), Title: "Build"})
 		}
 		projectionApplyObservation(t, &session, announce("historical-unowned"))
+		projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
 		switch boundary.(type) {
 		case core.RelayObservationSessionRestarted, core.RelayObservationHarnessTurnSettled:
 			projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
@@ -3018,6 +3034,95 @@ func TestForegroundToolProjectionRetiresOnlyTheEndingTurn(t *testing.T) {
 		}
 		if output := projectionCallMember(t, &updated, "rawOutput"); output != "Done" {
 			t.Fatalf("%T: rawOutput = %#v", boundary, output)
+		}
+	}
+}
+
+func projectionAnnouncePendingTool(t testing.TB, session *core.MaterializedSession, id string) {
+	t.Helper()
+	projectionApplyObservation(t, session, projectionToolCall(schema.ToolCall{ToolCallID: schema.ToolCallId(id), Title: "Build"}))
+}
+
+func projectionToolStatus(t testing.TB, session *core.MaterializedSession, id string) acp.ToolCallStatus {
+	t.Helper()
+	item := projectionFindItem(session, ToolItemID(id))
+	if item == nil {
+		t.Fatalf("no row for tool %s", id)
+	}
+	body, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok {
+		t.Fatalf("expected a tool, got %#v", item.Body)
+	}
+	return body.Call.TypedStatus()
+}
+
+func TestAutonomousBoundarySettlesAdoptedToolsWithoutChangingPriorTurnHistory(t *testing.T) {
+	for _, prefix := range []string{"first", "completed", "restarted"} {
+		for _, endsByRestart := range []bool{false, true} {
+			session := core.MaterializedSessionEmpty("antigravity-tools")
+			origin := "antigravity"
+			if prefix != "first" {
+				projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 10})
+				previousStart := session.AppliedEventOrdinal
+				projectionAnnouncePendingTool(t, &session, "historical")
+				projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnSettled{
+					PromptInFlight: false,
+					Origin:         &origin,
+					Autonomous: &core.SettledHarnessTurn{
+						StartOrdinal: previousStart,
+						StopReason:   "end_turn",
+						WorkFacts:    nil,
+					},
+				})
+				// Simulate an unsettled row saved by the older projector.
+				historical := projectionFindItem(&session, "tool:historical")
+				if historical == nil {
+					t.Fatal("no historical row")
+				}
+				edited := cloneTranscriptItem(historical)
+				body, ok := edited.Body.(core.TranscriptBodyTool)
+				if !ok {
+					t.Fatal("expected a tool")
+				}
+				body.Call.Edit(func(value *any) {
+					object := (*value).(jsonvalue.Object)
+					object.Set("status", "pending")
+					*value = object
+				})
+				edited.Body = body
+				for i, item := range session.Transcript {
+					if item == historical {
+						session.Transcript[i] = &edited
+					}
+				}
+			}
+			if prefix == "restarted" {
+				projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
+			}
+			projectionAnnouncePendingTool(t, &session, "adopted")
+			projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 20})
+			start := session.AppliedEventOrdinal
+			var boundary core.RelayObservation = core.RelayObservationSessionRestarted{}
+			if !endsByRestart {
+				boundary = core.RelayObservationHarnessTurnSettled{
+					PromptInFlight: false,
+					Origin:         &origin,
+					Autonomous: &core.SettledHarnessTurn{
+						StartOrdinal: start,
+						StopReason:   "end_turn",
+						WorkFacts:    nil,
+					},
+				}
+			}
+			projectionApplyObservation(t, &session, boundary)
+			if got := projectionToolStatus(t, &session, "adopted"); got != acp.ToolCallStatusFailed {
+				t.Fatalf("%s, restart=%t: adopted = %v", prefix, endsByRestart, got)
+			}
+			if prefix != "first" {
+				if got := projectionToolStatus(t, &session, "historical"); got != acp.ToolCallStatusPending {
+					t.Fatalf("%s, restart=%t: historical = %v", prefix, endsByRestart, got)
+				}
+			}
 		}
 	}
 }

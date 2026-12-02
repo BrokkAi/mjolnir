@@ -558,10 +558,25 @@ func settleForegroundTools(
 	start *uint64,
 	event *core.RelayEvent,
 ) {
-	if start == nil || *start >= event.Ordinal {
+	if start == nil {
+		settleForegroundToolsInRange(index, mutation, nil, event)
 		return
 	}
-	for _, item := range index.openToolsInTurn(*start, event.Ordinal) {
+	settleForegroundToolsInRange(index, mutation, &[2]uint64{*start, event.Ordinal}, event)
+}
+
+// settleForegroundToolsInRange settles the open foreground tools positioned
+// in [range[0], range[1]); Rust's Option<(u64, u64)>.
+func settleForegroundToolsInRange(
+	index *ProjectionIndex,
+	mutation *core.MaterializedSessionMutation,
+	bounds *[2]uint64,
+	event *core.RelayEvent,
+) {
+	if bounds == nil || bounds[0] >= bounds[1] || bounds[1] > event.Ordinal {
+		return
+	}
+	for _, item := range index.openToolsInTurn(bounds[0], bounds[1]) {
 		closed := cloneTranscriptItem(item)
 		body, ok := closed.Body.(core.TranscriptBodyTool)
 		if !ok {

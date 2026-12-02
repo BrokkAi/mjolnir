@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -359,18 +360,59 @@ func (x *ProjectionIndex) runningTurnStart(current *core.MaterializedSession) *u
 		position := item.Position
 		return &position
 	}
-	// Only a stand-alone harness turn can be Running without a prompt.
-	// An already completed marker remains after its owner is gone.
-	ordinal, isHarnessTurn := strings.CutPrefix(id, core.HarnessTurnItemPrefix)
-	parsed, err := strconv.ParseUint(ordinal, 10, 64)
-	if !isHarnessTurn || err != nil || parsed != start {
+	if !isOpenAutonomousTurn(current, start, id) {
 		return nil
 	}
+	adopted := x.adoptedAutonomousStart(current, start)
+	return &adopted
+}
+
+// turnBoundariesBefore is the boundary positions below end, newest first:
+// Rust's turn_boundaries.range(..end).rev().
+func (x *ProjectionIndex) turnBoundariesBefore(end uint64) []uint64 {
+	var positions []uint64
+	for position := range x.turnBoundaries {
+		if position < end {
+			positions = append(positions, position)
+		}
+	}
+	slices.Sort(positions)
+	slices.Reverse(positions)
+	return positions
+}
+
+func (x *ProjectionIndex) openAutonomousTurnBefore(current *core.MaterializedSession, end uint64) *uint64 {
+	for _, start := range x.turnBoundariesBefore(end) {
+		id := x.turnBoundaries[start]
+		if item := x.get(id); item == nil || !item.IsTurnStart() {
+			return nil
+		}
+		if isOpenAutonomousTurn(current, start, id) {
+			return &start
+		}
+	}
+	return nil
+}
+
+func (x *ProjectionIndex) adoptedAutonomousStart(current *core.MaterializedSession, turnStart uint64) uint64 {
+	before := x.turnBoundariesBefore(turnStart)
+	if len(before) == 0 {
+		return 0
+	}
+	previous := before[0]
+	if item := x.get(x.turnBoundaries[previous]); item != nil && !item.IsTurnStart() {
+		return previous
+	}
+	// A native tool can be announced before its harness turn marker.
+	// A previous turn's completion bounds which earlier calls it adopted.
 	if outcome := current.LastTurnOutcome; outcome != nil &&
-		outcome.TurnStartPosition != nil && outcome.CompletedOrdinal > start {
-		return nil
+		previous <= outcome.CompletedOrdinal && outcome.CompletedOrdinal < turnStart {
+		if outcome.CompletedOrdinal == math.MaxUint64 {
+			return outcome.CompletedOrdinal
+		}
+		return outcome.CompletedOrdinal + 1
 	}
-	return &start
+	return turnStart
 }
 
 func (x *ProjectionIndex) TerminalReferrers(terminalID string) []*core.TranscriptItem {
@@ -381,6 +423,16 @@ func (x *ProjectionIndex) TerminalReferrers(terminalID string) []*core.Transcrip
 		}
 	}
 	return items
+}
+
+func isOpenAutonomousTurn(current *core.MaterializedSession, start uint64, id string) bool {
+	ordinal, isHarnessTurn := strings.CutPrefix(id, core.HarnessTurnItemPrefix)
+	parsed, err := strconv.ParseUint(ordinal, 10, 64)
+	if !isHarnessTurn || err != nil || parsed != start {
+		return false
+	}
+	outcome := current.LastTurnOutcome
+	return outcome == nil || outcome.TurnStartPosition == nil || outcome.CompletedOrdinal <= start
 }
 
 func toolStatusIsOpen(status schema.ToolCallStatus) bool {
