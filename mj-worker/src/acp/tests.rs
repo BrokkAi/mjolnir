@@ -10929,6 +10929,22 @@ fn antigravity_original_finishes_during_attachment_preparation() {
         .block_on(exercise_antigravity_prompt_steering(5));
 }
 
+#[tokio::test]
+async fn antigravity_early_cancelled_steer_waits_for_original() {
+    exercise_antigravity_prompt_steering(6).await;
+}
+
+#[test]
+fn antigravity_cancel_returns_steer_during_attachment_preparation() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_antigravity_prompt_steering(7));
+}
+
 async fn exercise_antigravity_prompt_steering(scenario: u8) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (client, server) = tokio::io::duplex(65536);
@@ -10961,8 +10977,8 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                             handoff_tx.send(()).await.unwrap();
                             None
                         },
-                        "session/prompt" if active.is_some() && scenario == 2 => {
-                            let next = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}});
+                        "session/prompt" if active.is_some() && (scenario == 2 || scenario == 6) => {
+                            let next = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":if scenario == 6 { "cancelled" } else { "end_turn" },"usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}});
                             write.write_all(format!("{next}\n").as_bytes()).await.unwrap();
                             None
                         },
@@ -10971,6 +10987,7 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                             Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"cancelled","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
                         },
                         "session/prompt" => {
+                            assert!(!(scenario == 7 && active.is_some()), "cancelled preparation sent a prompt");
                             if let Some(old) = active.replace(id) {
                                 Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
                             } else { original_tx.send(()).await.unwrap(); None }
@@ -11032,7 +11049,7 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     original_rx.recv().await.unwrap();
     let temp = tempfile::tempdir().unwrap();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    if scenario == 5 {
+    if scenario == 5 || scenario == 7 {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         tokio::task::spawn_blocking(move || {
             let _ = started_tx.send(());
@@ -11065,13 +11082,14 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
             active_prompt_id: "first".into(),
             steering_prompt: ClaimedSteeringPrompt {
                 queued_command_id: id.into(),
-                attachment_root: (scenario == 5).then(|| temp.path().to_path_buf()),
+                attachment_root: (scenario == 5 || scenario == 7)
+                    .then(|| temp.path().to_path_buf()),
                 prompt: vec![ContentBlock::Text(TextContent::new(id))],
             },
         })
         .await
         .unwrap();
-        if scenario == 5 {
+        if scenario == 5 || scenario == 7 {
             tx.send(CommandRequest::Steer {
                 request_id: "blocked".into(),
                 active_prompt_id: "first".into(),
@@ -11084,7 +11102,16 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
             .await
             .unwrap();
             wait_for_runtime_event(&mut event_rx, |event| matches!(event, RuntimeEvent::CommandRejected { request_id, .. } if request_id == "blocked")).await;
-            finish_tx.send(()).await.unwrap();
+            if scenario == 7 {
+                tx.send(CommandRequest::CancelTurnFor {
+                    request_id: "cancel".into(),
+                    active_prompt_id: "first".into(),
+                })
+                .await
+                .unwrap();
+            } else {
+                finish_tx.send(()).await.unwrap();
+            }
             loop {
                 let event = event_rx.recv().await.unwrap();
                 assert!(!matches!(event, RuntimeEvent::SteerApplied { .. }));
@@ -11094,6 +11121,18 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                 }
             }
             let _ = release_tx.send(());
+        } else if scenario == 6 {
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(
+                    event,
+                    RuntimeEvent::SteerApplied { .. } | RuntimeEvent::PromptFinished { .. }
+                ));
+                if matches!(event, RuntimeEvent::SteerReturned { request_id, .. } if request_id == id)
+                {
+                    break;
+                }
+            }
         } else if scenario >= 3 {
             handoff_rx.recv().await.unwrap();
             loop {
@@ -11124,8 +11163,8 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
             .await;
         }
     }
-    if scenario == 0 || scenario == 2 {
-        if scenario == 2 {
+    if scenario == 0 || scenario == 2 || scenario == 6 {
+        if scenario == 2 || scenario == 6 {
             tx.send(CommandRequest::Steer {
                 request_id: "blocked".into(),
                 active_prompt_id: "first".into(),

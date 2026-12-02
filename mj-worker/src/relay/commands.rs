@@ -2280,12 +2280,11 @@ impl DurableRelay {
         // Mailbox and user input share the same serialized steering decision.
         // Claim the events into the durable queue before dispatch, so a hook,
         // retry, restart or idle wake cannot also deliver them.
-        if self.snapshot.in_place_move_hold.is_none()
-            && ((self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
-                && self.snapshot.mailbox_hook_lease.is_none())
-                || self.codex_parent_steering())
-            && self.snapshot.queued_prompts.is_empty()
-            && self.automatic_steer_active_prompt().is_some()
+        if (self.acp_can_steer_mailbox_wake() && self.snapshot.mailbox_hook_lease.is_none())
+            || (self.snapshot.in_place_move_hold.is_none()
+                && self.codex_parent_steering()
+                && self.snapshot.queued_prompts.is_empty()
+                && self.automatic_steer_active_prompt().is_some())
         {
             self.enqueue_mailbox_wake(self.is_codex().then_some(true))?;
         }
@@ -2517,6 +2516,13 @@ impl DurableRelay {
             } => Some((active_prompt_id, queued_prompt_id)),
             _ => None,
         }
+    }
+
+    fn acp_can_steer_mailbox_wake(&self) -> bool {
+        self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
+            && self.snapshot.in_place_move_hold.is_none()
+            && self.snapshot.queued_prompts.is_empty()
+            && self.automatic_steer_active_prompt().is_some()
     }
 
     fn automatic_steer_active_prompt(&self) -> Option<&str> {
@@ -3668,8 +3674,7 @@ impl DurableRelay {
         if self.harness_turns == HarnessTurnPolicy::Antigravity && hook_event == "PostToolBatch" {
             self.antigravity_pre_invocation(conversation_id, initial_num_steps)?;
         }
-        if self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
-            && self.snapshot.active_prompt.is_some()
+        if self.acp_can_steer_mailbox_wake()
             && self
                 .snapshot
                 .pending_mailbox_events

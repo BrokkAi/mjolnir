@@ -982,6 +982,8 @@ fn acp_mailbox_owns_active_prompt_but_hook_drains_autonomous_turn() {
     let mut relay =
         DurableRelay::open_for_harness(temp.path(), SESSION, "test", HarnessKind::Dsh, &[])
             .unwrap();
+    relay.set_steering_supported(Some(true));
+    relay.set_automatic_steering(true);
     queue_prompt(&mut relay, "prompt-first", "work");
     assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
     let event = mailbox_fixture_event("mailbox", true);
@@ -14073,6 +14075,58 @@ fn restored_schema_15_seed_preserves_load_before_replace_and_used_or_unknown_evi
             NativeSessionHistory::MayHaveHistory
         );
     }
+}
+
+#[test]
+fn antigravity_returned_steer_allows_waking_mailbox_at_tool_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(HarnessKind::Antigravity);
+    relay.set_steering_delivery_mode(HarnessKind::Antigravity, true);
+    relay.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
+    relay.set_acp_ready(true);
+    relay.set_steering_supported(Some(true));
+    relay.set_automatic_steering(true);
+    submit_relay(&mut relay, "agy-first-prompt", prompt("initial"));
+    relay.claim_pending_commands(true).unwrap();
+    submit_relay(&mut relay, "agy-second-prompt", prompt("steer"));
+    let steer = relay.claim_pending_commands(true).unwrap()[0]
+        .command_id
+        .clone();
+    relay
+        .record_command_completed(
+            &steer,
+            RelayCommandOutcome::SteeringReturned {
+                queued_command_id: "agy-second-prompt".into(),
+            },
+        )
+        .unwrap();
+    submit_relay(
+        &mut relay,
+        "agy-remove-prompt",
+        RelayCommand::RemoveQueuedPrompt {
+            queued_command_id: "agy-second-prompt".into(),
+        },
+    );
+    assert!(relay.snapshot.queued_prompts.is_empty());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "wake".into(),
+        source: "api".into(),
+        wake: true,
+        created_at_ms: 2,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "wake message".into(),
+        },
+    };
+    submit_relay(
+        &mut relay,
+        "agy-mail-event",
+        RelayCommand::DeliverMailboxEvent { event },
+    );
+    assert!(matches!(
+        relay.drain_mailbox("PostToolBatch", None).unwrap(),
+        RelayResponsePayload::MailboxDrained { count: 1, .. }
+    ));
 }
 
 #[test]
