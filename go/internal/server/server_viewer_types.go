@@ -99,8 +99,7 @@ type ViewerTurnReview struct {
 	// Roles has one row per reviewing agent: its label and where it has got
 	// to.
 	Roles []ViewerReviewRole `json:"roles,omitempty" serde:"default"`
-	// Verdict is present once the review has reached a verdict the user must
-	// answer.
+	// Verdict is present once the review has reached a verdict.
 	Verdict *ViewerReviewVerdict `json:"verdict,omitempty" serde:"default"`
 }
 

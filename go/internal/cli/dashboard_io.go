@@ -769,13 +769,25 @@ type activeLifecycleOperation struct {
 }
 
 type workspaceManagementResult struct {
-	entries            []tui.WorkspaceManagementEntry
+	// entries is nil for a result that only reports a recovered draft or a
+	// draft notice.
+	entries *[]tui.WorkspaceManagementEntry
+	// recoveredDraft is the draft a recovery claimed; nil for other results.
+	recoveredDraft     *recoveredWorkspaceDraft
+	draftNotice        *string
 	selectWorkspace    *string
 	deletedWorkspaceID *string
 	// detailsPending: the entries carry the workspace list ahead of their
 	// drafts: the dialog shows them at once and keeps mutations off until
 	// the details answer.
 	detailsPending bool
+}
+
+// recoveredWorkspaceDraft is Rust's `(draft_id, session_id, text)`.
+type recoveredWorkspaceDraft struct {
+	draftID   string
+	sessionID string
+	text      string
 }
 
 type registeredDashboardSession struct {

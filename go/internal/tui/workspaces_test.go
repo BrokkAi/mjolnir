@@ -120,18 +120,22 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 	ownerPID := uint32(4100)
 	beta.Drafts = []WorkspaceDraftEntry{
 		{
-			ID:        "draft-terminal",
-			SessionID: workspacesStringPtr("session-1"),
-			Source:    "terminal composer",
-			SavedAt:   "2026-10-01 12:00",
-			OwnerPID:  &ownerPID,
+			ID:           "draft-terminal",
+			SessionTitle: workspacesStringPtr("Draft session"),
+			Preview:      "Detached draft preview",
+			SessionID:    workspacesStringPtr("session-1"),
+			Source:       "terminal composer",
+			SavedAt:      "2026-10-01 12:00",
+			OwnerPID:     &ownerPID,
 		},
 		{
-			ID:        "draft-web",
-			SessionID: nil,
-			Source:    "web viewer",
-			SavedAt:   "2026-10-02 09:30",
-			OwnerPID:  nil,
+			ID:           "draft-web",
+			SessionTitle: nil,
+			Preview:      "Unattached draft preview",
+			SessionID:    nil,
+			Source:       "web viewer",
+			SavedAt:      "2026-10-02 09:30",
+			OwnerPID:     nil,
 		},
 	}
 	alpha := workspacesEntry("alpha", "Alpha")
@@ -149,7 +153,28 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 	action = dashboard.HandleKey(key(tea.KeyDown))
 	fmt.Fprintf(&output, "action: %s\n", combinedActionDebug(action))
 	workspacesAppendState(&output, "second draft selected", drawn(dashboard, 110, 32))
-	action = dashboard.HandleKey(key(tea.KeyEnter))
+	lines = drawn(dashboard, 110, 32)
+	action = workspacesClickLabel(dashboard, lines, "Discard all")
+	want := DashboardActionDiscardWorkspaceDrafts{Generation: generation, WorkspaceID: "beta", DraftID: nil}
+	if combinedActionDebug(action) != combinedActionDebug(want) {
+		t.Fatalf("action %s, want %s", combinedActionDebug(action), combinedActionDebug(want))
+	}
+	fmt.Fprintf(&output, "action: %s\n", combinedActionDebug(action))
+
+	// A new snapshot with the last item removed must clamp the selection.
+	remaining := beta.Clone()
+	remaining.Drafts = remaining.Drafts[:len(remaining.Drafts)-1]
+	dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{
+		workspacesEntry("default", "Default"),
+		alpha.Clone(),
+		remaining,
+	}, nil, false)
+	lines = drawn(dashboard, 110, 32)
+	action = workspacesClickLabel(dashboard, lines, "Discard")
+	want = DashboardActionDiscardWorkspaceDrafts{Generation: generation, WorkspaceID: "beta", DraftID: workspacesStringPtr("draft-terminal")}
+	if combinedActionDebug(action) != combinedActionDebug(want) {
+		t.Fatalf("action %s, want %s", combinedActionDebug(action), combinedActionDebug(want))
+	}
 	fmt.Fprintf(&output, "action: %s\n", combinedActionDebug(action))
 
 	beta.Drafts = nil
@@ -158,7 +183,8 @@ func TestGoldenWorkspaceManagerDrafts(t *testing.T) {
 		alpha,
 		beta,
 	}, nil, false)
-	workspacesAppendState(&output, "draft recovery completed", drawn(dashboard, 110, 32))
+	dashboard.WorkspaceDraftNotice(generation, "Draft discarded.")
+	workspacesAppendState(&output, "draft discard completed", drawn(dashboard, 110, 32))
 
 	dashboard.mode = ModeDashboard{}
 	names := map[string]string{}
@@ -432,11 +458,13 @@ func TestDeleteWithActiveSessionsUsesTheCancellableSuspensionWorkflow(t *testing
 	busyEntry := workspacesEntry("a", "Project alpha")
 	busyEntry.Workspace.SessionCount = 2
 	busyEntry.Drafts = append(busyEntry.Drafts, WorkspaceDraftEntry{
-		ID:        "draft-a",
-		SessionID: workspacesStringPtr("session-a"),
-		Source:    "composer",
-		SavedAt:   "now",
-		OwnerPID:  nil,
+		ID:           "draft-a",
+		SessionTitle: workspacesStringPtr("Draft session"),
+		Preview:      "Detached draft preview",
+		SessionID:    workspacesStringPtr("session-a"),
+		Source:       "composer",
+		SavedAt:      "now",
+		OwnerPID:     nil,
 	})
 	dashboard.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{busyEntry}, nil, false)
 	workspacesManagerOf(t, dashboard).form.Focus(WorkspaceControlDelete)
@@ -686,11 +714,13 @@ func TestACloseOpenedByShortcutReturnsToTheDashboardWhenItFinishes(t *testing.T)
 
 func workspacesDraft() WorkspaceDraftEntry {
 	return WorkspaceDraftEntry{
-		ID:        "draft-a",
-		SessionID: nil,
-		Source:    "composer",
-		SavedAt:   "now",
-		OwnerPID:  nil,
+		ID:           "draft-a",
+		SessionTitle: workspacesStringPtr("Draft session"),
+		Preview:      "Detached draft preview",
+		SessionID:    nil,
+		Source:       "composer",
+		SavedAt:      "now",
+		OwnerPID:     nil,
 	}
 }
 

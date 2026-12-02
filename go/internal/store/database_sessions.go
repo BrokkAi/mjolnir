@@ -2440,59 +2440,6 @@ func purgeBorrowedDescendantsInTx(tx *Transaction, rootSessionID string, exclude
 	return ids, nil
 }
 
-// SetSessionDraftInput overwrites the unsent chat input carried across a
-// detach. Unlike the read receipt this is not monotonic: a draft can shrink,
-// and an empty string clears it.
-func SetSessionDraftInput(sessionID string, draft string) error {
-	_, err := submitDatabaseWrite("set_session_draft_input", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionDraftInputAt(DatabasePath(), sessionID, draft)
-	})
-	return err
-}
-
-func setSessionDraftInputAt(path string, sessionID string, draft string) error {
-	connection, err := open(path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET draft_input = ?2 WHERE session_id = ?1", sessionID, draft); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// AppendSessionDraftInput appends recovered input on the writer lane,
-// preserving every preceding durable edit instead of combining with a stale
-// daemon snapshot.
-func AppendSessionDraftInput(sessionID string, text string) error {
-	_, err := submitDatabaseWrite("append_session_draft_input", func(connection *Connection) (unitResult, error) {
-		tx, err := connection.Begin()
-		if err != nil {
-			return unitResult{}, err
-		}
-		defer tx.Rollback()
-		var existing string
-		if err := tx.QueryRow("SELECT draft_input FROM sessions WHERE session_id=?1", sessionID).Scan(&existing); err != nil {
-			return unitResult{}, err
-		}
-		merged, err := core.MergeDrafts(existing, text)
-		if err != nil {
-			return unitResult{}, err
-		}
-		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, merged); err != nil {
-			return unitResult{}, err
-		}
-		return unitResult{}, tx.Commit()
-	})
-	return err
-}
-
 // ClearSessionDraftInputIfMatches retires a submitted shared draft without
 // erasing a newer client's edit.
 func ClearSessionDraftInputIfMatches(sessionID string, expected string) error {

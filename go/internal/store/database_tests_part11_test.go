@@ -1216,3 +1216,68 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 		t.Fatal("suspend must purge the closed child and its details")
 	}
 }
+
+func seedLegacyDetachedDraft(path, workspaceID string, sessionID *string, source string, ownerPid *uint32, text string) (*string, error) {
+	if text == "" {
+		return nil, nil
+	}
+	connection, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	id, err := core.NewWorkspaceID()
+	if err != nil {
+		return nil, err
+	}
+	var pid any
+	if ownerPid != nil {
+		pid = int64(*ownerPid)
+	}
+	if _, err := connection.Exec(`INSERT INTO detached_drafts(
+             draft_id, workspace_id, session_id, source, owner_pid, saved_at, text
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`, id, workspaceID, sessionID, source, pid, workspacesNow(), text); err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func TestDetachedDraftDiscardRetiresRevisionedRowsAndDeletesLegacyRows(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	workspace := dtMust(CreateWorkspaceAt(path, "Drafts"))
+	other := dtMust(CreateWorkspaceAt(path, "Other"))
+	record := session("session-1", "project-1")
+	record.WorkspaceID = workspace.ID
+	dtOK(t, SaveSessionTo(path, &record))
+	conn := dtMust(open(path))
+	defer conn.Close()
+	save := func(revision int64, text string) {
+		t.Helper()
+		dtOK(t, saveTerminalDraftIn(conn, record.ID, "terminal", 42, revision, &core.DetachedSessionDraft{Text: text}))
+	}
+	save(4, "revisioned")
+	id := dtMust(listDetachedDraftsAt(path, workspace.ID))[0].ID
+	_, err := discardDetachedDraftsAt(path, other.ID, &id)
+	dtTrue(t, err != nil)
+	dtEqual(t, dtMust(discardDetachedDraftsAt(path, workspace.ID, &id)), 1)
+	_, err = discardDetachedDraftsAt(path, workspace.ID, &id)
+	dtTrue(t, err != nil)
+	save(3, "stale")
+	var revision int64
+	var retired bool
+	dtOK(t, conn.QueryRow("SELECT revision, recovered_at IS NOT NULL FROM detached_drafts WHERE draft_id = ?1", id).Scan(&revision, &retired))
+	dtEqual(t, revision, int64(4))
+	dtEqual(t, retired, true)
+	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, workspace.ID))), 0)
+
+	save(5, "new edit")
+	legacy := dtMust(seedLegacyDetachedDraft(path, workspace.ID, nil, "legacy", nil, "copy"))
+	dtTrue(t, legacy != nil)
+	dtMust(seedLegacyDetachedDraft(path, other.ID, nil, "legacy", nil, "keep"))
+	dtEqual(t, dtMust(discardDetachedDraftsAt(path, workspace.ID, nil)), 2)
+	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, workspace.ID))), 0)
+	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, other.ID))), 1)
+	var exists bool
+	dtOK(t, conn.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", *legacy).Scan(&exists))
+	dtTrue(t, !exists)
+}

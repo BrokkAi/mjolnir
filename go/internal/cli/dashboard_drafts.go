@@ -39,11 +39,60 @@ func captureEditorDraft(cache *composerDraftCache, dashboard *tui.DashboardState
 	cache.capture(sessionID, text, inherited)
 }
 
+// localComposerDraft is the session's unsent composer text as this
+// terminal holds it: the standby composer, the warm chat, or the cache.
+func localComposerDraft(cache *composerDraftCache, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, inherited string) string {
+	if text, ok := dashboard.StandbyPromptDraft(sessionID); ok {
+		return text
+	}
+	if active, ok := chats[sessionID]; ok {
+		return active.Draft()
+	}
+	if draft, ok := cache.get(sessionID); ok {
+		return draft.Text
+	}
+	return inherited
+}
+
+// installWorkspaceDraft puts a recovered draft into every composer of the
+// session, merged with text typed while the recovery ran.
+func installWorkspaceDraft(cache *composerDraftCache, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, inherited string, text string) error {
+	current := localComposerDraft(cache, dashboard, chats, sessionID, inherited)
+	finalText := text
+	if current != "" && current != text {
+		merged, err := core.MergeDrafts(current, text)
+		if err != nil {
+			return err
+		}
+		finalText = merged
+	}
+	if active, ok := chats[sessionID]; ok {
+		active.SetDraft(finalText)
+	}
+	if dashboard.HasStandbyComposer(sessionID) {
+		dashboard.SeedStandbyPrompt(sessionID, finalText)
+	}
+	cache.capture(sessionID, finalText, inherited)
+	return nil
+}
+
 // chatDaemonRequests keeps ordering within a session while independent
 // sessions dispatch concurrently. Attached and detached producers use this
 // same bridge owner.
 func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID string, updates *core.Unbounded[dashboardIoUpdate], notices chat.Notices) chat.ChatDaemonSender {
 	panic("unported: mj-cli/src/dashboard/drafts.rs chat_daemon_requests")
+}
+
+// workspaceDraftRecoveryError refuses a recovery into a session whose
+// composer already holds unsent text, before the draft is consumed.
+func (c *dashboardContext) workspaceDraftRecoveryError(sessionID string) *string {
+	panic("unported: mj-cli/src/dashboard/drafts.rs DashboardContext::workspace_draft_recovery_error")
+}
+
+// applyWorkspaceDraftRecovery installs a recovered draft into the session's
+// composers, or keeps an unmergeable one as a draft of its own.
+func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, draftID string, sessionID string, text string) {
+	panic("unported: mj-cli/src/dashboard/drafts.rs DashboardContext::apply_workspace_draft_recovery")
 }
 
 func (c *dashboardContext) chatDaemonRequests(sessionID string) chat.ChatDaemonSender {

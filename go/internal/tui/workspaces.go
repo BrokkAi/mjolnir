@@ -13,6 +13,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -28,19 +29,43 @@ type WorkspaceDraftEntry struct {
 	ID string
 	// SessionID is nil for a draft that belonged to no session.
 	SessionID *string
-	Source    string
-	SavedAt   string
+	// SessionTitle is nil when the session has no title or is gone.
+	SessionTitle *string
+	Preview      string
+	Source       string
+	SavedAt      string
 	// OwnerPID is nil when no process owns the draft.
 	OwnerPID *uint32
 }
 
 // Equal compares two drafts field by field (Rust's derived PartialEq).
 func (e *WorkspaceDraftEntry) Equal(other *WorkspaceDraftEntry) bool {
-	sameSession := (e.SessionID == nil) == (other.SessionID == nil) &&
-		(e.SessionID == nil || *e.SessionID == *other.SessionID)
+	sameString := func(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 	sameOwner := (e.OwnerPID == nil) == (other.OwnerPID == nil) &&
 		(e.OwnerPID == nil || *e.OwnerPID == *other.OwnerPID)
-	return e.ID == other.ID && sameSession && e.Source == other.Source && e.SavedAt == other.SavedAt && sameOwner
+	return e.ID == other.ID && sameString(e.SessionID, other.SessionID) &&
+		sameString(e.SessionTitle, other.SessionTitle) && e.Preview == other.Preview &&
+		e.Source == other.Source && e.SavedAt == other.SavedAt && sameOwner
+}
+
+func (e *WorkspaceDraftEntry) sessionLabel() string {
+	switch {
+	case e.SessionTitle != nil:
+		return *e.SessionTitle
+	case e.SessionID != nil:
+		return *e.SessionID
+	}
+	return "unattached"
+}
+
+// compactTime is the save time in local time (Rust's chrono::Local, even
+// under test), or the stored text when it is not RFC 3339.
+func (e *WorkspaceDraftEntry) compactTime() string {
+	saved, err := time.Parse(time.RFC3339, e.SavedAt)
+	if err != nil {
+		return e.SavedAt
+	}
+	return saved.In(time.Local).Format("Jan 2 15:04")
 }
 
 // WorkspaceManagementEntry is the workspace and its detached drafts returned
@@ -144,6 +169,8 @@ const (
 	WorkspaceControlName
 	WorkspaceControlCreate
 	WorkspaceControlRecover
+	WorkspaceControlDiscard
+	WorkspaceControlDiscardAll
 	WorkspaceControlCancel
 	WorkspaceControlBack
 )
@@ -154,11 +181,13 @@ const (
 type WorkspaceMutation string
 
 const (
-	WorkspaceMutationClose   WorkspaceMutation = "Close"
-	WorkspaceMutationLoad    WorkspaceMutation = "Load"
-	WorkspaceMutationCreate  WorkspaceMutation = "Create"
-	WorkspaceMutationRename  WorkspaceMutation = "Rename"
-	WorkspaceMutationRecover WorkspaceMutation = "Recover"
+	WorkspaceMutationClose      WorkspaceMutation = "Close"
+	WorkspaceMutationLoad       WorkspaceMutation = "Load"
+	WorkspaceMutationCreate     WorkspaceMutation = "Create"
+	WorkspaceMutationRename     WorkspaceMutation = "Rename"
+	WorkspaceMutationRecover    WorkspaceMutation = "Recover"
+	WorkspaceMutationDiscard    WorkspaceMutation = "Discard"
+	WorkspaceMutationDiscardAll WorkspaceMutation = "DiscardAll"
 )
 
 // WorkspaceManager is the state for the workspace manager. It only stores a
@@ -204,7 +233,8 @@ func managerForm() chat.Dialog[WorkspaceControl] {
 func (m *WorkspaceManager) prepareDialogState() {
 	m.syncForm()
 	form := &m.form
-	form.SetDismissalEnabled(m.busy == nil || *m.busy == WorkspaceMutationLoad || *m.busy == WorkspaceMutationClose)
+	form.SetDismissalEnabled(m.busy == nil || *m.busy == WorkspaceMutationLoad ||
+		*m.busy == WorkspaceMutationClose || *m.busy == WorkspaceMutationRecover)
 	form.SetActionRole(WorkspaceControlCancel, chat.ActionRoleCancel)
 	form.SetActionRole(WorkspaceControlBack, chat.ActionRoleBack)
 	switch m.view.(type) {
@@ -399,11 +429,21 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 			button(WorkspaceControlConfirmClose, "Delete workspace", ready),
 		}
 	default:
-		viewed := m.viewedEntry()
-		return []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlBack, "Back", dismiss),
-			button(WorkspaceControlRecover, "Recover", ready && viewed != nil && len(viewed.Drafts) > 0),
+		var drafts []WorkspaceDraftEntry
+		if viewed := m.viewedEntry(); viewed != nil {
+			drafts = viewed.Drafts
 		}
+		recovering := m.busy != nil && *m.busy == WorkspaceMutationRecover
+		recoverable := m.selectedDraft >= 0 && m.selectedDraft < len(drafts) && drafts[m.selectedDraft].SessionID != nil
+		actions := []chat.ButtonSpec[WorkspaceControl]{
+			button(WorkspaceControlBack, "Back", dismiss || recovering),
+			button(WorkspaceControlRecover, "Recover", ready && recoverable),
+			button(WorkspaceControlDiscard, "Discard", ready && len(drafts) > 0),
+		}
+		if len(drafts) > 1 {
+			actions = append(actions, button(WorkspaceControlDiscardAll, "Discard all", ready))
+		}
+		return actions
 	}
 }
 
@@ -849,16 +889,22 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		}
 	}
 	manager.selected = selected
-	manager.selectedDraft = 0
+	draftIndex := -1
 	if previousDraftID != nil {
 		if entry := manager.selectedEntry(); entry != nil {
-			if index := slices.IndexFunc(entry.Drafts, func(draft WorkspaceDraftEntry) bool {
+			draftIndex = slices.IndexFunc(entry.Drafts, func(draft WorkspaceDraftEntry) bool {
 				return draft.ID == *previousDraftID
-			}); index >= 0 {
-				manager.selectedDraft = index
-			}
+			})
 		}
 	}
+	if draftIndex < 0 {
+		count := 0
+		if entry := manager.selectedEntry(); entry != nil {
+			count = len(entry.Drafts)
+		}
+		draftIndex = min(manager.selectedDraft, max(count-1, 0))
+	}
+	manager.selectedDraft = draftIndex
 	if id, ok := manager.viewWorkspaceID(); ok {
 		if _, listed := position(&id); !listed {
 			manager.view = WorkspaceManagerViewList{}
@@ -868,12 +914,6 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 		*previousBusy == WorkspaceMutationRename ||
 		*previousBusy == WorkspaceMutationClose) {
 		manager.view = WorkspaceManagerViewList{}
-	}
-	if previousBusy != nil && *previousBusy == WorkspaceMutationRecover {
-		success := "Draft recovered."
-		manager.success = &success
-	} else {
-		manager.success = nil
 	}
 	manager.loading = false
 	manager.busy = nil
@@ -908,6 +948,16 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 	return WorkspaceManagementOutcome{Foreground: foreground, Action: action}
 }
 
+// WorkspaceDraftNotice shows message in the manager that asked for the
+// draft operation, or on the dashboard's notice bar once it has closed.
+func (d *DashboardState) WorkspaceDraftNotice(generation uint64, message string) {
+	if manager := workspaceManagerRef(d.mode); manager != nil && manager.generation == generation {
+		manager.success = &message
+	} else {
+		d.SetNotice(message)
+	}
+}
+
 func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAction {
 	manager := workspaceManagerRef(d.mode)
 	if manager == nil {
@@ -920,6 +970,10 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 		if manager.busy != nil && *manager.busy == WorkspaceMutationClose {
 			d.CancelModal()
 			d.SetNotice("Deleting workspace in the background; reopen Delete workspace to cancel.")
+			break
+		}
+		if manager.busy != nil && *manager.busy == WorkspaceMutationRecover {
+			d.CancelModal()
 			break
 		}
 		locked := manager.busy != nil && *manager.busy != WorkspaceMutationLoad
@@ -1019,6 +1073,10 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 			return d.workspaceManagerMutation(WorkspaceMutationRename)
 		case control == WorkspaceControlDraftList || control == WorkspaceControlRecover:
 			return d.workspaceManagerMutation(WorkspaceMutationRecover)
+		case control == WorkspaceControlDiscard:
+			return d.workspaceManagerMutation(WorkspaceMutationDiscard)
+		case control == WorkspaceControlDiscardAll:
+			return d.workspaceManagerMutation(WorkspaceMutationDiscardAll)
 		case control == WorkspaceControlCancel:
 			if _, closing := manager.view.(WorkspaceManagerViewClose); !manager.leavesToDashboard() && closing {
 				manager.resetToList()
@@ -1079,7 +1137,27 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 			manager.error = &message
 			return DashboardActionNone{}
 		}
-		action = DashboardActionRecoverWorkspaceDraft{Generation: generation, DraftID: entry.Drafts[manager.selectedDraft].ID}
+		draft := entry.Drafts[manager.selectedDraft]
+		if draft.SessionID == nil {
+			message := "This draft has no associated session."
+			manager.error = &message
+			return DashboardActionNone{}
+		}
+		action = DashboardActionRecoverWorkspaceDraft{Generation: generation, DraftID: draft.ID, SessionID: draft.SessionID}
+	case WorkspaceMutationDiscard, WorkspaceMutationDiscardAll:
+		entry := manager.viewedEntry()
+		if entry == nil {
+			return DashboardActionNone{}
+		}
+		var draftID *string
+		if mutation == WorkspaceMutationDiscard {
+			if manager.selectedDraft < 0 || manager.selectedDraft >= len(entry.Drafts) {
+				return DashboardActionNone{}
+			}
+			id := entry.Drafts[manager.selectedDraft].ID
+			draftID = &id
+		}
+		action = DashboardActionDiscardWorkspaceDrafts{Generation: generation, WorkspaceID: entry.Workspace.ID, DraftID: draftID}
 	default:
 		return DashboardActionNone{}
 	}
@@ -1529,7 +1607,11 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 				message = "Confirm deleting the workspace · Esc cancels"
 			}
 		default:
-			message = "Enter recovers the selected draft · Esc returns to the list"
+			if busyIs(WorkspaceMutationRecover) {
+				message = "Recovering draft · Esc closes this dialog"
+			} else {
+				message = "Select a draft to recover or discard · Esc returns to the list"
+			}
 		}
 	}
 	messageColor := chat.ThemePalette().Muted
@@ -1544,7 +1626,8 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	// The actions form a column beside the page body rather than a footer
 	// row, so the body gives up exactly the width that column needs.
 	columns := form.SplitActions(rows[1], dialog.actions())
-	dismissEnabled := dialog.busy == nil || busyIs(WorkspaceMutationLoad) || busyIs(WorkspaceMutationClose)
+	dismissEnabled := dialog.busy == nil || busyIs(WorkspaceMutationLoad) || busyIs(WorkspaceMutationClose) ||
+		busyIs(WorkspaceMutationRecover)
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), chat.Title(true), dismissEnabled)
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	switch view := dialog.view.(type) {
@@ -1637,21 +1720,41 @@ func renderManagerNameView(frame *chat.Frame, columns chat.ColumnSplit, dialog *
 
 func renderManagerDrafts(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl]) {
 	body, actions := columns.Body, columns.Actions
-	var drafts []chat.Line
+	var entries []WorkspaceDraftEntry
 	if entry := dialog.viewedEntry(); entry != nil {
-		for _, draft := range entry.Drafts {
-			session := ""
-			if draft.SessionID != nil {
-				session = "  · " + *draft.SessionID
-			}
-			drafts = append(drafts, chat.RawLine(draft.Source+"  · "+draft.SavedAt+session))
-		}
+		entries = entry.Drafts
+	}
+	preview := 0
+	if body.Dy() >= 7 {
+		preview = 4
+	}
+	list := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), body.Dy()-preview)
+	drafts := make([]chat.Line, 0, len(entries))
+	for i := range entries {
+		draft := &entries[i]
+		row := fmt.Sprintf("%s · %s · %s", draft.sessionLabel(), draft.compactTime(), draft.Preview)
+		drafts = append(drafts, chat.RawLine(truncateToCells(row, max(list.Dx()-2, 0), TruncatePlain)))
 	}
 	if len(drafts) == 0 {
 		frame.RenderWidget(chat.NewParagraph(chat.RawText("No detached drafts.")), body)
 		form.Register(WorkspaceControlDraftList, chat.ControlKindChoiceList{Len: 0, Selected: 0}, body, false)
 	} else {
-		chat.ChoiceListRender(frame, body, drafts, dialog.selectedDraft, &form.Form, WorkspaceControlDraftList)
+		chat.ChoiceListRender(frame, list, drafts, dialog.selectedDraft, &form.Form, WorkspaceControlDraftList)
+	}
+	if preview > 0 && dialog.selectedDraft >= 0 && dialog.selectedDraft < len(entries) {
+		draft := &entries[dialog.selectedDraft]
+		area := uv.Rect(body.Min.X, body.Min.Y+list.Dy(), body.Dx(), preview)
+		source := draft.Source
+		if draft.OwnerPID != nil {
+			source = fmt.Sprintf("%s (PID %d)", draft.Source, *draft.OwnerPID)
+		}
+		frame.RenderWidget(
+			chat.NewParagraph(chat.TextFrom(
+				chat.RawLine(draft.sessionLabel()+" · "+source),
+				chat.RawLine(draft.Preview),
+			)).WithWrap(chat.Wrap{Trim: true}),
+			area,
+		)
 	}
 	form.RenderActionsStacked(frame, actions, dialog.actions(), chat.ColumnAlignRight)
 }

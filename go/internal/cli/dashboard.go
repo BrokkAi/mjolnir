@@ -881,22 +881,6 @@ func discardSessionComposer(dashboard *tui.DashboardState, chats map[string]*cha
 	panic("unported: mj-cli/src/dashboard.rs discard_session_composer")
 }
 
-// terminalDraftState queues a draft for a known session even after it
-// leaves the current feed. Receipt durability is owned separately by
-// readReceipts.
-type terminalDraftState struct {
-	clientID  string
-	sessionID string
-	revision  uint64
-	draft     core.DetachedSessionDraft
-}
-
-// recordTerminalDraftState starts the draft's save, or reports an unknown
-// session on the notice bar and answers nil.
-func recordTerminalDraftState(controller *controller.Controller, departed *core.SessionRecord, dashboard *tui.DashboardState, draft terminalDraftState, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *core.JoinHandle[struct{}] {
-	panic("unported: mj-cli/src/dashboard.rs record_terminal_draft_state")
-}
-
 // openingCancelEvent reports whether event is the Escape that cancels the
 // focused pane's attach.
 func openingCancelEvent(event tea.Msg, opening, modal, formOwnsKeyboard bool) bool {

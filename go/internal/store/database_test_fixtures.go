@@ -315,3 +315,29 @@ func WorkerTestRunBlocking[T any](ctx context.Context, id string, reason string,
 	})
 	return result.value, result.err
 }
+
+// SeedSessionDraftInput simulates a newer edit to the legacy seed before
+// exercising a compare-clear.
+func SeedSessionDraftInput(sessionID string, draft string) error {
+	_, err := submitDatabaseWrite("seed_session_draft_input", func(*Connection) (unitResult, error) {
+		return unitResult{}, setSessionDraftInputAt(DatabasePath(), sessionID, draft)
+	})
+	return err
+}
+
+func setSessionDraftInputAt(path string, sessionID string, draft string) error {
+	connection, err := open(path)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET draft_input = ?2 WHERE session_id = ?1", sessionID, draft); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

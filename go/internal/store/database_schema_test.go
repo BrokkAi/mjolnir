@@ -1628,7 +1628,7 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 	schemaTestMust(t, previous.Close())
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, 153, 153)
+	schemaTestExpectState(t, state, schemaVersion, 153)
 	schemaTestIncompatible(t, state.ensureSupportedBy(152), 153)
 	for i, c := range cases {
 		position := int64(i + 1)
@@ -1646,6 +1646,49 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 			detailOffset.Valid || detailLen.Valid {
 			t.Fatalf("position %d: (%q, %q, %v, %d, %v, %v)", position, body, kind, settled, updateOrdinal, detailOffset, detailLen)
 		}
+	}
+}
+
+func TestRevision154RetiresOnlyObsoleteAndDuplicateLegacyDrafts(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	for _, id := range []string{"untouched", "cleared", "saved", "deleted"} {
+		schemaTestSaveSession(t, path, session(id, "project"))
+	}
+	stampSchemaVersion(t, path, 153)
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, `DELETE FROM sessions WHERE session_id = 'deleted';
+             INSERT INTO detached_drafts
+                (draft_id, workspace_id, session_id, source, saved_at, text, revision, recovered_at)
+             VALUES
+                ('orphan', 'default', 'deleted', 'terminal', '01', 'lost', NULL, NULL),
+                ('cleared-legacy', 'default', 'cleared', 'terminal', '01', 'old', NULL, NULL),
+                ('cleared-marker', 'default', 'cleared', 'terminal', '02', '', 3, NULL),
+                ('saved-legacy', 'default', 'saved', 'terminal', '01', 'old', NULL, NULL),
+                ('saved-draft', 'default', 'saved', 'terminal', '02', 'current', 2, NULL),
+                ('untouched', 'default', 'untouched', 'terminal', '02', 'unique', NULL, NULL),
+                ('dup-by-time', 'default', NULL, 'terminal', '01', 'dup', NULL, NULL),
+                ('dup-a', 'default', NULL, 'terminal', '02', 'dup', NULL, NULL),
+                ('dup-z', 'default', NULL, 'another terminal', '02', 'dup', NULL, NULL),
+                ('recovered', 'default', 'deleted', 'terminal', '01', 'old', NULL, '02');`)
+	schemaTestMust(t, previous.Close())
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	schemaTestExpectState(t, state, 154, 153)
+	schemaTestMust(t, state.ensureSupportedBy(153))
+	rows, err := upgraded.Query("SELECT draft_id FROM detached_drafts ORDER BY draft_id")
+	schemaTestMust(t, err)
+	defer rows.Close()
+	remaining := []string{}
+	for rows.Next() {
+		var id string
+		schemaTestMust(t, rows.Scan(&id))
+		remaining = append(remaining, id)
+	}
+	schemaTestMust(t, rows.Err())
+	want := []string{"cleared-marker", "dup-z", "recovered", "saved-draft", "untouched"}
+	if !slices.Equal(remaining, want) {
+		t.Fatalf("remaining drafts %q, want %q", remaining, want)
 	}
 }
 

@@ -137,7 +137,11 @@ func combinedActionDebug(action DashboardAction) string {
 	case DashboardActionLoadWorkspaceManagement:
 		return fmt.Sprintf("LoadWorkspaceManagement { generation: %d }", action.Generation)
 	case DashboardActionRecoverWorkspaceDraft:
-		return fmt.Sprintf("RecoverWorkspaceDraft { generation: %d, draft_id: %s }", action.Generation, core.RustDebugString(action.DraftID))
+		return fmt.Sprintf("RecoverWorkspaceDraft { generation: %d, draft_id: %s, session_id: %s }",
+			action.Generation, core.RustDebugString(action.DraftID), combinedOptionStringDebug(action.SessionID))
+	case DashboardActionDiscardWorkspaceDrafts:
+		return fmt.Sprintf("DiscardWorkspaceDrafts { generation: %d, workspace_id: %s, draft_id: %s }",
+			action.Generation, core.RustDebugString(action.WorkspaceID), combinedOptionStringDebug(action.DraftID))
 	case DashboardActionChangeWorkspace:
 		return fmt.Sprintf("ChangeWorkspace { session_id: %s, workspace_id: %s, workspace_name: %s }",
 			core.RustDebugString(action.SessionID), core.RustDebugString(action.WorkspaceID), core.RustDebugString(action.WorkspaceName))
@@ -1107,4 +1111,12 @@ func combinedPaneSizeDebug(size core.PaneSize) string {
 	default:
 		return "Standard"
 	}
+}
+
+// combinedOptionStringDebug is Rust's Debug of an Option<String>.
+func combinedOptionStringDebug(value *string) string {
+	if value == nil {
+		return "None"
+	}
+	return "Some(" + core.RustDebugString(*value) + ")"
 }

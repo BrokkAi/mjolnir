@@ -249,6 +249,16 @@ func spawnWorkspaceDraftRecovery(
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_workspace_draft_recovery")
 }
 
+func spawnWorkspaceDraftDiscard(
+	generation uint64,
+	workspaceID string,
+	draftID *string,
+	updates *core.Unbounded[dashboardIoUpdate],
+	tracker client.CriticalOperationTracker,
+) *dashboardTask {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_workspace_draft_discard")
+}
+
 const saveAckTimeout = 15 * time.Second
 
 // spawnCancellableIO is like spawnCriticalIO, with a cooperative

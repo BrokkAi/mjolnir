@@ -1402,11 +1402,13 @@ func (g GitIdentity) NeedsSetup() bool {
 }
 
 type DraftPreview struct {
-	ID        string  `json:"id"`
-	SessionID *string `json:"session_id"`
-	Source    string  `json:"source"`
-	OwnerPid  *uint32 `json:"owner_pid"`
-	SavedAt   string  `json:"saved_at"`
+	ID           string  `json:"id"`
+	SessionID    *string `json:"session_id"`
+	SessionTitle *string `json:"session_title"`
+	Preview      string  `json:"preview"`
+	Source       string  `json:"source"`
+	OwnerPid     *uint32 `json:"owner_pid"`
+	SavedAt      string  `json:"saved_at"`
 }
 
 func (v DraftPreview) MarshalJSON() ([]byte, error) {
@@ -1419,7 +1421,7 @@ func (v *DraftPreview) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), true)
 }
 
-// WorkspaceDrafts is one workspace's detached drafts, without their text.
+// WorkspaceDrafts is one workspace's detached drafts, with bounded previews.
 type WorkspaceDrafts struct {
 	WorkspaceID string         `json:"workspace_id"`
 	Drafts      []DraftPreview `json:"drafts"`
@@ -2198,6 +2200,11 @@ type DaemonActionRecoverDraft struct {
 	DraftID string `json:"draft_id"`
 }
 
+type DaemonActionDiscardDrafts struct {
+	WorkspaceID string  `json:"workspace_id"`
+	DraftID     *string `json:"draft_id"`
+}
+
 type DaemonActionStop struct{}
 
 func (DaemonActionDismissNotification) isDaemonAction()            {}
@@ -2337,6 +2344,7 @@ func (DaemonActionForceDestroySession) isDaemonAction()            {}
 func (DaemonActionCancelLifecycle) isDaemonAction()                {}
 func (DaemonActionCancelContainerUpgrade) isDaemonAction()         {}
 func (DaemonActionRecoverDraft) isDaemonAction()                   {}
+func (DaemonActionDiscardDrafts) isDaemonAction()                  {}
 func (DaemonActionStop) isDaemonAction()                           {}
 
 func (v DaemonActionDismissNotification) MarshalJSON() ([]byte, error) {
@@ -2985,6 +2993,11 @@ func (v DaemonActionRecoverDraft) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentStruct("action", "arguments", "recover_draft", plain(v))
 }
 
+func (v DaemonActionDiscardDrafts) MarshalJSON() ([]byte, error) {
+	type plain DaemonActionDiscardDrafts
+	return daemonAdjacentStruct("action", "arguments", "discard_drafts", plain(v))
+}
+
 func (DaemonActionStop) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "stop", nil)
 }
@@ -3129,6 +3142,7 @@ var daemonActionVariantNames = []string{
 	"cancel_lifecycle",
 	"cancel_container_upgrade",
 	"recover_draft",
+	"discard_drafts",
 	"stop",
 }
 
@@ -3454,6 +3468,8 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return daemonStructVariant[DaemonActionCancelContainerUpgrade, DaemonAction](body, "arguments")
 	case "recover_draft":
 		return daemonStructVariant[DaemonActionRecoverDraft, DaemonAction](body, "arguments")
+	case "discard_drafts":
+		return daemonStructVariant[DaemonActionDiscardDrafts, DaemonAction](body, "arguments")
 	case "stop":
 		return DaemonActionStop{}, nil
 	}
@@ -3761,9 +3777,17 @@ type DaemonReplyWorkspace struct {
 	Workspace core.WorkspaceRecord
 }
 
-// DaemonReplyWorkspaceDrafts is every workspace's detached drafts, without their text.
 type DaemonReplyWorkspaceDrafts struct {
 	Drafts []WorkspaceDrafts
+}
+
+type DaemonReplyRecoveredDraft struct {
+	SessionID string `json:"session_id"`
+	Text      string `json:"text"`
+}
+
+type DaemonReplyCount struct {
+	Count uint64
 }
 
 type DaemonReplyHostCapacity struct {
@@ -3966,6 +3990,8 @@ func (DaemonReplySubagentOptions) isDaemonReply()                 {}
 func (DaemonReplyWorkspaces) isDaemonReply()                      {}
 func (DaemonReplyWorkspace) isDaemonReply()                       {}
 func (DaemonReplyWorkspaceDrafts) isDaemonReply()                 {}
+func (DaemonReplyRecoveredDraft) isDaemonReply()                  {}
+func (DaemonReplyCount) isDaemonReply()                           {}
 func (DaemonReplyHostCapacity) isDaemonReply()                    {}
 func (DaemonReplySnapshot) isDaemonReply()                        {}
 func (DaemonReplyDashboardStartup) isDaemonReply()                {}
@@ -4179,6 +4205,15 @@ func (v DaemonReplyWorkspaceDrafts) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "workspace_drafts", v.Drafts)
 }
 
+func (v DaemonReplyRecoveredDraft) MarshalJSON() ([]byte, error) {
+	type plain DaemonReplyRecoveredDraft
+	return daemonAdjacentStruct("reply", "value", "recovered_draft", plain(v))
+}
+
+func (v DaemonReplyCount) MarshalJSON() ([]byte, error) {
+	return daemonAdjacentValue("reply", "value", "count", v.Count)
+}
+
 func (v DaemonReplyHostCapacity) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "host_capacity", v.Rows)
 }
@@ -4370,6 +4405,8 @@ var daemonReplyVariantNames = []string{
 	"workspaces",
 	"workspace",
 	"workspace_drafts",
+	"recovered_draft",
+	"count",
 	"host_capacity",
 	"snapshot",
 	"dashboard_startup",
@@ -4655,6 +4692,14 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 	case "workspace_drafts":
 		var v DaemonReplyWorkspaceDrafts
 		if err := daemonDecodeRequired(body, "value", &v.Drafts); err != nil {
+			return nil, err
+		}
+		return v, nil
+	case "recovered_draft":
+		return daemonStructVariant[DaemonReplyRecoveredDraft, DaemonReply](body, "value")
+	case "count":
+		var v DaemonReplyCount
+		if err := daemonDecodeRequired(body, "value", &v.Count); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -6647,9 +6692,19 @@ func (c *DaemonClient) CancelContainerUpgrade(ctx context.Context, sessionID str
 	return daemonExpectDone(reply, err, "unexpected container-upgrade cancellation reply")
 }
 
-func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) error {
+// RecoverDraft claims a detached draft and returns its session and text.
+func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) (string, string, error) {
 	reply, err := c.Request(ctx, DaemonActionRecoverDraft{DraftID: draftID})
-	return daemonExpectDone(reply, err, "unexpected recover-draft reply")
+	matched, err := daemonExpect[DaemonReplyRecoveredDraft](reply, err, "unexpected recover-draft reply")
+	return matched.SessionID, matched.Text, err
+}
+
+// DiscardDrafts discards one detached draft of a workspace, or all of them
+// when draftID is nil, and returns how many it discarded.
+func (c *DaemonClient) DiscardDrafts(ctx context.Context, workspaceID string, draftID *string) (uint64, error) {
+	reply, err := c.Request(ctx, DaemonActionDiscardDrafts{WorkspaceID: workspaceID, DraftID: draftID})
+	matched, err := daemonExpect[DaemonReplyCount](reply, err, "unexpected discard-drafts reply")
+	return matched.Count, err
 }
 
 func (c *DaemonClient) Stop(ctx context.Context) error {
@@ -6899,7 +6954,7 @@ const (
 	// OrchestratorsProtocol: orchestrator opt-in is part of the delegation
 	// policy.
 	OrchestratorsProtocol = SupervisorsProtocol + 1
-	ProtocolVersion       = OrchestratorsProtocol
+	ProtocolVersion       = OrchestratorsProtocol + 1
 	// RemovedCheckpointMessage is the guidance for clients sending the
 	// removed checkpoint action.
 	RemovedCheckpointMessage = "The checkpoint action was removed; suspend saves the session."

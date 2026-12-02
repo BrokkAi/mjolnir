@@ -86,15 +86,6 @@ func FormArea(area uv.Rectangle) uv.Rectangle {
 	return ModalArea(area)
 }
 
-// FormRows splits a region into horizontal form rows.
-func FormRows(area uv.Rectangle, rows []int) []uv.Rectangle {
-	constraints := make([]Constraint, 0, len(rows))
-	for _, row := range rows {
-		constraints = append(constraints, ConstraintLength(row))
-	}
-	return NewLayout(DirectionVertical, constraints).Split(area)
-}
-
 // FormColumns splits a region into equal-width columns.
 func FormColumns(area uv.Rectangle, count int) []uv.Rectangle {
 	if count == 0 {

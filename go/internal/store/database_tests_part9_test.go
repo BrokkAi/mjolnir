@@ -254,7 +254,7 @@ func TestWorkspaceCloseDiscardsAllDraftsButRetainsResumableHistory(t *testing.T)
 	record.WorkspaceID = workspace.ID
 	record.DraftInput = "unsent legacy input"
 	dtOK(t, SaveSessionTo(database, &record))
-	dtMust(saveDetachedDraftAt(database, workspace.ID, dtPtr(record.ID), "terminal", dtPtr(uint32(42)), "detached input"))
+	dtMust(seedLegacyDetachedDraft(database, workspace.ID, dtPtr(record.ID), "terminal", dtPtr(uint32(42)), "detached input"))
 	dtOK(t, CloseWorkspaceAt(database, workspace.ID))
 	stored := dtMust(LoadStateFrom(database))
 	dtEqual(t, dtSessionOf(stored, record.ID).Checkpoint, record.Checkpoint)
@@ -275,7 +275,7 @@ func TestWorkspaceCloseRefusesNewActiveSessionsWithoutDiscardingDrafts(t *testin
 	record.State = core.SessionStateProvisioning
 	record.DraftInput = "keep me"
 	dtOK(t, SaveSessionTo(database, &record))
-	dtMust(saveDetachedDraftAt(database, workspace.ID, nil, "terminal", dtPtr(uint32(42)), "keep this too"))
+	dtMust(seedLegacyDetachedDraft(database, workspace.ID, nil, "terminal", dtPtr(uint32(42)), "keep this too"))
 	dtTrue(t, CloseWorkspaceAt(database, workspace.ID) != nil)
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput, "keep me")
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(database, workspace.ID))), 1)

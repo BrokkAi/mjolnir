@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
@@ -224,6 +225,26 @@ func RemoveStartupReceipt(draft, commandID string) (string, error) {
 		envelope.fields.Set("pending", kept)
 	}
 	return envelope.encode()
+}
+
+// Preview is a bounded, single-line preview of a persisted composer draft.
+func Preview(draft string) string {
+	text := draft
+	if strings.HasPrefix(draft, ChatDraftPrefix) {
+		envelope, err := envelopeDecode(draft)
+		if err != nil {
+			return "Unreadable draft"
+		}
+		text = envelope.text
+	}
+	words := strings.FieldsFunc(text, func(ch rune) bool {
+		return unicode.IsSpace(ch) || unicode.IsControl(ch)
+	})
+	chars := []rune(strings.Join(words, " "))
+	if len(chars) > 200 {
+		return string(chars[:200]) + "…"
+	}
+	return string(chars)
 }
 
 // imageRange is an image's (start, end, number).

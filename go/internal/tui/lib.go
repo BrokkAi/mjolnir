@@ -896,6 +896,13 @@ type DashboardActionCloseWorkspace struct {
 type DashboardActionRecoverWorkspaceDraft struct {
 	Generation uint64
 	DraftID    string
+	SessionID  *string
+}
+
+type DashboardActionDiscardWorkspaceDrafts struct {
+	Generation  uint64
+	WorkspaceID string
+	DraftID     *string
 }
 
 // DashboardActionToggleTranscriptRendering switches the visible conversation
@@ -1015,6 +1022,7 @@ func (DashboardActionRenameWorkspace) isDashboardAction()                {}
 func (DashboardActionCancelWorkspaceClose) isDashboardAction()           {}
 func (DashboardActionCloseWorkspace) isDashboardAction()                 {}
 func (DashboardActionRecoverWorkspaceDraft) isDashboardAction()          {}
+func (DashboardActionDiscardWorkspaceDrafts) isDashboardAction()         {}
 func (DashboardActionToggleTranscriptRendering) isDashboardAction()      {}
 func (DashboardActionToggleDictation) isDashboardAction()                {}
 func (DashboardActionQuitDetach) isDashboardAction()                     {}
