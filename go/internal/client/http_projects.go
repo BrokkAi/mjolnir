@@ -5,7 +5,6 @@ package client
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -34,11 +33,8 @@ func (c *HttpDaemonClient) DiscoverProjects(ctx context.Context, request core.Pr
 
 func (c *HttpDaemonClient) ProjectCatalog(ctx context.Context, refresh, retry bool) (core.ProjectCatalogView, error) {
 	if refresh {
-		request, err := c.request(ctx, http.MethodPost, "/api/v1/projects", nil)
-		if err == nil {
-			request.URL.RawQuery = core.FormURLEncodePairs([][2]string{{"retry", strconv.FormatBool(retry)}})
-		}
-		return httpDecodeJSON[core.ProjectCatalogView](c, request, err)
+		return HttpPostEmptyQuery[core.ProjectCatalogView](ctx, c, "/api/v1/projects",
+			[][2]string{{"retry", strconv.FormatBool(retry)}})
 	}
 	return HttpGetJSON[core.ProjectCatalogView](ctx, c, "/api/v1/projects")
 }
