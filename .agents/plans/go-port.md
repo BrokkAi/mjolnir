@@ -154,6 +154,10 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: some `mj` help golden files under `go/internal/cli/testdata/help*/` are now written by hand in clap's layout, because no Rust binary at the replayed commit was at hand: `mj diff` (e11c3ac72) and `mj import antigravity`, `opencode` and `dsh` with their aliases (8bd63d96f). The earlier ones were captured from the Rust `mj`. At the next scenario-suite run, build the Rust `mj` at the replayed commit, capture every help page again, and replace any hand-written file that differs.
 
+- Observation: serde_json is built with `preserve_order` in this workspace (agent-client-protocol-schema turns it on; `indexmap` is in Cargo.lock), so a Rust `json!` object or `serde_json::Map` keeps insertion order, while a Go `map` encodes its keys sorted. Go code that builds JSON from a map where Rust uses `json!` writes the same members in a different order. Receivers decode by name, so behaviour is unchanged, but bytes and digests are not; build such bodies in insertion order. Found in the /api/v1 request bodies (review of batch 14).
+
+- Observation: Go's `net/http` Transport replays a GET (or HEAD, OPTIONS, TRACE) whose answer was lost on a reused keep-alive connection, and any request it never wrote; Rust's client sets `retry::never()`. No state-changing request is ever replayed (checked against Go 1.27.3's `shouldRetryRequest` and `isReplayable`), and every Mjolnir GET is a read, so the only difference is that a lost read can succeed after one silent retry where Rust reports an error. Known difference, documented in `go/internal/client/http.go`; `DisableKeepAlives` would remove it at the cost of connection reuse.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
