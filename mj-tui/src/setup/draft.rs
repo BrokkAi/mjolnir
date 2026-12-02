@@ -91,7 +91,12 @@ impl SetupDialog {
         self.form = RefCell::new(Dialog::default());
     }
 
-    pub(super) fn toggle_path(&mut self, path: &[String]) {
+    pub(super) fn toggle_path(
+        &mut self,
+        path: &[String],
+        capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
+    ) {
+        let before = self.draft.clone();
         let notice = mj_client::settings::edit::toggle(&mut self.draft, path)
             .expect("declared checkbox exists");
         if let [section, profile_id, field] = path
@@ -100,6 +105,17 @@ impl SetupDialog {
         {
             self.invalidate_review_validation_for(Some(profile_id));
         }
+        let notice = match mj_client::settings::edit::profile_change_notice(
+            &before,
+            &self.draft,
+            capabilities,
+        ) {
+            Some(warning) => Some(match notice {
+                Some(base) => format!("{base} {warning}"),
+                None => warning,
+            }),
+            None => notice,
+        };
         if notice.is_some() {
             self.notice = notice;
         }

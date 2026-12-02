@@ -45,9 +45,10 @@ pub async fn discover_for(
     .await
 }
 
-/// Validate the session's straightforward choice, and its subtle choice when
-/// it has one, against enabled profiles. Subtle is optional; straightforward
-/// is not. A YOLO target reads its own set of choices.
+/// Validate delegation compatibility and require a configured straightforward choice.
+/// Only pinned session overrides are validated against enabled profiles at launch
+/// or move admission. Unpinned global `[subagents.*]` choices are resolved at child
+/// spawn time; subtle remains optional.
 pub async fn validate_session_subagent_policy(
     catalog: &Arc<crate::profile_catalog::ProfileCatalog>,
     config: &Config,
@@ -93,32 +94,29 @@ pub async fn validate_session_subagent_policy(
                 .to_owned(),
         ));
     }
-    let task_types = [SubagentTaskType::Straightforward, SubagentTaskType::Subtle];
-    let models = task_types
-        .iter()
-        .flat_map(|task_type| {
-            config
-                .subagents
-                .effective_choices(policy, *task_type)
-                .iter()
-                .map(|choice| choice.model.clone())
+    let pinned = [SubagentTaskType::Straightforward, SubagentTaskType::Subtle]
+        .into_iter()
+        .filter_map(|task_type| {
+            policy
+                .override_choice(task_type)
+                .map(|choice| (task_type, choice))
         })
+        .collect::<Vec<_>>();
+    if pinned.is_empty() {
+        return Ok(());
+    }
+    let models = pinned
+        .iter()
+        .map(|(_, choice)| choice.model.clone())
         .collect::<std::collections::BTreeSet<_>>();
     let options = catalog
         .admission_options(config, profile_id, models)
         .await?;
-    for task_type in task_types {
-        let choices = config.subagents.effective_choices(policy, task_type);
-        if choices.is_empty() {
-            continue;
-        }
+    for (task_type, choice) in pinned {
         let section = format!("subagents.{}", task_type.id());
-        for choice in choices {
-            let options = &options[&choice.model];
-            options
-                .validate(choice)
-                .map_err(|message| refuse(format!("[{section}]: {message}")))?;
-        }
+        options[&choice.model]
+            .validate(choice)
+            .map_err(|message| refuse(format!("[{section}]: {message}")))?;
     }
     Ok(())
 }
@@ -988,6 +986,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpinned_session_subagents_skip_catalog_probes_for_unavailable_global_choices() {
+        let mut config = Config::default();
+        config.profiles.insert(
+            "parent".into(),
+            HarnessProfile::new(mj_core::config::HarnessKind::Codex, "/fixture/parent"),
+        );
+        // Muse requires live discovery, so admission must not reach its probe.
+        config.profiles.insert(
+            "muse".into(),
+            HarnessProfile::new(mj_core::config::HarnessKind::Muse, "/fixture/muse"),
+        );
+        let unavailable = mj_core::config::SubagentChoice {
+            model: "unavailable-model".into(),
+            effort: None,
+        };
+        config.subagents.straightforward = vec![unavailable.clone()];
+        config.subagents.subtle = vec![unavailable];
+        let catalog = crate::profile_catalog::ProfileCatalog::with_probe(Arc::new(|_| {
+            panic!("unpinned admission must not probe the catalog")
+        }));
+        validate_session_subagent_policy(
+            &catalog,
+            &config,
+            "parent",
+            &mj_core::subagent::SubagentPolicy::Mjolnir {
+                orchestrators: false,
+                straightforward: None,
+                subtle: None,
+            },
+            "localhost",
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn unsaved_profile_discovery_reads_the_owned_cache_without_saving_settings() {
         const CHILD: &str = "MJ_TEST_UNSAVED_PROFILE_DISCOVERY";
         if std::env::var_os(CHILD).is_none() {
@@ -1029,8 +1063,10 @@ mod tests {
         let mut draft = Config::default();
         draft.profiles.insert("unsaved".into(), profile);
         assert!(!draft.subagents.is_configured());
+        // Even when an override requires admission, unrelated global choices
+        // remain deferred until a child is spawned.
         draft.subagents.straightforward = vec![mj_core::config::SubagentChoice {
-            model: "chosen".into(),
+            model: "unavailable-global-model".into(),
             effort: Some("high".into()),
         }];
         for (model, effort, available) in [
@@ -1096,6 +1132,33 @@ mod tests {
         )
         .await
         .unwrap();
+        let pinned_unavailable = validate_session_subagent_policy(
+            &crate::profile_catalog::ProfileCatalog::new(CancellationToken::new()),
+            &draft,
+            "unsaved",
+            &mj_core::subagent::SubagentPolicy::Mjolnir {
+                orchestrators: false,
+                straightforward: Some(Box::new(mj_core::config::SubagentChoice {
+                    model: "unavailable-model".into(),
+                    effort: None,
+                })),
+                subtle: None,
+            },
+            "localhost",
+        )
+        .await
+        .unwrap_err();
+        let refusal = Refusal::of(&pinned_unavailable).unwrap();
+        assert_eq!(
+            refusal.code(),
+            Some(mj_core::subagent::CHOICE_UNAVAILABLE_CODE)
+        );
+        assert!(
+            refusal
+                .message()
+                .starts_with("[subagents.straightforward]:")
+        );
+        assert!(refusal.message().contains("unavailable-model"));
         draft.subagents.straightforward.clear();
         let missing = validate_session_subagent_policy(
             &crate::profile_catalog::ProfileCatalog::new(CancellationToken::new()),

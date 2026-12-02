@@ -615,7 +615,9 @@ impl DashboardState {
                                 });
                             }
                         }
-                        SettingKind::Checkbox => dialog.toggle_path(&control.path),
+                        SettingKind::Checkbox => {
+                            dialog.toggle_path(&control.path, &self.profile_capabilities)
+                        }
                         SettingKind::Choices(values) => {
                             let selected = values
                                 .iter()
@@ -712,6 +714,7 @@ impl DashboardState {
                             .pointer(&pointer(&parent))
                             .is_some_and(|v| is_collection(&parent, v))
                     {
+                        let before = dialog.draft.clone();
                         match mj_client::settings::edit::remove_entry(
                             &mut dialog.draft,
                             &dialog.path,
@@ -720,6 +723,18 @@ impl DashboardState {
                             Ok(removal) => {
                                 if removal.notice.is_some() {
                                     dialog.notice = removal.notice.clone();
+                                }
+                                if let Some(warning) =
+                                    mj_client::settings::edit::profile_change_notice(
+                                        &before,
+                                        &dialog.draft,
+                                        &self.profile_capabilities,
+                                    )
+                                {
+                                    dialog.notice = Some(match dialog.notice.take() {
+                                        Some(base) => format!("{base} {warning}"),
+                                        None => warning,
+                                    });
                                 }
                                 // Rebind pending text to the surviving entry when array indices shift.
                                 dialog.rebind_fields_after_removal(&parent, &removal);

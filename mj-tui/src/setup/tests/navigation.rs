@@ -344,7 +344,10 @@ fn runtimes_page_jumps_to_machines_keeping_the_draft() {
         panic!("settings");
     };
     // An unsaved edit anywhere in the draft must survive the jump.
-    dialog.toggle_path(&["profiles".into(), "codex-1".into(), "enabled".into()]);
+    dialog.toggle_path(
+        &["profiles".into(), "codex-1".into(), "enabled".into()],
+        &dashboard.profile_capabilities,
+    );
     assert!(dialog.is_dirty());
     dialog.form.get_mut().focus(SetupControl::OpenMachines);
     dashboard.handle_key(key(KeyCode::Enter));
@@ -573,4 +576,106 @@ fn wheel_scrolls_settings_body_without_moving_focus() {
             .focused_path(),
         focus
     );
+}
+
+#[test]
+fn disabling_a_selected_models_profile_warns_and_defers_refusal_to_merged_save() {
+    use mj_core::profile_capabilities::{
+        CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
+    };
+    use mj_core::worker_launch::ProfileConfig;
+    let mut dashboard = dashboard_with_session(stopped_session());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    dashboard.config.profiles.clear();
+    dashboard.config.profiles.insert(
+        "grok1".into(),
+        mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Grok,
+            directory.path().join("grok1"),
+        ),
+    );
+    dashboard.config.subagents.straightforward = vec![mj_core::config::SubagentChoice {
+        model: "grok-4.7".into(),
+        effort: None,
+    }];
+    dashboard.config.save_to(&path).unwrap();
+    let profiles = dashboard
+        .config
+        .enabled_profiles()
+        .map(|(id, profile)| {
+            (
+                profile.capabilities_key(id),
+                ProfileCapabilities {
+                    choices: CapabilityState::Ready(ProfileConfig {
+                        model: None,
+                        models: if id == "grok1" {
+                            vec![mj_core::acp::SessionConfigChoice {
+                                value: "grok-4.7".into(),
+                                name: "Grok".into(),
+                                description: None,
+                            }]
+                        } else {
+                            vec![]
+                        },
+                        efforts: vec![],
+                        observed_at: 0,
+                    }),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let capabilities = ProfileCapabilitiesSnapshot { profiles };
+    dashboard.set_profile_capabilities(capabilities.clone());
+    dashboard.begin_settings_section("profiles", None);
+    let Mode::Setup(dialog) = &mut dashboard.mode else {
+        panic!("settings");
+    };
+    dialog.toggle_path(
+        &["profiles", "grok1", "enabled"].map(str::to_owned),
+        &capabilities,
+    );
+    assert_eq!(
+        dialog.notice.as_deref(),
+        Some(
+            "Disabled profile \"grok1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving."
+        )
+    );
+    let DashboardAction::SaveSetup {
+        generation,
+        original,
+        updated,
+    } = dialog.save(&capabilities)
+    else {
+        panic!("saving dispatches the draft for the merged settings save");
+    };
+    let save = || {
+        mj_client::settings::save::save_at_with_capabilities(
+            &path,
+            &original,
+            &updated,
+            &mj_core::state::State::default(),
+            Some(&capabilities),
+        )
+    };
+    let error = save().unwrap_err().to_string();
+    assert!(
+        error.contains("Cannot disable profile \"grok1\""),
+        "{error}"
+    );
+    assert!(mj_core::config::Config::load_from(&path).unwrap().profiles["grok1"].enabled);
+    dashboard.setup_saved(generation, Err(error.clone()));
+    let dialog = setup_dialog_mut(&mut dashboard.mode).unwrap();
+    assert_eq!(dialog.notice, Some(format!("Could not save: {error}")));
+
+    let mut concurrent = mj_core::config::Config::load_from(&path).unwrap();
+    concurrent.subagents.straightforward.clear();
+    concurrent.save_to(&path).unwrap();
+    let saved = save().unwrap();
+    assert!(!saved.profiles["grok1"].enabled);
+    assert!(saved.subagents.straightforward.is_empty());
+    let disk = mj_core::config::Config::load_from(&path).unwrap();
+    assert!(!disk.profiles["grok1"].enabled);
+    assert!(disk.subagents.straightforward.is_empty());
 }
