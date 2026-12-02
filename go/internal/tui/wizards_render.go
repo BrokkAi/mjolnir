@@ -188,7 +188,15 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 				arrow = ">"
 			}
 			headingStyle := chat.Style{}.Foreground(providerAccent(item.Provider)).Bold()
-			profileCell, weekly, fiveHour := predictedCells(dashboard.predictedProviderProfile(item.Provider))
+			var profileID string
+			var predicted bool
+			if !expanded && wizard.effectiveFocusedProvider(dashboard) == nil &&
+				newWizardProviderForProfile(dashboard, wizard.profile) == item.Provider {
+				profileID, predicted = dashboard.newWizardProfileID(wizard.profile)
+			} else {
+				profileID, predicted = dashboard.predictedProviderProfile(item.Provider)
+			}
+			profileCell, weekly, fiveHour := predictedCells(profileID, predicted)
 			rows = append(rows, pickerChoiceTable([]PickerCell{
 				pickerCellBlank(),
 				pickerCellStyled(arrow+" "+strings.ToUpper(item.Provider.DisplayName()), headingStyle),

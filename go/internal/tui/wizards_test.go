@@ -1527,9 +1527,11 @@ func readyOpenNewWizard(dashboard *DashboardState) DashboardAction {
 	action := openNewSessionWizard(dashboard)
 	// These scenarios exercise a concrete profile's later steps. Select it
 	// explicitly now that opening the picker leaves provider groups collapsed.
-	if mode, ok := dashboard.mode.(ModeNew); ok && mode.step == WizardStepProfile && mode.focusedProvider != nil {
+	if mode, ok := dashboard.mode.(ModeNew); ok && mode.step == WizardStepProfile {
 		readyKey(dashboard, key(tea.KeyRight))
-		readyKey(dashboard, key(tea.KeyRight))
+		if newWizard(dashboard).focusedProvider != nil {
+			readyKey(dashboard, key(tea.KeyRight))
+		}
 	}
 	return action
 }
@@ -1893,6 +1895,16 @@ func TestNewSessionProfileStepReconcilesWhenProviderDiscoveryCompletes(t *testin
 	// profile instead of leaving Next disabled or swallowing Enter.
 	if mode, ok := dashboard.mode.(ModeNew); ok {
 		mode.focusedProvider = resolving
+		clear(mode.expandedProviders)
+	}
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "▸ OPENAI")
+	if got := newWizard(dashboard).effectiveExpandedProviders(dashboard); len(got) != 0 {
+		t.Fatalf("effective expanded providers %v, want none", got)
+	}
+	if id, ok := newWizard(dashboard).selectedProfileID(dashboard); !ok || id != "codex-1" {
+		t.Fatalf("selected profile %q (%t), want codex-1", id, ok)
 	}
 	if !newWizard(dashboard).ProfileAdvanceEnabled(dashboard) {
 		t.Fatal("a stale provider header must not disable Next")
@@ -5251,6 +5263,9 @@ func newSessionRemembersProviderExpansion(t *testing.T) {
 	openNewSessionWizard(dashboard)
 	if expanded := newWizard(dashboard).expandedProviders; len(expanded) != 0 {
 		t.Fatalf("expanded providers %v, want none", expanded)
+	}
+	if id, ok := newWizard(dashboard).selectedProfileID(dashboard); !ok || id != "codex-1" {
+		t.Fatalf("selected profile %q (%t), want codex-1", id, ok)
 	}
 	capturedDrawn(dashboard, 120, 30)
 	// Expand a different provider from the recent launch's OPENAI selection.

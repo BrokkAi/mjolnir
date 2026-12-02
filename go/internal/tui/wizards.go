@@ -349,19 +349,30 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	return dashboard.newWizardProfileLabel(w.profile)
 }
 
-// effectiveExpandedProviders are the expanded provider groups for rendering
-// and event handling. Whenever focus is on a concrete profile rather than a
-// provider header, its current provider is expanded so the selected profile
-// is never hidden after asynchronous provider resolution.
+// effectiveExpandedProviders moves an explicitly expanded resolving group to
+// the selected profile's resolved provider. A collapsed group stays collapsed
+// during discovery.
 func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[core.QuotaProvider]struct{} {
 	expanded := maps.Clone(w.expandedProviders)
 	if expanded == nil {
 		expanded = map[core.QuotaProvider]struct{}{}
 	}
-	if w.effectiveFocusedProvider(dashboard) == nil {
-		if provider := newWizardProviderForProfile(dashboard, w.profile); provider != nil {
-			expanded[provider] = struct{}{}
-		}
+	id, ok := dashboard.newWizardProfileID(w.profile)
+	if !ok {
+		return expanded
+	}
+	profile, ok := dashboard.config.Get().Profiles[id]
+	if !ok {
+		return expanded
+	}
+	provider := newWizardProviderForProfile(dashboard, w.profile)
+	if provider == nil {
+		return expanded
+	}
+	resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
+	if _, found := expanded[resolving]; found {
+		delete(expanded, resolving)
+		expanded[provider] = struct{}{}
 	}
 	return expanded
 }
