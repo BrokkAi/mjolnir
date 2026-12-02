@@ -5,6 +5,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -649,5 +650,46 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	usageMust(t, err)
 	if !reflect.DeepEqual(rebuilt, expected) {
 		t.Fatalf("placements after deleting the child = %+v", rebuilt)
+	}
+}
+
+// Hard-won: master 1ab4934ad: category_burn_observations divided 1e10 USD ticks by 1e9, inflating local mean_api_usd 10x.
+func TestCategoryBurnObservationsScalesUsdTicksByTenBillion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection, err := open(path)
+	usageMust(t, err)
+	var workspace string
+	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
+	_, err = connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+             VALUES ('s1', 'b1', ?1, '2026-11-23T00:00:00Z', 'codex3')`, workspace)
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
+             VALUES ('s1', 't', 'codex', 'codex3', 'local', 'stopped', '2026-11-23T00:10:00Z')`)
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile, category)
+             VALUES ('s1', 'cmd-1', 'gpt-6.2-sol', 'medium', 'codex3', 'subtle')`)
+	usageMust(t, err)
+	// gpt-6.2-sol input rate is $2 / 1M tokens -> 500,000 input tokens = $1.00 (10^10 ticks).
+	body, err := json.Marshal(map[string]any{
+		"command_id":        "cmd-1",
+		"completed_ordinal": 1,
+		"completed_at_ms":   600_000,
+		"outcome":           map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
+		"usage":             map[string]any{"scope": "turn", "total_tokens": 500_000, "input_tokens": 500_000, "output_tokens": 0},
+	})
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+             VALUES ('s1', 'cmd-1', 1, 0, ?1)`, string(body))
+	usageMust(t, err)
+	usageMust(t, connection.Close())
+
+	observed, err := LoadCategoryBurnObservationsFrom(path, 1, 100)
+	usageMust(t, err)
+	subtle, ok := observed["subtle"]
+	if !ok {
+		t.Fatal("subtle observation")
+	}
+	if math.Abs(subtle.MeanAPIUsd-1.0) >= 1e-6 {
+		t.Fatalf("expected $1.00 for 10^10 USD ticks, got %v", subtle.MeanAPIUsd)
 	}
 }

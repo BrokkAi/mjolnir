@@ -184,6 +184,11 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Date/Author: 2026-12-02, agent with the owner.
 
 
+- Decision: the replay's writing and reviewing agents run on Claude Opus 5.5 at high effort, not on the session model they used to inherit (Fable 5.2, for batches 1 to 3).
+  Rationale: the owner's choice on 2026-12-02 after seeing the token use; batches 1 and 2 used about 66k tokens per Rust commit to write and 56k to review. Opus 5.5 costs half of Fable 5.2 per token; high effort, not Opus's default medium, because the owner preferred keeping the effort over a cheaper model. Compare tokens per commit and review findings after batch 4.
+  Date/Author: 2026-12-02, agent with the owner.
+
+
 ## Outcomes & Retrospective
 
 As of 2026-11-24: about 590k of 925k Rust lines are translated and their ported tests pass, but no Go part has yet been shown to work in a real system, and the first attempt to do so failed. Spent so far: about 28M agent tokens in the workflows that completed and reported totals (mj-core 8.4M, layer 1 4.8M, layer 2 7.8M, audit 6.8M), plus the layers 1 to 5 run, the sync and several fix agents, which were stopped before reporting and are not measured; the true total is well above that. Lessons are encoded in "How to work": validate against the real system from the first slice, go top-down from what users run, gate every merge, keep one Rust baseline, report by working scenarios.
