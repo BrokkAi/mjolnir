@@ -3,7 +3,10 @@
 package accounts
 
 import (
+	"maps"
 	"math"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -70,6 +73,147 @@ func TestCorruptedIntervalsDoNotProduceNegativeOrInflatedVelocity(t *testing.T) 
 	}
 	if wt.SecondToLastCleanTs == nil || *wt.SecondToLastCleanTs != now-600 {
 		t.Fatalf("second to last clean ts %v", wt.SecondToLastCleanTs)
+	}
+}
+
+func TestFiveHourToWeeklyRatioIncludesZeroWeeklyDeltaPairsAndExcludesResets(t *testing.T) {
+	start := uint64(1_000_000)
+	readings := [][2]uint8{
+		{100, 100},
+		{95, 100},
+		{90, 100},
+		{86, 99},
+		{100, 97},
+		{94, 100},
+	}
+	history := []client.ProfileQuota{}
+	for i, reading := range readings {
+		history = append(history, telemetrySampleReport(
+			"p1",
+			start+uint64(i)*600,
+			&telemetryRemaining{reading[0], nil},
+			&telemetryRemaining{reading[1], nil},
+		))
+	}
+	telemetry := ComputeWindowTelemetry("p1", "id1", history, int64(start)+3000)
+	key := NewWindowKey("p1", "id1", WindowKindShort5h, nil)
+	window, ok := telemetry[key]
+	if !ok {
+		t.Fatal("no short window telemetry")
+	}
+	if window.FiveHourToWeeklyRatio == nil {
+		t.Fatal("called unwrap on a None ratio")
+	}
+	ratio := *window.FiveHourToWeeklyRatio
+	if math.Abs(ratio-14.0) >= 1e-6 {
+		t.Fatalf("got %v", ratio)
+	}
+}
+
+func TestRatioLedgerPersistsAcrossIdleWindowAvoidsDoubleCountingAndRehydratesHourly(t *testing.T) {
+	telemetryStore := NewQuotaTelemetryStore()
+	t0 := uint64(1_000_000)
+	sevenDaysAgo := t0 - RatioLookbackSeconds
+	twoDaysAgo := t0 - 2*86_400
+	key := NewWindowKey("p1", "id1", WindowKindShort5h, nil)
+	profile := [2]string{key.ProfileID, key.CacheIdentity}
+	report := func(ts uint64, short, week uint8) client.ProfileQuota {
+		return telemetrySampleReport("p1", ts, &telemetryRemaining{short, nil}, &telemetryRemaining{week, nil})
+	}
+	history := []client.ProfileQuota{
+		report(sevenDaysAgo, 100, 100),
+		report(sevenDaysAgo+600, 85, 99),
+		report(twoDaysAgo, 100, 100),
+		report(twoDaysAgo+600, 95, 99),
+		report(t0+100, 100, 100),
+		report(t0+300, 95, 100),
+		report(t0+900, 90, 99),
+		report(t0+1500, 90, 98),
+	}
+
+	refresh := func(elapsed, lookback uint64, profiles [][2]string) QuotaTelemetrySnapshot {
+		t.Helper()
+		now := t0 + elapsed
+		loads := 0
+		err := telemetryStore.refreshFromStoreWithLoaders(
+			profiles,
+			int64(now),
+			func(identity, profileID string, since uint64) ([]client.ProfileQuota, error) {
+				loads++
+				if profileID != profiles[0][0] || identity != profiles[0][1] {
+					t.Fatalf("loaded (%s, %s), want %v", profileID, identity, profiles[0])
+				}
+				if since != now-lookback {
+					t.Fatalf("since = %d, want %d", since, now-lookback)
+				}
+				rows := []client.ProfileQuota{}
+				for _, row := range history {
+					ts := row.RefreshedAtEpochSeconds
+					if identity == "id1" && since <= ts && ts <= now {
+						rows = append(rows, row)
+					}
+				}
+				return rows, nil
+			},
+			func(int64) ([]store.RecentPlacementRow, error) { return []store.RecentPlacementRow{}, nil },
+		)
+		if err != nil {
+			t.Fatalf("called unwrap on an error: %v", err)
+		}
+		if loads != 1 {
+			t.Fatalf("duplicate profiles must share a single refresh: %d loads", loads)
+		}
+		return telemetryStore.Snapshot()
+	}
+	ratioOf := func(snapshot QuotaTelemetrySnapshot) *float64 {
+		t.Helper()
+		window, ok := snapshot.Windows[key]
+		if !ok {
+			t.Fatal("no short window telemetry")
+		}
+		return window.FiveHourToWeeklyRatio
+	}
+	expectRatio := func(got *float64, want float64) {
+		t.Helper()
+		if got == nil || *got != want {
+			t.Fatalf("ratio = %v, want Some(%v)", got, want)
+		}
+	}
+
+	profiles := [][2]string{profile}
+	snapshot := refresh(0, RatioLookbackSeconds, profiles)
+	short, ok := snapshot.Windows[key]
+	if !ok {
+		t.Fatal("no short window telemetry")
+	}
+	expectRatio(short.FiveHourToWeeklyRatio, 10.0)
+	if short.Trailing60mPctPerHour != 0.0 {
+		t.Fatalf("trailing = %v", short.Trailing60mPctPerHour)
+	}
+	if short.SecondToLastCleanTs != nil {
+		t.Fatalf("second to last clean ts = %v", *short.SecondToLastCleanTs)
+	}
+
+	snapshot = refresh(600, HistoryLookbackSeconds, [][2]string{profile, profile})
+	expectRatio(ratioOf(snapshot), 12.5)
+
+	snapshot = refresh(1200, HistoryLookbackSeconds, profiles)
+	expectRatio(ratioOf(snapshot), 10.0)
+
+	// The oldest pair has aged out. The latest step advanced only the week.
+	snapshot = refresh(3600, RatioLookbackSeconds, profiles)
+	expectRatio(ratioOf(snapshot), 5.0)
+
+	newProfile := [2]string{"p1", "id2"}
+	snapshot = refresh(3610, RatioLookbackSeconds, [][2]string{newProfile})
+	if len(snapshot.Windows) != 0 {
+		t.Fatalf("windows = %+v", snapshot.Windows)
+	}
+	telemetryStore.mu.RLock()
+	defer telemetryStore.mu.RUnlock()
+	ledgerKeys := slices.Collect(maps.Keys(telemetryStore.inner.ratioLedgers))
+	if !reflect.DeepEqual(ledgerKeys, [][2]string{newProfile}) {
+		t.Fatalf("ratio ledgers = %v", ledgerKeys)
 	}
 }
 
