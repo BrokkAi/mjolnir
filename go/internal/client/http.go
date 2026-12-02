@@ -98,41 +98,6 @@ func VerifyHTTPAPIProof(token, nonce, macHex string) bool {
 	return hmac.Equal(proofMAC(token, nonce).Sum(nil), decoded)
 }
 
-// ProveHTTPEndpoint challenges a forward using a client without default
-// authorization headers.
-func ProveHTTPEndpoint(ctx context.Context, client *http.Client, baseURL, token string) (bool, error) {
-	nonce, err := proofNonce()
-	if err != nil {
-		return false, err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimRight(baseURL, "/")+"/api/v1/prove?nonce="+nonce, nil)
-	if err != nil {
-		return false, err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return false, nil
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxProofResponseBytes+1))
-	if err != nil {
-		return false, err
-	}
-	if len(body) > maxProofResponseBytes {
-		return false, nil
-	}
-	proof, ok := decodeHTTPProof(body)
-	return ok && VerifyHTTPAPIProof(token, nonce, proof.Mac), nil
-}
-
-// errHTTPForwardUnproven is the refusal of an SSH HTTP forward that could
-// not prove it reaches the daemon.
-var errHTTPForwardUnproven = errors.New("The SSH HTTP forward could not prove the daemon's identity")
-
 // HttpDaemonClient is an authenticated client of the daemon's direct HTTP
 // API.
 type HttpDaemonClient struct {
@@ -239,17 +204,7 @@ func HttpDaemonClientFromDaemonClient(ctx context.Context, client *DaemonClient)
 	api.sharesClientFilesystem = client.SharesClientFilesystem(identity)
 	instance := identity.InstanceID
 	api.instanceID = &instance
-	lease := client.SSHLease()
-	if lease != nil {
-		proven, err := ProveHTTPEndpoint(ctx, api.http, api.baseURL, api.token)
-		if err != nil {
-			return nil, err
-		}
-		if !proven {
-			return nil, errHTTPForwardUnproven
-		}
-	}
-	api.sshLease = lease
+	api.sshLease = client.SSHLease()
 	return api, nil
 }
 

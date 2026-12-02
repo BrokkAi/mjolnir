@@ -143,12 +143,19 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 		return nil, err
 	}
 	if apiPort == nil {
-		count, running, err := processesIn(ctx, program, containerID)
-		if err != nil {
-			return nil, err
+		pendingPrior := priorUnpublished != nil && priorUnpublished.Runtime == spec.runtime() &&
+			priorUnpublished.ContainerID == containerID
+		keep := pendingPrior
+		if !keep {
+			count, running, err := processesIn(ctx, program, containerID)
+			if err != nil {
+				return nil, err
+			}
+			keep = running && count > 1
 		}
-		if running && count > 1 {
-			slog.Info("kept existing container ports to preserve active workers", "container", spec.name)
+		if keep {
+			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
+				"container", spec.name, "pending_prior", pendingPrior)
 		} else {
 			removed, err := containerEngine(ctx, program, []string{"rm", "--force", containerID}, containerQueryTimeout)
 			if err != nil {

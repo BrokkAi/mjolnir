@@ -218,44 +218,62 @@ func sshLines(text string) []string {
 // and reaps SSH; it never stops the remote daemon.
 type SshLease struct {
 	LocalAddr    netip.AddrPort
-	LocalAPIAddr *netip.AddrPort
-	Endpoint     DaemonEndpoint
-	child        *core.SupervisedChild
+	localAPIAddr *netip.AddrPort
+	endpoint     DaemonEndpoint
+	// httpProxy holds the remote HTTP API token; the lease's endpoint no
+	// longer does once the proxy runs.
+	httpProxy *SshHttpProxy
+	child     *core.SupervisedChild
 	// clientLog is the Windows ssh client log (redirectClientLog); empty
 	// elsewhere.
 	clientLog string
 }
 
-// APIEndpoint is the forwarded HTTP API's base URL and bearer token, ok
-// false when the remote daemon publishes none.
+// APIEndpoint is the lease's HTTP proxy's base URL and process-private
+// bearer token, ok false when the remote daemon publishes no HTTP API.
 func (l *SshLease) APIEndpoint() (baseURL, token string, ok bool) {
-	if l.LocalAPIAddr == nil || l.Endpoint.APIToken == nil || *l.Endpoint.APIToken == "" {
+	if l.httpProxy == nil {
 		return "", "", false
 	}
-	return "http://" + l.LocalAPIAddr.String(), *l.Endpoint.APIToken, true
+	baseURL, token = l.httpProxy.endpoint()
+	return baseURL, token, true
+}
+
+// remoteConfigPath is the remote daemon's config.toml, when it named one.
+func (l *SshLease) remoteConfigPath() *string {
+	return l.endpoint.ConfigPath
 }
 
 // Metadata is the credentials for the forwarded connection, never persisted
 // to disk. PID zero deliberately carries no local process authority.
 func (l *SshLease) Metadata() DaemonMetadata {
 	return DaemonMetadata{
-		ProtocolVersion: l.Endpoint.ProtocolVersion,
+		ProtocolVersion: l.endpoint.ProtocolVersion,
 		Pid:             0,
 		Address:         l.LocalAddr,
-		Token:           l.Endpoint.Token,
-		BuildVersion:    l.Endpoint.BuildVersion,
-		InstanceID:      l.Endpoint.InstanceID,
+		Token:           l.endpoint.Token,
+		BuildVersion:    l.endpoint.BuildVersion,
+		InstanceID:      l.endpoint.InstanceID,
 		Placement:       DaemonPlacement{Kind: DaemonPlacementKindHost},
 	}
 }
 
 func (l *SshLease) Terminate(ctx context.Context) error {
+	if proxy := l.httpProxy; proxy != nil {
+		l.httpProxy = nil
+		proxy.stop()
+	}
 	_, err := l.child.Terminate(ctx)
 	return err
 }
 
-// Close stops and reaps SSH, as dropping the Rust lease does.
+// Close stops the HTTP proxy and stops and reaps SSH, as dropping the Rust
+// lease does.
 func (l *SshLease) Close() {
+	if proxy := l.httpProxy; proxy != nil {
+		l.httpProxy = nil
+		proxy.stop()
+	}
 	l.child.Close()
 	removeClientLog(l.clientLog)
 }
@@ -415,7 +433,7 @@ func openWithPorts(
 			removeClientLog(clientLog)
 			return nil, err
 		}
-		lease := &SshLease{LocalAddr: localAddr, LocalAPIAddr: localAPIAddr, Endpoint: endpoint, child: child, clientLog: clientLog}
+		lease := &SshLease{LocalAddr: localAddr, localAPIAddr: localAPIAddr, endpoint: endpoint, child: child, clientLog: clientLog}
 		fresh, exited, err := sshTunnelReady(ctx, placement, remoteInstance, intent, lease, remoteAPI)
 		if err != nil {
 			lease.Close()
@@ -451,17 +469,31 @@ func openWithPorts(
 			}
 			endpoint = *fresh
 		default:
-			// An unreachable lease stops and reaps its SSH, as dropping the
-			// last Rust Arc does; a replaced lease stays alive while any
-			// client still holds it.
+			if lease.localAPIAddr != nil && lease.endpoint.APIToken != nil {
+				token := *lease.endpoint.APIToken
+				lease.endpoint.APIToken = nil
+				proxy, err := startSshHTTPProxy(*lease.localAPIAddr, token)
+				if err != nil {
+					lease.Close()
+					return nil, err
+				}
+				lease.httpProxy = proxy
+			}
+			// An unreachable lease stops its HTTP proxy and stops and reaps
+			// its SSH, as dropping the last Rust Arc does; a replaced lease
+			// stays alive while any client still holds it.
 			type owned struct {
+				proxy     *SshHttpProxy
 				child     *core.SupervisedChild
 				clientLog string
 			}
 			runtime.AddCleanup(lease, func(owned owned) {
+				if owned.proxy != nil {
+					owned.proxy.stop()
+				}
 				owned.child.Close()
 				removeClientLog(owned.clientLog)
-			}, owned{lease.child, lease.clientLog})
+			}, owned{lease.httpProxy, lease.child, lease.clientLog})
 			return lease, nil
 		}
 	}
@@ -532,9 +564,9 @@ func sshProbeUntilReady(
 	const maxProbeDelay = 2 * time.Second
 	delay := 100 * time.Millisecond
 	for {
-		proven, err := proveListener(ctx, lease.LocalAddr, lease.Endpoint.Token)
-		if err == nil && proven && lease.LocalAPIAddr != nil && remoteAPI != nil {
-			proven, err = proveHTTPListener(ctx, *lease.LocalAPIAddr, remoteAPI.token)
+		proven, err := proveListener(ctx, lease.LocalAddr, lease.endpoint.Token)
+		if err == nil && proven && lease.localAPIAddr != nil && remoteAPI != nil {
+			proven, err = proveHTTPListener(ctx, *lease.localAPIAddr, remoteAPI.token)
 		}
 		switch {
 		case err == nil && proven:
@@ -553,9 +585,9 @@ func sshProbeUntilReady(
 			if err != nil {
 				return nil, err
 			}
-			if fresh.InstanceID != lease.Endpoint.InstanceID || fresh.ControlAddress != lease.Endpoint.ControlAddress ||
-				!sshOptionEqual(fresh.APIAddress, lease.Endpoint.APIAddress) ||
-				!sshOptionEqual(fresh.APIToken, lease.Endpoint.APIToken) {
+			if fresh.InstanceID != lease.endpoint.InstanceID || fresh.ControlAddress != lease.endpoint.ControlAddress ||
+				!sshOptionEqual(fresh.APIAddress, lease.endpoint.APIAddress) ||
+				!sshOptionEqual(fresh.APIToken, lease.endpoint.APIToken) {
 				return &fresh, nil
 			}
 			delay = min(delay*2, maxProbeDelay)

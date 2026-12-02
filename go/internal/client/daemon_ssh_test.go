@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -63,10 +62,6 @@ func TestHTTPProofNeverSendsBearerAndRejectsAnImposter(t *testing.T) {
 	}
 	defer listener.Close()
 	address := netip.MustParseAddrPort(listener.Addr().String())
-	baseURL := "http://" + address.String()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	client := &http.Client{Transport: transport}
 
 	type answer struct {
 		status   string
@@ -76,8 +71,7 @@ func TestHTTPProofNeverSendsBearerAndRejectsAnImposter(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		served <- func() error {
-			for round := range 6 {
-				answer := answers[round%len(answers)]
+			for _, answer := range answers {
 				stream, err := listener.Accept()
 				if err != nil {
 					return err
@@ -142,15 +136,6 @@ func TestHTTPProofNeverSendsBearerAndRejectsAnImposter(t *testing.T) {
 		}
 		if proven != expected {
 			t.Fatalf("raw proof %t, want %t", proven, expected)
-		}
-	}
-	for _, expected := range []bool{false, false, true} {
-		proven, err := ProveHTTPEndpoint(ctx, client, baseURL, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if proven != expected {
-			t.Fatalf("HTTP proof %t, want %t", proven, expected)
 		}
 	}
 	select {
@@ -397,14 +382,14 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	}
 	lease, err := Open(ctx, placement, &instance, DiscoveryIntentExisting, nil)
 	must(err)
-	if lease.Endpoint.InstanceID != endpoint.InstanceID {
+	if lease.endpoint.InstanceID != endpoint.InstanceID {
 		t.Fatal("the tunnel reaches another daemon")
 	}
 	url, token, ok := lease.APIEndpoint()
 	if !ok {
 		t.Fatal("the remote publishes its HTTP API")
 	}
-	if lease.LocalAPIAddr.Port() == lease.LocalAddr.Port() {
+	if lease.localAPIAddr.Port() == lease.LocalAddr.Port() {
 		t.Fatal("the control and HTTP forwards share a local port")
 	}
 	http, err := NewHttpDaemonClient(url, token)
@@ -435,7 +420,7 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	if second.LocalAddr.Port() == occupiedPort {
 		t.Fatal("the tunnel took the occupied port")
 	}
-	if second.Endpoint.InstanceID != endpoint.InstanceID {
+	if second.endpoint.InstanceID != endpoint.InstanceID {
 		t.Fatal("the tunnel reaches another daemon")
 	}
 	must(second.Terminate(ctx))

@@ -265,17 +265,23 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, step := range []struct {
-		state string
-		idle  bool
+		state    string
+		pending  bool
+		recreate bool
 	}{
-		{"legacy-workers", false},
-		{"legacy-idle", true},
+		{"legacy-workers", false, false},
+		{"legacy-idle", true, false},
+		{"legacy-idle", false, true},
 	} {
 		engineState(t, step.state)
 		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
 		spec := configureContainer(t)
-		listener, _ := fakeDaemon(t, 0)
+		listener, pendingMetadata := fakeDaemon(t, 0)
 		setEndpoint(t, listener)
+		if step.pending {
+			record := testOwner(&pendingMetadata, testContainerID, spec.name)
+			check(t, client.WriteContainerOwner(&record))
+		}
 		runtime := testContainerRuntime
 		identity := client.DaemonIdentity{
 			InstanceID:   step.state,
@@ -306,32 +312,35 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		if owner == nil || !owner.Matches(&metadata) {
 			t.Fatalf("%s: owner = %+v", step.state, owner)
 		}
+		if step.pending && owner.Token != "lifecycle-test" {
+			t.Fatalf("%s: the pending launch's token was replaced by %q", step.state, owner.Token)
+		}
 		calls := engineCalls()
-		if !strings.Contains(calls, "top test-container-id pid") {
+		if strings.Contains(calls, "top test-container-id pid") == step.pending {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
-		if strings.Contains(calls, "rm --force test-container-id") != step.idle {
+		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		if strings.Contains(calls, "stop test-container-id") {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		wantID := testContainerID
-		if step.idle {
+		if step.recreate {
 			wantID = "recreated-container-id"
 		}
 		if owner.ContainerID != wantID {
 			t.Fatalf("%s: container id %q, want %q", step.state, owner.ContainerID, wantID)
 		}
-		if strings.Contains(calls, "--env=MJ_DAEMON_API_LISTEN=0.0.0.0:8788") != step.idle {
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_LISTEN=0.0.0.0:8788") != step.recreate {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
-		if strings.Contains(calls, "--env=MJ_DAEMON_API_TOKEN") != step.idle {
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_TOKEN") != step.recreate {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		endpoint, err := client.ReadAPIEndpoint()
 		check(t, err)
-		if step.idle {
+		if step.recreate {
 			if endpoint == nil || endpoint.InstanceID != step.state {
 				t.Fatalf("%s: api endpoint = %+v", step.state, endpoint)
 			}
