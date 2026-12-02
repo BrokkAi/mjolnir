@@ -50,7 +50,7 @@ const clientName = "brokk-mj-worker"
 
 // recordPromptUse records possible native history only when the prompt is
 // ready to be sent.
-func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events chan<- core.RuntimeEvent) error {
+func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events *runtimeEventQueue) error {
 	// Mark before sending: even a failed reply cannot prove the agent did
 	// not receive and persist this prompt.
 	firstUse := false
@@ -89,7 +89,7 @@ func acceptLiveHistory(liveHistoryEnabled *atomic.Bool) {
 // callback is its only writer for `session/load`. A failed load decides
 // nothing: the caller owns that error path. boundary is the connection's
 // transport tap, which runs the callback in that order (responseTap).
-func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events chan<- core.RuntimeEvent, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
+func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events *runtimeEventQueue, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
 	decided := make(chan error, 1)
 	boundary.expect("session/load", func(success bool) {
 		if success {
@@ -245,7 +245,7 @@ type servedSession struct {
 	connection         *acp.Connection
 	spec               *LaunchSpec
 	requests           <-chan CommandRequest
-	events             chan<- core.RuntimeEvent
+	events             *runtimeEventQueue
 	terminals          *TerminalRegistry
 	pending            *PendingElicitations
 	planSlot           *PlanImplementationSlot
@@ -284,7 +284,7 @@ func (s *servedSession) sessionModesConfigured() error {
 	return s.emit(core.RuntimeEventSessionModesConfigured{Modes: cloneModes(s.modes)})
 }
 
-func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	emit := func(event core.RuntimeEvent) error { return emitRuntimeEvent(ctx, events, event) }
 	harness := spec.Harness
 	meta := jsonvalue.Object{

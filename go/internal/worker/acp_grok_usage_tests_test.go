@@ -145,14 +145,15 @@ func TestGrokUsageCrossesACPWithMetadataDuplicatesAndLateNotifications(t *testin
 	}()
 	transport := NewByteStreams(client, client)
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	driver := make(chan error, 1)
 	go func() {
-		_, err := drive(context.Background(), transport, spec("fake", map[string]string{}, cwd), requests, events,
+		_, err := drive(context.Background(), transport, spec("fake", map[string]string{}, cwd), requests, eventsQueue,
 			NewShared[*OpenedSession](nil), false)
 		driver <- err
 	}()
@@ -253,10 +254,11 @@ func TestGrokLiveUsageReachesRuntimeCompletion(t *testing.T) {
 	launch := spec(program, map[string]string{"GROK_HOME": home}, cwd)
 	launch.Args = []string{"agent", "--no-leader", "stdio"}
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	shutdown, stop := context.WithCancel(context.Background())
 	driver := make(chan error, 1)
-	go func() { driver <- RunWithShutdown(shutdown, launch, requests, events) }()
+	go func() { driver <- RunWithShutdown(shutdown, launch, requests, eventsQueue) }()
 	requests <- CommandRequestPrompt{
 		RequestID: "live-usage",
 		Prompt:    []schema.ContentBlock{acpFeaturesText("Reply with exactly OK. Do not use tools.")},

@@ -643,19 +643,19 @@ func (a ActivePlanImplementation) release() {
 }
 
 // Run runs the ACP runtime until it stops, without a shutdown signal.
-func Run(spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent) error {
+func Run(spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) error {
 	return RunWithShutdown(context.Background(), spec, requests, events)
 }
 
 // RunWithShutdown stops protocol work cooperatively when ctx ends, while
 // retaining bridge process cleanup.
-func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent) error {
+func RunWithShutdown(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) error {
 	return runWithGuardian(ctx, spec, requests, events, nil)
 }
 
 // runWithGuardian is RunWithShutdown whose guardian reviews through the
 // worker's daemon guardian endpoint; a nil endpoint reviews over ACP only.
-func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, guardianEndpoint *GuardianEndpoint) error {
+func runWithGuardian(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, guardianEndpoint *GuardianEndpoint) error {
 	result := runInner(ctx, spec, requests, events, guardianEndpoint)
 	// The final reports go out after shutdown too.
 	reporting := context.WithoutCancel(ctx)
@@ -800,7 +800,7 @@ type clearRollback struct {
 	goal     *Shared[core.GoalRecoveryContext]
 }
 
-func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, guardianEndpoint *GuardianEndpoint) error {
+func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, guardianEndpoint *GuardianEndpoint) error {
 	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
 	if err != nil {
 		return err
@@ -1122,7 +1122,7 @@ func startBridgeProcess(spec *LaunchSpec) (*bridgeChild, io.WriteCloser, io.Read
 // runBridge runs one ACP bridge process. A restart means reopen the native
 // session on a fresh bridge: a cancel that never acked, or a dead ACP child.
 // ctx is the runtime's shutdown signal.
-func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
+func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
 	launch := spec.Clone()
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)
@@ -1423,28 +1423,26 @@ func rustLines(text string) []string {
 var errRelayEventCoordinatorStopped = errors.New("relay event coordinator stopped")
 
 // emitRuntimeEvent sends event to the relay's event coordinator, waiting for
-// room as Rust's bounded channel does, and fails once ctx ends.
-func emitRuntimeEvent(ctx context.Context, events chan<- core.RuntimeEvent, event core.RuntimeEvent) error {
-	select {
-	case events <- event:
-		return nil
-	default:
-	}
-	select {
-	case events <- event:
-		return nil
-	case <-ctx.Done():
+// room as Rust's bounded channel does, and fails once ctx ends or the
+// coordinator closed the channel.
+func emitRuntimeEvent(ctx context.Context, events *runtimeEventQueue, event core.RuntimeEvent) error {
+	if events.send(ctx, event) != nil {
 		return errRelayEventCoordinatorStopped
 	}
+	return nil
 }
 
 // emitElicitationResolution publishes human evidence before handing control
-// back to the harness: the answer reaches the turn context, then its
-// resolution the relay's event queue. response is nil without a human
-// answer.
+// back to the harness. response is nil without a human answer.
+//
+// The slot is reserved first, as Rust's Sender::reserve does: a coordinator
+// that stopped (or a ctx that ended) leaves the answer unrecorded. The turn
+// context then records the answer and sends its echo into that slot under
+// one lock hold, so answers reach the relay in the order they were recorded
+// and the live answers keep their order across the echo.
 func emitElicitationResolution(
 	ctx context.Context,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	turnContext *transcript.TurnContext,
 	form *core.ElicitationRequest,
 	action string,
@@ -1461,21 +1459,23 @@ func emitElicitationResolution(
 		}
 	}
 	input, human := core.TrustedUserInputFromElicitation("pending:0:"+form.ID, form.ID, form, action, reply, answers)
-	var err error
-	publish := func() {
-		err = emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
-			ElicitationID: form.ID,
-			Action:        action,
-			Reply:         reply,
-			Answers:       answers,
-		})
+	event := core.RuntimeEventElicitationResolved{
+		ElicitationID: form.ID,
+		Action:        action,
+		Reply:         reply,
+		Answers:       answers,
 	}
+	permit, err := events.reserve(ctx)
+	if err != nil {
+		return errRelayEventCoordinatorStopped
+	}
+	publish := func() { permit.send(event) }
 	if human {
 		turnContext.RecordPendingTrustedUserInput(form.ID, input, publish)
 	} else {
 		publish()
 	}
-	return err
+	return nil
 }
 
 // emitCloseOutcome emits the runtime events for a finished `session/close`
@@ -1485,7 +1485,7 @@ func emitElicitationResolution(
 // `session/close`, so it has no session state to release and the worker
 // tears its runtime down after this either way. Treat that answer as
 // applied; rejecting it leaves the session stuck in "closing" forever.
-func emitCloseOutcome(ctx context.Context, events chan<- core.RuntimeEvent, requestID string, outcome error) error {
+func emitCloseOutcome(ctx context.Context, events *runtimeEventQueue, requestID string, outcome error) error {
 	if outcome == nil {
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventCloseApplied{RequestID: requestID})
 	}

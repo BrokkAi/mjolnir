@@ -324,13 +324,13 @@ func guardianPriorReview(
 }
 
 // recordSettledReview records a verdict the harness was given: in the
-// session's live review history and on the turn's denial breaker. Returns
-// whether this denial tripped the breaker. The caller journals the review
-// (Rust sends it here, on a channel permit reserved before settling; see
-// the permission handler in acp_drive.go).
-func (g *Guardian) recordSettledReview(review core.PriorGuardianReview) bool {
+// session's live review history, in the journal through the event slot the
+// caller reserved before settling, and on the turn's denial breaker.
+// Returns whether this denial tripped the breaker.
+func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal runtimeEventPermit) bool {
 	denied := review.Outcome == core.OutcomeDeny
 	g.spec.TurnContext.RecordPriorGuardianReview(review)
+	journal.send(core.RuntimeEventGuardianReviewed{Review: review})
 	return g.spec.TurnContext.RecordGuardianReview(denied)
 }
 
