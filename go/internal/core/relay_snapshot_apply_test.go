@@ -56,6 +56,56 @@ func relaySnapshotObject(t *testing.T, snapshot RelaySnapshot) map[string]json.R
 	return object
 }
 
+func TestGuardianAlignmentKeepsLatestFormWhenAnswersExceedTheHistoryBudget(t *testing.T) {
+	snapshot := NewRelaySnapshot("large-form")
+	fields := make([]TrustedUserAnswerField, 16)
+	for index := range fields {
+		fields[index] = TrustedUserAnswerField{
+			FieldLabel: "details",
+			Value:      strings.Repeat("x", MessageHeadBytes),
+		}
+	}
+	for _, tc := range []struct {
+		ordinal uint64
+		id      string
+		answers []TrustedUserAnswerField
+	}{{1, "earlier", []TrustedUserAnswerField{}}, {2, "large", fields}} {
+		answers := tc.answers
+		event := RelayEvent{
+			Format:       RelayEventFormatV2,
+			Ordinal:      tc.ordinal,
+			RecordedAtMs: 1,
+			Observation: RelayObservationElicitationResolved{
+				ElicitationID: tc.id,
+				Action:        "accept",
+				Answers:       &answers,
+			},
+		}
+		digest, err := RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Digest = digest
+		if err := ApplyRelayEvent(&snapshot, &event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest := snapshot.TrustedUserInputs[len(snapshot.TrustedUserInputs)-1]
+	if id, ok := latest.ElicitationID(); !ok || id != "large" {
+		t.Fatalf("latest elicitation %q", id)
+	}
+	if len(latest.Answers) == 0 || len(latest.Answers) >= 16 {
+		t.Fatalf("%d answers", len(latest.Answers))
+	}
+	total := 0
+	for index := range snapshot.TrustedUserInputs {
+		total += snapshot.TrustedUserInputs[index].textBytes()
+	}
+	if total > UserBytes {
+		t.Fatalf("%d bytes retained", total)
+	}
+}
+
 func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testing.T) {
 	snapshot := NewRelaySnapshot("forms")
 	replay := snapshot.Clone()

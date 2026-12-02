@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
@@ -2170,15 +2169,19 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		}
 		pendingRequest := snapshot.PendingElicitations[observation.ElicitationID]
 		delete(snapshot.PendingElicitations, observation.ElicitationID)
-		var replyText *string
-		if observation.Reply != nil {
-			if reply := strings.TrimSpace(*observation.Reply); reply != "" {
-				replyText = &reply
-			}
-		}
-		if (observation.Action == "accept" || observation.Action == "decline") &&
-			(observation.Answers != nil || replyText != nil) {
-			recordTrustedUserInput(snapshot, event.Ordinal, &observation, pendingRequest, replyText)
+		if input, ok := TrustedUserInputFromElicitation(
+			// Legacy bridges could reuse IDs. The ordinal distinguishes their
+			// answers.
+			fmt.Sprintf("elicitation:%d:%s", event.Ordinal, observation.ElicitationID),
+			observation.ElicitationID,
+			pendingRequest,
+			observation.Action,
+			observation.Reply,
+			observation.Answers,
+		); ok {
+			inputs := append(snapshot.TrustedUserInputs, input)
+			retained := TrustedUserInputsRetainedCount(inputs)
+			snapshot.TrustedUserInputs = slices.Clone(inputs[len(inputs)-retained:])
 		}
 		if observation.Reply != nil {
 			clearNotifications(snapshot, event.Ordinal)
@@ -2299,98 +2302,6 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			snapshot.CapacityRetry = nil
 		}
 	}
-}
-
-// recordTrustedUserInput keeps the person's answer to a form for the
-// guardian, within the user message budget. replyText is the trimmed reply,
-// nil when there is none.
-func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, resolved *RelayObservationElicitationResolved, pendingRequest *ElicitationRequest, replyText *string) {
-	elicitationID := resolved.ElicitationID
-	kind := TrustedUserInputKindUserAnswer
-	if (pendingRequest != nil && pendingRequest.ToolPermission != nil) ||
-		strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
-		kind = TrustedUserInputKindManualPermission
-	}
-	prompt := ""
-	if pendingRequest != nil {
-		prompt = strings.TrimSpace(pendingRequest.Message)
-	}
-	var title *string
-	if pendingRequest != nil && pendingRequest.Title != nil {
-		if trimmed := strings.TrimSpace(*pendingRequest.Title); trimmed != "" && trimmed != prompt {
-			kept := TrimMiddle(trimmed)
-			title = &kept
-		}
-	}
-	var legacyReply *string
-	if resolved.Answers == nil && replyText != nil {
-		reply := *replyText
-		header := ""
-		if pendingRequest != nil {
-			header = pendingRequest.Message
-			if pendingRequest.Title != nil {
-				header = *pendingRequest.Title
-			}
-		}
-		tail := reply
-		if rest, ok := strings.CutPrefix(reply, strings.TrimLeftFunc(header, unicode.IsSpace)); ok {
-			if rest, ok := strings.CutPrefix(rest, "\n\n"); ok {
-				tail = strings.TrimSpace(rest)
-			}
-		}
-		if tail != "" && tail != strings.TrimSpace(header) {
-			kept := TrimMiddle(tail)
-			legacyReply = &kept
-		}
-	}
-	var answers []TrustedUserAnswerField
-	if resolved.Answers != nil {
-		for _, field := range *resolved.Answers {
-			answer := TrustedUserAnswerField{
-				FieldLabel:     TrimMiddle(field.FieldLabel),
-				SelectedOption: field.SelectedOption,
-				Value:          TrimMiddle(field.Value),
-			}
-			if field.OptionLabel != nil {
-				label := TrimMiddle(*field.OptionLabel)
-				answer.OptionLabel = &label
-			}
-			answers = append(answers, answer)
-		}
-	}
-	inputs := append(snapshot.TrustedUserInputs, TrustedUserInput{
-		// Older bridges could reuse a form ID after reload.
-		// Each durable resolution has a unique, replay-stable ordinal.
-		ID:          fmt.Sprintf("elicitation:%d:%s", ordinal, elicitationID),
-		Kind:        kind,
-		Title:       title,
-		Prompt:      TrimMiddle(prompt),
-		Action:      resolved.Action,
-		Answers:     answers,
-		LegacyReply: legacyReply,
-	})
-	bytes, retained := 0, 0
-	for index := len(inputs) - 1; index >= 0 && retained < MaxMessages; index-- {
-		input := inputs[index]
-		bytes += len(input.ID) + len(input.Prompt) + len(input.Action)
-		if input.Title != nil {
-			bytes += len(*input.Title)
-		}
-		if input.LegacyReply != nil {
-			bytes += len(*input.LegacyReply)
-		}
-		for _, field := range input.Answers {
-			bytes += len(field.FieldLabel) + len(field.Value)
-			if field.OptionLabel != nil {
-				bytes += len(*field.OptionLabel)
-			}
-		}
-		if bytes > UserBytes {
-			break
-		}
-		retained++
-	}
-	snapshot.TrustedUserInputs = slices.Clone(inputs[len(inputs)-retained:])
 }
 
 // relayDispatchPrompt is the prompt the dispatched command sends, if the

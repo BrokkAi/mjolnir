@@ -37,6 +37,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Shared is a value several owners share behind one lock: Rust's
@@ -1435,6 +1436,46 @@ func emitRuntimeEvent(ctx context.Context, events chan<- core.RuntimeEvent, even
 	case <-ctx.Done():
 		return errRelayEventCoordinatorStopped
 	}
+}
+
+// emitElicitationResolution publishes human evidence before handing control
+// back to the harness: the answer reaches the turn context, then its
+// resolution the relay's event queue. response is nil without a human
+// answer.
+func emitElicitationResolution(
+	ctx context.Context,
+	events chan<- core.RuntimeEvent,
+	turnContext *transcript.TurnContext,
+	form *core.ElicitationRequest,
+	action string,
+	response *core.ElicitationResponse,
+) error {
+	var reply *string
+	var answers *[]core.TrustedUserAnswerField
+	if response != nil {
+		text := form.ReplyText(response)
+		reply = &text
+		if response.Action != core.ElicitationResponseCancel {
+			trusted := form.TrustedAnswers(response)
+			answers = &trusted
+		}
+	}
+	input, human := core.TrustedUserInputFromElicitation("pending:0:"+form.ID, form.ID, form, action, reply, answers)
+	var err error
+	publish := func() {
+		err = emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
+			ElicitationID: form.ID,
+			Action:        action,
+			Reply:         reply,
+			Answers:       answers,
+		})
+	}
+	if human {
+		turnContext.RecordPendingTrustedUserInput(form.ID, input, publish)
+	} else {
+		publish()
+	}
+	return err
 }
 
 // emitCloseOutcome emits the runtime events for a finished `session/close`

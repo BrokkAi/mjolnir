@@ -533,6 +533,17 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		d.pending.remove(id)
 		answerRx.Close()
 	}
+	action := "closed"
+	var human *core.ElicitationResponse
+	if response != nil {
+		action = response.actionName()
+		if answer := response.human(); answer != nil && answer.Action != core.ElicitationResponseCancel {
+			human = answer
+		}
+	}
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, action, human); err != nil {
+		slog.Debug("harness permission result receiver closed", "error", err)
+	}
 	// ACP keeps `cancelled` for a cancelled turn. Skip is a rejection of
 	// this call alone, so it selects the request's one-time rejection.
 	// Cancel reaches here only after the prompt loop cancelled the turn, or
@@ -569,33 +580,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	default:
 		harnessAnswer = cancelledPermissionResponse()
 	}
-	action := "closed"
-	var reply *string
-	var trustedAnswers *[]core.TrustedUserAnswerField
-	if response != nil {
-		action = response.actionName()
-		if human := response.human(); human != nil && human.Action != core.ElicitationResponseCancel {
-			text := form.ReplyText(human)
-			reply = &text
-		}
-		trustedAnswers = humanTrustedAnswers(&form, response.human())
-	}
-	if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id, Action: action, Reply: reply, Answers: trustedAnswers,
-	}); err != nil {
-		slog.Debug("harness permission result receiver closed", "error", err)
-	}
 	return harnessAnswer, nil
-}
-
-// humanTrustedAnswers is the person's submitted values on form, for the
-// guardian: nil without a human answer or for a cancellation.
-func humanTrustedAnswers(form *core.ElicitationRequest, human *core.ElicitationResponse) *[]core.TrustedUserAnswerField {
-	if human == nil || human.Action == core.ElicitationResponseCancel {
-		return nil
-	}
-	answers := form.TrustedAnswers(human)
-	return &answers
 }
 
 // acpInternalErrorWithoutData is agent_client_protocol::Error::internal_error().
@@ -736,19 +721,12 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 	}
 	response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 	action := "cancel"
-	var reply *string
-	var answers *[]core.TrustedUserAnswerField
+	var human *core.ElicitationResponse
 	if response != nil {
 		action = response.actionName()
-		if human := response.human(); human != nil {
-			text := review.ReplyText(human)
-			reply = &text
-		}
-		answers = humanTrustedAnswers(&review, response.human())
+		human = response.human()
 	}
-	if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id, Action: action, Reply: reply, Answers: answers,
-	}); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human); err != nil {
 		slog.Debug("could not report permission response to relay coordinator",
 			"id", id, "operation", "elicitation_resolved", "error", err)
 	}
@@ -940,19 +918,12 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		}
 		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 		action := "cancel"
-		var reply *string
-		var answers *[]core.TrustedUserAnswerField
+		var human *core.ElicitationResponse
 		if response != nil {
 			action = response.actionName()
-			if human := response.human(); human != nil {
-				text := request.ReplyText(human)
-				reply = &text
-			}
-			answers = humanTrustedAnswers(&request, response.human())
+			human = response.human()
 		}
-		if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-			ElicitationID: id, Action: action, Reply: reply, Answers: answers,
-		}); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, action, human); err != nil {
 			slog.Debug("could not report elicitation response to relay coordinator",
 				"id", id, "operation", "elicitation_resolved", "error", err)
 		}
@@ -980,19 +951,12 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		}
 		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 		action := "cancel"
-		var reply *string
-		var answers *[]core.TrustedUserAnswerField
+		var human *core.ElicitationResponse
 		if response != nil {
 			action = response.actionName()
-			if human := response.human(); human != nil {
-				text := review.ReplyText(human)
-				reply = &text
-			}
-			answers = humanTrustedAnswers(&review, response.human())
+			human = response.human()
 		}
-		if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-			ElicitationID: id, Action: action, Reply: reply, Answers: answers,
-		}); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human); err != nil {
 			slog.Debug("could not report plan review response to relay coordinator",
 				"id", id, "operation", "plan_review_resolved", "error", err)
 		}

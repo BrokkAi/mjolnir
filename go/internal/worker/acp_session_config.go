@@ -150,19 +150,11 @@ func resolveSessionConfigRecovery(
 	if !idle && len(chosen) > 0 {
 		return errors.New("configuration can only be changed while the agent is idle"), true, nil
 	}
-	action := response.ActionName()
-	reply := request.ReplyText(response)
-	answers := humanTrustedAnswers(&request.ElicitationRequest, response)
-	request.Close()
-	*pending = nil
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
-		ElicitationID: elicitationID,
-		Action:        action,
-		Reply:         &reply,
-		Answers:       answers,
-	}); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &request.ElicitationRequest, response.ActionName(), response); err != nil {
 		return nil, true, err
 	}
+	request.Close()
+	*pending = nil
 	var applied, refused []string
 	for _, selector := range chosen {
 		value, err := applySessionSelector(ctx, connection, sessionID, configOptions, spec.Harness, selector.key, selector.value)

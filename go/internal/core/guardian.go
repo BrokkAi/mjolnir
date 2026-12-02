@@ -417,11 +417,156 @@ func (i *TrustedUserInput) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(i), true)
 }
 
+// TrustedUserInputFromElicitation builds the same evidence from a live human
+// answer and its journal echo. reply and answers are nil when absent; ok is
+// false when the resolution holds no human answer.
+func TrustedUserInputFromElicitation(
+	id string,
+	elicitationID string,
+	form *ElicitationRequest,
+	action string,
+	reply *string,
+	answers *[]TrustedUserAnswerField,
+) (TrustedUserInput, bool) {
+	var replyText *string
+	if reply != nil {
+		if trimmed := strings.TrimSpace(*reply); trimmed != "" {
+			replyText = &trimmed
+		}
+	}
+	if (action != "accept" && action != "decline") || (answers == nil && replyText == nil) {
+		return TrustedUserInput{}, false
+	}
+	kind := TrustedUserInputKindUserAnswer
+	if (form != nil && form.ToolPermission != nil) || strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
+		kind = TrustedUserInputKindManualPermission
+	}
+	prompt := ""
+	if form != nil {
+		prompt = strings.TrimSpace(form.Message)
+	}
+	var title *string
+	if form != nil && form.Title != nil {
+		if trimmed := strings.TrimSpace(*form.Title); trimmed != "" && trimmed != prompt {
+			kept := TrimMiddle(trimmed)
+			title = &kept
+		}
+	}
+	var legacyReply *string
+	if answers == nil && replyText != nil {
+		reply := *replyText
+		header := ""
+		if form != nil {
+			header = form.Message
+			if form.Title != nil {
+				header = *form.Title
+			}
+		}
+		tail := reply
+		if rest, ok := strings.CutPrefix(reply, strings.TrimLeftFunc(header, unicode.IsSpace)); ok {
+			if rest, ok := strings.CutPrefix(rest, "\n\n"); ok {
+				tail = strings.TrimSpace(rest)
+			}
+		}
+		if tail != "" && tail != strings.TrimSpace(header) {
+			kept := TrimMiddle(tail)
+			legacyReply = &kept
+		}
+	}
+	input := TrustedUserInput{
+		ID:          id,
+		Kind:        kind,
+		Title:       title,
+		Prompt:      TrimMiddle(prompt),
+		Action:      action,
+		LegacyReply: legacyReply,
+	}
+	remaining := max(UserBytes-input.retentionBytes(), 0)
+	if answers != nil {
+		for _, field := range *answers {
+			answer := TrustedUserAnswerField{
+				FieldLabel:     TrimMiddle(field.FieldLabel),
+				SelectedOption: field.SelectedOption,
+				Value:          TrimMiddle(field.Value),
+			}
+			if field.OptionLabel != nil {
+				label := TrimMiddle(*field.OptionLabel)
+				answer.OptionLabel = &label
+			}
+			if answer.textBytes() > remaining {
+				break
+			}
+			remaining -= answer.textBytes()
+			input.Answers = append(input.Answers, answer)
+		}
+	}
+	return input, true
+}
+
+// ElicitationID is the form this answer resolved, read from a journal
+// ("elicitation:<ordinal>:<id>") or live ("pending:<n>:<id>") ID.
+func (i *TrustedUserInput) ElicitationID() (string, bool) {
+	id, ok := strings.CutPrefix(i.ID, "elicitation:")
+	if !ok {
+		if id, ok = strings.CutPrefix(i.ID, "pending:"); !ok {
+			return "", false
+		}
+	}
+	_, elicitationID, ok := strings.Cut(id, ":")
+	return elicitationID, ok
+}
+
+func (i *TrustedUserInput) textBytes() int {
+	bytes := len(i.ID) + len(i.Prompt) + len(i.Action)
+	if i.Title != nil {
+		bytes += len(*i.Title)
+	}
+	if i.LegacyReply != nil {
+		bytes += len(*i.LegacyReply)
+	}
+	for index := range i.Answers {
+		bytes += i.Answers[index].textBytes()
+	}
+	return bytes
+}
+
+func (i *TrustedUserInput) retentionBytes() int {
+	// Charge both IDs equally, so a journal echo cannot change which answers
+	// fit in the history. An ordinal uses at most 20 digits.
+	reserved := 0
+	if id, ok := i.ElicitationID(); ok {
+		reserved = max(len("elicitation:")+20+1+len(id)-len(i.ID), 0)
+	}
+	return i.textBytes() + reserved
+}
+
+// TrustedUserInputsRetainedCount is how many of the newest inputs fit the
+// authorization history budget; the newest one always does.
+func TrustedUserInputsRetainedCount(inputs []TrustedUserInput) int {
+	bytes, count := 0, 0
+	for index := len(inputs) - 1; index >= 0 && count < MaxMessages; index-- {
+		bytes += inputs[index].retentionBytes()
+		if count != 0 && bytes > UserBytes {
+			break
+		}
+		count++
+	}
+	return count
+}
+
 type TrustedUserAnswerField struct {
 	FieldLabel     string  `json:"field_label"`
 	SelectedOption bool    `json:"selected_option,omitempty"`
 	Value          string  `json:"value,omitempty"`
 	OptionLabel    *string `json:"option_label,omitempty"`
+}
+
+func (f *TrustedUserAnswerField) textBytes() int {
+	bytes := len(f.FieldLabel) + len(f.Value)
+	if f.OptionLabel != nil {
+		bytes += len(*f.OptionLabel)
+	}
+	return bytes
 }
 
 func (f *TrustedUserAnswerField) UnmarshalJSON(data []byte) error {

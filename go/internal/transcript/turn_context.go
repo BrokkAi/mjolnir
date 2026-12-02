@@ -5,6 +5,8 @@
 package transcript
 
 import (
+	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -38,10 +40,19 @@ type turnContextState struct {
 	// request starts with none; a recovery continues the same request and
 	// keeps them.
 	guardianReviews      guardianReviews
-	trustedUserInputs    []core.TrustedUserInput
+	trustedUserInputs    guardianUserInputs
 	priorGuardianReviews []core.PriorGuardianReview
 	// These verdicts have settled but their journal events have not arrived.
 	pendingPriorGuardianReviews []core.PriorGuardianReview
+}
+
+type guardianUserInputs struct {
+	durable []core.TrustedUserInput
+	pending []core.TrustedUserInput
+	// liveIDs: retained journal records keep their live identity for
+	// in-flight reviews.
+	liveIDs       map[string]string
+	nextPendingID uint64
 }
 
 // guardianReviews is Codex's per-turn guardian denial circuit breaker
@@ -456,16 +467,85 @@ func (c *TurnContext) RenderTranscript(limit int) string {
 	return c.state.summary.Render(limit)
 }
 
-func (c *TurnContext) SetTrustedUserInputs(inputs []core.TrustedUserInput) {
+func (c *TurnContext) SetTrustedUserInputs(durable []core.TrustedUserInput) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.state.trustedUserInputs = inputs
+	history := &c.state.trustedUserInputs
+	history.durable = durable
+	history.pending = nil
+	history.liveIDs = nil
+}
+
+// RecordPendingTrustedUserInput records the answer, then enqueues its echo
+// with publish. Rust publishes under the lock into a channel slot reserved
+// beforehand; a Go channel has no reserved slot, and a send under the lock
+// could wait on the relay coordinator, which takes this lock. publish runs
+// after the record and outside the lock instead: the echo still cannot
+// arrive before the answer it matches.
+func (c *TurnContext) RecordPendingTrustedUserInput(elicitationID string, input core.TrustedUserInput, publish func()) {
+	c.mu.Lock()
+	history := &c.state.trustedUserInputs
+	input.ID = fmt.Sprintf("pending:%d:%s", history.nextPendingID, elicitationID)
+	history.nextPendingID++
+	history.pending = append(history.pending, input)
+	retained := core.TrustedUserInputsRetainedCount(history.pending)
+	history.pending = slices.Clone(history.pending[len(history.pending)-retained:])
+	c.mu.Unlock()
+	publish()
+}
+
+func (c *TurnContext) SyncTrustedUserInputs(durable []core.TrustedUserInput) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	history := &c.state.trustedUserInputs
+	maps.DeleteFunc(history.liveIDs, func(id, _ string) bool {
+		return !slices.ContainsFunc(durable, func(input core.TrustedUserInput) bool { return input.ID == id })
+	})
+	// The journal retains a suffix. Match only newly appended entries to
+	// pending inputs: an older answer may have reused the same form ID.
+	firstNew := 0
+	for index := len(durable) - 1; index >= 0; index-- {
+		if slices.ContainsFunc(history.durable, func(old core.TrustedUserInput) bool { return old.ID == durable[index].ID }) {
+			firstNew = index + 1
+			break
+		}
+	}
+	for index := firstNew; index < len(durable); index++ {
+		input := &durable[index]
+		elicitationID, ok := input.ElicitationID()
+		if !ok {
+			continue
+		}
+		position := slices.IndexFunc(history.pending, func(pending core.TrustedUserInput) bool {
+			id, ok := pending.ElicitationID()
+			return ok && id == elicitationID
+		})
+		if position < 0 {
+			continue
+		}
+		pending := history.pending[position]
+		history.pending = slices.Delete(history.pending, position, position+1)
+		if history.liveIDs == nil {
+			history.liveIDs = map[string]string{}
+		}
+		history.liveIDs[input.ID] = pending.ID
+	}
+	history.durable = durable
 }
 
 func (c *TurnContext) TrustedUserInputs() []core.TrustedUserInput {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.state.trustedUserInputs)
+	history := &c.state.trustedUserInputs
+	inputs := slices.Concat(history.durable, history.pending)
+	retained := core.TrustedUserInputsRetainedCount(inputs)
+	inputs = core.DeepClone(inputs[len(inputs)-retained:])
+	for index := range inputs {
+		if id, ok := history.liveIDs[inputs[index].ID]; ok {
+			inputs[index].ID = id
+		}
+	}
+	return inputs
 }
 
 func (c *TurnContext) RecordPriorGuardianReview(review core.PriorGuardianReview) {

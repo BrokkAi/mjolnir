@@ -1850,7 +1850,7 @@ func (s *RelaySnapshot) AuthorizationContext() *ContextHistory {
 // TrustedUserInputsClone is Rust's `trusted_user_inputs()`: a copy of the
 // person's direct answers to permission prompts and questions.
 func (s *RelaySnapshot) TrustedUserInputsClone() []TrustedUserInput {
-	return slices.Clone(s.TrustedUserInputs)
+	return DeepClone(s.TrustedUserInputs)
 }
 
 // PriorGuardianReviewsClone is Rust's `prior_guardian_reviews()`: a copy of

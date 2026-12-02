@@ -624,17 +624,10 @@ func resolve(
 			return nil, true, err
 		}
 	}
-	reply := question.request.ReplyText(response)
-	answers := humanTrustedAnswers(&question.request.ElicitationRequest, response)
-	question.Close()
-	*pending = nil
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id,
-		Action:        response.ActionName(),
-		Reply:         &reply,
-		Answers:       answers,
-	}); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &question.request.ElicitationRequest, response.ActionName(), response); err != nil {
 		return nil, true, err
 	}
+	question.Close()
+	*pending = nil
 	return nil, true, nil
 }

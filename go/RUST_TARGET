@@ -11,5 +11,5 @@
 #   step's tip can undo an early change, so the replay visits them and
 #   applies the brief's "already there" rule instead.
 target b8e8ee11276d005b42f09823b7fc899c9e22c93e
-replayed-through 771f0d303a3fe7500db79f3ba3e06a46f1cbd94b
+replayed-through e485824f27ad469664c4bf4a177c3f342043eabe
 already-applied e818721b6 8a8ea94d0

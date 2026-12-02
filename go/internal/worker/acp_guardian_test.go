@@ -571,6 +571,89 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 	session.abort()
 }
 
+func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
+	temp := t.TempDir()
+	relay, err := DurableRelayOpen(t.TempDir(), "guardian-answer-order", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := &GuardianEndpoint{}
+	session := startScriptedHarness(t, temp, []string{"make test", "make deploy"}, nil, []string{"Review both actions."}, endpoint,
+		func(spec *LaunchSpec) {
+			spec.Harness = core.HarnessKindKimi
+			spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+			spec.ApprovalChoices = core.DefaultApprovalChoices()
+			spec.TurnContext = relay.TurnContext()
+		})
+	first := guardianWaitForRequest(t, endpoint)
+	endpoint.Complete(core.GuardianReviewResult{
+		RequestID: first.RequestID,
+		Decision:  core.GuardianReviewOutcomeAskPerson{Reason: core.GuardianDisabledReason},
+	})
+	var form core.ElicitationRequest
+	for {
+		if requested, ok := guardianNextEvent(t, session.events).(core.RuntimeEventElicitationRequested); ok {
+			form = requested.Request
+			break
+		}
+	}
+	if _, err := relay.RecordObservation(core.RelayObservationElicitationRequested{Request: form}); err != nil {
+		t.Fatal(err)
+	}
+	resolved := make(chan error, 1)
+	session.requests <- CommandRequestResolveElicitation{
+		ElicitationID: form.ID,
+		Response: core.ElicitationResponse{
+			Action:  core.ElicitationResponseAccept,
+			Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("approve")},
+		},
+		Resolved: resolved,
+	}
+	if err := <-resolved; err != nil {
+		t.Fatal(err)
+	}
+
+	// Leave the resolution queued while the harness asks for its next review.
+	second := guardianWaitForRequest(t, endpoint)
+	if len(second.TrustedUserInputs) != 1 {
+		t.Fatalf("the next review must already have the human answer: %+v", second.TrustedUserInputs)
+	}
+	answer := second.TrustedUserInputs[0]
+	if answer.Action != "accept" {
+		t.Fatalf("action %q", answer.Action)
+	}
+	if answer.Answers[0].OptionLabel == nil || *answer.Answers[0].OptionLabel != "Approve once" {
+		t.Fatalf("option label %v", answer.Answers[0].OptionLabel)
+	}
+	var resolution core.RelayObservationElicitationResolved
+	for {
+		if event, ok := guardianNextEvent(t, session.events).(core.RuntimeEventElicitationResolved); ok {
+			resolution = core.RelayObservationElicitationResolved{
+				ElicitationID: event.ElicitationID,
+				Action:        event.Action,
+				Reply:         event.Reply,
+				Answers:       event.Answers,
+			}
+			break
+		}
+	}
+	if _, err := relay.RecordObservation(resolution); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.context.TrustedUserInputs(); !reflect.DeepEqual(got, second.TrustedUserInputs) {
+		t.Fatalf("after the echo %#v, want %#v", got, second.TrustedUserInputs)
+	}
+	endpoint.Complete(core.GuardianReviewResult{
+		RequestID: second.RequestID,
+		Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},
+	})
+	guardianAwaitRecorded(t, temp, "session_outcomes", 2)
+	if len(endpoint.Requests()) != 0 {
+		t.Fatal("a request is still pending")
+	}
+	session.abort()
+}
+
 func TestGuardianAlignmentSendsSettledDenialOnTheNextTurn(t *testing.T) {
 	temp := t.TempDir()
 	endpoint := &GuardianEndpoint{}

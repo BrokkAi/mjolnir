@@ -5,6 +5,7 @@ package transcript
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,50 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestGuardianAlignmentKeepsLiveAnswerIdentityWhenReusedFormIDsAreJournaled(t *testing.T) {
+	context := &TurnContext{}
+	elicitation := "form:with:colons"
+	input := func(ordinal int) core.TrustedUserInput {
+		t.Helper()
+		reply := "Same reply"
+		input, ok := core.TrustedUserInputFromElicitation(
+			fmt.Sprintf("elicitation:%d:%s", ordinal, elicitation), elicitation, nil, "accept", &reply, nil)
+		if !ok {
+			t.Fatal("the reply was not taken as human input")
+		}
+		return input
+	}
+	older := input(1)
+	context.SetTrustedUserInputs([]core.TrustedUserInput{core.DeepClone(older)})
+
+	context.RecordPendingTrustedUserInput(elicitation, input(2), func() {})
+	firstLiveView := context.TrustedUserInputs()
+	if len(firstLiveView) != 2 {
+		t.Fatalf("%d inputs", len(firstLiveView))
+	}
+	if firstLiveView[0].ID == firstLiveView[1].ID {
+		t.Fatal("two answers share an ID")
+	}
+
+	context.SyncTrustedUserInputs([]core.TrustedUserInput{core.DeepClone(older), input(2)})
+	if got := context.TrustedUserInputs(); !reflect.DeepEqual(got, firstLiveView) {
+		t.Fatalf("after the echo %#v, want %#v", got, firstLiveView)
+	}
+
+	context.RecordPendingTrustedUserInput(elicitation, input(3), func() {})
+	secondLiveView := context.TrustedUserInputs()
+	if len(secondLiveView) != 3 {
+		t.Fatalf("%d inputs", len(secondLiveView))
+	}
+	if secondLiveView[1].ID == secondLiveView[2].ID {
+		t.Fatal("two answers share an ID")
+	}
+	context.SyncTrustedUserInputs([]core.TrustedUserInput{older, input(2), input(3)})
+	if got := context.TrustedUserInputs(); !reflect.DeepEqual(got, secondLiveView) {
+		t.Fatalf("after the echo %#v, want %#v", got, secondLiveView)
+	}
+}
 
 func TestGuardianAlignmentKeepsBoundedReviewHistoryAcrossTurns(t *testing.T) {
 	context := &TurnContext{}

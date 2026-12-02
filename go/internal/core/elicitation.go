@@ -483,7 +483,22 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 	}
 	for _, submitted := range r.submittedFields(response.Content) {
 		secret := r.FieldIsSecret(submitted.field)
-		selectedOption := elicitationIsSelect(submitted.field.Kind)
+		offered := func(value string) bool {
+			return slices.ContainsFunc(elicitationSelectOptions(submitted.field.Kind), func(option ElicitationOption) bool {
+				return option.Value == value
+			})
+		}
+		selectedOption := false
+		switch submitted.field.Kind.(type) {
+		case ElicitationFieldKindSingleSelect:
+			if value, ok := submitted.value.(ElicitationValueString); ok {
+				selectedOption = offered(string(value))
+			}
+		case ElicitationFieldKindMultiSelect:
+			if values, ok := submitted.value.(ElicitationValueStringArray); ok {
+				selectedOption = len(values) > 0 && !slices.ContainsFunc(values, func(value string) bool { return !offered(value) })
+			}
+		}
 		value := ""
 		var optionLabel *string
 		if selectedOption {
