@@ -870,7 +870,9 @@ fn a_refused_login_is_known_until_the_login_file_changes() {
     );
     assert_eq!(
         rejected.refusal("codex4").as_deref(),
-        Some("the login is no longer valid; run `mj login --profile codex4` and spawn again")
+        Some(
+            "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again"
+        )
     );
     assert_eq!(rejected.refusal("codex3"), None);
 

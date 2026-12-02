@@ -748,7 +748,7 @@ fn slot_refusal(live: &[LiveSubagent], maximum: usize) -> String {
         "this session already has {} live sub-agents and the maximum is {maximum}. \
          Live sub-agents: {listed}. A sub-agent frees its slot when it hands back its \
          report (it is then parked and holds no processes until you send it input) or \
-         when you close it.",
+         when you close it. Close unneeded or failed children after reading their error; failed-start cleanup must finish before a replacement can use its slot.",
         live.len()
     )
 }

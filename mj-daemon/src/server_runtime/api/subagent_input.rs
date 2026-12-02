@@ -59,8 +59,15 @@ pub(super) fn ensure_subagent_child_can_receive_work(
             .map(|error| format!(": {error}"))
             .unwrap_or_default()
     );
-    if record.state == SessionState::Error {
+    if matches!(record.state, SessionState::Error | SessionState::Lost) {
         error = error.context(mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE);
+    }
+    if matches!(
+        record.state,
+        SessionState::StartupCleanup | SessionState::Closing
+    ) {
+        error =
+            error.context("Wait for cleanup to finish (check list_agents) before replacing it.");
     }
     Err(error)
 }
@@ -120,16 +127,12 @@ impl ApiBackend {
             })?;
             let target_id = resolve_session_target(
                 &state,
-                None,
+                TargetResolutionScope::AgentPeer,
                 &requested_target_for_auth,
             )?;
-            // Review children are private to the review host. A parent asks
-            // its oracle through ask_oracle.
-            if mj_controller::database::load_subagent(&target_id)?.is_some_and(|relation| {
-                relation.kind == mj_core::subagent::SubagentKind::Reviewer
-                    || (relation.kind == mj_core::subagent::SubagentKind::Oracle
-                        && relation.parent_session_id == sender_for_auth)
-            }) {
+            if mj_controller::database::load_subagent(&target_id)?
+                .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+            {
                 anyhow::bail!(mj_core::refusal::Refusal::unusable(format!(
                     "target session {} does not exist or was destroyed",
                     requested_target_for_auth
@@ -176,8 +179,13 @@ impl ApiBackend {
                     || (target.state == SessionState::Parked && !managed_child)
                 {
                     anyhow::bail!(mj_core::refusal::Refusal::precondition(format!(
-                        "target session is {:?} and cannot receive messages",
-                        target.state
+                        "target session is {:?} and cannot receive messages{}",
+                        target.state,
+                        match target.state {
+                            SessionState::Error | SessionState::Lost => ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed.",
+                            SessionState::StartupCleanup | SessionState::Closing => ". Wait for cleanup to finish (check list_agents) before replacing it.",
+                            _ => "",
+                        }
                     )));
                 }
             }
@@ -940,15 +948,31 @@ pub(super) fn mailbox_delivery_note(
     mj_core::mailbox::mailbox_delivery_note(delivery.copied())
 }
 
-/// Resolve any message recipient, including managed children. Supplying an
-/// owner retains the narrower child-management scope for lifecycle operations.
-/// Exact IDs pass through for the operation's final authorization check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server_runtime) enum TargetResolutionScope<'a> {
+    Human,
+    AgentPeer,
+    AgentChild { owner: &'a str },
+}
+
+/// Resolve a target within the caller's visibility and authorization scope.
 pub(super) fn resolve_session_target(
     state: &mj_core::state::State,
-    sender_session_id: Option<&str>,
+    scope: TargetResolutionScope<'_>,
     requested_id: &str,
 ) -> Result<String> {
     if state.sessions.contains_key(requested_id) {
+        if scope != TargetResolutionScope::Human
+            && state
+                .subagents
+                .get(requested_id)
+                .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+        {
+            return Err(mj_core::refusal::Refusal::unusable(format!(
+                "target session {requested_id} does not exist or was destroyed"
+            ))
+            .into());
+        }
         return Ok(requested_id.to_owned());
     }
 
@@ -972,17 +996,30 @@ pub(super) fn resolve_session_target(
                 continue;
             }
 
-            let is_subagent = state.is_subagent_session(id);
-            let is_own_child = state.subagents.get(id).is_some_and(|relation| {
-                Some(relation.parent_session_id.as_str()) == sender_session_id
-            });
-            if is_subagent && !is_own_child && sender_session_id.is_some() {
-                refused_matches.push((id.as_str(), record, "foreign_subagent"));
-            } else if !is_subagent && Some(id.as_str()) == sender_session_id {
-                refused_matches.push((id.as_str(), record, "self"));
-            } else {
-                permitted_matches.push((id.as_str(), record));
+            if scope != TargetResolutionScope::Human
+                && state
+                    .subagents
+                    .get(id)
+                    .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+            {
+                continue;
             }
+            if let TargetResolutionScope::AgentChild { owner } = scope {
+                let is_subagent = state.is_subagent_session(id);
+                let is_own_child = state
+                    .subagents
+                    .get(id)
+                    .is_some_and(|relation| relation.parent_session_id == owner);
+                if is_subagent && !is_own_child {
+                    refused_matches.push((id.as_str(), record, "foreign_subagent"));
+                    continue;
+                }
+                if !is_subagent && id == owner {
+                    refused_matches.push((id.as_str(), record, "self"));
+                    continue;
+                }
+            }
+            permitted_matches.push((id.as_str(), record));
         }
     }
 
