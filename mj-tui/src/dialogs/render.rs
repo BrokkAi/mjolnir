@@ -80,7 +80,7 @@ pub(crate) fn confirmation_buttons(
             } else if preflight.has_warnings() {
                 borrowed(&["Cancel", "Continue anyway"])
             } else {
-                borrowed(&["Cancel", "Suspend session"])
+                borrowed(&["Cancel", "Suspend"])
             }
         }
         Confirmation::InterruptWork { restart: false, .. } => borrowed(&["Cancel", "Suspend now"]),

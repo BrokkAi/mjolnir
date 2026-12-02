@@ -434,10 +434,13 @@ impl SuspendPreflight {
     pub fn has_warnings(&self) -> bool {
         self.untracked_count() > 0
             || !self.operations.is_empty()
-            || self.raw
             || self.interrupting
             || !self.children_not_handed_back.is_empty()
             || self.owning_children_to_suspend > 0
+    }
+
+    pub fn requires_confirmation(&self) -> bool {
+        self.has_blockers() || self.has_warnings() || self.raw
     }
 
     pub fn shown_untracked_consent(&self) -> UntrackedConsent {
@@ -649,5 +652,27 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn raw_checkout_requires_confirmation_without_counting_as_warning() {
+        let clean = SuspendPreflight::default();
+        assert!(!clean.has_warnings());
+        assert!(!clean.requires_confirmation());
+
+        let raw_only = SuspendPreflight {
+            raw: true,
+            ..Default::default()
+        };
+        assert!(!raw_only.has_warnings());
+        assert!(raw_only.requires_confirmation());
+
+        let raw_with_warning = SuspendPreflight {
+            raw: true,
+            interrupting: true,
+            ..Default::default()
+        };
+        assert!(raw_with_warning.has_warnings());
+        assert!(raw_with_warning.requires_confirmation());
     }
 }
