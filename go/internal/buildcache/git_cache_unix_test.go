@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,6 +301,142 @@ func TestACutoffSnapshotIsABundleOfTheCutoffHistoryAlone(t *testing.T) {
 	}
 }
 
+// Hard-won: #1671: cancelling a remote clone left Git, the lock and its partial mirror behind.
+func TestRemoteCacheStdinEOFCleansUpAndAllowsSameKeyRetry(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	source := filepath.Join(root, "source.git")
+	initialize := core.NewCommandSpec("git", []string{"init", "--bare", source})
+	output, err := core.ProcessExecutor{}.Execute(&initialize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("%#v", output)
+	}
+	mkdirAll(t, bin)
+	writeExecutable(t, filepath.Join(bin, "git"), `#!/bin/sh
+set -eu
+if [ "$SLOW_CLONE" = 1 ]; then
+    [ "${GH_TOKEN:-}" = "$EXPECTED_TOKEN" ]
+    sleep 60 &
+    worker=$!
+    trap 'wait "$worker" 2>/dev/null || :; printf "%s %s" "$$" "$worker" > "$CLONE_STOPPED"; exit 143' TERM
+    printf 'clone started\n'
+    wait "$worker"
+fi
+ps -o pgid= -p "$$" > "$CLONE_GROUP"
+exec "$REAL_GIT" "$@"
+`)
+	lookup := core.NewCommandSpec("sh", []string{"-c", "command -v git"})
+	realGitOutput, err := core.ProcessExecutor{}.Execute(&lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if realGitOutput.Status != 0 {
+		t.Fatalf("%#v", realGitOutput)
+	}
+	realGit := strings.TrimSpace(string(realGitOutput.Stdout))
+
+	for _, token := range []string{"", "fixture-token"} {
+		hasToken := token != ""
+		name, tokenFlag := "without-token", "0"
+		if hasToken {
+			name, tokenFlag = "with-token", "1"
+		}
+		cache := filepath.Join(root, name)
+		snapshot := filepath.Join(cache, "sessions/fixture/repository.git")
+		stopped := filepath.Join(cache, "stopped")
+		group := filepath.Join(cache, "group")
+		command := CacheHost{}.gitShellCommand(prepareRepositoryScript, []string{
+			cache, "repository", source, snapshot, tokenFlag, "", "fixture-source", "0", "", "1",
+		}, "prepare isolated EOF-watched repository").WithKeepStdinOpen()
+		if hasToken {
+			command = command.WithSensitiveStdin([]byte(token + "\n"))
+		}
+		command.EnvRemove = append(command.EnvRemove, "GH_TOKEN")
+		for key, value := range map[string]string{
+			"PATH":           bin + ":" + os.Getenv("PATH"),
+			"REAL_GIT":       realGit,
+			"EXPECTED_TOKEN": token,
+			"CLONE_STOPPED":  stopped,
+			"CLONE_GROUP":    group,
+			"SLOW_CLONE":     "1",
+		} {
+			command.Env[key] = value
+		}
+
+		cancelled := new(atomic.Bool)
+		slow := command.WithStreamReply(func(bytes []byte) {
+			if bytes != nil {
+				cancelled.Store(true)
+			}
+		})
+		_, err := core.NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second).Execute(&slow)
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !cancelled.Load() {
+			t.Fatalf("%s: clone never started", name)
+		}
+		pids, err := os.ReadFile(stopped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pid := range strings.Fields(string(pids)) {
+			probe := core.NewCommandSpec("ps", []string{"-p", pid})
+			output, err := core.ProcessExecutor{}.Execute(&probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output.Status == 0 {
+				t.Fatalf("%s: clone process %s survived", name, pid)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(cache, "locks/repository")); !os.IsNotExist(err) {
+			t.Fatalf("%s: the lock remains: %v", name, err)
+		}
+		if mirrors, err := os.ReadDir(filepath.Join(cache, "mirrors")); err != nil || len(mirrors) != 0 {
+			t.Fatalf("%s: mirrors %v, %v", name, mirrors, err)
+		}
+
+		command.Env["SLOW_CLONE"] = "0"
+		output, err := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(5 * time.Second).Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := checked(output, &command); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(filepath.Join(snapshot, "HEAD")); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s: snapshot HEAD: %v", name, err)
+		}
+		groupID, err := os.ReadFile(group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := core.NewCommandSpec("ps", []string{"-A", "-o", "pgid="})
+		processes, err := core.ProcessExecutor{}.Execute(&list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if processes.Status != 0 {
+			t.Fatalf("%#v", processes)
+		}
+		for _, pgid := range strings.Split(string(processes.Stdout), "\n") {
+			if strings.TrimSpace(pgid) == strings.TrimSpace(string(groupID)) {
+				t.Fatalf("%s: process group %s survived", name, strings.TrimSpace(pgid))
+			}
+		}
+		if _, err := os.Stat(filepath.Join(cache, "locks/repository")); !os.IsNotExist(err) {
+			t.Fatalf("%s: the lock remains: %v", name, err)
+		}
+		if mirrors, err := os.ReadDir(filepath.Join(cache, "mirrors")); err != nil || len(mirrors) != 1 {
+			t.Fatalf("%s: mirrors %v, %v", name, mirrors, err)
+		}
+	}
+}
+
 // The clone cache runs Git on the controller or on a container target's SSH
 // host with the SSH command the controller decided, so the operator's
 // `GIT_SSH_COMMAND` governs it as it does every other Git command.
@@ -325,6 +462,7 @@ func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T
 			"ssh-fixture-source",
 			"0",
 			"",
+			"0",
 		}, "prepare cached Git objects")
 		command.Env = map[string]string{
 			"PATH":         bin + ":" + os.Getenv("PATH"),

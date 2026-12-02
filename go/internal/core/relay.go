@@ -242,7 +242,13 @@ const (
 	// 87 includes trusted user inputs, prior reviews, and retry context in
 	// guardian requests.
 	RelayGuardianContextAlignmentProtocol uint32 = 87
-	RelayProtocolVersion                  uint32 = RelayGuardianContextAlignmentProtocol
+	// 88 records typed manual permission decisions in Guardian inputs and
+	// relay events.
+	RelayGuardianPermissionDecisionProtocol uint32 = 88
+	// 89 includes verified delegated parent instructions in guardian
+	// requests.
+	RelayGuardianParentInstructionsProtocol uint32 = 89
+	RelayProtocolVersion                    uint32 = RelayGuardianParentInstructionsProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -297,7 +303,9 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 29 is breaking: older writers drop an active in-place move dispatch hold.
 // Revision 30 is breaking: the dispatch is the only stored live command payload.
 // Revision 31 is breaking: older readers cannot replay CancelTurnTarget commands.
-const RelayStateVersion uint32 = 31
+// Revision 32 is breaking: older readers cannot preserve delegated authorization
+// or replay a PostToolUse lease that claims the non-parent partition.
+const RelayStateVersion uint32 = 32
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

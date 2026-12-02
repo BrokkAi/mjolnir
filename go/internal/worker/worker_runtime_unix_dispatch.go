@@ -1291,10 +1291,11 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		return observe(core.RelayObservationGuardianReviewed{Review: event.Review})
 	case core.RuntimeEventElicitationResolved:
 		return observe(core.RelayObservationElicitationResolved{
-			ElicitationID: event.ElicitationID,
-			Action:        event.Action,
-			Reply:         event.Reply,
-			Answers:       event.Answers,
+			ElicitationID:      event.ElicitationID,
+			Action:             event.Action,
+			Reply:              event.Reply,
+			Answers:            event.Answers,
+			PermissionDecision: event.PermissionDecision,
 		})
 	case core.RuntimeEventPromptFinished:
 		delete(inFlight, event.RequestID)

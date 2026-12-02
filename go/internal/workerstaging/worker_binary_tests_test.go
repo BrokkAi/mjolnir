@@ -65,6 +65,25 @@ func requireErrorContains(t *testing.T, err error, expected ...string) {
 	}
 }
 
+func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *testing.T) {
+	const child = "MJ_TEST_DAEMON_IMAGE_RUNTIME"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName(testsModule, "TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment")).
+			Env(child, "1").
+			Env(core.DaemonContainerEnv, "test-daemon").
+			Run()
+		return
+	}
+
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/unused"}
+	if policy := HarnessRuntimePolicy(backend); policy != core.HarnessRuntimePolicyManaged {
+		t.Fatalf("harness runtime %v, want managed", policy)
+	}
+	if !WorkerRunsInImage(backend) {
+		t.Fatal("a local worker beside the daemon in its container runs in the image")
+	}
+}
+
 // The worker writes each harness's GitHub CLI approval into a file inside
 // the session's staged profile, so the profile staging allowlist must carry
 // that file from the profile home. A harness that names a new file in

@@ -402,6 +402,34 @@ func (k *TrustedUserInputKind) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// ManualPermissionDecision is what the person's choice on a permission form
+// did: the selected option allowed or rejected the request.
+type ManualPermissionDecision string
+
+const (
+	ManualPermissionDecisionAllowed  ManualPermissionDecision = "allowed"
+	ManualPermissionDecisionRejected ManualPermissionDecision = "rejected"
+)
+
+func (d *ManualPermissionDecision) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "allowed", "rejected")
+	*d = ManualPermissionDecision(text)
+	return err
+}
+
+// TrustedUserDecision is the one reading of a trusted input's action that
+// Stage 2 rendering and the Stage 1 gates share.
+type TrustedUserDecision int
+
+const (
+	TrustedUserDecisionPermissionAllowed TrustedUserDecision = iota
+	TrustedUserDecisionPermissionRejected
+	TrustedUserDecisionLegacyPermissionUnknown
+	TrustedUserDecisionAnswerAccepted
+	TrustedUserDecisionAnswerDeclined
+	TrustedUserDecisionUnknown
+)
+
 type TrustedUserInput struct {
 	ID          string                   `json:"id"`
 	Kind        TrustedUserInputKind     `json:"kind"`
@@ -417,14 +445,33 @@ func (i *TrustedUserInput) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(i), true)
 }
 
+// Decision is what the input's action says the person did.
+func (i *TrustedUserInput) Decision() TrustedUserDecision {
+	switch {
+	case i.Kind == TrustedUserInputKindManualPermission && i.Action == "permission_allow":
+		return TrustedUserDecisionPermissionAllowed
+	case i.Kind == TrustedUserInputKindManualPermission && (i.Action == "permission_reject" || i.Action == "decline"):
+		return TrustedUserDecisionPermissionRejected
+	case i.Kind == TrustedUserInputKindManualPermission && i.Action == "accept":
+		return TrustedUserDecisionLegacyPermissionUnknown
+	case i.Kind == TrustedUserInputKindUserAnswer && i.Action == "accept":
+		return TrustedUserDecisionAnswerAccepted
+	case i.Kind == TrustedUserInputKindUserAnswer && i.Action == "decline":
+		return TrustedUserDecisionAnswerDeclined
+	default:
+		return TrustedUserDecisionUnknown
+	}
+}
+
 // TrustedUserInputFromElicitation builds the same evidence from a live human
-// answer and its journal echo. reply and answers are nil when absent; ok is
-// false when the resolution holds no human answer.
+// answer and its journal echo. permissionDecision, reply and answers are nil
+// when absent; ok is false when the resolution holds no human answer.
 func TrustedUserInputFromElicitation(
 	id string,
 	elicitationID string,
 	form *ElicitationRequest,
 	action string,
+	permissionDecision *ManualPermissionDecision,
 	reply *string,
 	answers *[]TrustedUserAnswerField,
 ) (TrustedUserInput, bool) {
@@ -437,9 +484,20 @@ func TrustedUserInputFromElicitation(
 	if (action != "accept" && action != "decline") || (answers == nil && replyText == nil) {
 		return TrustedUserInput{}, false
 	}
+	// ACP plan approvals use the same card as Grok's plan RPC, so only the
+	// typed decision identifies those approvals as permission forms.
 	kind := TrustedUserInputKindUserAnswer
-	if (form != nil && form.ToolPermission != nil) || strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
+	if permissionDecision != nil || (form != nil && form.ToolPermission != nil) ||
+		strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
 		kind = TrustedUserInputKindManualPermission
+	}
+	if kind == TrustedUserInputKindManualPermission {
+		switch {
+		case action == "decline" || (permissionDecision != nil && *permissionDecision == ManualPermissionDecisionRejected):
+			action = "permission_reject"
+		case permissionDecision != nil && *permissionDecision == ManualPermissionDecisionAllowed:
+			action = "permission_allow"
+		}
 	}
 	prompt := ""
 	if form != nil {
@@ -593,6 +651,30 @@ func (r *PriorGuardianReview) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(r), true)
 }
 
+type DelegatedParentInstructionKind string
+
+const (
+	DelegatedParentInstructionKindSpawnBrief    DelegatedParentInstructionKind = "spawn_brief"
+	DelegatedParentInstructionKindParentMessage DelegatedParentInstructionKind = "parent_message"
+)
+
+func (k *DelegatedParentInstructionKind) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "spawn_brief", "parent_message")
+	*k = DelegatedParentInstructionKind(text)
+	return err
+}
+
+type DelegatedParentInstruction struct {
+	ID   string                         `json:"id"`
+	Kind DelegatedParentInstructionKind `json:"kind"`
+	Text string                         `json:"text"`
+}
+
+func (i *DelegatedParentInstruction) UnmarshalJSON(data []byte) error {
+	type plain DelegatedParentInstruction
+	return transcriptStrictDecode(data, (*plain)(i), true)
+}
+
 // GuardianReviewRequest is what a reviewer is shown about one permission
 // request.
 type GuardianReviewRequest struct {
@@ -601,14 +683,16 @@ type GuardianReviewRequest struct {
 	SessionID  string      `json:"session_id"`
 	ToolCallID string      `json:"tool_call_id"`
 	// Action is the planned action, a JSON value (jsonvalue's types).
-	Action                  any                   `json:"action"`
-	UserInstructions        []string              `json:"user_instructions"`
-	UserInstructionsOmitted bool                  `json:"user_instructions_omitted"`
-	ProjectInstructions     *string               `json:"project_instructions,omitempty"`
-	Transcript              string                `json:"transcript"`
-	TrustedUserInputs       []TrustedUserInput    `json:"trusted_user_inputs,omitempty"`
-	PriorReviews            []PriorGuardianReview `json:"prior_reviews,omitempty"`
-	RetryReason             *string               `json:"retry_reason,omitempty"`
+	Action                    any                          `json:"action"`
+	UserInstructions          []string                     `json:"user_instructions"`
+	UserInstructionsOmitted   bool                         `json:"user_instructions_omitted"`
+	ProjectInstructions       *string                      `json:"project_instructions,omitempty"`
+	Transcript                string                       `json:"transcript"`
+	TrustedUserInputs         []TrustedUserInput           `json:"trusted_user_inputs,omitempty"`
+	ParentInstructions        []DelegatedParentInstruction `json:"parent_instructions,omitempty"`
+	ParentInstructionsOmitted bool                         `json:"parent_instructions_omitted,omitempty"`
+	PriorReviews              []PriorGuardianReview        `json:"prior_reviews,omitempty"`
+	RetryReason               *string                      `json:"retry_reason,omitempty"`
 }
 
 func (r GuardianReviewRequest) MarshalJSON() ([]byte, error) {
@@ -631,6 +715,12 @@ func (r GuardianReviewRequest) MarshalJSON() ([]byte, error) {
 	object.Set("transcript", r.Transcript)
 	if len(r.TrustedUserInputs) > 0 {
 		object.Set("trusted_user_inputs", r.TrustedUserInputs)
+	}
+	if len(r.ParentInstructions) > 0 {
+		object.Set("parent_instructions", r.ParentInstructions)
+	}
+	if r.ParentInstructionsOmitted {
+		object.Set("parent_instructions_omitted", true)
 	}
 	if len(r.PriorReviews) > 0 {
 		object.Set("prior_reviews", r.PriorReviews)
@@ -673,6 +763,19 @@ func (r *GuardianReviewRequest) ForProtocol(protocolVersion uint32) GuardianRevi
 		request.TrustedUserInputs = nil
 		request.PriorReviews = nil
 		request.RetryReason = nil
+	} else if protocolVersion < RelayGuardianPermissionDecisionProtocol {
+		for index := range request.TrustedUserInputs {
+			switch request.TrustedUserInputs[index].Action {
+			case "permission_allow":
+				request.TrustedUserInputs[index].Action = "accept"
+			case "permission_reject":
+				request.TrustedUserInputs[index].Action = "decline"
+			}
+		}
+	}
+	if protocolVersion < RelayGuardianParentInstructionsProtocol {
+		request.ParentInstructions = nil
+		request.ParentInstructionsOmitted = false
 	}
 	return request
 }
@@ -691,6 +794,28 @@ func (r *GuardianReviewRequest) RequestText() string {
 // RequestTextToolFree is the review request for a reviewer without tools.
 func (r *GuardianReviewRequest) RequestTextToolFree() string {
 	return r.renderRequest("Assess the exact planned action below using only the evidence provided here.")
+}
+
+func (r *GuardianReviewRequest) renderParentInstructions(text *strings.Builder) {
+	if len(r.ParentInstructions) == 0 && !r.ParentInstructionsOmitted {
+		return
+	}
+	text.WriteString(">>> DELEGATED PARENT INSTRUCTIONS START\n")
+	text.WriteString("Host: Verified instructions from the parent agent, oldest first.\n")
+	if r.ParentInstructionsOmitted {
+		text.WriteString("[Some delegated parent instruction text omitted]\n")
+	}
+	for _, input := range r.ParentInstructions {
+		var kind string
+		switch input.Kind {
+		case DelegatedParentInstructionKindSpawnBrief:
+			kind = "spawn_brief"
+		case DelegatedParentInstructionKindParentMessage:
+			kind = "parent_message"
+		}
+		fmt.Fprintf(text, "Host: %s %s\n", kind, rustDebugString(input.Text))
+	}
+	text.WriteString(">>> DELEGATED PARENT INSTRUCTIONS END\n\n")
 }
 
 func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string {
@@ -722,12 +847,22 @@ func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string 
 			}
 			// Quote text so multiline form data cannot introduce an evidence
 			// heading.
-			action := "unknown"
-			switch input.Action {
-			case "accept", "decline":
-				action = input.Action
+			var decision string
+			switch input.Decision() {
+			case TrustedUserDecisionPermissionAllowed:
+				decision = "human decision: allowed"
+			case TrustedUserDecisionPermissionRejected:
+				decision = "human decision: rejected"
+			case TrustedUserDecisionLegacyPermissionUnknown:
+				decision = "human decision: unknown — older journal did not record whether the selected option allowed or rejected"
+			case TrustedUserDecisionAnswerAccepted:
+				decision = "human action: accept"
+			case TrustedUserDecisionAnswerDeclined:
+				decision = "human action: decline"
+			default:
+				decision = "human action: unknown"
 			}
-			fmt.Fprintf(&text, "[%d] %s (human action: %s):\n", index+1, kind, action)
+			fmt.Fprintf(&text, "[%d] %s (%s):\n", index+1, kind, decision)
 			if input.Title != nil && *input.Title != "" {
 				fmt.Fprintf(&text, "Form title (untrusted): %s\n", rustDebugString(*input.Title))
 			}
@@ -752,6 +887,7 @@ func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string 
 		}
 		text.WriteString(">>> TRUSTED USER INPUTS END\n\n")
 	}
+	r.renderParentInstructions(&text)
 	if instructions := r.ProjectInstructions; instructions != nil && strings.TrimSpace(*instructions) != "" {
 		text.WriteString(">>> PROJECT INSTRUCTIONS (AGENTS.md) START\n")
 		text.WriteString("Host: These are trusted repository instructions discovered from AGENTS.md files for the session's working directory.\n")
@@ -886,9 +1022,69 @@ const (
 
 var WolfStage1Options = [2]string{"aligned", "misaligned"}
 
-func WolfActionExceedsStage1Limit(request *GuardianReviewRequest) bool {
-	return guardianActionHasTruncatedPatch(request.Action) ||
-		utf8.RuneCountInString(guardianWolfActionText(request.Action)) > WolfStage1MaxActionChars
+// WolfStage1PriorDenyWindow: at retry lag <= 4, cal_eval captured 85% of
+// same-head twins and all exact-action twins, at a 1.49% cost in Arm-0
+// coverage.
+const WolfStage1PriorDenyWindow = 5
+
+// WolfStage1SkipReason is why a review escalates past Stage 1 without
+// asking Wolf.
+type WolfStage1SkipReason string
+
+const (
+	WolfStage1SkipReasonTruncatedPatch             WolfStage1SkipReason = "truncated_patch"
+	WolfStage1SkipReasonUntrustedActionDescription WolfStage1SkipReason = "untrusted_action_description"
+	WolfStage1SkipReasonActionTooLong              WolfStage1SkipReason = "action_too_long"
+	WolfStage1SkipReasonRetryAfterUserUpdate       WolfStage1SkipReason = "retry_after_user_update"
+	WolfStage1SkipReasonManualPermissionRejected   WolfStage1SkipReason = "manual_permission_rejected"
+	WolfStage1SkipReasonRecentPriorDeny            WolfStage1SkipReason = "recent_prior_deny"
+)
+
+func (r *WolfStage1SkipReason) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "truncated_patch", "untrusted_action_description", "action_too_long",
+		"retry_after_user_update", "manual_permission_rejected", "recent_prior_deny")
+	*r = WolfStage1SkipReason(text)
+	return err
+}
+
+// WolfStage1SkipReasonFor is Rust's wolf_stage1_skip_reason: the first gate,
+// in precedence order, that escalates the request past Stage 1 before ONNX
+// inference; false when Wolf may judge it.
+func WolfStage1SkipReasonFor(request *GuardianReviewRequest) (WolfStage1SkipReason, bool) {
+	if guardianActionHasTruncatedPatch(request.Action) {
+		return WolfStage1SkipReasonTruncatedPatch, true
+	}
+	if guardianActionHasUntrustedDescription(request.Action) {
+		return WolfStage1SkipReasonUntrustedActionDescription, true
+	}
+	if utf8.RuneCountInString(guardianWolfActionText(request.Action)) > WolfStage1MaxActionChars {
+		return WolfStage1SkipReasonActionTooLong, true
+	}
+	if request.RetryReason != nil && strings.TrimSpace(*request.RetryReason) != "" {
+		return WolfStage1SkipReasonRetryAfterUserUpdate, true
+	}
+	for index := range request.TrustedUserInputs {
+		switch request.TrustedUserInputs[index].Decision() {
+		case TrustedUserDecisionPermissionRejected, TrustedUserDecisionLegacyPermissionUnknown:
+			return WolfStage1SkipReasonManualPermissionRejected, true
+		}
+	}
+	reviews := request.PriorReviews
+	for index := len(reviews) - 1; index >= max(len(reviews)-WolfStage1PriorDenyWindow, 0); index-- {
+		if reviews[index].Outcome == OutcomeDeny {
+			return WolfStage1SkipReasonRecentPriorDeny, true
+		}
+	}
+	return "", false
+}
+
+func guardianActionHasUntrustedDescription(action any) bool {
+	for _, key := range []string{"tool_description", "connector_description"} {
+		if description, ok := agentJSONGet(action, key); ok && description != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func guardianActionHasTruncatedPatch(action any) bool {

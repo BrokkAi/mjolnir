@@ -242,6 +242,8 @@ test('expanding a tool card releases follow and keeps the card header anchored',
 test('loading earlier messages prepends history without moving the anchor row', async ({ browser }) => {
   const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
   try {
+    await page.clock.setFixedTime(new Date('2026-12-02T12:00:00Z'));
+    const recordedAt = Date.parse('2026-11-25T09:00:00Z');
     server.handle('GET', '/api/v1/sessions/s1/history', () => ({
       json: {
         items: Array.from({ length: 5 }, (_, index) => ({
@@ -249,7 +251,7 @@ test('loading earlier messages prepends history without moving the anchor row', 
           position: index + 1,
           role: 'Agent',
           text: tallLines(6, `history ${index + 1}`).join('\n'),
-          recorded_at_ms: Date.parse('2026-11-25T09:00:00Z') + index * 1000,
+          recorded_at_ms: recordedAt + index * 1000,
         })),
         before: { position: 1, stable_id: 'hist-1' },
         frontier: 0,
@@ -266,7 +268,12 @@ test('loading earlier messages prepends history without moving the anchor row', 
     const anchor = page.locator(`${ROWS} > *`).first();
     const beforeTop = await anchor.evaluate(element => element.getBoundingClientRect().top);
     await page.getByRole('button', { name: 'Load earlier messages' }).click();
-    await expect(page.getByLabel('Earlier messages')).toContainText('history 5');
+    const history = page.getByLabel('Earlier messages');
+    await expect(history).toContainText('history 5');
+    const timestamp = await page.evaluate(ms => new Date(ms).toLocaleString([], {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }), recordedAt);
+    await expect(history.locator('time').first()).toHaveText(timestamp);
     const afterTop = await anchor.evaluate(element => element.getBoundingClientRect().top);
     expect(Math.abs(afterTop - beforeTop)).toBeLessThanOrEqual(4);
     await guards.assertClean();

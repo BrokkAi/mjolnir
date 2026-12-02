@@ -385,8 +385,13 @@ ssh_command=$6
 source_id=$7
 host_only=$8
 exact_ref=$9
+watch_stdin=${10}
 # Any further arguments are a history cutoff: its head, then its base.
-shift 9
+shift 10
+if [ "$has_token" = 1 ]; then
+    IFS= read -r GH_TOKEN || exit 1
+    export GH_TOKEN
+fi
 umask 077
 mkdir -p "$cache_root/mirrors" "$cache_root/locks" "$(dirname "$snapshot")"
 # The session root's own time is its preparation stamp: until the container
@@ -407,10 +412,25 @@ pinned="$preparation/pinned.git"
 cutoff_repository="$snapshot.cutoff-$$"
 cleanup() {
     cleanup_cache_locks
+    if [ -n "${watcher_pid:-}" ]; then
+        kill "$watcher_pid" 2>/dev/null || :
+        wait "$watcher_pid" 2>/dev/null || :
+    fi
     rm -rf -- "$preparation" "$snapshot_partial" "$cutoff_repository"
 }
 track_cache_locks
 trap cleanup EXIT
+# OpenSSH gives this non-PTY command a process group of its own. The
+# watcher alone reads the channel; Git inherits /dev/null.
+if [ "$watch_stdin" = 1 ]; then
+    exec 3<&0 </dev/null
+    (
+        while IFS= read -r _unused; do :; done
+        kill -s TERM 0 2>/dev/null || :
+    ) <&3 >/dev/null 2>&1 &
+    watcher_pid=$!
+    exec 3<&-
+fi
 attempt=0
 while ! try_cache_lock "$lock"; do
     attempt=$((attempt + 1))
@@ -420,10 +440,6 @@ while ! try_cache_lock "$lock"; do
     fi
     sleep 0.2
 done
-if [ "$has_token" = 1 ]; then
-    IFS= read -r GH_TOKEN || exit 1
-    export GH_TOKEN
-fi
 export GIT_TERMINAL_PROMPT=0
 if [ -n "$ssh_command" ]; then
     export GIT_SSH_COMMAND="$ssh_command"
@@ -545,6 +561,7 @@ func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, 
 		}
 	}
 	sourceID := sha256.Sum256([]byte(source))
+	watchStdin := !host.IsLocal()
 	arguments := []string{
 		cacheRoot,
 		key,
@@ -555,6 +572,7 @@ func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, 
 		core.LowerHex(sourceID[:]),
 		flag(core.IsHostOnlyGitSource(source)),
 		exactRef,
+		flag(watchStdin),
 	}
 	if cutoff != nil {
 		if err := cutoff.Validate(); err != nil {
@@ -564,6 +582,9 @@ func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, 
 	}
 	command := host.gitShellCommand(prepareRepositoryScript, arguments,
 		fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(source)))
+	if watchStdin {
+		command = command.WithKeepStdinOpen()
+	}
 	if token != nil {
 		command = command.WithSensitiveStdin(append([]byte(*token), '\n'))
 	}

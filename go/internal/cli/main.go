@@ -1418,7 +1418,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		// With no policy or model flags, the opt-in only changes the
 		// orchestrator choice in the session's existing policy.
 		if args.orchestrators && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
-			record, err := daemon.SessionRecord(ctx, args.session)
+			api, err := daemon.HTTP(ctx)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			record, err := api.SessionRecord(ctx, args.session)
 			if err != nil {
 				return core.MovePreparation{}, err
 			}
@@ -1431,7 +1435,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 				}
 			}
 		}
-		return daemon.PrepareMoveSession(ctx, selection)
+		api, err := daemon.HTTP(ctx)
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		return api.PrepareMoveSession(ctx, selection)
 	}()
 	if err != nil {
 		if args.json {
@@ -2040,7 +2048,7 @@ func printNoninteractiveWelcome() {
 
 // dashboardStartup is what the dashboard needs before it can draw.
 type dashboardStartup struct {
-	daemon *client.DaemonClient
+	http   *client.HttpDaemonClient
 	goMode *tui.GoMode
 	// loaded is the store as the dashboard first shows it; nil without a
 	// terminal.
@@ -2061,26 +2069,26 @@ func resolveStoreWorkspace(ctx context.Context, requested *string) (string, erro
 		return "", err
 	}
 	defer daemon.Close()
-	workspaces, err := daemon.ListWorkspaces(ctx)
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return "", err
+	}
+	workspaces, err := api.ListWorkspaces(ctx)
 	if err != nil {
 		return "", err
 	}
 	if requested != nil {
 		wanted := strings.ToLower(strings.TrimSpace(*requested))
 		for _, candidate := range workspaces {
-			if strings.ToLower(candidate.Workspace.Name) == wanted {
-				return candidate.Workspace.ID, nil
+			if strings.ToLower(candidate.Name) == wanted {
+				return candidate.ID, nil
 			}
 		}
-		records := make([]core.WorkspaceRecord, 0, len(workspaces))
-		for _, candidate := range workspaces {
-			records = append(records, candidate.Workspace)
-		}
-		return "", unknownWorkspace(*requested, records)
+		return "", unknownWorkspace(*requested, workspaces)
 	}
 	switch len(workspaces) {
 	case 1:
-		return workspaces[0].Workspace.ID, nil
+		return workspaces[0].ID, nil
 	case 0:
 		return "", errors.New("no workspace exists; run `mj` to create one")
 	}
@@ -2121,14 +2129,16 @@ func listedWorkspacesWithoutStarting(ctx context.Context) (workspaces []core.Wor
 	daemon, err := client.ConnectExisting(ctx)
 	if err == nil {
 		defer daemon.Close()
-		listings, err := daemon.ListWorkspaces(ctx)
+		records, err := func() ([]core.WorkspaceRecord, error) {
+			api, err := daemon.HTTP(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return api.ListWorkspaces(ctx)
+		}()
 		if err != nil {
 			slog.Warn("could not list workspaces for the refusal", "error", err.Error())
 			return nil, false
-		}
-		records := make([]core.WorkspaceRecord, 0, len(listings))
-		for _, listing := range listings {
-			records = append(records, listing.Workspace)
 		}
 		return records, true
 	}
@@ -2257,7 +2267,7 @@ func workspaceNameForDirectory(directory string) string {
 // suggestedWorkspaceName is the name of the workspace plain `mj` creates
 // when there is none: the folder's name, or `workspace` for an SSH daemon,
 // numbered past the names already taken.
-func suggestedWorkspaceName(workspaces []client.WorkspaceListing) (string, error) {
+func suggestedWorkspaceName(workspaces []core.WorkspaceRecord) (string, error) {
 	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
 	if err != nil {
 		return "", err
@@ -2274,7 +2284,7 @@ func suggestedWorkspaceName(workspaces []client.WorkspaceListing) (string, error
 	// workspace was required, even while that workspace is not listed.
 	names := map[string]bool{core.DefaultWorkspaceID: true}
 	for _, candidate := range workspaces {
-		names[strings.ToLower(candidate.Workspace.Name)] = true
+		names[strings.ToLower(candidate.Name)] = true
 	}
 	if !names[strings.ToLower(base)] {
 		return base, nil
@@ -2315,15 +2325,31 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		defer daemon.Close()
+		defer func() { daemon.Close() }()
 		if command.command != afkCommandStatus {
 			away := command.command == afkCommandOn
-			reply, err := daemon.Request(ctx, client.DaemonActionSetOperatorAway{Away: away})
+			api, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}
-			if _, done := reply.(client.DaemonReplyDone); !done {
-				return fmt.Errorf("unexpected operator away reply: %s", client.DaemonReplyDebug(reply))
+			instance, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if err := api.SetOperatorAway(ctx, away); err != nil {
+				return err
+			}
+			current, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if (current == nil) != (instance == nil) || (current != nil && *current != *instance) {
+				reconnected, err := client.ConnectExisting(ctx)
+				if err != nil {
+					return err
+				}
+				daemon.Close()
+				daemon = reconnected
 			}
 		}
 		frame, err := daemon.RuntimeChanges(ctx, nil, false)

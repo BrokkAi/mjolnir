@@ -863,6 +863,59 @@ func globalShardCount(ssh *SshTarget) int {
 	return 0
 }
 
+func TestKeepStdinOpenDeliversEOFOverARealMuxSession(t *testing.T) {
+	skipUnlessUnix(t)
+	sharingTestLock.Lock()
+	defer sharingTestLock.Unlock()
+	sockets := sshSharingSocketDir(t)
+	server := startLocalSshd(t, 1, sockets)
+	if server == nil {
+		t.Log("skipped: this machine has no sshd")
+		return
+	}
+	defer server.stop()
+	pinSharingDirectory(sockets)
+	ssh := server.ssh.Clone()
+	ssh.SSHArgs = append(ssh.SSHArgs, "-oRequestTTY=force", "-o", "StdinNull=yes", "-ntt")
+	cleaned := filepath.Join(sockets, "cleaned")
+	cancelled := new(atomic.Bool)
+	command := SSHCommand(SshTrafficClassControl, &ssh, []string{
+		"sh",
+		"-c",
+		`set -eu
+IFS= read -r token
+[ "$token" = test-token ]
+[ ! -t 0 ]
+printf ready
+while IFS= read -r _unused; do :; done
+printf done > "$1"`,
+		"sh",
+		cleaned,
+	}).WithKeepStdinOpen().WithSensitiveStdin([]byte("test-token\n")).WithStreamReply(func(bytes []byte) {
+		if bytes != nil {
+			cancelled.Store(true)
+		}
+	})
+	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(10 * time.Second).Execute(&command)
+	SetSSHConnectionSharingForTest(nil)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if !cancelled.Load() {
+		t.Fatal("the remote command never replied")
+	}
+	if done, err := os.ReadFile(cleaned); err != nil || string(done) != "done" {
+		t.Fatalf("cleanup %q, %v", done, err)
+	}
+	entries, err := os.ReadDir(sockets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return entry.Type()&os.ModeSocket != 0 }) {
+		t.Fatal("the shared master's socket is gone")
+	}
+}
+
 // Against a real `sshd` that allows two sessions per connection, with another
 // process (a second ledger on the same control sockets: an overlapping
 // daemon, `mj doctor`, Tab completion) holding the first master full: more

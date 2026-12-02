@@ -52,7 +52,11 @@ type GuardianStage1ResultScored struct {
 	ElapsedMs  uint64
 }
 
-type GuardianStage1ResultEscalatedActionTooLong struct{}
+// GuardianStage1ResultEscalated is a review a Stage 1 gate sent straight
+// to Stage 2, and why.
+type GuardianStage1ResultEscalated struct {
+	Reason core.WolfStage1SkipReason
+}
 
 type GuardianStage1ResultOverflow struct {
 	Tokens int
@@ -62,10 +66,10 @@ type GuardianStage1ResultUnavailable struct {
 	Reason string
 }
 
-func (GuardianStage1ResultScored) isGuardianStage1Result()                 {}
-func (GuardianStage1ResultEscalatedActionTooLong) isGuardianStage1Result() {}
-func (GuardianStage1ResultOverflow) isGuardianStage1Result()               {}
-func (GuardianStage1ResultUnavailable) isGuardianStage1Result()            {}
+func (GuardianStage1ResultScored) isGuardianStage1Result()      {}
+func (GuardianStage1ResultEscalated) isGuardianStage1Result()   {}
+func (GuardianStage1ResultOverflow) isGuardianStage1Result()    {}
+func (GuardianStage1ResultUnavailable) isGuardianStage1Result() {}
 
 type guardianClassifierStateKind uint8
 
@@ -178,8 +182,12 @@ func NewGuardianClassifier(dataDirectory string, useGPU bool) *GuardianClassifie
 
 // Classify scores request, or says why it cannot.
 func (c *GuardianClassifier) Classify(ctx context.Context, request *core.GuardianReviewRequest) GuardianStage1Result {
-	if core.WolfActionExceedsStage1Limit(request) {
-		return GuardianStage1ResultEscalatedActionTooLong{}
+	// Wolf's calibrated packet has no representation of delegated authority.
+	if len(request.ParentInstructions) > 0 || request.ParentInstructionsOmitted {
+		return GuardianStage1ResultUnavailable{Reason: "delegated parent instructions require full review"}
+	}
+	if reason, ok := core.WolfStage1SkipReasonFor(request); ok {
+		return GuardianStage1ResultEscalated{Reason: reason}
 	}
 	permit, engine, reason, ok := admitInference(&c.inner.machine, c.inner.wake, c.inner.permits, c.ctx)
 	if !ok {

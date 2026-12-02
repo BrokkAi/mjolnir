@@ -518,8 +518,7 @@ func ExcludeHarnessEnvironment(profileID string, profile *core.HarnessProfile, e
 }
 
 // HarnessRuntimePolicy is where a worker on backend gets its harness. Local
-// work follows core.LocalHarnessRuntime: the image's harnesses in the
-// daemon container, the managed installation on a host.
+// work follows core.LocalHarnessRuntime.
 func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntimePolicy {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
@@ -537,5 +536,6 @@ func WorkerRunsInImage(backend *core.TargetsTargetLocator) bool {
 	if _, ok := backend.ContainerEngine(); ok {
 		return true
 	}
-	return HarnessRuntimePolicy(backend) == core.HarnessRuntimePolicyImage
+	_, inDaemonContainer := core.DaemonContainer()
+	return backend.Kind == core.TargetsTargetLocatorLocalBare && inDaemonContainer
 }

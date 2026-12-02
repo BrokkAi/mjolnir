@@ -282,7 +282,14 @@ func ParseChronoDateTime(text string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	if utcYear := instant.UTC().Year(); utcYear < chronoMinYear || utcYear > chronoMaxYear {
+	// chrono checks the range on a leap second as 23:59:59 and a second's
+	// worth of nanoseconds on the same date (Parsed::to_datetime), before
+	// the second is counted, so check the instant without it.
+	checked := instant
+	if second == 60 {
+		checked = instant.Add(-time.Second)
+	}
+	if utcYear := checked.UTC().Year(); utcYear < chronoMinYear || utcYear > chronoMaxYear {
 		// chrono refuses an offset that moves the time out of its range.
 		return time.Time{}, false
 	}

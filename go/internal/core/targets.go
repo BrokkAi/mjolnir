@@ -403,8 +403,12 @@ type CommandSpec struct {
 	// part of its arguments, environment, serialized plan, or debug
 	// representation.
 	sensitiveStdin *SensitiveCommandInput
-	streamReply    *StreamReply
-	observer       *CommandObserver
+	// KeepStdinOpen keeps the stdin pipe open after sending the initial
+	// input. On cancellation it is closed first so a cooperating command can
+	// clean up before being killed.
+	KeepStdinOpen bool
+	streamReply   *StreamReply
+	observer      *CommandObserver
 }
 
 // commandSpecWire is CommandSpec's serialized shape, in serde field order.
@@ -424,6 +428,7 @@ type commandSpecWire struct {
 	SSHSession      *SshSessionRequest `json:"ssh_session,omitempty"`
 	SSHSessionProbe bool               `json:"ssh_session_probe,omitempty"`
 	SSHStartMarker  bool               `json:"ssh_start_marker,omitempty"`
+	KeepStdinOpen   bool               `json:"keep_stdin_open,omitempty"`
 }
 
 // MarshalJSON writes the persisted fields only, as serde does.
@@ -434,7 +439,7 @@ func (c CommandSpec) MarshalJSON() ([]byte, error) {
 		ParallelGroup: c.ParallelGroup, CreatesTarget: c.CreatesTarget,
 		Detaches: c.Detaches, SSHDestination: c.SSHDestination,
 		SSHSession: c.SSHSession, SSHSessionProbe: c.SSHSessionProbe,
-		SSHStartMarker: c.sshStartMarker,
+		SSHStartMarker: c.sshStartMarker, KeepStdinOpen: c.KeepStdinOpen,
 	}
 	if wire.Args == nil {
 		wire.Args = []string{}
@@ -457,7 +462,7 @@ func (c *CommandSpec) UnmarshalJSON(data []byte) error {
 		ParallelGroup: wire.ParallelGroup, CreatesTarget: wire.CreatesTarget,
 		Detaches: wire.Detaches, SSHDestination: wire.SSHDestination,
 		SSHSession: wire.SSHSession, SSHSessionProbe: wire.SSHSessionProbe,
-		sshStartMarker: wire.SSHStartMarker,
+		sshStartMarker: wire.SSHStartMarker, KeepStdinOpen: wire.KeepStdinOpen,
 	}
 	if c.Env == nil {
 		c.Env = map[string]string{}
@@ -603,6 +608,9 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	command.SSHSession = nil
 	command.SSHSessionProbe = false
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
+	if c.KeepStdinOpen && c.Program == "ssh" {
+		configureStdinLifetime(&command.Args)
+	}
 	// The remote command line is the last argument of every `ssh` session
 	// the builders in targets_ssh.go make; `scp` has none.
 	if marker && c.Program == "ssh" && len(command.Args) > 0 {
@@ -611,6 +619,13 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 		command.sshStartMarker = true
 	}
 	return &SessionCommand{command: &command, lease: lease}, nil
+}
+
+// WithKeepStdinOpen retains the stdin pipe as a lifetime signal after any
+// initial input (Rust: CommandSpec::keep_stdin_open).
+func (c CommandSpec) WithKeepStdinOpen() CommandSpec {
+	c.KeepStdinOpen = true
+	return c
 }
 
 // ExpectsSSHStartMarker reports whether the command's stdout starts with
@@ -1486,6 +1501,11 @@ func (w *ProgressWriter) Write(data []byte) (int, error) {
 	return written, nil
 }
 
+// targetsRemoteCancelGrace gives a cooperating remote command time to stop
+// its group and clean up after SSH forwards EOF, even when the transport
+// itself is unresponsive.
+const targetsRemoteCancelGrace = 5 * time.Second
+
 // streamCommandWithStdin streams input into a freshly spawned child and
 // collects its output.
 //
@@ -1628,6 +1648,13 @@ func streamCommandWithStdin(
 					return inputResult{err: fmt.Errorf("read command input: %w", err)}
 				}
 			}
+			if command.KeepStdinOpen {
+				if progress != nil {
+					progress.end()
+					progress = nil
+				}
+				<-childDone
+			}
 			return inputResult{delivered: true}
 		}()
 	}()
@@ -1669,10 +1696,35 @@ func streamCommandWithStdin(
 				status = state
 			}
 			if isCancelled() {
-				terminateCancellableChild(child, false)
+				closeStdinFirst := command.KeepStdinOpen && (gate == nil || gate.Phase() == StartPhaseStarted)
+				if !closeStdinFirst {
+					terminateCancellableChild(child, false)
+				}
 				markChildDone()
 				if abortStdin != nil {
 					abortStdin()
+				}
+				if closeStdinFirst {
+					// The writer closes stdin once the child is marked done;
+					// give the command the grace to exit on that EOF.
+					deadline := time.Now().Add(targetsRemoteCancelGrace)
+					for {
+						state, err := child.tryWait()
+						if err != nil {
+							slog.Warn("wait for command after closing stdin", "error", err, "purpose", command.Purpose)
+							terminateCancellableChild(child, false)
+							break
+						}
+						if state != nil {
+							break
+						}
+						remaining := time.Until(deadline)
+						if remaining <= 0 {
+							terminateCancellableChild(child, false)
+							break
+						}
+						child.waitExit(min(remaining, 25*time.Millisecond))
+					}
 				}
 				endReply()
 				joinWriter()
@@ -2347,8 +2399,8 @@ func (e CancellableProcessExecutor) runOnce(command *CommandSpec, gate *StartGat
 // cancellation, process-group, and SSH refusal/start-marker semantics.
 // Returned stdout is empty.
 func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
-	if command.sensitiveStdin != nil {
-		return CommandOutput{}, errors.New("file-output commands cannot carry buffered stdin")
+	if command.KeepStdinOpen || command.sensitiveStdin != nil {
+		return CommandOutput{}, errors.New("file-output commands cannot carry buffered or retained stdin")
 	}
 	running := blockingOperationCommand(command)
 	defer running.End()
@@ -2375,9 +2427,14 @@ func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *St
 			defer foreground.Close()
 		}
 	}
-	if command.sensitiveStdin != nil {
+	if command.sensitiveStdin != nil || command.KeepStdinOpen {
 		// Owned bytes, so each attempt gets its own reader.
-		input := bytes.NewReader(command.sensitiveStdin.bytes)
+		var input *bytes.Reader
+		if command.sensitiveStdin != nil {
+			input = bytes.NewReader(command.sensitiveStdin.bytes)
+		} else {
+			input = bytes.NewReader(nil)
+		}
 		return streamCommandWithStdin(process, command, input, e.IsCancelled, nil, gate, nil)
 	}
 	started := time.Now()

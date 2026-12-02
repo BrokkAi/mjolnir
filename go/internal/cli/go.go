@@ -38,7 +38,7 @@ func (args *goArgs) bind(cmd *cobra.Command, run func() error) {
 // resolveGoWorkspace is go.rs's resolve_workspace: the workspace the folder
 // of mode belongs to, created when it has none. Declared for the dashboard
 // (slice 2b).
-func resolveGoWorkspace(ctx context.Context, daemon *client.DaemonClient, mode *tui.GoMode) (string, error) {
+func resolveGoWorkspace(ctx context.Context, daemon *client.HttpDaemonClient, mode *tui.GoMode) (string, error) {
 	panic("unported: mj-cli/src/go.rs resolve_workspace")
 }
 

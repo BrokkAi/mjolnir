@@ -22,7 +22,7 @@ func TestGuardianAlignmentKeepsLiveAnswerIdentityWhenReusedFormIDsAreJournaled(t
 		t.Helper()
 		reply := "Same reply"
 		input, ok := core.TrustedUserInputFromElicitation(
-			fmt.Sprintf("elicitation:%d:%s", ordinal, elicitation), elicitation, nil, "accept", &reply, nil)
+			fmt.Sprintf("elicitation:%d:%s", ordinal, elicitation), elicitation, nil, "accept", nil, &reply, nil)
 		if !ok {
 			t.Fatal("the reply was not taken as human input")
 		}

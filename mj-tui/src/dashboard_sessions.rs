@@ -1558,7 +1558,7 @@ impl DashboardState {
         if *session_id != preflight.session_id || *current_request_id != request_id {
             return DashboardAction::None;
         }
-        if !*resolving_blockers && !preflight.has_blockers() && !preflight.has_warnings() {
+        if !*resolving_blockers && !preflight.requires_confirmation() {
             self.cancel_modal();
             return DashboardAction::Suspend {
                 session_id: preflight.session_id,

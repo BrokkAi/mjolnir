@@ -37,7 +37,7 @@ type activityTransport interface {
 }
 
 type daemonActivityTransport struct {
-	client *client.DaemonClient
+	client *client.HttpDaemonClient
 }
 
 func (t *daemonActivityTransport) report(ctx context.Context, generation uint64) error {

@@ -466,7 +466,8 @@ impl ChatState {
 
     /// Whether the transcript or task clocks differ from the last drawn frame.
     pub fn clock_changed(&self) -> bool {
-        self.last_clock_text.as_deref() != Some(self.clock_text(epoch_seconds()).as_str())
+        self.transcript_day_changed()
+            || self.last_clock_text.as_deref() != Some(self.clock_text(epoch_seconds()).as_str())
     }
 
     pub(crate) fn clock_text(&self, now: u64) -> String {

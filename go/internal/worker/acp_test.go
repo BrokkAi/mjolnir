@@ -1117,10 +1117,11 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		t.Fatal(err)
 	}
 	if _, err := relay.RecordObservation(core.RelayObservationElicitationResolved{
-		ElicitationID: resolution.ElicitationID,
-		Action:        resolution.Action,
-		Reply:         resolution.Reply,
-		Answers:       resolution.Answers,
+		ElicitationID:      resolution.ElicitationID,
+		Action:             resolution.Action,
+		Reply:              resolution.Reply,
+		Answers:            resolution.Answers,
+		PermissionDecision: resolution.PermissionDecision,
 	}); err != nil {
 		t.Fatal(err)
 	}

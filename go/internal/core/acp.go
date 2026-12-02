@@ -907,7 +907,8 @@ type RuntimeEventElicitationResolved struct {
 	Reply         *string `json:"reply,omitempty"`
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
-	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	Answers            *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	PermissionDecision *ManualPermissionDecision `json:"permission_decision,omitempty"`
 }
 
 type RuntimeEventPromptFinished struct {

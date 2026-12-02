@@ -56,6 +56,81 @@ func relaySnapshotObject(t *testing.T, snapshot RelaySnapshot) map[string]json.R
 	return object
 }
 
+// openRequestApply applies observation as the snapshot's next v2 event, and
+// the same event, read back from its wire form, to replay.
+func openRequestApply(t *testing.T, snapshot, replay *RelaySnapshot, observation RelayObservation) {
+	t.Helper()
+	event := RelayEvent{
+		Format:       RelayEventFormatV2,
+		Ordinal:      snapshot.LatestOrdinal + 1,
+		RecordedAtMs: 1,
+		Observation:  observation,
+	}
+	digest, err := RelayEventDigest(&event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Digest = digest
+	if err := ApplyRelayEvent(snapshot, &event); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RelayEvent
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyRelayEvent(replay, &decoded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGuardianParentRetentionBoundsUnicodeAndClearsOmissionsWithContext(t *testing.T) {
+	snapshot := NewRelaySnapshot("parent-history")
+	for _, entry := range []struct{ id, text string }{
+		{"first", "earlier restriction"},
+		{"latest", strings.Repeat("🌱", UserBytes/4)},
+	} {
+		recordDelegatedParentInstruction(&snapshot, DelegatedParentInstruction{
+			ID:   entry.id,
+			Kind: DelegatedParentInstructionKindParentMessage,
+			Text: entry.text,
+		})
+	}
+	if len(snapshot.DelegatedParentInstructions) != 1 {
+		t.Fatalf("the oversized recent delivery must evict the oldest entry: %d entries", len(snapshot.DelegatedParentInstructions))
+	}
+	latest := snapshot.DelegatedParentInstructions[0]
+	if latest.ID != "latest" {
+		t.Fatalf("kept %q", latest.ID)
+	}
+	if want := strings.Repeat("🌱", (UserBytes-len(latest.ID))/4); latest.Text != want {
+		t.Fatalf("kept %d bytes, want %d", len(latest.Text), len(want))
+	}
+	if !snapshot.DelegatedParentInstructionsOmitted {
+		t.Fatal("the truncation and eviction were not marked omitted")
+	}
+
+	replay := snapshot.Clone()
+	openRequestApply(t, &snapshot, &replay, RelayObservationCommandQueued{
+		CommandID:   "clear",
+		Command:     RelayCommandClearContext{},
+		CreatedAtMs: 1,
+	})
+	openRequestApply(t, &snapshot, &replay, RelayObservationCommandCompleted{
+		CommandID: "clear",
+		Outcome:   RelayCommandOutcomeContextCleared{NativeSessionID: "new"},
+	})
+	if len(snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("instructions survived the clear: %#v", snapshot.DelegatedParentInstructions)
+	}
+	if snapshot.DelegatedParentInstructionsOmitted {
+		t.Fatal("the omission survived the clear")
+	}
+}
+
 func TestGuardianAlignmentKeepsLatestFormWhenAnswersExceedTheHistoryBudget(t *testing.T) {
 	snapshot := NewRelaySnapshot("large-form")
 	fields := make([]TrustedUserAnswerField, 16)
@@ -111,31 +186,7 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 	replay := snapshot.Clone()
 	apply := func(observation RelayObservation) {
 		t.Helper()
-		event := RelayEvent{
-			Format:       RelayEventFormatV2,
-			Ordinal:      snapshot.LatestOrdinal + 1,
-			RecordedAtMs: 1,
-			Observation:  observation,
-		}
-		digest, err := RelayEventDigest(&event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		event.Digest = digest
-		if err := ApplyRelayEvent(&snapshot, &event); err != nil {
-			t.Fatal(err)
-		}
-		wire, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var decoded RelayEvent
-		if err := json.Unmarshal(wire, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		if err := ApplyRelayEvent(&replay, &decoded); err != nil {
-			t.Fatal(err)
-		}
+		openRequestApply(t, &snapshot, &replay, observation)
 	}
 	text := func(value string) *string { return &value }
 
@@ -165,6 +216,13 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 		apply(RelayObservationElicitationRequested{Request: request})
 		apply(RelayObservationElicitationResolved{ElicitationID: tc.id, Action: tc.action, Reply: reply})
 	}
+	rejected := ManualPermissionDecisionRejected
+	apply(RelayObservationElicitationResolved{
+		ElicitationID:      ToolPermissionIDPrefix + "typed-rejection",
+		Action:             "accept",
+		Answers:            &[]TrustedUserAnswerField{},
+		PermissionDecision: &rejected,
+	})
 	for _, id := range []string{"ask", ToolPermissionIDPrefix + "missing-request"} {
 		apply(RelayObservationElicitationResolved{ElicitationID: id, Action: "accept", Reply: text("Yes")})
 	}
@@ -177,10 +235,10 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 	if !reflect.DeepEqual(inputs, restored.TrustedUserInputsClone()) {
 		t.Fatalf("restored %#v, want %#v", restored.TrustedUserInputsClone(), inputs)
 	}
-	if len(inputs) != 4 {
+	if len(inputs) != 5 {
 		t.Fatalf("inputs %#v", inputs)
 	}
-	if inputs[0].ID == inputs[2].ID {
+	if inputs[0].ID == inputs[3].ID {
 		t.Fatal("a legacy form ID can be reused")
 	}
 	for _, check := range []struct {
@@ -192,10 +250,13 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 		{inputs[1].Kind, TrustedUserInputKindManualPermission},
 		{inputs[1].Prompt, "Proceed?"},
 		{derefOr(inputs[1].LegacyReply), "Skipped"},
-		{inputs[2].Kind, TrustedUserInputKindUserAnswer},
-		{derefOr(inputs[2].LegacyReply), "Yes"},
-		{inputs[3].Kind, TrustedUserInputKindManualPermission},
-		{inputs[3].Prompt, ""},
+		{inputs[1].Decision(), TrustedUserDecisionPermissionRejected},
+		{inputs[2].Decision(), TrustedUserDecisionPermissionRejected},
+		{inputs[2].Action, "permission_reject"},
+		{inputs[3].Kind, TrustedUserInputKindUserAnswer},
+		{derefOr(inputs[3].LegacyReply), "Yes"},
+		{inputs[4].Decision(), TrustedUserDecisionLegacyPermissionUnknown},
+		{inputs[4].Prompt, ""},
 	} {
 		if check.got != check.want {
 			t.Fatalf("got %#v, want %#v in %#v", check.got, check.want, inputs)

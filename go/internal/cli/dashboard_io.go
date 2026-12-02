@@ -905,7 +905,11 @@ func storedSessionMetadata(ctx context.Context) (dashboardMetadata, error) {
 		return dashboardMetadata{}, err
 	}
 	defer daemonClient.Close()
-	stored, err := daemonClient.StoredSessionMetadata(ctx)
+	api, err := daemonClient.HTTP(ctx)
+	if err != nil {
+		return dashboardMetadata{}, err
+	}
+	stored, err := api.StoredSessionMetadata(ctx)
 	if err != nil {
 		return dashboardMetadata{}, err
 	}

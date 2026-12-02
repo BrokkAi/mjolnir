@@ -1635,10 +1635,12 @@ type RelaySnapshot struct {
 	// Acknowledged completions stay pruned even if their assessments arrive later.
 	NotificationsReadThrough uint64 `json:"notifications_read_through"`
 	// Journal ordinal of the latest person input; only snapshot apply advances it.
-	PersonInputThrough   uint64                `json:"person_input_through"`
-	AssessmentContext    *ContextHistory       `json:"assessment_context,omitempty"`
-	TrustedUserInputs    []TrustedUserInput    `json:"trusted_user_inputs,omitempty"`
-	PriorGuardianReviews []PriorGuardianReview `json:"prior_guardian_reviews,omitempty"`
+	PersonInputThrough                 uint64                       `json:"person_input_through"`
+	AssessmentContext                  *ContextHistory              `json:"assessment_context,omitempty"`
+	TrustedUserInputs                  []TrustedUserInput           `json:"trusted_user_inputs,omitempty"`
+	DelegatedParentInstructions        []DelegatedParentInstruction `json:"delegated_parent_instructions,omitempty"`
+	DelegatedParentInstructionsOmitted bool                         `json:"delegated_parent_instructions_omitted,omitempty"`
+	PriorGuardianReviews               []PriorGuardianReview        `json:"prior_guardian_reviews,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
 	Continuation       ContinuationState      `json:"continuation"`
@@ -2988,6 +2990,9 @@ type RelayObservationElicitationResolved struct {
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
 	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	// PermissionDecision is what the chosen option of a permission form did;
+	// nil for other forms and in journals before relay protocol 88.
+	PermissionDecision *ManualPermissionDecision `json:"permission_decision,omitempty"`
 }
 
 func (RelayObservationElicitationResolved) isRelayObservation() {}

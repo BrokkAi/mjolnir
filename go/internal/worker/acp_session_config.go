@@ -150,7 +150,7 @@ func resolveSessionConfigRecovery(
 	if !idle && len(chosen) > 0 {
 		return errors.New("configuration can only be changed while the agent is idle"), true, nil
 	}
-	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &request.ElicitationRequest, response.ActionName(), response); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &request.ElicitationRequest, response.ActionName(), response, nil); err != nil {
 		return nil, true, err
 	}
 	request.Close()

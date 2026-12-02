@@ -3061,17 +3061,18 @@ func observeAttachment(ctx context.Context, clientID string) (DaemonPresence, er
 		return nil, err
 	}
 	defer daemon.Close()
-	reply, err := daemon.RequestSingle(ctx, client.DaemonActionAttach{ClientID: clientID})
+	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	switch reply.(type) {
-	case client.DaemonReplyDone:
-		return DaemonPresenceAttached{}, nil
-	case client.DaemonReplyUpgradePending:
-		return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
+	attached, err := api.TryAttach(ctx, clientID)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("unexpected attach reply %s", client.DaemonReplyDebug(reply))
+	if attached {
+		return DaemonPresenceAttached{}, nil
+	}
+	return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
 }
 
 // UpgradeTarget is the newer build an upgraded daemon runs.

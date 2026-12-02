@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -67,14 +66,6 @@ type StopBackgroundTaskRequest struct {
 func (v *StopBackgroundTaskRequest) UnmarshalJSON(data []byte) error {
 	type plain StopBackgroundTaskRequest
 	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
-func encodeSegment(segment string) (string, error) {
-	// The URL parser resolves dot segments even when percent-encoded.
-	if segment == "" || segment == "." || segment == ".." {
-		return "", errors.New("invalid API path segment")
-	}
-	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
 }
 
 func sessionPath(id, suffix string) (string, error) {
@@ -184,16 +175,16 @@ func (c *HttpDaemonClient) SessionGitStatus(ctx context.Context, id string) (cor
 }
 
 func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus, error) {
-	return HttpPostEmpty[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
 }
 
 func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {
-	return HttpGetJSONQuery[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync/watch",
+	return httpGetJSONQueryOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync/watch",
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
 }
 
 func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int) (WikiSearchPage, error) {
-	return HttpGetJSONQuery[WikiSearchPage](ctx, c, "/api/v1/wiki/search",
+	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search",
 		[][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}})
 }
 

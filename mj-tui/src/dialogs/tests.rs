@@ -2657,6 +2657,13 @@ fn suspend_safe_fix_enters_pending_state_and_refresh_requires_confirmation() {
         matches!(&dashboard.mode, Mode::Confirm(dialog) if matches!(&dialog.confirmation, Confirmation::SuspendSession { resolving_blockers: false,
                         confirming_history_only: false, preflight: Some(_), .. }))
     );
+    let Mode::Confirm(dialog) = &dashboard.mode else {
+        panic!("confirmation");
+    };
+    assert_eq!(
+        confirmation_buttons(&dialog.confirmation),
+        vec!["Cancel", "Suspend"]
+    );
 }
 
 #[test]

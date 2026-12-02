@@ -1,6 +1,6 @@
 // Port of mj-worker-staging/src/worker_binary/image_worker.rs.
 
-// The worker an agent-dev image carries, and the choice between it and a
+// The worker the daemon image carries, and the choice between it and a
 // host binary.
 
 package workerstaging
@@ -15,8 +15,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// ImageWorker is where an agent-dev image keeps the worker built from its
-// own commit.
+// ImageWorker is where the daemon image keeps the worker built from its own
+// commit.
 const ImageWorker = "/opt/mjolnir/mj-worker"
 
 // imageWorkerBuildScript prints the build of the image's worker, or
@@ -122,7 +122,7 @@ func parseImageWorkerBuild(stdout []byte) (string, bool, error) {
 	return text, true, nil
 }
 
-// WorkerBuildLabel is the label `containers/Containerfile.agent-dev` gives
+// WorkerBuildLabel is the label `containers/Containerfile.daemon` gives
 // the worker it bakes in. The image build fails unless the worker reports
 // exactly this build.
 const WorkerBuildLabel = "org.brokk.mjolnir.worker-build"

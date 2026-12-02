@@ -1433,7 +1433,8 @@ func emitRuntimeEvent(ctx context.Context, events *runtimeEventQueue, event core
 }
 
 // emitElicitationResolution publishes human evidence before handing control
-// back to the harness. response is nil without a human answer.
+// back to the harness. response is nil without a human answer, and
+// permissionDecision without a permission option the person chose.
 //
 // The slot is reserved first, as Rust's Sender::reserve does: a coordinator
 // that stopped (or a ctx that ended) leaves the answer unrecorded. The turn
@@ -1447,6 +1448,7 @@ func emitElicitationResolution(
 	form *core.ElicitationRequest,
 	action string,
 	response *core.ElicitationResponse,
+	permissionDecision *core.ManualPermissionDecision,
 ) error {
 	var reply *string
 	var answers *[]core.TrustedUserAnswerField
@@ -1458,12 +1460,13 @@ func emitElicitationResolution(
 			answers = &trusted
 		}
 	}
-	input, human := core.TrustedUserInputFromElicitation("pending:0:"+form.ID, form.ID, form, action, reply, answers)
+	input, human := core.TrustedUserInputFromElicitation("pending:0:"+form.ID, form.ID, form, action, permissionDecision, reply, answers)
 	event := core.RuntimeEventElicitationResolved{
-		ElicitationID: form.ID,
-		Action:        action,
-		Reply:         reply,
-		Answers:       answers,
+		ElicitationID:      form.ID,
+		Action:             action,
+		Reply:              reply,
+		Answers:            answers,
+		PermissionDecision: permissionDecision,
 	}
 	permit, err := events.reserve(ctx)
 	if err != nil {
