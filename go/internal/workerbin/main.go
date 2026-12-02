@@ -985,9 +985,9 @@ func recordedSessionTempDir() (string, bool) {
 		}
 		// Joined as written, as Rust's `Path::join` does: cleaning a `..`
 		// away would name another directory when a component is a symlink.
-		installDir = workingDirectory + string(os.PathSeparator) + parent
+		installDir = core.Join(workingDirectory, parent)
 	}
-	text, err := os.ReadFile(installDir + string(os.PathSeparator) + sessionTempDirFile)
+	text, err := os.ReadFile(core.Join(installDir, sessionTempDirFile))
 	if err != nil || !utf8.Valid(text) {
 		return "", false
 	}
