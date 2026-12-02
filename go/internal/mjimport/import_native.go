@@ -464,6 +464,7 @@ func ScanNativeSessions(
 			return err
 		}
 		total := len(candidates)
+		forward(0, total, nil)
 		for index := range candidates {
 			forward(index+1, total, &candidates[index].listing)
 		}

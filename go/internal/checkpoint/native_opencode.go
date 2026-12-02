@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode/utf8"
@@ -166,17 +167,17 @@ func opencodeRetainSession(copy *sql.Conn, id string) error {
 		case table == "event" || table == "event_sequence":
 			statement, args = deleteAll+" WHERE aggregate_id IS NOT ?1", []any{id}
 		case table == "blob" && tablesHaveBlobRefs:
-			statement, args = deleteAll+" WHERE hash NOT IN (SELECT hash FROM blob_ref WHERE session_id = ?1)", []any{id}
+			statement, args = deleteAll+" WHERE hash NOT IN (SELECT hash FROM blob_ref WHERE session_id = ?1 AND hash IS NOT NULL)", []any{id}
 		case table == "instruction_blob" && tablesHaveInstructionState:
 			statement, args = deleteAll+` WHERE hash NOT IN (
-                    SELECT value FROM instruction_state, json_each(initial_values) WHERE session_id = ?1
+                    SELECT value FROM instruction_state, json_each(initial_values) WHERE session_id = ?1 AND value IS NOT NULL
                     UNION
-                    SELECT value FROM instruction_state, json_each(current_values) WHERE session_id = ?1
+                    SELECT value FROM instruction_state, json_each(current_values) WHERE session_id = ?1 AND value IS NOT NULL
                 )`, []any{id}
 		case table == "project":
-			statement, args = deleteAll+" WHERE id NOT IN (SELECT value FROM json_each(?1))", []any{string(projects)}
+			statement, args = deleteAll+" WHERE id NOT IN (SELECT value FROM json_each(?1) WHERE value IS NOT NULL)", []any{string(projects)}
 		case table == "workspace":
-			statement, args = deleteAll+" WHERE id NOT IN (SELECT value FROM json_each(?1))", []any{string(workspaces)}
+			statement, args = deleteAll+" WHERE id NOT IN (SELECT value FROM json_each(?1) WHERE value IS NOT NULL)", []any{string(workspaces)}
 		case table == "kv":
 			statement = deleteAll + " WHERE key IS NOT 'migration.v1-v2'"
 		default:
@@ -270,13 +271,12 @@ func opencodeRelocate(data []byte, id string, targetCwd string) ([]byte, error) 
 		return nil, errors.New("OpenCode working directory is not UTF-8")
 	}
 	cwd := targetCwd
-	scratch, err := os.CreateTemp("", ".tmp*")
+	scratch, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return nil, err
 	}
-	path := scratch.Name()
-	scratch.Close()
-	defer os.Remove(path)
+	defer os.RemoveAll(scratch)
+	path := filepath.Join(scratch, "opencode.db")
 	if err := os.WriteFile(path, data, 0o666); err != nil {
 		return nil, err
 	}

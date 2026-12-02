@@ -356,13 +356,12 @@ func opencodeParseDatabase(adapter sessionwikiAdapter, key string) (sessionwikiS
 	if !hasParts {
 		return adapter.ParseKey(key)
 	}
-	scratch, err := os.CreateTemp("", ".tmp*")
+	scratch, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return sessionwikiSession{}, err
 	}
-	scratchPath := scratch.Name()
-	scratch.Close()
-	defer os.Remove(scratchPath)
+	defer os.RemoveAll(scratch)
+	scratchPath := filepath.Join(scratch, "opencode.db")
 	if err := opencodeBuildInlineParts(scratchPath, database, id); err != nil {
 		return sessionwikiSession{}, err
 	}
@@ -399,7 +398,7 @@ func opencodeHasParts(database, id string) (bool, error) {
 // separately stored parts inlined, into the scratch database at path.
 func opencodeBuildInlineParts(path, database, id string) error {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", importSQLiteURI(path, ""))
+	db, err := sql.Open("sqlite", importSQLiteURI(path, "_pragma=busy_timeout(5000)"))
 	if err != nil {
 		return err
 	}
@@ -435,6 +434,7 @@ func opencodeBuildInlineParts(path, database, id string) error {
                     )
                     UNION ALL
                     SELECT value AS content FROM json_each(m.data, '$.content')
+                    WHERE json_type(m.data, '$.content') = 'array'
                 )
             ))) WHERE m.type = 'assistant' AND EXISTS (
                 SELECT 1 FROM native.session_part AS p WHERE p.message_id = m.id AND p.session_id = m.session_id

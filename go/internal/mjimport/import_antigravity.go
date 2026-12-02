@@ -155,6 +155,11 @@ func antigravityReadSummaries(path string) (map[string]NativeMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, column := range []string{"conversation_id", "title", "workspace_uris"} {
+		if !slices.Contains(columns, column) {
+			return map[string]NativeMetadata{}, nil
+		}
+	}
 	parent := "NULL"
 	if slices.Contains(columns, "parent_conversation_id") {
 		parent = "parent_conversation_id"
