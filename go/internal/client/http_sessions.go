@@ -105,15 +105,22 @@ func httpOptional[T any](value T, err error) (*T, error) {
 	return &value, nil
 }
 
+// uploadedAttachment is the reply to an attachment upload.
+type uploadedAttachment struct {
+	Attachment core.AttachmentRef `json:"attachment"`
+}
+
+func (v *uploadedAttachment) UnmarshalJSON(data []byte) error {
+	type plain uploadedAttachment
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
 func (c *HttpDaemonClient) UploadAttachment(ctx context.Context, id string, bytes []byte, mimeType string) (core.AttachmentRef, error) {
-	type uploaded struct {
-		Attachment core.AttachmentRef `json:"attachment"`
-	}
 	path, err := sessionPath(id, "/attachments")
 	if err != nil {
 		return core.AttachmentRef{}, err
 	}
-	answer, err := HttpPostBytes[uploaded](ctx, c, path, bytes, mimeType, nil)
+	answer, err := HttpPostBytes[uploadedAttachment](ctx, c, path, bytes, mimeType, nil)
 	if err != nil {
 		return core.AttachmentRef{}, err
 	}
@@ -190,17 +197,24 @@ func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit i
 		[][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}})
 }
 
+// wikiBrief is the reply to a wiki brief request.
+type wikiBrief struct {
+	Markdown string `json:"markdown"`
+}
+
+func (v *wikiBrief) UnmarshalJSON(data []byte) error {
+	type plain wikiBrief
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
 // WikiBrief is the markdown briefing for one indexed session; nil when the
 // index holds no session with that id.
 func (c *HttpDaemonClient) WikiBrief(ctx context.Context, id string, maxChars int) (*string, error) {
-	type brief struct {
-		Markdown string `json:"markdown"`
-	}
 	path, err := wikiPath(id, "/brief")
 	if err != nil {
 		return nil, err
 	}
-	answer, err := httpOptional(HttpGetJSONQuery[brief](ctx, c, path, [][2]string{{"max_chars", strconv.Itoa(maxChars)}}))
+	answer, err := httpOptional(HttpGetJSONQuery[wikiBrief](ctx, c, path, [][2]string{{"max_chars", strconv.Itoa(maxChars)}}))
 	if err != nil || answer == nil {
 		return nil, err
 	}
