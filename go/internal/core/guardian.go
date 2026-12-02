@@ -48,12 +48,7 @@ const GuardianReviewTimeout = 90 * time.Second
 // with manual approval.
 const GuardianDisabledReason = "Mjolnir guardian is disabled in settings"
 
-const (
-	GuardianConfigUnreadable   = "the daemon configuration file is unreadable"
-	GuardianConfigInvalidTOML  = "the daemon configuration contains invalid TOML"
-	GuardianConfigNeedsUpgrade = "the daemon configuration uses a newer schema. Upgrade Mjolnir"
-	MaxPendingGuardianReviews  = 8
-)
+const MaxPendingGuardianReviews = 8
 
 // guardianPolicy is Codex's security policy, inserted into the template
 // below.
@@ -1029,41 +1024,153 @@ func (r *GuardianReviewResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SafeDaemonGuardianFailureReason retains the failure category carried in
-// the preexisting AskPerson response. Older daemons can send configuration
-// contents or provider text in that field. Report only known messages and
-// fixed category names.
-func SafeDaemonGuardianFailureReason(reason string) string {
-	switch reason {
-	case "its daemon review timed out", "the daemon review timed out":
+type UtilityInferenceFailure int
+
+const (
+	UtilityInferenceFailureInvalidRequest UtilityInferenceFailure = iota
+	UtilityInferenceFailureCancelled
+	UtilityInferenceFailureAuthentication
+	UtilityInferenceFailureRateLimited
+	UtilityInferenceFailureContextLength
+	UtilityInferenceFailureTransport
+	UtilityInferenceFailureStructuredOutput
+	UtilityInferenceFailureProvider
+)
+
+type DaemonGuardianFailureKind int
+
+const (
+	DaemonGuardianFailureKindTimedOut DaemonGuardianFailureKind = iota
+	DaemonGuardianFailureKindConfigUnreadable
+	DaemonGuardianFailureKindConfigInvalidToml
+	DaemonGuardianFailureKindConfigInvalidSchema
+	DaemonGuardianFailureKindConfigNeedsUpgrade
+	DaemonGuardianFailureKindConfigLoadFailed
+	DaemonGuardianFailureKindUtilityQuotaExhausted
+	DaemonGuardianFailureKindUtilityNoSupportedModel
+	DaemonGuardianFailureKindUtilityDiscoveryFailed
+	DaemonGuardianFailureKindUtilitySelectionFailed
+	DaemonGuardianFailureKindUtilityInference
+	DaemonGuardianFailureKindInvalidAssessment
+	DaemonGuardianFailureKindOther
+)
+
+// DaemonGuardianFailure is a daemon review failure safe to send to the
+// worker and show to the person.
+type DaemonGuardianFailure struct {
+	Kind DaemonGuardianFailureKind
+	// Inference is the category of a UtilityInference failure, nil when the
+	// provider gave none (Rust: `UtilityInference(Option<..>)`). It is nil
+	// for every other kind.
+	Inference *UtilityInferenceFailure
+}
+
+// DaemonGuardianFailureUtilityInference is `UtilityInference(Some(failure))`.
+func DaemonGuardianFailureUtilityInference(failure UtilityInferenceFailure) DaemonGuardianFailure {
+	return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindUtilityInference, Inference: &failure}
+}
+
+func (f DaemonGuardianFailure) AsStr() string {
+	switch f.Kind {
+	case DaemonGuardianFailureKindTimedOut:
 		return "the daemon review timed out"
-	case "invalid guardian assessment",
-		"utility guardian inference failed",
-		"utility guardian inference failed (InvalidRequest)",
-		"utility guardian inference failed (Cancelled)",
-		"utility guardian inference failed (Authentication)",
-		"utility guardian inference failed (RateLimited)",
-		"utility guardian inference failed (ContextLength)",
-		"utility guardian inference failed (Transport)",
-		"utility guardian inference failed (StructuredOutput)",
-		"utility guardian inference failed (Provider)",
-		"could not read configuration",
-		GuardianConfigUnreadable,
-		GuardianConfigInvalidTOML,
-		GuardianConfigNeedsUpgrade,
-		"could not load configuration",
-		"could not select a utility guardian model":
-		return reason
-	}
-	switch {
-	case strings.HasPrefix(reason, "could not load configuration:"):
+	case DaemonGuardianFailureKindConfigUnreadable:
+		return "the daemon configuration file is unreadable"
+	case DaemonGuardianFailureKindConfigInvalidToml:
+		return "the daemon configuration contains invalid TOML"
+	case DaemonGuardianFailureKindConfigInvalidSchema:
+		return "the daemon configuration has invalid settings"
+	case DaemonGuardianFailureKindConfigNeedsUpgrade:
+		return "the daemon configuration uses a newer schema. Upgrade Mjolnir"
+	case DaemonGuardianFailureKindConfigLoadFailed:
 		return "could not load configuration"
-	case strings.HasPrefix(reason, "could not read configuration:"):
-		return "could not read configuration"
-	case strings.HasPrefix(reason, "no usable utility model:"):
+	case DaemonGuardianFailureKindUtilityQuotaExhausted:
+		return "all utility guardian models are out of quota"
+	case DaemonGuardianFailureKindUtilityNoSupportedModel:
+		return "no supported utility guardian model was found"
+	case DaemonGuardianFailureKindUtilityDiscoveryFailed:
+		return "utility guardian model discovery failed"
+	case DaemonGuardianFailureKindUtilitySelectionFailed:
 		return "could not select a utility guardian model"
+	case DaemonGuardianFailureKindInvalidAssessment:
+		return "invalid guardian assessment"
+	case DaemonGuardianFailureKindOther:
+		return "the daemon reviewer failed"
+	case DaemonGuardianFailureKindUtilityInference:
+		if f.Inference == nil {
+			return "utility guardian inference failed"
+		}
+		switch *f.Inference {
+		case UtilityInferenceFailureInvalidRequest:
+			return "utility guardian inference failed (InvalidRequest)"
+		case UtilityInferenceFailureCancelled:
+			return "utility guardian inference failed (Cancelled)"
+		case UtilityInferenceFailureAuthentication:
+			return "utility guardian inference failed (Authentication)"
+		case UtilityInferenceFailureRateLimited:
+			return "utility guardian inference failed (RateLimited)"
+		case UtilityInferenceFailureContextLength:
+			return "utility guardian inference failed (ContextLength)"
+		case UtilityInferenceFailureTransport:
+			return "utility guardian inference failed (Transport)"
+		case UtilityInferenceFailureStructuredOutput:
+			return "utility guardian inference failed (StructuredOutput)"
+		case UtilityInferenceFailureProvider:
+			return "utility guardian inference failed (Provider)"
+		}
+		panic(fmt.Sprintf("unknown utility inference failure %d", *f.Inference))
 	}
-	return "the daemon reviewer failed"
+	panic(fmt.Sprintf("unknown daemon guardian failure %d", f.Kind))
+}
+
+// DaemonGuardianFailureFromWire accepts known daemon messages, discarding
+// any detail sent by older daemons.
+func DaemonGuardianFailureFromWire(reason string) DaemonGuardianFailure {
+	switch {
+	case reason == "its daemon review timed out":
+		return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindTimedOut}
+	case reason == "could not read configuration":
+		return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindConfigUnreadable}
+	case strings.HasPrefix(reason, "could not read configuration:"):
+		return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindConfigUnreadable}
+	case strings.HasPrefix(reason, "could not load configuration:"):
+		return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindConfigLoadFailed}
+	case strings.HasPrefix(reason, "no usable utility model:"):
+		return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindUtilitySelectionFailed}
+	}
+
+	for _, failure := range []DaemonGuardianFailure{
+		{Kind: DaemonGuardianFailureKindTimedOut},
+		{Kind: DaemonGuardianFailureKindConfigUnreadable},
+		{Kind: DaemonGuardianFailureKindConfigInvalidToml},
+		{Kind: DaemonGuardianFailureKindConfigInvalidSchema},
+		{Kind: DaemonGuardianFailureKindConfigNeedsUpgrade},
+		{Kind: DaemonGuardianFailureKindConfigLoadFailed},
+		{Kind: DaemonGuardianFailureKindUtilityQuotaExhausted},
+		{Kind: DaemonGuardianFailureKindUtilityNoSupportedModel},
+		{Kind: DaemonGuardianFailureKindUtilityDiscoveryFailed},
+		{Kind: DaemonGuardianFailureKindUtilitySelectionFailed},
+		{Kind: DaemonGuardianFailureKindUtilityInference},
+		{Kind: DaemonGuardianFailureKindInvalidAssessment},
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureInvalidRequest),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureCancelled),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureAuthentication),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureRateLimited),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureContextLength),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureTransport),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureStructuredOutput),
+		DaemonGuardianFailureUtilityInference(UtilityInferenceFailureProvider),
+	} {
+		if failure.AsStr() == reason {
+			return failure
+		}
+	}
+	return DaemonGuardianFailure{Kind: DaemonGuardianFailureKindOther}
+}
+
+// MarshalJSON writes the failure as its message.
+func (f DaemonGuardianFailure) MarshalJSON() ([]byte, error) {
+	return json.Marshal(f.AsStr())
 }
 
 // PlannedAction is the exact action under review (a JSON value): the tool

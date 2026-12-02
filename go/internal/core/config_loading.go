@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,16 +33,29 @@ const ProductDir = "mjolnir"
 type ConfigLoadError interface {
 	error
 	isConfigLoadError()
+	// SourceLocation is the 1-based line and column of the fault in the
+	// file on disk, when one is known (Rust: `ConfigLoadError::location`).
+	SourceLocation() *[2]int
 }
 
-// ConfigLoadErrorToml is a file that is not valid TOML, or does not read as
-// a configuration. Location is the 1-based line and column of the fault,
-// when the parser reports one.
+// ConfigLoadErrorToml is a file that is not valid TOML. Location is the
+// 1-based line and column of the fault, when the parser reports one.
 type ConfigLoadErrorToml struct {
 	Path     string
 	Location *[2]int
 	// Err is the parser's error, which names the source line and so may
 	// hold a secret.
+	Err error
+}
+
+// ConfigLoadErrorSchema is a file that is valid TOML and does not read as a
+// configuration. Location is the 1-based line and column of the fault in the
+// file on disk, when one is known.
+type ConfigLoadErrorSchema struct {
+	Path     string
+	Location *[2]int
+	// Err is the decoder's error, which may quote a value of the file and
+	// so may hold a secret.
 	Err error
 }
 
@@ -52,6 +66,7 @@ type ConfigLoadErrorNewerSchema struct {
 }
 
 func (*ConfigLoadErrorToml) isConfigLoadError()        {}
+func (*ConfigLoadErrorSchema) isConfigLoadError()      {}
 func (*ConfigLoadErrorNewerSchema) isConfigLoadError() {}
 
 // Error is anyhow's alternate display: the context, then its cause.
@@ -61,27 +76,125 @@ func (e *ConfigLoadErrorToml) Error() string {
 
 func (e *ConfigLoadErrorToml) Unwrap() error { return e.Err }
 
+// Error is anyhow's alternate display: the context, then its cause.
+func (e *ConfigLoadErrorSchema) Error() string {
+	return fmt.Sprintf("parse Mjolnir config %s: %v", e.Path, e.Err)
+}
+
+func (e *ConfigLoadErrorSchema) Unwrap() error { return e.Err }
+
 func (e *ConfigLoadErrorNewerSchema) Error() string {
 	return fmt.Sprintf("%s was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir",
 		e.Path, e.Version, ConfigVersion)
 }
 
+func (e *ConfigLoadErrorToml) SourceLocation() *[2]int      { return e.Location }
+func (e *ConfigLoadErrorSchema) SourceLocation() *[2]int    { return e.Location }
+func (*ConfigLoadErrorNewerSchema) SourceLocation() *[2]int { return nil }
+
+// tomlLocation is the line and column (in characters) of the byte at start
+// in contents.
+func tomlLocation(contents string, start int) *[2]int {
+	offset := min(start, len(contents))
+	// Rust's floor_char_boundary.
+	for offset > 0 && offset < len(contents) && contents[offset]&0xC0 == 0x80 {
+		offset--
+	}
+	prefix := contents[:offset]
+	line := strings.Count(prefix, "\n") + 1
+	column := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:]) + 1
+	return &[2]int{line, column}
+}
+
 // configTOMLError wraps a TOML error in ConfigLoadErrorToml, with the line
-// and column (in characters) of the byte the parser points at.
+// and column of the byte the parser points at.
 func configTOMLError(path, contents string, err error) error {
 	var location *[2]int
 	if start, ok := tomlErrorOffset(err); ok {
-		offset := min(start, len(contents))
-		// Rust's floor_char_boundary.
-		for offset > 0 && offset < len(contents) && contents[offset]&0xC0 == 0x80 {
-			offset--
-		}
-		prefix := contents[:offset]
-		line := strings.Count(prefix, "\n") + 1
-		column := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:]) + 1
-		location = &[2]int{line, column}
+		location = tomlLocation(contents, start)
 	}
 	return &ConfigLoadErrorToml{Path: path, Location: location, Err: err}
+}
+
+// configSchemaError wraps a decoding error in ConfigLoadErrorSchema.
+// sourceForLocation is the file on disk when the document that was decoded
+// is the one it holds, and nil otherwise; the location then stays unknown.
+func configSchemaError(path string, sourceForLocation *string, err error) error {
+	var location *[2]int
+	if sourceForLocation != nil {
+		if start, ok := schemaErrorOffset(*sourceForLocation, err); ok {
+			location = tomlLocation(*sourceForLocation, start)
+		}
+	}
+	return &ConfigLoadErrorSchema{Path: path, Location: location, Err: err}
+}
+
+// schemaErrorOffset is the byte offset in source of the value the decoder
+// refused, when err can mean one value only.
+//
+// Rust's TOML deserializer reads the file itself, so its errors carry the
+// span of the value that was wrong. The Go decoders read the document's JSON
+// form through nested UnmarshalJSON methods, and a type error names its
+// field from the nearest of those methods, not from the top of the file. So
+// the value is found from what the error does say: the JSON kind that was
+// read, and the field path it ends with. When exactly one value of the file
+// fits both, that value is the one refused. When several fit, or the error
+// is not a type error, the location is unknown rather than guessed.
+func schemaErrorOffset(source string, err error) (int, bool) {
+	var refused *json.UnmarshalTypeError
+	if !errors.As(err, &refused) {
+		return 0, false
+	}
+	// "number" is followed by the literal when it does not fit its type.
+	kind, _, _ := strings.Cut(refused.Value, " ")
+	document, parseErr := parseTOMLDocument(source)
+	if parseErr != nil {
+		return 0, false
+	}
+	var fits [][]any
+	var walk func(value any, path []any, keys []string)
+	walk = func(value any, path []any, keys []string) {
+		named := strings.Join(keys, ".")
+		if schemaValueKind(value) == kind &&
+			(refused.Field == "" || named == refused.Field || strings.HasSuffix(named, "."+refused.Field)) {
+			fits = append(fits, slices.Clone(path))
+		}
+		switch value := value.(type) {
+		case map[string]any:
+			for key, member := range value {
+				walk(member, append(path, key), append(keys, key))
+			}
+		case []any:
+			// A type error names the field of a sequence, never the place
+			// of a member in it.
+			for index, member := range value {
+				walk(member, append(path, index), keys)
+			}
+		}
+	}
+	walk(document, nil, nil)
+	if len(fits) != 1 {
+		return 0, false
+	}
+	return tomlEditValueOffset(source, fits[0])
+}
+
+// schemaValueKind is the name encoding/json gives the JSON form of a decoded
+// TOML value in a type error.
+func schemaValueKind(value any) string {
+	switch value.(type) {
+	case string:
+		return "string"
+	case bool:
+		return "bool"
+	case int64, float64:
+		return "number"
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	}
+	return ""
 }
 
 // newerVersion is the config version in document when it is above this
@@ -111,12 +224,8 @@ func NewerVersionOnDisk(path string) (uint32, bool) {
 	return newerVersion(document)
 }
 
-func rejectRemovedProfileOverrides(contents string) error {
-	value, err := decodeTOMLDocument(contents)
-	if err != nil {
-		return fmt.Errorf("parse Mjolnir config TOML: %w", err)
-	}
-	profiles, ok := value["profiles"].(map[string]any)
+func rejectRemovedProfileOverrides(document map[string]any) error {
+	profiles, ok := document["profiles"].(map[string]any)
 	if !ok {
 		return nil
 	}

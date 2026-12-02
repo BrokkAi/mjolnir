@@ -2503,6 +2503,49 @@ func TestAConfigWithoutAVersionNamesTheLineToAdd(t *testing.T) {
 	configTestContains(t, message, "TOML parse error")
 }
 
+func TestSchemaErrorLocationsOnlyReferToTheConfigOnDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, tc := range []struct {
+		profiles string
+		location *[2]int
+	}{
+		{"", &[2]int{3, 11}},
+		{"\n[profiles.retired]\nkind = \"mimo\"\n", nil},
+	} {
+		configTestWrite(t, path, fmt.Sprintf("version = %d\n[guardian]\nenabled = \"false\"\n%s", ConfigVersion, tc.profiles))
+		_, err := ConfigLoadFrom(path)
+		if err == nil {
+			t.Fatalf("load %s succeeded", path)
+		}
+		var configError ConfigLoadError
+		if !errors.As(err, &configError) {
+			t.Fatalf("load error %#v", err)
+		}
+		if _, schema := configError.(*ConfigLoadErrorSchema); !schema {
+			t.Fatalf("%v", err)
+		}
+		if location := configError.SourceLocation(); !reflect.DeepEqual(location, tc.location) {
+			t.Fatalf("location %v, want %v: %v", location, tc.location, err)
+		}
+	}
+}
+
+// Go finds the value a schema error means from the error's own words (see
+// schemaErrorOffset), so an error that fits several values of the file must
+// name no location rather than one of them.
+func TestASchemaErrorThatFitsSeveralValuesNamesNoLocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	configTestWrite(t, path, fmt.Sprintf("version = %d\n[guardian]\nenabled = \"false\"\n[sessionwiki]\nenabled = \"false\"\n", ConfigVersion))
+	_, err := ConfigLoadFrom(path)
+	var configError *ConfigLoadErrorSchema
+	if !errors.As(err, &configError) {
+		t.Fatalf("load error %#v", err)
+	}
+	if configError.Location != nil {
+		t.Fatalf("location %v: %v", *configError.Location, err)
+	}
+}
+
 func TestRemovedProfileOverridesHaveAnActionableError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	configTestWrite(t, path, "version = 1\n[profiles.codex]\nkind = \"codex\"\nhome = \"/tmp/codex\"\nmodel = \"gpt-old\"\n")

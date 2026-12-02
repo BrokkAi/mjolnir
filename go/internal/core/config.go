@@ -2714,7 +2714,7 @@ func ConfigLoadFrom(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: config.toml needs a `version = %d` line at the top (the current configuration schema); see %s",
 			path, ConfigVersion, ConfigurationDocumentationURL)
 	}
-	if err := rejectRemovedProfileOverrides(string(contents)); err != nil {
+	if err := rejectRemovedProfileOverrides(document); err != nil {
 		return Config{}, err
 	}
 	if hasLegacySubagentYoloChoices(document) {
@@ -2729,9 +2729,18 @@ func ConfigLoadFrom(path string) (Config, error) {
 				"config", path)
 		}
 	}
-	if removed := dropRemovedHarnessProfiles(document); len(removed) > 0 {
+	removed := dropRemovedHarnessProfiles(document)
+	if len(removed) > 0 {
 		slog.Warn("ignoring profiles for a harness Mjolnir no longer supports; the next save removes them",
 			"config", path, "profiles", removed)
+	}
+	// A schema error is located in the file on disk. Once profiles were
+	// dropped, the document that is read is no longer the one the file
+	// holds (Rust reserializes it), so its faults carry no location.
+	var sourceForLocation *string
+	if len(removed) == 0 {
+		source := string(contents)
+		sourceForLocation = &source
 	}
 	// Earlier configs acquire defaults in memory, and their fused target
 	// kinds become machines plus runtimes, on the next ordinary save. The
@@ -2744,7 +2753,7 @@ func ConfigLoadFrom(path string) (Config, error) {
 	// HarnessProfile.EnsureReady.
 	data, err := json.Marshal(document)
 	if err != nil {
-		return Config{}, configTOMLError(path, string(contents), err)
+		return Config{}, configSchemaError(path, sourceForLocation, err)
 	}
 	type read struct {
 		config Config
@@ -2756,7 +2765,7 @@ func ConfigLoadFrom(path string) (Config, error) {
 		return read{config, err}
 	})
 	if result.err != nil {
-		return Config{}, configTOMLError(path, string(contents), result.err)
+		return Config{}, configSchemaError(path, sourceForLocation, result.err)
 	}
 	// The configuration types read past keys they have no field for, because
 	// the daemon serves this configuration to clients that may predate a

@@ -41,6 +41,40 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+type acpReviewFailure int
+
+const (
+	acpReviewFailureStartFailed acpReviewFailure = iota
+	acpReviewFailureDisconnected
+	acpReviewFailureExhaustedAttempts
+	acpReviewFailureReviewFailed
+)
+
+func (f acpReviewFailure) asStr() string {
+	switch f {
+	case acpReviewFailureStartFailed:
+		return "the ACP reviewer failed to start"
+	case acpReviewFailureDisconnected:
+		return "the ACP reviewer bridge disconnected"
+	case acpReviewFailureExhaustedAttempts:
+		return "the ACP reviewer exhausted its review attempts"
+	case acpReviewFailureReviewFailed:
+		return "the ACP reviewer could not complete the review"
+	}
+	panic(fmt.Sprintf("unknown ACP review failure %d", f))
+}
+
+// acpReviewError is a failed ACP review: the category the person is told,
+// and the error in full for the worker's log.
+type acpReviewError struct {
+	category acpReviewFailure
+	err      error
+}
+
+func acpReviewErrorReviewFailed(err error) *acpReviewError {
+	return &acpReviewError{category: acpReviewFailureReviewFailed, err: err}
+}
+
 // maxReviewAttempts is Codex's `MAX_REVIEW_ATTEMPTS`: reviewer prompts per
 // review, counting a retry on a fresh reviewer and a reminder for a reply
 // without a verdict.
@@ -169,7 +203,7 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 			if outcome.Reason == core.GuardianDisabledReason {
 				return GuardianDecisionAskPerson{Reason: outcome.Reason}
 			}
-			reason := core.SafeDaemonGuardianFailureReason(outcome.Reason)
+			reason := core.DaemonGuardianFailureFromWire(outcome.Reason).AsStr()
 			slog.Warn("daemon guardian review failed", "target", "mj_guardian", "tool_call_id", toolCallID, "reason", reason)
 			return GuardianDecisionAskPerson{Reason: "its review failed: " + reason}
 		}
@@ -206,26 +240,26 @@ func (g *Guardian) reviewRemotely(
 func (g *Guardian) reviewOverACP(ctx context.Context, toolCallID string, action any, projectInstructions *string) GuardianDecision {
 	slot, err := g.lockHost(ctx)
 	if err != nil {
-		return GuardianDecisionAskPerson{Reason: "its review failed: the ACP reviewer could not complete the review"}
+		return GuardianDecisionAskPerson{Reason: "its review failed: " + acpReviewFailureReviewFailed.asStr()}
 	}
 	// Time spent waiting for the shared reviewer is outside the review
 	// deadline.
 	started := time.Now()
 	reviewCtx, cancel := context.WithTimeout(ctx, core.GuardianReviewTimeout)
-	assessment, err := g.decide(reviewCtx, slot, toolCallID, action, projectInstructions)
+	assessment, failure := g.decide(reviewCtx, slot, toolCallID, action, projectInstructions)
 	timedOut := errors.Is(reviewCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
-	if err != nil && timedOut {
+	if failure != nil && timedOut {
 		slog.Warn("ACP guardian review timed out", "target", "mj_guardian",
 			"harness", g.spec.Harness.DisplayName(), "tool_call_id", toolCallID)
 		return GuardianDecisionAskPerson{Reason: fmt.Sprintf("the ACP review did not finish within %d seconds",
 			int(core.GuardianReviewTimeout/time.Second))}
 	}
-	if err != nil {
+	if failure != nil {
 		slog.Warn("ACP guardian review failed", "target", "mj_guardian",
 			"harness", g.spec.Harness.DisplayName(), "tool_call_id", toolCallID,
-			"elapsed_ms", time.Since(started).Milliseconds(), "error", err.Error())
-		return GuardianDecisionAskPerson{Reason: "its review failed: the ACP reviewer could not complete the review"}
+			"elapsed_ms", time.Since(started).Milliseconds(), "error", failure.err.Error())
+		return GuardianDecisionAskPerson{Reason: "its review failed: " + failure.category.asStr()}
 	}
 	outcome := assessment.EnforcedOutcome()
 	// Never the rationale or the reviewer's text: both can quote workspace
@@ -264,7 +298,7 @@ func (g *Guardian) collectEvidence(toolCallID string, action any, projectInstruc
 // so it is reviewed again on what they now say, as Codex discards a stale
 // verdict (`review_request.rs`). Each repeat follows a new message; the
 // review deadline bounds them.
-func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID string, action any, projectInstructions *string) (core.Assessment, error) {
+func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID string, action any, projectInstructions *string) (core.Assessment, *acpReviewError) {
 	slot := first
 	defer func() {
 		if slot != nil {
@@ -278,9 +312,9 @@ func (g *Guardian) decide(ctx context.Context, first *HostSlot, toolCallID strin
 			reviewerText(core.ReviewerInstructionsACP()),
 			reviewerText(evidence.request.RequestText()),
 		}
-		assessment, err := g.assess(ctx, &slot, prompt, &attempts)
-		if err != nil {
-			return core.Assessment{}, err
+		assessment, failure := g.assess(ctx, &slot, prompt, &attempts)
+		if failure != nil {
+			return core.Assessment{}, failure
 		}
 		current := g.collectEvidence(toolCallID, action, projectInstructions)
 		if !current.personWroteSince(&evidence) {
@@ -300,56 +334,63 @@ func reviewerText(text string) schema.ContentBlock {
 // reply without a verdict is asked for only the verdict. Any other failure
 // would repeat, so it ends the review. *slot is the held host slot, or nil
 // once released.
-func (g *Guardian) assess(ctx context.Context, slot **HostSlot, prompt []schema.ContentBlock, attempts *int) (core.Assessment, error) {
+func (g *Guardian) assess(ctx context.Context, slot **HostSlot, prompt []schema.ContentBlock, attempts *int) (core.Assessment, *acpReviewError) {
 	for {
 		guard := *slot
 		*slot = nil
 		if guard == nil {
 			var err error
 			if guard, err = g.lockHost(ctx); err != nil {
-				return core.Assessment{}, err
+				return core.Assessment{}, acpReviewErrorReviewFailed(err)
 			}
 		}
 		host, err := g.currentHost(ctx, guard)
 		guard.release()
 		if err != nil {
-			return core.Assessment{}, err
+			return core.Assessment{}, &acpReviewError{category: acpReviewFailureStartFailed, err: err}
 		}
-		assessment, failure := reviewerHostUntilExit(ctx, host, func(ctx context.Context) (core.Assessment, error) {
+		// Count a host that exits before the review is started.
+		*attempts++
+		assessment, failure := reviewerHostUntilExit(ctx, host, func(ctx context.Context) (core.Assessment, *acpReviewError) {
 			return g.assessOn(ctx, host, prompt, attempts)
 		})
 		if failure == nil {
 			return assessment, nil
 		}
-		if host.alive() || *attempts >= maxReviewAttempts {
+		if failure.category == acpReviewFailureExhaustedAttempts || host.alive() {
 			return core.Assessment{}, failure
 		}
-		slog.Debug("guardian reviewer exited; retrying on a fresh one", "target", "mj_guardian", "error", failure.Error())
+		if *attempts >= maxReviewAttempts {
+			return core.Assessment{}, &acpReviewError{category: acpReviewFailureDisconnected, err: failure.err}
+		}
+		slog.Debug("guardian reviewer exited; retrying on a fresh one", "target", "mj_guardian", "error", failure.err.Error())
 		g.discard(ctx, host)
 	}
 }
 
 // assessOn is one reviewer session's attempts: the prompt, then the verdict
 // reminder while replies carry none and attempts remain.
-func (g *Guardian) assessOn(ctx context.Context, host *ReviewerHost, prompt []schema.ContentBlock, attempts *int) (core.Assessment, error) {
-	*attempts++
+func (g *Guardian) assessOn(ctx context.Context, host *ReviewerHost, prompt []schema.ContentBlock, attempts *int) (core.Assessment, *acpReviewError) {
 	session, err := host.openSession(ctx, g.spec)
 	if err != nil {
-		return core.Assessment{}, err
+		return core.Assessment{}, acpReviewErrorReviewFailed(err)
 	}
 	defer session.Close()
 	blocks := slices.Clone(prompt)
 	for {
 		reply, err := session.prompt(ctx, blocks)
 		if err != nil {
-			return core.Assessment{}, err
+			return core.Assessment{}, acpReviewErrorReviewFailed(err)
 		}
 		assessment, err := core.ParseAssessment(reply)
 		if err == nil {
 			return assessment, nil
 		}
 		if *attempts >= maxReviewAttempts {
-			return core.Assessment{}, fmt.Errorf("the reviewer replied %d bytes without a verdict: %w", len(reply), err)
+			return core.Assessment{}, &acpReviewError{
+				category: acpReviewFailureExhaustedAttempts,
+				err:      fmt.Errorf("the reviewer replied %d bytes without a verdict: %w", len(reply), err),
+			}
 		}
 		*attempts++
 		slog.Debug("guardian reply carried no verdict; asking again", "target", "mj_guardian",
@@ -822,12 +863,12 @@ func (h *ReviewerHost) alive() bool {
 // the connection fails it once its transport closed. That failure is
 // recorded in gone before it is returned, so the decision to retry, which
 // reads only gone, sees the death whichever observer saw it first.
-func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work func(ctx context.Context) (T, error)) (T, error) {
+func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work func(ctx context.Context) (T, *acpReviewError)) (T, *acpReviewError) {
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type outcome struct {
 		value T
-		err   error
+		err   *acpReviewError
 	}
 	done := make(chan outcome, 1)
 	go func() {
@@ -842,7 +883,10 @@ func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work 
 		cancel()
 		<-done
 		var zero T
-		result = outcome{zero, errors.New("the reviewer's bridge exited")}
+		result = outcome{zero, &acpReviewError{
+			category: acpReviewFailureDisconnected,
+			err:      errors.New("the reviewer's bridge exited"),
+		}}
 	}
 	if result.err != nil {
 		select {
