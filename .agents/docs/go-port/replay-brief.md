@@ -101,7 +101,9 @@ the one writing agent may move it.
      keeps its Go names.
    - Shared formats: relay protocol numbers and frames, store schema and
      migrations, archive and checkpoint formats, config keys and JSON shapes
-     must come out byte for byte as Rust writes them. Port them exactly.
+     must come out byte for byte as Rust writes them, and be read as strictly
+     as Rust reads them: a field serde requires is required in Go too. Port
+     them exactly.
    - A new Rust dependency: use the Go equivalent from the plan's table. Add a
      Go module only when the commit needs one, and name it in your report.
    - Already there: an earlier Go commit may have carried part of this change.
@@ -138,6 +140,12 @@ the one writing agent may move it.
    after the batch's last commit that touches it, and fix what that finds in
    a follow-up commit titled `go port: fix <what> (rust <sha>)`, naming the
    Rust commit the fix belongs to.
+
+   Run tests through `go test`, never by running a `go test -c` binary
+   directly: tests that start Python helpers need the environment the `go`
+   shim sets up, and fail without it. A temporary detached worktree under
+   `/tmp` is fine for comparing behaviour before and after your change;
+   remove it when you are done.
 
    A test must pass because the code is right. Never weaken, skip or delete a
    test to get there. The coordinator's prompt lists tests that already
