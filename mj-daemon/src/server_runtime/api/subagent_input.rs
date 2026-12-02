@@ -955,13 +955,24 @@ pub(in crate::server_runtime) enum TargetResolutionScope<'a> {
     AgentChild { owner: &'a str },
 }
 
-/// Exact IDs pass through for the operation's final authorization check.
+/// Resolve a target within the caller's visibility and authorization scope.
 pub(super) fn resolve_session_target(
     state: &mj_core::state::State,
     scope: TargetResolutionScope<'_>,
     requested_id: &str,
 ) -> Result<String> {
     if state.sessions.contains_key(requested_id) {
+        if scope != TargetResolutionScope::Human
+            && state
+                .subagents
+                .get(requested_id)
+                .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+        {
+            return Err(mj_core::refusal::Refusal::unusable(format!(
+                "target session {requested_id} does not exist or was destroyed"
+            ))
+            .into());
+        }
         return Ok(requested_id.to_owned());
     }
 

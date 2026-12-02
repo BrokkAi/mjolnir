@@ -3296,6 +3296,14 @@ impl ApiBackend {
                 subagent_input::TargetResolutionScope::AgentChild { owner: &parent_id },
                 &requested_id,
             )?;
+            // The state snapshot omits relations with an unavailable parent.
+            if mj_controller::database::load_subagent(&child_id)?
+                .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+            {
+                anyhow::bail!(mj_core::refusal::Refusal::unusable(format!(
+                    "target session {requested_id} does not exist or was destroyed"
+                )));
+            }
             anyhow::ensure!(
                 state.subagents.get(&child_id).is_some_and(|relation| {
                     relation.parent_session_id == parent_id

@@ -5839,6 +5839,48 @@ async fn resolve_session_target_send_message_fetch_respects_visibility() {
             subagent_input::resolve_session_target(
                 &state,
                 subagent_input::TargetResolutionScope::Human,
+                id
+            )
+            .unwrap(),
+            id
+        );
+        for scope in [
+            subagent_input::TargetResolutionScope::AgentPeer,
+            subagent_input::TargetResolutionScope::AgentChild { owner: CALLER },
+        ] {
+            let error = subagent_input::resolve_session_target(&state, scope, id)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("target session {id} does not exist or was destroyed")
+            );
+        }
+        let closed = backend
+            .execute_subagent_tool(
+                CALLER.into(),
+                mj_core::subagent::SubagentToolRequest {
+                    originating_command_id: None,
+                    request_id: format!("hidden-close-{id}"),
+                    created_at_ms: mj_core::clock::epoch_millis(),
+                    action: mj_core::subagent::SubagentToolAction::CloseAgent {
+                        child_session_id: id.into(),
+                    },
+                },
+            )
+            .await;
+        assert!(
+            closed.is_error
+                && closed.message.contains(&format!(
+                    "target session {id} does not exist or was destroyed"
+                )),
+            "{}",
+            closed.message
+        );
+        assert_eq!(
+            subagent_input::resolve_session_target(
+                &state,
+                subagent_input::TargetResolutionScope::Human,
                 prefix
             )
             .unwrap(),
