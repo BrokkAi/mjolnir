@@ -1947,16 +1947,45 @@ pub(super) fn steering_supported_from_meta(
         .unwrap_or(false)
 }
 
+pub(super) enum PendingSteerMode {
+    Rpc(
+        Pin<
+            Box<
+                dyn Future<
+                        Output = std::result::Result<
+                            serde_json::Value,
+                            agent_client_protocol::Error,
+                        >,
+                    > + Send,
+            >,
+        >,
+    ),
+    PromptPreparing(
+        Pin<Box<dyn Future<Output = std::result::Result<Vec<ContentBlock>, String>> + Send>>,
+    ),
+    PromptSent(ActivePrompt),
+}
+
 pub(super) struct PendingSteer {
     pub(super) request_id: String,
     pub(super) queued_command_id: String,
-    pub(super) response: Pin<
-        Box<
-            dyn Future<
-                    Output = std::result::Result<serde_json::Value, agent_client_protocol::Error>,
-                > + Send,
-        >,
-    >,
+    pub(super) mode: PendingSteerMode,
+}
+
+async fn resolve_steering_prompt(
+    steering_prompt: ClaimedSteeringPrompt,
+) -> std::result::Result<Vec<ContentBlock>, String> {
+    let mut prompt = steering_prompt.prompt;
+    if let Some(root) = steering_prompt.attachment_root {
+        prompt = mj_core::runtime::spawn_blocking(move || -> Result<Vec<ContentBlock>> {
+            mj_core::attachment::AttachmentStore::worker(&root).resolve(&mut prompt)?;
+            Ok(prompt)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(prompt)
 }
 
 pub(super) fn start_steer(
@@ -1964,37 +1993,40 @@ pub(super) fn start_steer(
     session_id: &SessionId,
     request_id: String,
     steering_prompt: ClaimedSteeringPrompt,
+    use_prompt_steering: bool,
 ) -> PendingSteer {
     let connection = connection.clone();
     let session_id = session_id.clone();
     let queued_command_id = steering_prompt.queued_command_id.clone();
-    let response = Box::pin(async move {
-        let mut prompt = steering_prompt.prompt;
-        if let Some(root) = steering_prompt.attachment_root {
-            prompt = mj_core::runtime::spawn_blocking(move || -> Result<Vec<ContentBlock>> {
-                mj_core::attachment::AttachmentStore::worker(&root).resolve(&mut prompt)?;
-                Ok(prompt)
-            })
-            .await
-            .map_err(|error| {
-                agent_client_protocol::Error::internal_error()
-                    .data(serde_json::Value::String(error.to_string()))
-            })?
-            .map_err(|error| {
-                agent_client_protocol::Error::internal_error()
-                    .data(serde_json::Value::String(error.to_string()))
-            })?;
+    let mode = if use_prompt_steering {
+        if steering_prompt.attachment_root.is_some() {
+            PendingSteerMode::PromptPreparing(Box::pin(resolve_steering_prompt(steering_prompt)))
+        } else {
+            PendingSteerMode::PromptSent(Box::pin(
+                connection
+                    .send_request(PromptRequest::new(session_id, steering_prompt.prompt))
+                    .block_task(),
+            ))
         }
-        let request = UntypedMessage {
-            method: SESSION_STEERING_METHOD.to_owned(),
-            params: serde_json::json!({ "sessionId": session_id, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" } } }),
-        };
-        connection.send_request(request).block_task().await
-    });
+    } else {
+        PendingSteerMode::Rpc(Box::pin(async move {
+            let prompt = resolve_steering_prompt(steering_prompt)
+                .await
+                .map_err(|error| {
+                    agent_client_protocol::Error::internal_error()
+                        .data(serde_json::Value::String(error))
+                })?;
+            let request = UntypedMessage {
+                method: SESSION_STEERING_METHOD.to_owned(),
+                params: serde_json::json!({ "sessionId": session_id, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" } } }),
+            };
+            connection.send_request(request).block_task().await
+        }))
+    };
     PendingSteer {
         request_id,
         queued_command_id,
-        response,
+        mode,
     }
 }
 
@@ -2092,7 +2124,10 @@ pub(super) async fn settle_steer_at_turn_end(
     let Some(mut pending) = pending_steer.take() else {
         return Ok(());
     };
-    match tokio::time::timeout(Duration::from_secs(2), pending.response.as_mut()).await {
+    let PendingSteerMode::Rpc(ref mut response) = pending.mode else {
+        unreachable!("prompt steering is promoted before turn end")
+    };
+    match tokio::time::timeout(Duration::from_secs(2), response.as_mut()).await {
         Ok(outcome) => settle_steer(events, pending, outcome).await,
         Err(_) => {
             emit_runtime_event(

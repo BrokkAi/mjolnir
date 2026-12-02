@@ -2280,11 +2280,11 @@ impl DurableRelay {
         // Mailbox and user input share the same serialized steering decision.
         // Claim the events into the durable queue before dispatch, so a hook,
         // retry, restart or idle wake cannot also deliver them.
-        if self.snapshot.in_place_move_hold.is_none()
-            && (self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
-                || self.codex_parent_steering())
-            && self.snapshot.queued_prompts.is_empty()
-            && self.automatic_steer_active_prompt().is_some()
+        if (self.acp_can_steer_mailbox_wake() && self.snapshot.mailbox_hook_lease.is_none())
+            || (self.snapshot.in_place_move_hold.is_none()
+                && self.codex_parent_steering()
+                && self.snapshot.queued_prompts.is_empty()
+                && self.automatic_steer_active_prompt().is_some())
         {
             self.enqueue_mailbox_wake(self.is_codex().then_some(true))?;
         }
@@ -2518,8 +2518,23 @@ impl DurableRelay {
         }
     }
 
+    fn acp_can_steer_mailbox_wake(&self) -> bool {
+        self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
+            && self.snapshot.in_place_move_hold.is_none()
+            && self.snapshot.queued_prompts.is_empty()
+            && self.automatic_steer_active_prompt().is_some()
+    }
+
     fn automatic_steer_active_prompt(&self) -> Option<&str> {
         if !self.automatic_steering || self.checkpoint_only || self.has_held_claude_turn() {
+            return None;
+        }
+        // A manual steer remains available: the ACP driver reports the
+        // harness's definite refusal without consuming the queued prompt.
+        if (self.harness_turns == HarnessTurnPolicy::Antigravity
+            || self.verdict_harness == Some(mj_core::config::HarnessKind::Antigravity))
+            && !self.snapshot.pending_elicitations.is_empty()
+        {
             return None;
         }
         if self.steering_delivery_mode == SteeringDeliveryMode::HookTurnEnd {
@@ -3480,10 +3495,12 @@ impl DurableRelay {
     }
 
     fn mailbox_wake_is_allowed(&self) -> bool {
-        self.snapshot
-            .pending_mailbox_events
-            .iter()
-            .any(|event| event.wake)
+        self.snapshot.mailbox_hook_lease.is_none()
+            && self
+                .snapshot
+                .pending_mailbox_events
+                .iter()
+                .any(|event| event.wake)
             && mj_core::activity::can_submit(&self.activity_facts())
             && !self.turn_cancellation_pending()
     }
@@ -3656,6 +3673,20 @@ impl DurableRelay {
         }
         if self.harness_turns == HarnessTurnPolicy::Antigravity && hook_event == "PostToolBatch" {
             self.antigravity_pre_invocation(conversation_id, initial_num_steps)?;
+        }
+        if self.acp_can_steer_mailbox_wake()
+            && self
+                .snapshot
+                .pending_mailbox_events
+                .iter()
+                .any(|event| event.wake)
+        {
+            return Ok(RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                text: None,
+                count: 0,
+                contexts: Vec::new(),
+            });
         }
         if hook_event == "PostToolUse"
             && self.mailbox_delivery_mode

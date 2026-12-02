@@ -133,8 +133,7 @@ struct KimiNativeTurnAttribution {
 enum SteeringDeliveryMode {
     #[default]
     Acp,
-    /// The harness has no mailbox hook; carry waking events through its
-    /// ordinary durable prompt queue and safe-boundary steering instead.
+    /// Deliver waking events through the durable prompt queue and ACP steering.
     AcpWithMailbox,
     HookPostToolBatch,
     HookTurnEnd,
@@ -143,15 +142,11 @@ enum SteeringDeliveryMode {
 impl SteeringDeliveryMode {
     fn for_harness(harness: mj_core::config::HarnessKind, boundary_hook: bool) -> Self {
         match (harness, boundary_hook) {
-            (mj_core::config::HarnessKind::Dsh, _) => Self::AcpWithMailbox,
-            (
-                mj_core::config::HarnessKind::Claude | mj_core::config::HarnessKind::Antigravity,
-                true,
-            ) => Self::HookPostToolBatch,
-            (
-                mj_core::config::HarnessKind::Claude | mj_core::config::HarnessKind::Antigravity,
-                false,
-            ) => Self::HookTurnEnd,
+            (mj_core::config::HarnessKind::Dsh | mj_core::config::HarnessKind::Antigravity, _) => {
+                Self::AcpWithMailbox
+            }
+            (mj_core::config::HarnessKind::Claude, true) => Self::HookPostToolBatch,
+            (mj_core::config::HarnessKind::Claude, false) => Self::HookTurnEnd,
             _ => Self::Acp,
         }
     }
