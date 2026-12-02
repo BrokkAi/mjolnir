@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -617,6 +619,8 @@ type RecentPlacementRow struct {
 	SessionID             string
 	ProfileID             string
 	Category              string
+	Model                 *string
+	Effort                *string
 	CreatedAtEpochSeconds int64
 }
 
@@ -636,6 +640,226 @@ var observedCategories = []string{
 	"oracle",
 	"orchestrator",
 	"primary",
+}
+
+// CanonicalObservedCategory is the observed category a recorded category
+// counts toward, matched case-insensitively after trimming; `supervisor`
+// counts as `orchestrator`.
+func CanonicalObservedCategory(category string) (string, bool) {
+	category = strings.TrimSpace(category)
+	if githubASCIIEqualFold(category, "supervisor") {
+		return "orchestrator", true
+	}
+	for _, observed := range observedCategories {
+		if githubASCIIEqualFold(observed, category) {
+			return observed, true
+		}
+	}
+	return "", false
+}
+
+// usageASCIILower is Rust's `str::to_ascii_lowercase`.
+func usageASCIILower(value string) string {
+	out := []byte(value)
+	for i, b := range out {
+		if 'A' <= b && b <= 'Z' {
+			out[i] = b + 'a' - 'A'
+		}
+	}
+	return string(out)
+}
+
+// CellCostKey is one (category, model, effort) cell. It is comparable so it
+// can key a Go map; Effort with HasEffort false is Rust's `None`.
+type CellCostKey struct {
+	Category  string
+	Model     string
+	Effort    string
+	HasEffort bool
+}
+
+// NewCellCostKey builds a key from an optional effort.
+func NewCellCostKey(category, model string, effort *string) CellCostKey {
+	key := CellCostKey{Category: category, Model: model}
+	if effort != nil {
+		key.Effort, key.HasEffort = *effort, true
+	}
+	return key
+}
+
+// EffortOption is the key's effort, nil when it has none.
+func (k CellCostKey) EffortOption() *string {
+	if !k.HasEffort {
+		return nil
+	}
+	effort := k.Effort
+	return &effort
+}
+
+// Compare orders keys as Rust's derived Ord does (a missing effort first).
+func (k CellCostKey) Compare(other CellCostKey) int {
+	return cmp.Or(
+		cmp.Compare(k.Category, other.Category),
+		cmp.Compare(k.Model, other.Model),
+		usageCompareBool(k.HasEffort, other.HasEffort),
+		cmp.Compare(k.Effort, other.Effort),
+	)
+}
+
+func usageCompareBool(left, right bool) int {
+	switch {
+	case left == right:
+		return 0
+	case !left:
+		return -1
+	}
+	return 1
+}
+
+type CellCostObservation struct {
+	TotalAPIUsd float64
+	SampleCount int
+}
+
+func turnCostTicks(usage *core.TokenUsage, model *string) (*uint64, error) {
+	if usage.Scope != core.UsageScopeTurn {
+		return nil, nil
+	}
+	if usage.ProviderDetails != nil && usage.ProviderDetails.Cost != nil && !usage.ProviderDetails.Cost.IsPartial {
+		ticks := usage.ProviderDetails.Cost.UsdTicks
+		return &ticks, nil
+	}
+	totals := map[string]core.UsageCounterTotal{}
+	if err := addCounters(totals, counters(usage)); err != nil {
+		return nil, err
+	}
+	return estimateModelCost(usage, model, totals)
+}
+
+func LoadCellCostObservations(maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+	return LoadCellCostObservationsFrom(DatabasePath(), maxPerCell)
+}
+
+func LoadCellCostObservationsFrom(path string, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+	if maxPerCell == 0 {
+		return map[CellCostKey]CellCostObservation{}, nil
+	}
+	connection, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return cellCostObservations(connection, maxPerCell)
+}
+
+func cellCostObservations(connection Queryer, maxPerCell int) (map[CellCostKey]CellCostObservation, error) {
+	sessions, err := environmentTextRows(connection, 1, `WITH categorized AS MATERIALIZED (
+            SELECT DISTINCT session_id FROM session_turn_selections WHERE category IS NOT NULL
+         )
+         SELECT s.session_id FROM categorized c
+         JOIN sessions s ON s.session_id = c.session_id
+         JOIN session_contexts sc ON sc.session_id = c.session_id
+         WHERE s.state IN ('stopped', 'error', 'lost')
+         ORDER BY sc.created_at DESC, s.session_id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	results := map[CellCostKey]CellCostObservation{}
+	for _, session := range sessions {
+		sessionID := session[0]
+		categories := map[string]bool{}
+		models := map[string]bool{}
+		efforts := map[string]bool{}
+		err := func() error {
+			rows, err := connection.Query("SELECT category, model, effort FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var category, model, effort *string
+				if err := rows.Scan(&category, &model, &effort); err != nil {
+					return err
+				}
+				if category != nil {
+					if canonical, ok := CanonicalObservedCategory(*category); ok {
+						categories[canonical] = true
+					}
+				}
+				if model != nil {
+					if normalized := core.UsagePricingNormalizeModel(strings.TrimSpace(*model)); normalized != "" {
+						models[normalized] = true
+					}
+				}
+				if effort != nil {
+					if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+						efforts[usageASCIILower(trimmed)] = true
+					}
+				}
+			}
+			return rows.Err()
+		}()
+		if err != nil {
+			return nil, err
+		}
+		if len(categories) == 0 || len(models) != 1 || len(efforts) > 1 {
+			continue
+		}
+		var model string
+		for normalized := range models {
+			model = normalized
+		}
+		var effort *string
+		for value := range efforts {
+			effort = &value
+		}
+		var needingKeys []CellCostKey
+		for _, category := range slices.Sorted(maps.Keys(categories)) {
+			key := NewCellCostKey(category, model, effort)
+			if observation, ok := results[key]; !ok || observation.SampleCount < maxPerCell {
+				needingKeys = append(needingKeys, key)
+			}
+		}
+		if len(needingKeys) == 0 {
+			continue
+		}
+
+		bodies, err := environmentTextRows(connection, 1, "SELECT body FROM session_turn_usage WHERE session_id = ?1", sessionID)
+		if err != nil {
+			return nil, err
+		}
+		var sessionTicks *uint64
+		for _, body := range bodies {
+			var outcome core.ApiTurnOutcome
+			if json.Unmarshal([]byte(body[0]), &outcome) != nil || outcome.Usage == nil {
+				continue
+			}
+			ticks, err := turnCostTicks(outcome.Usage, &model)
+			if err != nil || ticks == nil {
+				continue
+			}
+			total := uint64(0)
+			if sessionTicks != nil {
+				total = *sessionTicks
+			}
+			if total > math.MaxUint64-*ticks {
+				total = math.MaxUint64
+			} else {
+				total += *ticks
+			}
+			sessionTicks = &total
+		}
+		if sessionTicks != nil {
+			sessionUsd := float64(*sessionTicks) / float64(core.UsdTicksPerDollar)
+			for _, key := range needingKeys {
+				entry := results[key]
+				entry.TotalAPIUsd += sessionUsd
+				entry.SampleCount++
+				results[key] = entry
+			}
+		}
+	}
+	return results, nil
 }
 
 // LoadRecentPlacementsSince loads session placements created at or after
@@ -678,31 +902,56 @@ func usageRFC3339Seconds(seconds int64) string {
 }
 
 func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]RecentPlacementRow, error) {
-	rows, err := environmentTextRows(connection, 4, `SELECT
+	type placementRow struct {
+		sessionID, profileID, category, createdAt string
+		model, effort                             *string
+	}
+	var rows []placementRow
+	err := func() error {
+		result, err := connection.Query(`SELECT
             sc.session_id,
             COALESCE(s.last_profile, sc.profile_id),
             COALESCE(sa.category, 'primary'),
-            sc.created_at
+            sc.created_at,
+            (SELECT model FROM session_turn_selections
+             WHERE session_id = sc.session_id AND model IS NOT NULL ORDER BY rowid DESC LIMIT 1),
+            (SELECT effort FROM session_turn_selections
+             WHERE session_id = sc.session_id AND effort IS NOT NULL ORDER BY rowid DESC LIMIT 1)
          FROM session_contexts sc
          LEFT JOIN sessions s ON s.session_id = sc.session_id
          LEFT JOIN subagent_accounting sa ON sa.child_session_id = sc.session_id
          WHERE sc.created_at >= ?1
            AND COALESCE(s.last_profile, sc.profile_id) IS NOT NULL
          ORDER BY sc.created_at ASC`, usageRFC3339Seconds(sinceEpochSeconds))
+		if err != nil {
+			return err
+		}
+		defer result.Close()
+		for result.Next() {
+			var row placementRow
+			if err := result.Scan(&row.sessionID, &row.profileID, &row.category, &row.createdAt, &row.model, &row.effort); err != nil {
+				return err
+			}
+			rows = append(rows, row)
+		}
+		return result.Err()
+	}()
 	if err != nil {
 		return nil, err
 	}
 	placements := make([]RecentPlacementRow, 0, len(rows))
 	for _, row := range rows {
-		parsed, ok := core.ParseChronoRFC3339(row[3])
+		parsed, ok := core.ParseChronoRFC3339(row.createdAt)
 		if !ok {
 			continue
 		}
 		if timestamp := parsed.Unix(); timestamp >= sinceEpochSeconds {
 			placements = append(placements, RecentPlacementRow{
-				SessionID:             row[0],
-				ProfileID:             row[1],
-				Category:              row[2],
+				SessionID:             row.sessionID,
+				ProfileID:             row.profileID,
+				Category:              row.category,
+				Model:                 row.model,
+				Effort:                row.effort,
 				CreatedAtEpochSeconds: timestamp,
 			})
 		}
@@ -804,9 +1053,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 					continue
 				}
 				if usage := outcome.Usage; usage != nil {
-					totals := map[string]core.UsageCounterTotal{}
-					_ = addCounters(totals, counters(usage))
-					if estimate, err := estimateModelCost(usage, turn.model, totals); err == nil && estimate != nil {
+					if estimate, err := turnCostTicks(usage, turn.model); err == nil && estimate != nil {
 						if sessionTicks > math.MaxUint64-*estimate {
 							sessionTicks = math.MaxUint64
 						} else {

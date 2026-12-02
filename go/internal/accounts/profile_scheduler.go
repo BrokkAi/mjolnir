@@ -9,13 +9,13 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
-	"log/slog"
 	"math"
 	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // CandidateQuotaKind is which reading a CandidateQuota holds.
@@ -593,6 +593,138 @@ func bindingWindowScope(candidate *ScheduledCandidate) *string {
 	return nil
 }
 
+// costPriorWeightK is the relative variance ratio at live within-cell
+// dispersion σ ≈ 0.65–0.95.
+const costPriorWeightK float64 = 3.0
+const weeksPerMonth float64 = 4.345
+
+// schedulerPositive is Rust's `v.is_finite() && *v > 0.0` filter.
+func schedulerPositive(value *float64) *float64 {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 {
+		return nil
+	}
+	return value
+}
+
+func benchmarkTaskUsd(lookup *PowerRankingLookup) *float64 {
+	var estimate *float64
+	if weeklyBudget, tp200 := schedulerPositive(lookup.WeeklyBudgetUsd), schedulerPositive(lookup.TasksPer200Sub); weeklyBudget != nil && tp200 != nil {
+		planPrice := 200.0
+		if price := schedulerPositive(lookup.PlanUsdPerMonth); price != nil {
+			planPrice = *price
+		}
+		planScale := planPrice / 200.0
+		value := (*weeklyBudget * weeksPerMonth) / (*tp200 * planScale)
+		estimate = &value
+	} else if tp200 := schedulerPositive(lookup.TasksPer200API); tp200 != nil {
+		value := 200.0 / *tp200
+		estimate = &value
+	}
+	return schedulerPositive(estimate)
+}
+
+func shrinkCellCostUsd(observation *store.CellCostObservation, priorUsd float64) float64 {
+	if observation != nil && positiveCostObservation(observation) {
+		return (costPriorWeightK*priorUsd + observation.TotalAPIUsd) /
+			(costPriorWeightK + float64(observation.SampleCount))
+	}
+	return priorUsd
+}
+
+func positiveCostObservation(observation *store.CellCostObservation) bool {
+	return observation.SampleCount > 0 && !math.IsNaN(observation.TotalAPIUsd) &&
+		!math.IsInf(observation.TotalAPIUsd, 0) && observation.TotalAPIUsd > 0
+}
+
+// priorCell is one `(bench, obs)` item calibratedPriorScale reads.
+type priorCell struct {
+	bench       float64
+	observation *store.CellCostObservation
+}
+
+func calibratedPriorScale(defaultUsd float64, cells []priorCell) float64 {
+	logBenchSum, benchCount := 0.0, 0
+	observedUsd, benchmarkUsd := 0.0, 0.0
+	for _, cell := range cells {
+		logBenchSum += math.Log(cell.bench)
+		benchCount++
+		if cell.observation != nil && positiveCostObservation(cell.observation) {
+			observedUsd += cell.observation.TotalAPIUsd
+			benchmarkUsd += float64(cell.observation.SampleCount) * cell.bench
+		}
+	}
+	switch {
+	case benchmarkUsd > 0 && observedUsd > 0:
+		return observedUsd / benchmarkUsd
+	case benchCount > 0:
+		return defaultUsd / math.Exp(logBenchSum/float64(benchCount))
+	}
+	return 1.0
+}
+
+func cellPriorUsd(bench *float64, scale, defaultUsd float64) float64 {
+	if bench == nil {
+		return defaultUsd
+	}
+	return schedulerMax(scale**bench, schedulerMinPositive)
+}
+
+type subscriptionPricing struct {
+	planPrice    *float64
+	weeklyBudget *float64
+	pEff         *float64
+	tp200        *float64
+}
+
+func newSubscriptionPricing(monthlyPriceUsd *uint32, lookup *PowerRankingLookup) subscriptionPricing {
+	var pricing subscriptionPricing
+	if lookup != nil {
+		pricing.planPrice = schedulerPositive(lookup.PlanUsdPerMonth)
+		pricing.weeklyBudget = schedulerPositive(lookup.WeeklyBudgetUsd)
+		if lookup.TasksPer200Sub != nil {
+			pricing.tp200 = schedulerPositive(lookup.TasksPer200Sub)
+		} else {
+			pricing.tp200 = schedulerPositive(lookup.TasksPer200API)
+		}
+	}
+	if monthlyPriceUsd != nil && *monthlyPriceUsd > 0 {
+		price := float64(*monthlyPriceUsd)
+		pricing.pEff = &price
+	} else {
+		pricing.pEff = pricing.planPrice
+	}
+	return pricing
+}
+
+func (p *subscriptionPricing) budgetPrice() float64 {
+	if p.pEff != nil {
+		return *p.pEff
+	}
+	return 200.0
+}
+
+func (p *subscriptionPricing) pricedCapacity(estimateUsd, priorScale float64) *float64 {
+	if budget := EffectiveWeeklyBudgetUsd(p.weeklyBudget, p.budgetPrice(), p.planPrice); budget != nil && estimateUsd > 0 {
+		capacity := *budget / estimateUsd
+		return &capacity
+	}
+	if p.pEff != nil && p.tp200 != nil {
+		capacity := (*p.tp200 * (*p.pEff / 200.0)) / (priorScale * weeksPerMonth)
+		return &capacity
+	}
+	return nil
+}
+
+// pricedPool is one deduplicated pool with its lookup, estimated task cost
+// and, for a subscription, its pricing and priced capacity.
+type pricedPool[T ScheduledCandidateRef] struct {
+	item         T
+	lookup       *PowerRankingLookup
+	estimateUsd  float64
+	subscription *subscriptionPricing
+	capacity     *float64
+}
+
 func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *SchedulingContext) []scoredPool[T] {
 	// tasksPer200 is the lookup's rate, preferring one column and falling
 	// back to the other.
@@ -667,32 +799,70 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			strings.Compare(left.scope.scope, right.scope.scope),
 		)
 	})
-	poolItems := make([]T, 0, len(keys))
-	for _, key := range keys {
-		poolItems = append(poolItems, pools[key].item)
+	category := "primary"
+	if ctx.Category != nil {
+		category = *ctx.Category
 	}
-
-	// 2. Compute geometric mean of `tasks_per_200_sub * (P_eff / 200.0)`
-	//    across priced subscription peers in this draw, for unpriced peers.
-	logSum, pricedCount := 0.0, 0
-	for _, item := range poolItems {
+	catStats := ctx.Telemetry.CategoryStatsFor(category)
+	canonicalCategory, ok := store.CanonicalObservedCategory(category)
+	if !ok {
+		canonicalCategory = category
+	}
+	poolItems := make([]pricedPool[T], 0, len(keys))
+	benches := make([]*float64, 0, len(keys))
+	observations := make([]*store.CellCostObservation, 0, len(keys))
+	for _, key := range keys {
+		item := pools[key].item
 		candidate := item.AsScheduledCandidate()
-		if candidate.Quota.Kind != CandidateQuotaSubscription {
+		lookup := ctx.PowerRanking.Lookup(candidate.Model, candidate.Effort, candidate.Harness)
+		var bench *float64
+		if lookup != nil {
+			bench = benchmarkTaskUsd(lookup)
+		}
+		poolItems = append(poolItems, pricedPool[T]{item: item, lookup: lookup})
+		benches = append(benches, bench)
+		observations = append(observations, ctx.Telemetry.CellCostObservation(category, candidate.Model, candidate.Effort))
+	}
+	// Each (model, effort) cell counts once toward the calibration.
+	type seenCell struct {
+		model  string
+		effort telemetryScope
+	}
+	seenCells := map[seenCell]bool{}
+	var priorCells []priorCell
+	for index, pool := range poolItems {
+		if benches[index] == nil {
 			continue
 		}
-		lookup := ctx.PowerRanking.Lookup(candidate.Model, candidate.Effort, candidate.Harness)
-		pEff, pricedOK := 0.0, false
-		if price := candidate.Quota.MonthlyPriceUsd; price != nil && *price > 0 {
-			pEff, pricedOK = float64(*price), true
-		} else if lookup != nil {
-			pEff, pricedOK = usable(lookup.PlanUsdPerMonth)
+		candidate := pool.item.AsScheduledCandidate()
+		cell := seenCell{
+			model:  core.UsagePricingNormalizeModel(strings.TrimSpace(candidate.Model)),
+			effort: telemetryScopeOf(normalizedCellEffort(candidate.Effort)),
 		}
-		rate, rateOK := usable(tasksPer200(lookup, false))
-		if pricedOK && rateOK {
-			if capacity := rate * (pEff / 200.0); capacity > 0 {
-				logSum += math.Log(capacity)
-				pricedCount++
-			}
+		if seenCells[cell] {
+			continue
+		}
+		seenCells[cell] = true
+		priorCells = append(priorCells, priorCell{bench: *benches[index], observation: observations[index]})
+	}
+	priorScale := calibratedPriorScale(catStats.MeanAPIUsd, priorCells)
+
+	// 2. Price subscriptions in tasks per week and use the same units for
+	//    peers.
+	for index := range poolItems {
+		pool := &poolItems[index]
+		pool.estimateUsd = shrinkCellCostUsd(observations[index], cellPriorUsd(benches[index], priorScale, catStats.MeanAPIUsd))
+		if quota := &pool.item.AsScheduledCandidate().Quota; quota.Kind == CandidateQuotaSubscription {
+			pricing := newSubscriptionPricing(quota.MonthlyPriceUsd, pool.lookup)
+			pool.subscription = &pricing
+			pool.capacity = pricing.pricedCapacity(pool.estimateUsd, priorScale)
+		}
+	}
+	logSum, pricedCount := 0.0, 0
+	for _, pool := range poolItems {
+		if pool.subscription != nil && pool.capacity != nil {
+			logSum += math.Log(*pool.capacity)
+			pricedCount++
 		}
 	}
 	peerGeomMeanCapacity := 1.0
@@ -700,18 +870,12 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		peerGeomMeanCapacity = math.Exp(logSum / float64(pricedCount))
 	}
 
-	category := "primary"
-	if ctx.Category != nil {
-		category = *ctx.Category
-	}
-	catStats := ctx.Telemetry.CategoryStatsFor(category)
-
 	// 3. Score each pool, filtering out Exhausted (tier 6) and disallowed
 	//    Paid.
 	scored := make([]scoredPool[T], 0, len(poolItems))
-	for _, item := range poolItems {
+	for _, pool := range poolItems {
+		item, lookup := pool.item, pool.lookup
 		candidate := item.AsScheduledCandidate()
-		lookup := ctx.PowerRanking.Lookup(candidate.Model, candidate.Effort, candidate.Harness)
 		preferPos := slices.Index(ctx.Prefer, candidate.ProfileID)
 		if preferPos < 0 {
 			preferPos = math.MaxInt
@@ -768,7 +932,18 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 				}
 				tier, weight = 4, subscriptionRate()*creditWeight
 			default:
-				tier, weight = scoreSubscriptionPool(ctx, candidate, lookup, evals, peerGeomMeanCapacity, catStats)
+				scoring := subscriptionScoring{
+					ctx:                  ctx,
+					candidate:            candidate,
+					pricing:              pool.subscription,
+					capacity:             pool.capacity,
+					estimateUsd:          pool.estimateUsd,
+					peerGeomMeanCapacity: peerGeomMeanCapacity,
+					priorScale:           priorScale,
+					catStats:             catStats,
+					canonicalCategory:    canonicalCategory,
+				}
+				tier, weight = scoring.score(evals)
 			}
 		}
 
@@ -787,53 +962,63 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	return scored
 }
 
-// scoreSubscriptionPool is the tier and weight of a subscription pool with
-// quota left on every applying window.
-func scoreSubscriptionPool(ctx *SchedulingContext, candidate *ScheduledCandidate, lookup *PowerRankingLookup, evals []windowEval, peerGeomMeanCapacity float64, catStats CategoryBurnStats) (uint8, float64) {
-	usable := func(value *float64) *float64 {
-		if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 {
-			return nil
-		}
-		return value
-	}
-	var planPrice, weeklyBudget, rate *float64
-	if lookup != nil {
-		planPrice = usable(lookup.PlanUsdPerMonth)
-		weeklyBudget = usable(lookup.WeeklyBudgetUsd)
-		if lookup.TasksPer200Sub != nil {
-			rate = usable(lookup.TasksPer200Sub)
-		} else {
-			rate = usable(lookup.TasksPer200API)
-		}
-	}
-	var inferredPrice *float64
-	if price := candidate.Quota.MonthlyPriceUsd; price != nil && *price > 0 {
-		value := float64(*price)
-		inferredPrice = &value
-	}
-	pEffOpt := inferredPrice
-	if pEffOpt == nil {
-		pEffOpt = planPrice
-	}
+// subscriptionScoring holds what scoring a subscription pool reads.
+type subscriptionScoring struct {
+	ctx                  *SchedulingContext
+	candidate            *ScheduledCandidate
+	pricing              *subscriptionPricing
+	capacity             *float64
+	estimateUsd          float64
+	peerGeomMeanCapacity float64
+	priorScale           float64
+	catStats             CategoryBurnStats
+	canonicalCategory    string
+}
 
-	var baseCapacity, pEffForBudget float64
+// placementCost is the estimated USD cost of a recent placement: the
+// learned cell cost, with a same-category placement priced against this
+// draw's calibrated benchmark prior and a cross-category placement against
+// its own category's scale.
+func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 {
+	pCat := placement.Category
+	canonical, ok := store.CanonicalObservedCategory(pCat)
+	if !ok {
+		canonical = pCat
+	}
+	sameCategory := canonical == s.canonicalCategory
+	if placement.Model == nil {
+		if sameCategory {
+			return s.estimateUsd
+		}
+		return s.ctx.Telemetry.CategoryStatsFor(pCat).MeanAPIUsd
+	}
+	model, effort := *placement.Model, placement.Effort
+	observation := s.ctx.Telemetry.CellCostObservation(pCat, model, effort)
+	var prior float64
+	if sameCategory {
+		var bench *float64
+		if lookup := s.ctx.PowerRanking.Lookup(model, effort, s.candidate.Harness); lookup != nil {
+			bench = benchmarkTaskUsd(lookup)
+		}
+		prior = cellPriorUsd(bench, s.priorScale, s.catStats.MeanAPIUsd)
+	} else {
+		prior = s.ctx.Telemetry.CategoryStatsFor(pCat).MeanAPIUsd
+	}
+	return shrinkCellCostUsd(observation, prior)
+}
+
+// score is the tier and weight of a subscription pool with quota left on
+// every applying window.
+func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
+	ctx, candidate, pricing, catStats := s.ctx, s.candidate, s.pricing, s.catStats
+	var baseCapacity float64
 	switch {
-	case pEffOpt != nil && rate != nil:
-		if inferredPrice == nil {
-			slog.Debug("using power-ranking plan_usd_per_month as P_eff",
-				"profile_id", candidate.ProfileID, "model", candidate.Model, "plan_usd_per_month", *pEffOpt)
-		}
-		baseCapacity, pEffForBudget = *rate*(*pEffOpt/200.0), *pEffOpt
-	case pEffOpt != nil:
-		baseCapacity, pEffForBudget = peerGeomMeanCapacity*(*pEffOpt/200.0), *pEffOpt
+	case s.capacity != nil:
+		baseCapacity = *s.capacity
+	case pricing.pEff != nil:
+		baseCapacity = s.peerGeomMeanCapacity * (*pricing.pEff / 200.0)
 	default:
-		slog.Debug("using geometric mean peer capacity for unpriced subscription pool",
-			"profile_id", candidate.ProfileID, "model", candidate.Model, "assumed_capacity", peerGeomMeanCapacity)
-		pEffForBudget = 200.0
-		if planPrice != nil {
-			pEffForBudget = *planPrice
-		}
-		baseCapacity = peerGeomMeanCapacity
+		baseCapacity = s.peerGeomMeanCapacity
 	}
 
 	var uLong, u5h *float64
@@ -866,8 +1051,14 @@ func scoreSubscriptionPool(ctx *SchedulingContext, candidate *ScheduledCandidate
 				secondToLast = telemetry.SecondToLastCleanTs
 				ratio = telemetry.FiveHourToWeeklyRatio
 			}
-			reserved := ctx.Telemetry.ReservedPct(candidate.ProfileID, eval.kind, secondToLast, weeklyBudget, pEffForBudget, planPrice, ratio)
-			newBurn := MeanBurnForWindowPct(catStats.MeanAPIUsd, eval.kind, weeklyBudget, pEffForBudget, planPrice, ratio)
+			burn := func(usd float64) float64 {
+				return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
+			}
+			reserved := 0.0
+			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast) {
+				reserved += burn(s.placementCost(placement))
+			}
+			newBurn := burn(s.estimateUsd)
 			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
 			safe := remEff >= v60m*schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
 			if !safe {

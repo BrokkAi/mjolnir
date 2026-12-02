@@ -15,6 +15,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func TestCellCostObservationMatchesUnknownEffortAndAggregatesNoneEffort(t *testing.T) {
+	snapshot := QuotaTelemetrySnapshot{CellCosts: map[store.CellCostKey]store.CellCostObservation{}}
+	for _, c := range []struct {
+		effort      *string
+		totalAPIUsd float64
+		sampleCount int
+	}{
+		{nil, 2.0, 1},
+		{schedulerText("high"), 6.0, 3},
+		{schedulerText("low"), 10.0, 5},
+	} {
+		snapshot.CellCosts[store.NewCellCostKey("orchestrator", "grok-4.7", c.effort)] = store.CellCostObservation{
+			TotalAPIUsd: c.totalAPIUsd,
+			SampleCount: c.sampleCount,
+		}
+	}
+	got := snapshot.CellCostObservation(" Supervisor ", " x-ai/grok-4.7 ", schedulerText(" HIGH "))
+	if want := (store.CellCostObservation{TotalAPIUsd: 8.0, SampleCount: 4}); got == nil || *got != want {
+		t.Fatalf("supervisor high = %+v", got)
+	}
+	got = snapshot.CellCostObservation("orchestrator", "grok-4.7", nil)
+	if want := (store.CellCostObservation{TotalAPIUsd: 18.0, SampleCount: 9}); got == nil || *got != want {
+		t.Fatalf("orchestrator any effort = %+v", got)
+	}
+}
+
 // telemetryRemaining is an optional `(remaining, reset)` reading.
 type telemetryRemaining struct {
 	remaining uint8

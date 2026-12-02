@@ -8,10 +8,12 @@ package accounts
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -52,6 +54,10 @@ const LocalCategorySwitchoverMinSamples = 200
 // LocalCategoryMaxSamples is the maximum recent completed sessions
 // inspected per category during the hourly background refresh.
 const LocalCategoryMaxSamples = 1000
+
+// LocalCellMaxSamples is the maximum priced terminal sessions retained per
+// category, model and effort.
+const LocalCellMaxSamples = 500
 
 // WindowKind is a quota window's length class. Short5h orders before Long.
 type WindowKind int
@@ -125,6 +131,8 @@ type WindowTelemetry struct {
 
 type RecentPlacement struct {
 	Category              string
+	Model                 *string
+	Effort                *string
 	CreatedAtEpochSeconds int64
 }
 
@@ -156,25 +164,38 @@ func DefaultCategoryBurnStats(category string) CategoryBurnStats {
 	return CategoryBurnStats{MeanAPIUsd: 0.50, RunwayDurationHours: 1.0}
 }
 
-// MeanBurnWeeklyPct converts `mean_api_usd` into weekly percentage points
-// using `weekly_budget_usd` from PowerRankingSnapshot scaled by
-// `p_eff / plan_usd_per_month`.
-func MeanBurnWeeklyPct(meanAPIUsd float64, weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64) float64 {
+// EffectiveWeeklyBudgetUsd scales the benchmark weekly budget to the
+// profile's monthly plan price.
+func EffectiveWeeklyBudgetUsd(weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64) *float64 {
 	usable := func(value *float64) bool {
 		return value != nil && !math.IsInf(*value, 0) && !math.IsNaN(*value) && *value > 0
 	}
 	if !usable(weeklyBudgetUsd) {
-		return 0
+		return nil
+	}
+	planPrice := 200.0
+	if usable(planUsdPerMonth) {
+		planPrice = *planUsdPerMonth
 	}
 	scale := 1.0
-	if usable(planUsdPerMonth) && usable(&pEff) {
-		scale = pEff / *planUsdPerMonth
+	if usable(&pEff) {
+		scale = pEff / planPrice
 	}
 	effectiveBudget := *weeklyBudgetUsd * scale
 	if !usable(&effectiveBudget) {
+		return nil
+	}
+	return &effectiveBudget
+}
+
+// MeanBurnWeeklyPct converts a task's USD cost into weekly quota percentage
+// points.
+func MeanBurnWeeklyPct(meanAPIUsd float64, weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64) float64 {
+	budget := EffectiveWeeklyBudgetUsd(weeklyBudgetUsd, pEff, planUsdPerMonth)
+	if budget == nil {
 		return 0
 	}
-	return max(100*meanAPIUsd/effectiveBudget, 0)
+	return schedulerMax(100*meanAPIUsd / *budget, 0)
 }
 
 // MeanBurnForWindowPct converts a weekly percentage burn into a 5-hour
@@ -196,6 +217,7 @@ type QuotaTelemetrySnapshot struct {
 	Windows          map[WindowKey]WindowTelemetry
 	RecentPlacements map[string][]RecentPlacement
 	CategoryStats    map[string]CategoryBurnStats
+	CellCosts        map[store.CellCostKey]store.CellCostObservation
 }
 
 // CategoryStatsFor is the category's local statistics, else its defaults
@@ -206,6 +228,47 @@ func (s *QuotaTelemetrySnapshot) CategoryStatsFor(category string) CategoryBurnS
 		return stats
 	}
 	return DefaultCategoryBurnStats(category)
+}
+
+// CellCostObservation sums the observed cells of a category and model. With
+// an effort it adds the cell with that effort to the cell with no recorded
+// effort; without one it adds every effort's cell.
+func (s *QuotaTelemetrySnapshot) CellCostObservation(category, model string, effort *string) *store.CellCostObservation {
+	canonical, ok := store.CanonicalObservedCategory(category)
+	if !ok {
+		canonical = category
+	}
+	key := store.NewCellCostKey(canonical, core.UsagePricingNormalizeModel(strings.TrimSpace(model)), nil)
+	var total store.CellCostObservation
+	add := func(observation store.CellCostObservation) {
+		total.TotalAPIUsd += observation.TotalAPIUsd
+		total.SampleCount += observation.SampleCount
+	}
+	if normalized := normalizedCellEffort(effort); normalized != nil {
+		if observation, ok := s.CellCosts[key]; ok {
+			add(observation)
+		}
+		key = store.NewCellCostKey(key.Category, key.Model, normalized)
+		if observation, ok := s.CellCosts[key]; ok {
+			add(observation)
+		}
+	} else {
+		// Rust's BTreeMap range: every effort of the cell, in key order.
+		var cells []store.CellCostKey
+		for cell := range s.CellCosts {
+			if cell.Category == key.Category && cell.Model == key.Model {
+				cells = append(cells, cell)
+			}
+		}
+		slices.SortFunc(cells, store.CellCostKey.Compare)
+		for _, cell := range cells {
+			add(s.CellCosts[cell])
+		}
+	}
+	if total.SampleCount == 0 {
+		return nil
+	}
+	return &total
 }
 
 // WindowTelemetry is the telemetry of one window. With a cache identity
@@ -243,23 +306,57 @@ func (s *QuotaTelemetrySnapshot) WindowTelemetry(profileID string, cacheIdentity
 	return &telemetry
 }
 
+// QualifyingPlacements is the placements on profileID created strictly
+// after secondToLastCleanTs (or all recent placements if
+// secondToLastCleanTs is nil).
+func (s *QuotaTelemetrySnapshot) QualifyingPlacements(profileID string, secondToLastCleanTs *int64) []*RecentPlacement {
+	placements := s.RecentPlacements[profileID]
+	qualifying := make([]*RecentPlacement, 0, len(placements))
+	for index := range placements {
+		if secondToLastCleanTs != nil && placements[index].CreatedAtEpochSeconds <= *secondToLastCleanTs {
+			continue
+		}
+		qualifying = append(qualifying, &placements[index])
+	}
+	return qualifying
+}
+
 // ReservedPct sums `mean_burn_pct(placement.category, window_kind)` over
 // placements on profileID created strictly after secondToLastCleanTs (or
 // all recent placements if secondToLastCleanTs is nil).
 func (s *QuotaTelemetrySnapshot) ReservedPct(profileID string, windowKind WindowKind, secondToLastCleanTs *int64, weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64, fiveHourToWeeklyRatio *float64) float64 {
-	placements, ok := s.RecentPlacements[profileID]
-	if !ok {
-		return 0
-	}
 	sum := 0.0
-	for _, placement := range placements {
-		if secondToLastCleanTs != nil && placement.CreatedAtEpochSeconds <= *secondToLastCleanTs {
-			continue
-		}
+	for _, placement := range s.QualifyingPlacements(profileID, secondToLastCleanTs) {
 		stats := s.CategoryStatsFor(placement.Category)
 		sum += MeanBurnForWindowPct(stats.MeanAPIUsd, windowKind, weeklyBudgetUsd, pEff, planUsdPerMonth, fiveHourToWeeklyRatio)
 	}
 	return sum
+}
+
+// telemetryDebugOption is Rust's Debug of an `Option<String>`.
+func telemetryDebugOption(value *string) string {
+	if value == nil {
+		return "None"
+	}
+	return fmt.Sprintf("Some(%q)", *value)
+}
+
+func normalizedCellEffort(effort *string) *string {
+	if effort == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*effort)
+	if trimmed == "" {
+		return nil
+	}
+	lower := []byte(trimmed)
+	for index, b := range lower {
+		if 'A' <= b && b <= 'Z' {
+			lower[index] = b + 'a' - 'A'
+		}
+	}
+	normalized := string(lower)
+	return &normalized
 }
 
 // windowUsedPct extracts usage percentage in `[0.0, 100.0]` from a
@@ -553,6 +650,7 @@ type quotaTelemetryStoreInner struct {
 	ratioLedgers      map[[2]string]ratioLedger
 	durablePlacements map[string][]RecentPlacement
 	categoryStats     map[string]CategoryBurnStats
+	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	nextReservationID uint64
 	inFlight          map[uint64]profilePlacement
 	committedPending  map[committedPlacementKey]profilePlacement
@@ -597,6 +695,7 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		Windows:          windows,
 		RecentPlacements: recentPlacements,
 		CategoryStats:    categoryStats,
+		CellCosts:        maps.Clone(i.cellCosts),
 	}
 }
 
@@ -663,6 +762,7 @@ func NewQuotaTelemetryStore() *QuotaTelemetryStore {
 		ratioLedgers:      map[[2]string]ratioLedger{},
 		durablePlacements: map[string][]RecentPlacement{},
 		categoryStats:     map[string]CategoryBurnStats{},
+		cellCosts:         map[store.CellCostKey]store.CellCostObservation{},
 		inFlight:          map[uint64]profilePlacement{},
 		committedPending:  map[committedPlacementKey]profilePlacement{},
 	}}
@@ -713,7 +813,12 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 	}
 	s.inner.inFlight[reservationID] = profilePlacement{
 		profileID: first.ProfileID,
-		placement: RecentPlacement{Category: recordedCategory, CreatedAtEpochSeconds: nowSeconds},
+		placement: RecentPlacement{
+			Category:              recordedCategory,
+			Model:                 cloneOptionalString(&first.Model),
+			Effort:                cloneOptionalString(first.Effort),
+			CreatedAtEpochSeconds: nowSeconds,
+		},
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }
@@ -757,6 +862,12 @@ func (s *QuotaTelemetryStore) RecordCommittedPlacement(sessionID, profileID, cat
 		profileID: profileID,
 		placement: RecentPlacement{Category: category, CreatedAtEpochSeconds: createdAtEpochSeconds},
 	}
+}
+
+func (s *QuotaTelemetryStore) ReplaceCellCosts(cellCosts map[store.CellCostKey]store.CellCostObservation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inner.cellCosts = cellCosts
 }
 
 func (s *QuotaTelemetryStore) ReplaceCategoryStats(stats map[string]CategoryBurnStats) {
@@ -887,6 +998,8 @@ func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]Windo
 		}
 		durablePlacements[row.ProfileID] = append(durablePlacements[row.ProfileID], RecentPlacement{
 			Category:              row.Category,
+			Model:                 row.Model,
+			Effort:                row.Effort,
 			CreatedAtEpochSeconds: row.CreatedAtEpochSeconds,
 		})
 	}
@@ -923,6 +1036,73 @@ func (s *QuotaTelemetryStore) RefreshCategoryStatsFromStore() error {
 			LocalSampleCount:    observation.SampleCount,
 		}
 	}
-	s.ReplaceCategoryStats(stats)
+	cellCosts, err := store.LoadCellCostObservations(LocalCellMaxSamples)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inner.categoryStats = stats
+	s.inner.cellCosts = cellCosts
 	return nil
+}
+
+func (s *QuotaTelemetryStore) LogCellCostEstimates(powerRanking *PowerRankingSnapshot) {
+	var (
+		cellCosts     map[store.CellCostKey]store.CellCostObservation
+		categoryStats map[string]CategoryBurnStats
+	)
+	func() {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		cellCosts, categoryStats = maps.Clone(s.inner.cellCosts), maps.Clone(s.inner.categoryStats)
+	}()
+	type loggedCell struct {
+		key         store.CellCostKey
+		observation store.CellCostObservation
+		bench       *float64
+	}
+	categories := map[string][]loggedCell{}
+	for _, key := range slices.SortedFunc(maps.Keys(cellCosts), store.CellCostKey.Compare) {
+		observation := cellCosts[key]
+		if observation.SampleCount == 0 {
+			continue
+		}
+		// Stored cells have no harness. Find a benchmark through the normal
+		// lookup, including its fallback to untagged rows.
+		var bench *float64
+		for _, harness := range core.HarnessKindAll {
+			if lookup := powerRanking.Lookup(key.Model, key.EffortOption(), harness); lookup != nil {
+				if bench = benchmarkTaskUsd(lookup); bench != nil {
+					break
+				}
+			}
+		}
+		categories[key.Category] = append(categories[key.Category], loggedCell{key: key, observation: observation, bench: bench})
+	}
+	for _, category := range slices.Sorted(maps.Keys(categories)) {
+		cells := categories[category]
+		defaultUsd := DefaultCategoryBurnStats(category).MeanAPIUsd
+		if stats, ok := categoryStats[category]; ok {
+			defaultUsd = stats.MeanAPIUsd
+		}
+		var benched []priorCell
+		for _, cell := range cells {
+			if cell.bench != nil {
+				benched = append(benched, priorCell{bench: *cell.bench, observation: &cell.observation})
+			}
+		}
+		priorScale := calibratedPriorScale(defaultUsd, benched)
+		for _, cell := range cells {
+			priorUsd := cellPriorUsd(cell.bench, priorScale, defaultUsd)
+			slog.Debug("local empirical cell cost",
+				"category", category,
+				"model", cell.key.Model,
+				"effort", telemetryDebugOption(cell.key.EffortOption()),
+				"n", cell.observation.SampleCount,
+				"observed_mean_usd", cell.observation.TotalAPIUsd/float64(cell.observation.SampleCount),
+				"prior_usd", priorUsd,
+				"estimate_usd", shrinkCellCostUsd(&cell.observation, priorUsd))
+		}
+	}
 }

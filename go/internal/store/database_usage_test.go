@@ -653,6 +653,98 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	}
 }
 
+func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cells.sqlite3")
+	connection, err := open(path)
+	usageMust(t, err)
+	var workspace string
+	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
+	const sol = "gpt-6.2-sol"
+	type followup struct{ model, effort string }
+	high := "high"
+	cases := []struct {
+		id, state, category string
+		effort              *string
+		followup            *followup
+		dollars             uint64
+		partial             bool
+	}{
+		{"minority", "lost", "reviewer", nil, nil, 0, false},
+		{"older", "stopped", "subtle", &high, nil, 9, false},
+		{"partial", "error", "subtle", &high, nil, 9, true},
+		{"latest", "stopped", " Subtle ", nil, &followup{"openai/gpt-6.2-sol", " High "}, 2, false},
+		{"mixed-effort", "stopped", "subtle", &high, &followup{sol, "xhigh"}, 9, false},
+		{"mixed-model", "stopped", "subtle", &high, &followup{"gpt-6.2-astra", "high"}, 9, false},
+		{"running", "running", "subtle", &high, nil, 9, false},
+	}
+	for i, c := range cases {
+		ts := fmt.Sprintf("2026-11-23T00:00:%02dZ", i)
+		_, err := connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+                 VALUES (?1, 'b1', ?2, ?3, 'codex')`, c.id, workspace, ts)
+		usageMust(t, err)
+		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
+                 VALUES (?1, 't', 'codex', 'codex', 'local', ?2, ?3)`, c.id, c.state, ts)
+		usageMust(t, err)
+		_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, category)
+                 VALUES (?1, 'turn', ?2, ?3, ?4)`, c.id, sol, c.effort, c.category)
+		usageMust(t, err)
+		if c.followup != nil {
+			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort)
+                     VALUES (?1, 'last', ?2, ?3)`, c.id, c.followup.model, c.followup.effort)
+			usageMust(t, err)
+		}
+		for _, turn := range []struct {
+			ordinal        int
+			command, scope string
+		}{{1, "turn", "turn"}, {2, "last", "last_request"}} {
+			cost := core.ProviderTurnCostFromUsdTicks(c.dollars*core.UsdTicksPerDollar, c.partial)
+			body, err := json.Marshal(map[string]any{
+				"command_id":        turn.command,
+				"completed_ordinal": turn.ordinal,
+				"completed_at_ms":   600_000,
+				"outcome":           map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
+				"usage": map[string]any{
+					"scope": turn.scope, "total_tokens": 500_000, "input_tokens": 500_000,
+					"output_tokens": 0, "provider_details": map[string]any{"cost": cost},
+				},
+			})
+			usageMust(t, err)
+			_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+                     VALUES (?1, ?2, ?3, 0, ?4)`, c.id, turn.command, turn.ordinal, string(body))
+			usageMust(t, err)
+		}
+	}
+	usageMust(t, connection.Close())
+
+	observed, err := LoadCellCostObservationsFrom(path, 2)
+	usageMust(t, err)
+	expected := map[CellCostKey]CellCostObservation{
+		NewCellCostKey("subtle", sol, &high): {TotalAPIUsd: 3.0, SampleCount: 2},
+		NewCellCostKey("reviewer", sol, nil): {TotalAPIUsd: 0.0, SampleCount: 1},
+	}
+	if !reflect.DeepEqual(observed, expected) {
+		t.Fatalf("observations = %+v", observed)
+	}
+	placements, err := LoadRecentPlacementsSinceFrom(path, 0)
+	usageMust(t, err)
+	var latest *RecentPlacementRow
+	for i := range placements {
+		if placements[i].SessionID == "latest" {
+			latest = &placements[i]
+			break
+		}
+	}
+	if latest == nil {
+		t.Fatal("no placement for latest")
+	}
+	if latest.Model == nil || *latest.Model != "openai/gpt-6.2-sol" {
+		t.Fatalf("latest model = %v", latest.Model)
+	}
+	if latest.Effort == nil || *latest.Effort != " High " {
+		t.Fatalf("latest effort = %v", latest.Effort)
+	}
+}
+
 // Hard-won: master 1ab4934ad: category_burn_observations divided 1e10 USD ticks by 1e9, inflating local mean_api_usd 10x.
 func TestCategoryBurnObservationsScalesUsdTicksByTenBillion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")

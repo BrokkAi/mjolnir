@@ -4,11 +4,13 @@ package accounts
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func schedulerCandidate(quota CandidateQuota, mayConsumeCredits bool) SubagentCandidate {
@@ -219,6 +221,248 @@ func scheduledIDs(candidates []*ScheduledCandidate) []string {
 	return ids
 }
 
+// schedulerScore finds a profile's scored pool.
+func schedulerScore(t *testing.T, scores []scoredPool[*ScheduledCandidate], profileID string) scoredPool[*ScheduledCandidate] {
+	t.Helper()
+	for _, score := range scores {
+		if score.item.ProfileID == profileID {
+			return score
+		}
+	}
+	t.Fatalf("no scored pool for %s", profileID)
+	return scoredPool[*ScheduledCandidate]{}
+}
+
+// schedulerLookup is the baseline ranking's lookup of a candidate, which
+// must exist.
+func schedulerLookup(t *testing.T, ranking *PowerRankingSnapshot, candidate *ScheduledCandidate) *PowerRankingLookup {
+	t.Helper()
+	lookup := ranking.Lookup(candidate.Model, candidate.Effort, candidate.Harness)
+	if lookup == nil {
+		t.Fatalf("no ranking for %s", candidate.Model)
+	}
+	return lookup
+}
+
+// schedulerValue unwraps a value that must be present.
+func schedulerValue(t *testing.T, value *float64) float64 {
+	t.Helper()
+	if value == nil {
+		t.Fatal("missing value")
+	}
+	return *value
+}
+
+// schedulerCloneCandidates is Rust's Vec::clone of the candidates.
+func schedulerCloneCandidates(candidates []*ScheduledCandidate) []*ScheduledCandidate {
+	cloned := make([]*ScheduledCandidate, len(candidates))
+	for index, candidate := range candidates {
+		copied := *candidate
+		copied.Quota.Windows = slices.Clone(candidate.Quota.Windows)
+		cloned[index] = &copied
+	}
+	return cloned
+}
+
+func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefault(t *testing.T) {
+	now := int64(1_000_000)
+	ranking := PowerRankingSnapshotBaseline()
+	telemetry := QuotaTelemetrySnapshot{}
+	var candidates []*ScheduledCandidate
+	for _, c := range []struct {
+		id, model, effort string
+		price             uint32
+	}{
+		{"cheap", "gpt-6.2-sol", "medium", 100},
+		{"pricey", "gpt-6-astra", "medium", 200},
+	} {
+		candidates = append(candidates, scheduledSub(c.id, core.HarnessKindCodex, c.model, schedulerText(c.effort), schedulerU32(c.price), []client.QuotaWindow{weekWindow(100, now)}, nil, false))
+	}
+	ctx := SchedulingContext{
+		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+		Placement:       PlacementChild,
+		Category:        schedulerText("subtle"),
+		Prefer:          []string{},
+		Telemetry:       &telemetry,
+		PowerRanking:    ranking,
+		NowSeconds:      now,
+	}
+	defaultUsd := telemetry.CategoryStatsFor("subtle").MeanAPIUsd
+	sol := schedulerLookup(t, ranking, candidates[0])
+	astra := schedulerLookup(t, ranking, candidates[1])
+	solBudget := schedulerValue(t, sol.WeeklyBudgetUsd) / 2.0
+	astraBudget := schedulerValue(t, astra.WeeklyBudgetUsd)
+	masterRatio := schedulerValue(t, sol.TasksPer200Sub) / (2.0 * schedulerValue(t, astra.TasksPer200Sub))
+	scores := prepareScoredPools(schedulerCloneCandidates(candidates), &ctx)
+	weight := func(id string) float64 { return schedulerScore(t, scores, id).weight }
+	if !(math.Abs(weight("cheap")/weight("pricey")-masterRatio) < 1e-6) {
+		t.Fatalf("weight ratio %v, master %v", weight("cheap")/weight("pricey"), masterRatio)
+	}
+	cheapUsd := solBudget / weight("cheap")
+	priceyUsd := astraBudget / weight("pricey")
+	if !(cheapUsd < defaultUsd && defaultUsd < priceyUsd) {
+		t.Fatalf("cheap %v, default %v, pricey %v", cheapUsd, defaultUsd, priceyUsd)
+	}
+	if !(math.Abs(math.Sqrt(cheapUsd*priceyUsd)-defaultUsd) < 1e-6) {
+		t.Fatalf("geometric mean %v, default %v", math.Sqrt(cheapUsd*priceyUsd), defaultUsd)
+	}
+	single := prepareScoredPools(schedulerCloneCandidates(candidates[:1]), &ctx)
+	if !(math.Abs(solBudget/single[0].weight-defaultUsd) < 1e-6) {
+		t.Fatalf("single estimate %v, default %v", solBudget/single[0].weight, defaultUsd)
+	}
+
+	// With one prior placement and enough 5h headroom for two category
+	// defaults, only the cheaper cell fits when both models are offered.
+	telemetry.Windows = map[WindowKey]WindowTelemetry{}
+	telemetry.RecentPlacements = map[string][]RecentPlacement{}
+	for index, budget := range []float64{solBudget, astraBudget} {
+		candidate := candidates[index]
+		candidate.Quota.Windows = schedulerClaudeWindow(11, schedulerI64(now+3600), nil).Windows
+		ratio := 10.05 * budget / (200.0 * defaultUsd)
+		telemetry.Windows[NewWindowKey(candidate.ProfileID, *candidate.CacheIdentity, WindowKindShort5h, nil)] = WindowTelemetry{
+			FiveHourToWeeklyRatio: &ratio,
+		}
+		telemetry.RecentPlacements[candidate.ProfileID] = []RecentPlacement{{
+			Category:              "subtle",
+			Model:                 schedulerText(candidate.Model),
+			Effort:                cloneOptionalString(candidate.Effort),
+			CreatedAtEpochSeconds: now,
+		}}
+	}
+	scores = prepareScoredPools(schedulerCloneCandidates(candidates), &ctx)
+	if scores[0].item.ProfileID != "cheap" || scores[0].tier != 0 {
+		t.Fatalf("first = (%s, %d)", scores[0].item.ProfileID, scores[0].tier)
+	}
+	if scores[1].item.ProfileID != "pricey" || scores[1].tier != 1 {
+		t.Fatalf("second = (%s, %d)", scores[1].item.ProfileID, scores[1].tier)
+	}
+	if tier := prepareScoredPools(schedulerCloneCandidates(candidates[:1]), &ctx)[0].tier; tier != 1 {
+		t.Fatalf("cheap alone: tier %d", tier)
+	}
+}
+
+func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategoryScale(t *testing.T) {
+	now := int64(1_000_000)
+	ranking := PowerRankingSnapshotBaseline()
+	telemetry := QuotaTelemetrySnapshot{
+		Windows:          map[WindowKey]WindowTelemetry{},
+		RecentPlacements: map[string][]RecentPlacement{},
+		CellCosts:        map[store.CellCostKey]store.CellCostObservation{},
+	}
+	var candidates []*ScheduledCandidate
+	for _, c := range []struct {
+		id      string
+		harness core.HarnessKind
+		model   string
+		effort  string
+	}{
+		{"sol", core.HarnessKindCodex, "gpt-6.2-sol", "medium"},
+		{"kimi", core.HarnessKindKimi, "kimi-code/k3", "high"},
+	} {
+		candidates = append(candidates, scheduledSub(c.id, c.harness, c.model, schedulerText(c.effort), schedulerU32(200), []client.QuotaWindow{weekWindow(100, now)}, nil, false))
+	}
+	for _, c := range []struct {
+		category  string
+		candidate *ScheduledCandidate
+		mean      float64
+		count     int
+	}{
+		{"subtle", candidates[0], 1.41, 100},
+		{"subtle", candidates[1], 16.0, 100},
+		{"straightforward", candidates[0], 0.20, 3},
+	} {
+		telemetry.CellCosts[store.NewCellCostKey(c.category, c.candidate.Model, c.candidate.Effort)] = store.CellCostObservation{
+			TotalAPIUsd: c.mean * float64(c.count),
+			SampleCount: c.count,
+		}
+	}
+	benchmarks := make([]float64, len(candidates))
+	for index, candidate := range candidates {
+		benchmarks[index] = schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, candidate)))
+	}
+	scale := (1.41 + 16.0) / (benchmarks[0] + benchmarks[1])
+	expected := []float64{
+		(3.0*scale*benchmarks[0] + 141.0) / 103.0,
+		(3.0*scale*benchmarks[1] + 1600.0) / 103.0,
+	}
+	score := func(candidates []*ScheduledCandidate) []scoredPool[*ScheduledCandidate] {
+		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
+			ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+			Placement:       PlacementChild,
+			Category:        schedulerText("subtle"),
+			Prefer:          []string{},
+			Telemetry:       &telemetry,
+			PowerRanking:    ranking,
+			NowSeconds:      now,
+		})
+	}
+	scores := score(candidates)
+	for index, candidate := range candidates {
+		weight := schedulerScore(t, scores, candidate.ProfileID).weight
+		want := schedulerValue(t, schedulerLookup(t, ranking, candidate).WeeklyBudgetUsd) / expected[index]
+		if !(math.Abs(weight-want) < 1e-6) {
+			t.Fatalf("%s: weight %v, want %v", candidate.ProfileID, weight, want)
+		}
+	}
+
+	for _, candidate := range candidates {
+		candidate.Quota.Windows = schedulerClaudeWindow(11, schedulerI64(now+3600), nil).Windows
+	}
+	windowKey := func(candidate *ScheduledCandidate) WindowKey {
+		return NewWindowKey(candidate.ProfileID, *candidate.CacheIdentity, WindowKindShort5h, nil)
+	}
+	kimiBudget := schedulerValue(t, schedulerLookup(t, ranking, candidates[1]).WeeklyBudgetUsd)
+	kimiWindow := windowKey(candidates[1])
+	for _, c := range []struct {
+		headroomUsd  float64
+		placement    bool
+		expectedTier uint8
+	}{
+		{0.99 * expected[1], false, 1},
+		{1.01 * expected[1], false, 0},
+		{1.99 * expected[1], true, 1},
+		{2.01 * expected[1], true, 0},
+	} {
+		ratio := 0.10 * kimiBudget / c.headroomUsd
+		telemetry.Windows[kimiWindow] = WindowTelemetry{FiveHourToWeeklyRatio: &ratio}
+		if c.placement {
+			telemetry.RecentPlacements["kimi"] = []RecentPlacement{{
+				Category:              "subtle",
+				Model:                 schedulerText(candidates[1].Model),
+				Effort:                cloneOptionalString(candidates[1].Effort),
+				CreatedAtEpochSeconds: now,
+			}}
+		} else {
+			telemetry.RecentPlacements["kimi"] = []RecentPlacement{}
+		}
+		if tier := schedulerScore(t, score(candidates), "kimi").tier; tier != c.expectedTier {
+			t.Fatalf("headroom %v, placement %v: tier %d, want %d", c.headroomUsd, c.placement, tier, c.expectedTier)
+		}
+	}
+
+	telemetry.RecentPlacements["sol"] = []RecentPlacement{{
+		Category:              "straightforward",
+		Model:                 schedulerText(candidates[0].Model),
+		Effort:                cloneOptionalString(candidates[0].Effort),
+		CreatedAtEpochSeconds: now,
+	}}
+	crossCategoryUsd := (0.12 + 0.20) / 2.0
+	solBudget := schedulerValue(t, schedulerLookup(t, ranking, candidates[0]).WeeklyBudgetUsd)
+	for _, c := range []struct {
+		headroomUsd  float64
+		expectedTier uint8
+	}{
+		{expected[0] + crossCategoryUsd - 0.01, 1},
+		{expected[0] + crossCategoryUsd + 0.01, 0},
+	} {
+		ratio := 0.10 * solBudget / c.headroomUsd
+		telemetry.Windows[windowKey(candidates[0])] = WindowTelemetry{FiveHourToWeeklyRatio: &ratio}
+		if tier := schedulerScore(t, score(candidates), "sol").tier; tier != c.expectedTier {
+			t.Fatalf("headroom %v: tier %d, want %d", c.headroomUsd, tier, c.expectedTier)
+		}
+	}
+}
+
 func TestPoolFirstDrawInvarianceDeduplicatesModelsSharingOnePool(t *testing.T) {
 	now := int64(1_000_000)
 	reset := now + 3*86_400
@@ -262,7 +506,7 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	}
 	burst := []RecentPlacement{}
 	for i := int64(0); i < 30; i++ {
-		burst = append(burst, RecentPlacement{Category: "subtle", CreatedAtEpochSeconds: now - 500 + i})
+		burst = append(burst, RecentPlacement{Category: "subtle", Model: nil, Effort: nil, CreatedAtEpochSeconds: now - 500 + i})
 	}
 	telemetry.RecentPlacements["codex-hot"] = burst
 
