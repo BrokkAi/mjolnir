@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,12 +58,12 @@ func fakeCodexEnv(temp, script string) (map[string]string, string) {
 
 func codexRefreshInTemp(client **CodexUsageClient, cwd string, env map[string]string) CodexUsageStatus {
 	var prepared *quotaProgram
-	return refreshWithCacheRoot(context.Background(), client, cwd, env, CodexLauncherHost, &prepared)
+	return refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
 }
 
 func codexRefreshLoginInTemp(client **CodexUsageClient, cwd string, env map[string]string) *LoginRefreshFailure {
 	var prepared *quotaProgram
-	return refreshLoginWithCacheRoot(context.Background(), client, cwd, env, CodexLauncherHost, &prepared)
+	return refreshLoginWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
 }
 
 func codexShutdown(t *testing.T, client **CodexUsageClient) {
@@ -70,7 +71,7 @@ func codexShutdown(t *testing.T, client **CodexUsageClient) {
 	if *client == nil {
 		t.Fatal("client")
 	}
-	(*client).Shutdown(context.Background())
+	(*client).Shutdown(context.Background(), slog.Default())
 	*client = nil
 }
 
@@ -449,7 +450,7 @@ IFS= read -r line
 	launcher := codexLauncherProgram(filepath.Join(
 		core.ManagedHarnessInstallDir(codexTestCacheRoot(temp), core.HarnessKindCodex),
 		filepath.FromSlash(core.CodexCLIEntrypoint)))
-	if err := codexUsageStart(ctx, &codex, temp, env, launcher, &prepared); err != nil {
+	if err := codexUsageStart(ctx, slog.Default(), &codex, temp, env, launcher, &prepared); err != nil {
 		t.Fatalf("started client: %v", err)
 	}
 	if _, err := codexUsagePrepare(ctx, &codex); err != nil {
@@ -458,7 +459,7 @@ IFS= read -r line
 
 	stopped := codex
 	codex = nil
-	lines := stopped.shutdownWithDiagnostics(ctx)
+	lines := stopped.shutdownWithDiagnostics(ctx, slog.Default())
 
 	if len(lines) != codexStderrTailLines {
 		t.Fatalf("%d lines: %q", len(lines), lines)

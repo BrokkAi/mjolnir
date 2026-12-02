@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func TestAnAgentThatExitsWithoutAnsweringIsReportedNotAwaited(t *testing.T) {
 	directory := t.TempDir()
 	fakeGrok(directory, "#!/bin/sh\nexit 0\n")
 
-	_, err := GrokUsageQuery(context.Background(), directory, map[string]string{"PATH": directory})
+	_, err := GrokUsageQuery(context.Background(), slog.Default(), directory, map[string]string{"PATH": directory})
 
 	if err != (GrokUsageError{Kind: GrokUsageErrorClosed}) {
 		t.Fatalf("error = %#v", err)
@@ -90,7 +91,7 @@ func TestAManagedQuotaHarnessStaysLeasedUntilItsChildStops(t *testing.T) {
 	if err := session.writeMessage(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"}); err != nil {
 		t.Fatal(err)
 	}
-	session.shutdown(ctx)
+	session.shutdown(ctx, slog.Default())
 	if err := tryLock(); err != nil {
 		t.Fatalf("lease released after quota child stops: %v", err)
 	}
@@ -110,14 +111,14 @@ func TestQuotaCLISelectionSurvivesChildCwdAndInheritedHome(t *testing.T) {
 			"XDG_CACHE_HOME":       "relative-cache-is-unusable",
 			"PATH":                 strings.Join([]string{"relative", filepath.Join(root, "selected-bin")}, string(os.PathListSeparator)),
 		}
-		if _, err := GrokUsageQuery(context.Background(), filepath.Join(root, "worker"), env); err != (GrokUsageError{Kind: GrokUsageErrorClosed}) {
+		if _, err := GrokUsageQuery(context.Background(), slog.Default(), filepath.Join(root, "worker"), env); err != (GrokUsageError{Kind: GrokUsageErrorClosed}) {
 			t.Fatalf("error = %#v", err)
 		}
 		if selected, err := os.ReadFile(marker); err != nil || string(selected) != "selected" {
 			t.Fatalf("selected = %q, %v", selected, err)
 		}
 		delete(env, "PATH")
-		if _, err := GrokUsageQuery(context.Background(), filepath.Join(root, "worker"), env); err != (GrokUsageError{Kind: GrokUsageErrorClosed}) {
+		if _, err := GrokUsageQuery(context.Background(), slog.Default(), filepath.Join(root, "worker"), env); err != (GrokUsageError{Kind: GrokUsageErrorClosed}) {
 			t.Fatalf("error = %#v", err)
 		}
 		if selected, err := os.ReadFile(marker); err != nil || string(selected) != "inherited" {

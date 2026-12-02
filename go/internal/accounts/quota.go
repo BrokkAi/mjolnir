@@ -373,7 +373,7 @@ type ProbeResult struct {
 // stops the client it was made with and returns its outcome unrecorded.
 func (r ProbeResult) Discard(ctx context.Context) QuotaRefreshOutcome {
 	if r.client != nil {
-		r.client.Shutdown(ctx)
+		r.client.Shutdown(ctx, slog.Default())
 	}
 	return r.outcome
 }
@@ -447,7 +447,7 @@ func (m *QuotaManager) Forget(ctx context.Context, profileID string) {
 	delete(m.reports, profileID)
 	if client, ok := m.codexClients[profileID]; ok {
 		delete(m.codexClients, profileID)
-		client.Shutdown(ctx)
+		client.Shutdown(ctx, slog.Default())
 	}
 }
 
@@ -467,14 +467,18 @@ func (m *QuotaManager) RetainProfiles(ctx context.Context, keep map[string]struc
 // It owns the profile's cached client until FinishProbe takes it back, so the
 // caller keeps one check per profile at a time.
 //
-// Rust ties a concurrent probe's log lines to its profile with a
-// `quota_probe` span; the Go lines name the profile themselves.
+// Probes run concurrently, so Rust ties a quota client's log lines to its
+// profile with a `quota_probe` span carrying `profile_id`. Go has no span:
+// the check hands a logger carrying `profile_id` down instead, and every
+// line the check writes in this package that does not name the profile
+// itself is written through it.
 func (m *QuotaManager) StartProbe(request QuotaRefreshRequest) func(ctx context.Context) ProbeResult {
 	codexClient := m.codexClients[request.ProfileID]
 	delete(m.codexClients, request.ProfileID)
 	cacheRoot := m.cacheRoot
 	return func(ctx context.Context) ProbeResult {
-		outcome, codexClient := refreshProfileWithCacheRoot(ctx, request, codexClient, cacheRoot)
+		logger := slog.With("profile_id", quotaDisplay(request.ProfileID))
+		outcome, codexClient := refreshProfileWithCacheRoot(ctx, logger, request, codexClient, cacheRoot)
 		return ProbeResult{outcome: outcome, client: codexClient}
 	}
 }
@@ -528,7 +532,7 @@ func (m *QuotaManager) stopClientsOutsideBatch(ctx context.Context, keep map[str
 		client := m.codexClients[profileID]
 		delete(m.codexClients, profileID)
 		slog.Info("stopping the quota client of a removed profile", "profile_id", profileID)
-		client.Shutdown(ctx)
+		client.Shutdown(ctx, slog.Default())
 	}
 }
 
@@ -536,7 +540,7 @@ func (m *QuotaManager) Shutdown(ctx context.Context) {
 	clients := m.codexClients
 	m.codexClients = nil
 	for _, client := range clients {
-		client.Shutdown(ctx)
+		client.Shutdown(ctx, slog.Default())
 	}
 }
 
@@ -708,7 +712,10 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 	panic(fmt.Sprintf("unknown grant refresh %T", refresh))
 }
 
-func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshRequest, codexClient *CodexUsageClient, cacheRoot *string) (QuotaRefreshOutcome, *CodexUsageClient) {
+// refreshProfileWithCacheRoot runs one profile's quota check. logger is the
+// check's (see QuotaManager.StartProbe): the lines below that name no profile
+// of their own go through it.
+func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, request QuotaRefreshRequest, codexClient *CodexUsageClient, cacheRoot *string) (QuotaRefreshOutcome, *CodexUsageClient) {
 	cacheIdentity := request.CacheIdentity()
 	var credentialPath string
 	if request.Harness == core.HarnessKindKimi {
@@ -728,7 +735,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 	// Only the ChatGPT login uses a Codex app-server. A client cached while
 	// the profile used it is stopped here rather than handed back.
 	if _, chatGPT := request.CodexSource.(core.CodexQuotaSourceChatGptLogin); !chatGPT && codexClient != nil {
-		codexClient.Shutdown(ctx)
+		codexClient.Shutdown(ctx, logger)
 		codexClient = nil
 	}
 	credentialBefore, credentialBeforeErr := credentialMarkerFingerprint(ctx, credentialPath)
@@ -805,7 +812,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 			err = fmt.Errorf("could not read the Codex configuration: %s", source.Value)
 		default:
 			var codex CodexUsageReport
-			codex, err = refreshCodexChatGPT(ctx, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot)
+			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot)
 			if err == nil {
 				var windows []client.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
@@ -834,7 +841,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 			break
 		}
 		var claude ClaudeUsageReport
-		claude, err = ClaudeUsageQuery(ctx, sourceHome, environment)
+		claude, err = ClaudeUsageQuery(ctx, logger, sourceHome, environment)
 		if err != nil {
 			var limited ClaudeUsageErrorRateLimited
 			if errors.As(err, &limited) {
@@ -889,7 +896,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 	// an ACP billing extension, and so does Mjolnir.
 	case core.HarnessKindGrok:
 		var grok GrokUsageReport
-		grok, err = GrokUsageQuery(ctx, cwd, environment)
+		grok, err = GrokUsageQuery(ctx, logger, cwd, environment)
 		if err != nil {
 			err = errors.New(err.Error())
 			break
@@ -905,7 +912,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 		}})
 	case core.HarnessKindMuse:
 		var muse MuseUsageReport
-		muse, err = MuseUsageQuery(ctx, sourceHome, environment)
+		muse, err = MuseUsageQuery(ctx, logger, sourceHome, environment)
 		if err != nil {
 			break
 		}
@@ -992,7 +999,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 		if failure == nil {
 			failure = credentialAfterErr
 		}
-		slog.Warn("could not fingerprint quota credentials",
+		logger.Warn("could not fingerprint quota credentials",
 			"path", quotaDisplay(credentialPath),
 			"error", quotaDisplay(failure.Error()),
 		)
@@ -1007,7 +1014,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, request QuotaRefreshReques
 // refreshCodexChatGPT reads a Codex profile's ChatGPT allowance through its
 // app-server, rotating a login near its expiry first (the ChatGPT-login arm
 // of Rust's refresh_profile_with_cache_root).
-func refreshCodexChatGPT(ctx context.Context, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
+func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
 	launcher := CodexLauncherHost
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
@@ -1053,7 +1060,7 @@ func refreshCodexChatGPT(ctx context.Context, codexClient **CodexUsageClient, pr
 	var failedRotation *string
 	if codexLoginIsNearExpiry(ctx, credentialPath) {
 		startedHere := *codexClient == nil
-		failure := refreshLoginWithCacheRoot(ctx, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
+		failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
 		if failure == nil {
 			slog.Info("refreshed Codex login ahead of expiry", "profile_id", quotaDisplay(profileID))
 		} else {
@@ -1090,7 +1097,7 @@ func refreshCodexChatGPT(ctx context.Context, codexClient **CodexUsageClient, pr
 	if failedRotation != nil {
 		status = CodexUsageStatusUnavailable{Reason: *failedRotation}
 	} else {
-		status = refreshWithCacheRoot(ctx, codexClient, cwd, environment, launcher, &prepared)
+		status = refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
 	}
 	credentialGuard.Release()
 	credentialGuard = nil

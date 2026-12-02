@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -119,9 +120,9 @@ func codexStarts(log string) int {
 
 func pollCodexProfile(ctx context.Context, directory string, environment map[string]string) QuotaRefreshOutcome {
 	root := managedCodexCacheRoot(directory)
-	outcome, codexClient := refreshProfileWithCacheRoot(ctx, codexQuotaRequest(directory, environment), nil, &root)
+	outcome, codexClient := refreshProfileWithCacheRoot(ctx, slog.Default(), codexQuotaRequest(directory, environment), nil, &root)
 	if codexClient != nil {
-		codexClient.Shutdown(ctx)
+		codexClient.Shutdown(ctx, slog.Default())
 	}
 	return outcome
 }
@@ -450,7 +451,7 @@ done
 		// network.
 		"XDG_CACHE_HOME": "relative-cache-is-unusable",
 	})
-	first, codexClient := refreshProfileWithCacheRoot(t.Context(), request, nil, nil)
+	first, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 	if first.Report.Error != nil {
 		t.Fatalf("error = %q", *first.Report.Error)
 	}
@@ -460,12 +461,12 @@ done
 	if err := os.Remove(filepath.Join(directory, "codex")); err != nil {
 		t.Fatal(err)
 	}
-	second, codexClient := refreshProfileWithCacheRoot(t.Context(), request, codexClient, nil)
+	second, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, codexClient, nil)
 	// Stop the child even if the assertion below detects the regression.
 	if codexClient == nil {
 		t.Fatal("cached app-server survives")
 	}
-	codexClient.Shutdown(t.Context())
+	codexClient.Shutdown(t.Context(), slog.Default())
 	if second.Report.Error != nil {
 		t.Fatalf("error = %q", *second.Report.Error)
 	}
@@ -473,7 +474,7 @@ done
 		t.Fatalf("five hour = %#v", window)
 	}
 	// Hard-won: ce1937477: a fresh installation failure lost its actionable cause in the quota report.
-	unavailable, codexClient := refreshProfileWithCacheRoot(t.Context(), request, nil, nil)
+	unavailable, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 	if codexClient != nil {
 		t.Fatal("no client without a launcher")
 	}
@@ -497,7 +498,7 @@ func TestInheritedNativePathReportsANonUTF8QuotaHarness(t *testing.T) {
 	const childHome = "MJ_NATIVE_QUOTA_PATH_HOME"
 	if home, ok := os.LookupEnv(childHome); ok {
 		request := codexQuotaRequest(home, map[string]string{"XDG_CACHE_HOME": "relative-cache-is-unusable"})
-		outcome, codexClient := refreshProfileWithCacheRoot(t.Context(), request, nil, nil)
+		outcome, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 		if codexClient != nil {
 			t.Fatal("no client from a path CommandSpec cannot carry")
 		}
@@ -554,7 +555,7 @@ IFS= read -r line
 `)
 	request := codexQuotaRequest(directory, environment)
 	root := managedCodexCacheRoot(directory)
-	first, codexClient := refreshProfileWithCacheRoot(t.Context(), request, nil, &root)
+	first, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, &root)
 	if first.Report.Error != nil {
 		t.Fatalf("error = %q", *first.Report.Error)
 	}
@@ -564,7 +565,7 @@ IFS= read -r line
 
 	switched := request
 	switched.CodexSource = core.CodexQuotaSourceUsagePriced{Provider: "ollama"}
-	second, codexClient := refreshProfileWithCacheRoot(t.Context(), switched, codexClient, &root)
+	second, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), switched, codexClient, &root)
 	if !second.Report.IsUsagePriced() {
 		t.Fatalf("report = %#v", second.Report)
 	}
@@ -645,7 +646,7 @@ IFS= read -r line
 	environment["PATH"] = strings.Join([]string{directory, replacementBin}, string(os.PathListSeparator))
 	environment["XDG_CACHE_HOME"] = "relative-cache-is-unusable"
 
-	first, codexClient := refreshProfileWithCacheRoot(t.Context(), codexQuotaRequest(directory, environment), nil, nil)
+	first, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), codexQuotaRequest(directory, environment), nil, nil)
 	if first.Report.Error != nil {
 		t.Fatalf("error = %q", *first.Report.Error)
 	}
@@ -658,9 +659,9 @@ IFS= read -r line
 	}
 	core.InstallFakeCommand(replacementBin, "codex", script)
 	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
-	second, codexClient := refreshProfileWithCacheRoot(t.Context(), codexQuotaRequest(directory, environment), codexClient, nil)
+	second, codexClient := refreshProfileWithCacheRoot(t.Context(), slog.Default(), codexQuotaRequest(directory, environment), codexClient, nil)
 	if codexClient != nil {
-		codexClient.Shutdown(t.Context())
+		codexClient.Shutdown(t.Context(), slog.Default())
 	}
 
 	if second.Report.Error != nil {
@@ -678,7 +679,7 @@ func TestAnUnreachableGrokReportsTheFailureInsteadOfAZeroReading(t *testing.T) {
 	directory := t.TempDir()
 	core.InstallFakeCommand(directory, "grok", "#!/bin/sh\nexit 1\n")
 
-	outcome, _ := refreshProfileWithCacheRoot(t.Context(), QuotaRefreshRequest{
+	outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), QuotaRefreshRequest{
 		ProfileID:   "grok",
 		Harness:     core.HarnessKindGrok,
 		AuthScheme:  core.AuthSchemeNativeLogin{},

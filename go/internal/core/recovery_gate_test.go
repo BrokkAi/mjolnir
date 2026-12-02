@@ -526,6 +526,10 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade", "delegation delivery"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
 		}
+		// A widening that returned may not have sent its result yet; once
+		// its goroutine is settled, an empty channel means it still waits
+		// (Rust: `!widening.is_finished()`).
+		synctest.Wait()
 		if len(widening) != 0 {
 			t.Fatal("the swap did not wait for the work beside it")
 		}

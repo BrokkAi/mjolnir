@@ -5,6 +5,7 @@ package accounts
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,10 +149,10 @@ func TestPostsProfileTokenAndNativeBodyWithoutPersistingResponse(t *testing.T) {
 	writeMuseCredentials(t, first, "first-token")
 	writeMuseCredentials(t, second, "second-token")
 
-	if _, err := MuseUsageQuery(t.Context(), first, map[string]string{"TBH_MINT_BASE_URL": baseURL}); err != nil {
+	if _, err := MuseUsageQuery(t.Context(), slog.Default(), first, map[string]string{"TBH_MINT_BASE_URL": baseURL}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MuseUsageQuery(t.Context(), second, map[string]string{"TBH_MINT_BASE_URL": baseURL}); err != nil {
+	if _, err := MuseUsageQuery(t.Context(), slog.Default(), second, map[string]string{"TBH_MINT_BASE_URL": baseURL}); err != nil {
 		t.Fatal(err)
 	}
 	for home, token := range map[string]string{first: "first-token", second: "second-token"} {
@@ -199,7 +200,7 @@ func TestGateServesLastReadingWhileRateLimitedAndDedupesRefreshes(t *testing.T) 
 	gate := &museGate{}
 	start := time.Unix(1_700_000_000, 0)
 
-	report, err := queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, start)
+	report, err := queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, start)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func TestGateServesLastReadingWhileRateLimitedAndDedupesRefreshes(t *testing.T) 
 	museNoteIs(t, report.Note, nil)
 
 	// A second caller inside the minimum interval reuses the reading.
-	report, err = queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, start.Add(60*time.Second))
+	report, err = queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, start.Add(60*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestGateServesLastReadingWhileRateLimitedAndDedupesRefreshes(t *testing.T) 
 	// After the interval a 429 keeps the last windows and marks the note.
 	state.respond(http.StatusTooManyRequests, "{}")
 	limited := start.Add(minRefreshInterval + time.Second)
-	report, err = queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, limited)
+	report, err = queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, limited)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestGateServesLastReadingWhileRateLimitedAndDedupesRefreshes(t *testing.T) 
 	}
 
 	// No further network call until the backoff elapses.
-	report, err = queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, limited.Add(initialRateLimitBackoff-time.Second))
+	report, err = queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, limited.Add(initialRateLimitBackoff-time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestGateServesLastReadingWhileRateLimitedAndDedupesRefreshes(t *testing.T) 
 	// the note and the consecutive-429 count.
 	state.respond(http.StatusOK, museUsageBody())
 	recovered := limited.Add(initialRateLimitBackoff)
-	report, err = queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, recovered)
+	report, err = queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, recovered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestRateLimitWithoutAPriorReadingReportsTheRateLimitedMarker(t *testing.T) 
 	start := time.Unix(1_700_000_000, 0)
 
 	for _, at := range []time.Time{start, start.Add(60 * time.Second)} {
-		_, err := queryGated(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, at)
+		_, err := queryGated(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout, gate, at)
 		if err == nil || !strings.HasPrefix(err.Error(), "rate limited") {
 			t.Fatalf("error = %v", err)
 		}
@@ -296,7 +297,7 @@ func TestRetryAfterSecondsSetTheNextAllowedCheck(t *testing.T) {
 	gate := &museGate{}
 	start := time.Unix(1_700_000_000, 0)
 
-	if _, err := queryGated(t.Context(), home, museEndpoints(server.URL), museUsageRequestTimeout, gate, start); err == nil {
+	if _, err := queryGated(t.Context(), slog.Default(), home, museEndpoints(server.URL), museUsageRequestTimeout, gate, start); err == nil {
 		t.Fatal("a 429 without a reading is an error")
 	}
 	gate.mu.Lock()
@@ -334,13 +335,13 @@ func TestReturnsAuthStatusAndTimeoutErrorsWithoutResponseDetails(t *testing.T) {
 	home := t.TempDir()
 	writeMuseCredentials(t, home, "secret-token")
 	rejecting := &museServer{status: http.StatusUnauthorized, body: "secret-payload"}
-	_, err := queryWithTimeout(t.Context(), home, museEndpoints(spawnMuseServer(t, rejecting)), time.Second)
+	_, err := queryWithTimeout(t.Context(), slog.Default(), home, museEndpoints(spawnMuseServer(t, rejecting)), time.Second)
 	if err == nil || err.Error() != loginExpired {
 		t.Fatalf("error = %v", err)
 	}
 
 	delayed := &museServer{status: http.StatusOK, body: "{}", delay: time.Second}
-	_, err = queryWithTimeout(t.Context(), home, museEndpoints(spawnMuseServer(t, delayed)), 20*time.Millisecond)
+	_, err = queryWithTimeout(t.Context(), slog.Default(), home, museEndpoints(spawnMuseServer(t, delayed)), 20*time.Millisecond)
 	if err == nil || err.Error() != "Muse usage request timed out" {
 		t.Fatalf("error = %v", err)
 	}
@@ -407,7 +408,7 @@ func TestARejectedLoginIsRefreshedOnceUnderMusesLockAndTheQueryRetried(t *testin
 	// The recorded expiry says the token is good; the endpoint disagrees.
 	home := t.TempDir()
 	writeMuseLogin(t, home, "stale-access", farFuture)
-	usage, err := queryWithTimeout(t.Context(), home, museEndpoints(baseURL), museUsageRequestTimeout)
+	usage, err := queryWithTimeout(t.Context(), slog.Default(), home, museEndpoints(baseURL), museUsageRequestTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +465,7 @@ func TestARejectedLoginIsRefreshedOnceUnderMusesLockAndTheQueryRetried(t *testin
 	}
 	query := make(chan answer, 1)
 	go func() {
-		token, err := freshAccessToken(t.Context(), &http.Client{}, raced, baseURL, nil)
+		token, err := freshAccessToken(t.Context(), slog.Default(), &http.Client{}, raced, baseURL, nil)
 		query <- answer{token, err}
 	}()
 	select {

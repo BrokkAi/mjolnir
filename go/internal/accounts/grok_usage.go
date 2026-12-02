@@ -104,7 +104,7 @@ func (e GrokUsageError) Error() string {
 //
 // Cancelling ctx stops the agent as dropping the Rust future does, and
 // returns ctx's error.
-func GrokUsageQuery(ctx context.Context, cwd string, env map[string]string) (GrokUsageReport, error) {
+func GrokUsageQuery(ctx context.Context, logger *slog.Logger, cwd string, env map[string]string) (GrokUsageReport, error) {
 	session, err := spawnGrokUsageSession(ctx, cwd, env)
 	if err != nil {
 		return GrokUsageReport{}, err
@@ -130,7 +130,7 @@ func GrokUsageQuery(ctx context.Context, cwd string, env map[string]string) (Gro
 	case <-ctx.Done():
 		result = outcome{err: ctx.Err()}
 	}
-	session.shutdown(ctx)
+	session.shutdown(ctx, logger)
 	return result.report, result.err
 }
 
@@ -257,15 +257,15 @@ func (s *grokUsageSession) readResult(expectedID uint64) (any, error) {
 	}
 }
 
-func (s *grokUsageSession) shutdown(ctx context.Context) {
+func (s *grokUsageSession) shutdown(ctx context.Context, logger *slog.Logger) {
 	_ = s.stdin.Close()
 	if exited, _ := s.child.TryWait(); exited == nil {
 		if err := s.child.StartKill(); err != nil && !strings.Contains(err.Error(), "can't kill an exited process") {
-			slog.Warn("could not stop the Grok usage process", "error", err)
+			logger.Warn("could not stop the Grok usage process", "error", err)
 		}
 	}
 	if _, err := s.child.Wait(context.WithoutCancel(ctx)); err != nil {
-		slog.Warn("could not reap the Grok usage process", "error", err)
+		logger.Warn("could not reap the Grok usage process", "error", err)
 	}
 	_ = s.stderrPipe.Close()
 	s.child.Close()

@@ -206,7 +206,7 @@ func (c *CodexUsageClient) refreshToken(ctx context.Context) error {
 	return classifyAccount(account)
 }
 
-func (c *CodexUsageClient) query(ctx context.Context) (CodexUsageReport, error) {
+func (c *CodexUsageClient) query(ctx context.Context, logger *slog.Logger) (CodexUsageReport, error) {
 	accountID, err := c.sendRequest(ctx, "account/read", map[string]any{"refreshToken": false})
 	if err != nil {
 		return CodexUsageReport{}, err
@@ -230,7 +230,7 @@ func (c *CodexUsageClient) query(ctx context.Context) (CodexUsageReport, error) 
 	if plan, ok := jvStr(jvPointer(account, "account", "planType")); ok {
 		accountPlan = &plan
 	}
-	return parseCodexReport(limits, accountPlan)
+	return parseCodexReport(logger, limits, accountPlan)
 }
 
 func (c *CodexUsageClient) sendRequest(ctx context.Context, method string, params any) (uint64, error) {
@@ -284,9 +284,9 @@ func (c *CodexUsageClient) readResult(ctx context.Context, expectedID uint64) (a
 // shutdownWithDiagnostics stops app-server and returns the end of its
 // stderr. Waiting for the reader to reach end of stream keeps lines that
 // were still in the pipe when the failed answer arrived.
-func (c *CodexUsageClient) shutdownWithDiagnostics(ctx context.Context) []string {
+func (c *CodexUsageClient) shutdownWithDiagnostics(ctx context.Context, logger *slog.Logger) []string {
 	tail := c.stderr
-	reader := c.stop(ctx)
+	reader := c.stop(ctx, logger)
 	// A process app-server started could still hold the pipe open.
 	timer := time.NewTimer(codexStderrDrainTimeout)
 	defer timer.Stop()
@@ -297,25 +297,27 @@ func (c *CodexUsageClient) shutdownWithDiagnostics(ctx context.Context) []string
 	return tail.snapshot()
 }
 
-// Shutdown stops the app-server and reaps it.
-func (c *CodexUsageClient) Shutdown(ctx context.Context) {
-	c.stop(ctx)
+// Shutdown stops the app-server and reaps it. logger is the quota check's
+// when one stops the client, and the default logger otherwise (see
+// QuotaManager.StartProbe).
+func (c *CodexUsageClient) Shutdown(ctx context.Context, logger *slog.Logger) {
+	c.stop(ctx, logger)
 }
 
 // stop stops the process and hands back its stderr reader, which ends on
 // its own once the pipe closes.
-func (c *CodexUsageClient) stop(ctx context.Context) *core.JoinHandle[struct{}] {
+func (c *CodexUsageClient) stop(ctx context.Context, logger *slog.Logger) *core.JoinHandle[struct{}] {
 	// Closing stdin asks app-server to stop. The quota process is always
 	// launched directly (never through npx), so killing the recorded child
 	// is sufficient if it does not notice EOF promptly.
 	_ = c.stdin.Close()
 	if exited, _ := c.child.TryWait(); exited == nil {
 		if err := c.child.StartKill(); err != nil && !strings.Contains(err.Error(), "can't kill an exited process") {
-			slog.Warn("could not stop the Codex quota process", "error", err)
+			logger.Warn("could not stop the Codex quota process", "error", err)
 		}
 	}
 	if _, err := c.child.Wait(context.WithoutCancel(ctx)); err != nil {
-		slog.Warn("could not reap the Codex quota process", "error", err)
+		logger.Warn("could not reap the Codex quota process", "error", err)
 	}
 	c.child.Close()
 	// The installation's leases stay held until the child has stopped.
@@ -420,10 +422,10 @@ func codexParseResponse(message any, expectedID uint64) (any, bool, error) {
 // codexUsageStart starts the client when there is none for launcher.
 // Installation is preparation, outside the app-server request deadline.
 // A prepared program is taken over by the client it starts.
-func codexUsageStart(ctx context.Context, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) error {
+func codexUsageStart(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) error {
 	if stale := *client; stale != nil && !stale.matchesLauncher(launcher) {
 		*client = nil
-		stale.Shutdown(ctx)
+		stale.Shutdown(ctx, logger)
 	}
 	if *client != nil {
 		return nil
@@ -461,14 +463,14 @@ func codexUsagePrepare(ctx context.Context, client **CodexUsageClient) (*CodexUs
 // discardFailedClient drops a client the failure says is no longer usable,
 // logging what its app-server wrote to stderr so the cause is not lost with
 // the process.
-func discardFailedClient(ctx context.Context, client **CodexUsageClient, replaceable bool) {
+func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) {
 	stale := *client
 	if !replaceable || stale == nil {
 		return
 	}
 	*client = nil
-	if diagnostics := stale.shutdownWithDiagnostics(ctx); len(diagnostics) > 0 {
-		slog.Warn("Codex quota process diagnostics before restart", "stderr", strings.Join(diagnostics, "\n"))
+	if diagnostics := stale.shutdownWithDiagnostics(ctx, logger); len(diagnostics) > 0 {
+		logger.Warn("Codex quota process diagnostics before restart", "stderr", strings.Join(diagnostics, "\n"))
 	}
 }
 
@@ -484,8 +486,8 @@ type codexRequestOutcome struct {
 // the deadline. A request still running at the deadline is abandoned with
 // its client, which the caller then discards; the client is stopped before
 // this returns, so the abandoned request ends with its pipes.
-func codexBoundedRequest(ctx context.Context, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
-	if err := codexUsageStart(ctx, client, cwd, env, launcher, prepared); err != nil {
+func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
+	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared); err != nil {
 		return codexRequestOutcome{err: err}
 	}
 	// The request works on its own copy of the slot, so discarding the
@@ -507,7 +509,7 @@ func codexBoundedRequest(ctx context.Context, client **CodexUsageClient, cwd str
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	discardFailedClient(ctx, client, true)
+	discardFailedClient(ctx, logger, client, true)
 	// The stopped process closed the pipes the request was using.
 	<-done
 	return codexRequestOutcome{timedOut: true}
@@ -516,21 +518,21 @@ func codexBoundedRequest(ctx context.Context, client **CodexUsageClient, cwd str
 // refreshWithCacheRoot refreshes a persistent app-server client, recreating
 // it after transport or protocol failures. Calls are made serially by the
 // session worker.
-func refreshWithCacheRoot(ctx context.Context, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) CodexUsageStatus {
+func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) CodexUsageStatus {
 	var report CodexUsageReport
-	outcome := codexBoundedRequest(ctx, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
 		var err error
-		report, err = ready.query(ctx)
+		report, err = ready.query(ctx, logger)
 		return err
 	})
 	if outcome.timedOut {
-		slog.Warn("codex quota query timed out")
+		logger.Warn("codex quota query timed out")
 		return CodexUsageStatusUnavailable{Reason: "request timed out"}
 	}
 	if outcome.err != nil {
 		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, client, failure.needsFreshClient())
-		slog.Warn("codex quota query failed: " + failure.Error())
+		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+		logger.Warn("codex quota query failed: " + failure.Error())
 		return CodexUsageStatusUnavailable{Reason: failure.unavailableReason()}
 	}
 	return CodexUsageStatusAvailable{Report: report}
@@ -565,8 +567,8 @@ func (f *LoginRefreshFailure) Error() string { return f.Detail }
 // expiry at the same instant both try to spend the same token, one wins, and
 // the loser's turn dies. Rotating early on the host, so the sync can push
 // the new file, keeps container copies away from that instant.
-func refreshLoginWithCacheRoot(ctx context.Context, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) *LoginRefreshFailure {
-	outcome := codexBoundedRequest(ctx, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
+func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) *LoginRefreshFailure {
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
 		return ready.refreshToken(ctx)
 	})
 	if outcome.timedOut {
@@ -574,7 +576,7 @@ func refreshLoginWithCacheRoot(ctx context.Context, client **CodexUsageClient, c
 	}
 	if outcome.err != nil {
 		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, client, failure.needsFreshClient())
+		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
 		return &LoginRefreshFailure{Detail: failure.Error(), Reason: failure.unavailableReason()}
 	}
 	return nil
@@ -715,7 +717,7 @@ func classifyAccount(result any) error {
 	return codexQueryError{kind: codexQueryUnsupportedAccount}
 }
 
-func parseCodexReport(result any, accountPlan *string) (CodexUsageReport, error) {
+func parseCodexReport(logger *slog.Logger, result any, accountPlan *string) (CodexUsageReport, error) {
 	var report *CodexUsageReport
 	if buckets, ok := jvGet(result, "rateLimitsByLimitId"); ok {
 		if _, isObject := buckets.(jsonvalue.Object); isObject {
@@ -736,7 +738,7 @@ func parseCodexReport(result any, accountPlan *string) (CodexUsageReport, error)
 		if count, ok := jvU64(jvGet(credits, "availableCount")); ok {
 			report.BankedResets = &count
 		} else {
-			slog.Warn("Codex usage returned malformed reset-credit metadata")
+			logger.Warn("Codex usage returned malformed reset-credit metadata")
 		}
 	}
 	return *report, nil
