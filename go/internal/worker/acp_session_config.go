@@ -121,7 +121,6 @@ func resolveSessionConfigRecovery(
 	spec *LaunchSpec,
 	events chan<- core.RuntimeEvent,
 	configOptions *[]schema.SessionConfigOption,
-	grokModels *core.GrokModelState,
 	pending **CommandLoopQuestion,
 	idle bool,
 	elicitationID string,
@@ -164,7 +163,7 @@ func resolveSessionConfigRecovery(
 	}
 	var applied, refused []string
 	for _, selector := range chosen {
-		value, err := applySessionSelector(ctx, connection, sessionID, configOptions, grokModels, spec.Harness, selector.key, selector.value)
+		value, err := applySessionSelector(ctx, connection, sessionID, configOptions, spec.Harness, selector.key, selector.value)
 		if err != nil {
 			refused = append(refused, fmt.Sprintf("%s %s (%s)", selector.key, sessionConfigDebugString(selector.value), err))
 			continue
@@ -199,13 +198,12 @@ func resolveSessionConfigRecovery(
 }
 
 // applySessionSelector applies one selector change and returns the value the
-// session now uses. A nil grokModels is a session without Grok's model state.
+// session now uses.
 func applySessionSelector(
 	ctx context.Context,
 	connection *acp.Connection,
 	sessionID schema.SessionId,
 	options *[]schema.SessionConfigOption,
-	grokModels *core.GrokModelState,
 	harness core.HarnessKind,
 	key string,
 	value string,
@@ -215,13 +213,6 @@ func applySessionSelector(
 	// legacy `session/setModel` path is rejected as `invalid_target`; leaving
 	// it alone is the only operation needed to select the advertised default.
 	if harness == core.HarnessKindMuse && key == "model" && museImplicitDefault(*options, value) {
-		return value, nil
-	}
-	if grokModels != nil && core.GrokHandlesConfigKey(key) {
-		if err := core.GrokApplyModelChange(ctx, connection, sessionID, grokModels, key, value); err != nil {
-			return "", sessionConfigCallError(err)
-		}
-		core.GrokMergeConfigOptions(options, grokModels)
 		return value, nil
 	}
 	return setSessionConfig(ctx, connection, sessionID, options, harness, key, value)

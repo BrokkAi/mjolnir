@@ -256,7 +256,6 @@ type servedSession struct {
 	sessionID          schema.SessionId
 	configOptions      []schema.SessionConfigOption
 	modes              *schema.SessionModeState
-	grokModels         *core.GrokModelState
 	enforcement        *core.ExecutionEnforcement
 	steeringSupported  bool
 	opencodeWholeTurns bool
@@ -350,11 +349,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	opencodeWholeTurns := harness == core.HarnessKindOpenCode && ReportsWholeTurns(agentVersion)
 	antigravityWholeTurns := harness == core.HarnessKindAntigravity && AntigravityUsageReportsWholeTurns(agentVersion)
 
-	// Grok Build publishes its catalogue here rather than as `configOptions`.
-	var grokModels *core.GrokModelState
-	if harness == core.HarnessKindGrok {
-		grokModels = core.GrokModelStateOf(initialized.Meta)
-	}
 	connected := core.RuntimeEventConnected{
 		ProtocolVersion:   &initialized.ProtocolVersion,
 		Capabilities:      agentCapabilities,
@@ -545,11 +539,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		} else {
 			// The replay boundary, including its `ReplayCommit`, was already
 			// decided where the load response arrived.
-			if grokModels != nil {
-				if fresh := core.GrokModelStateOf(reloadedMeta); fresh != nil {
-					*grokModels = *fresh
-				}
-			}
 			if capability != nil && reloadedMeta != nil {
 				if err := publish(ctx, spec, events, reloadedMeta); err != nil {
 					return nil, err
@@ -581,13 +570,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		if capability != nil && created.Meta != nil {
 			if err := publish(ctx, spec, events, created.Meta); err != nil {
 				return nil, err
-			}
-		}
-		// A session may open on a different model than the agent-wide
-		// default, so a fresher catalogue on the session wins.
-		if grokModels != nil {
-			if fresh := core.GrokModelStateOf(created.Meta); fresh != nil {
-				*grokModels = *fresh
 			}
 		}
 		sessionID, configOptions, modes = created.SessionID, created.ConfigOptions, created.Modes
@@ -639,12 +621,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if configOptions == nil {
 		configOptions = []schema.SessionConfigOption{}
 	}
-	// Grok Build publishes model selection through its legacy catalogue.
-	// Keep any standard selectors it also returns while projecting
-	// model/effort into the shape the rest of Hel reads.
-	if grokModels != nil {
-		core.GrokMergeConfigOptions(&configOptions, grokModels)
-	}
 	// Model selection can replace the effort catalogue. Both must be restored
 	// before SessionConfigured releases queued prompts. They are restored
 	// before the execution mode, because a harness judges a mode against the
@@ -668,7 +644,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 				continue
 			}
 			key, value := selector.key, *selector.value
-			applied, err := applySessionSelector(ctx, connection, sessionID, &configOptions, grokModels, harness, key, value)
+			applied, err := applySessionSelector(ctx, connection, sessionID, &configOptions, harness, key, value)
 			if err == nil && applied != value {
 				normalizedSelectors = append(normalizedSelectors, sessionConfigSelector{key: key, value: applied})
 			}
@@ -693,7 +669,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if reset != nil {
 		for _, selector := range reset.Selectors {
 			key, value := selector[0], selector[1]
-			_, err := applySessionSelector(ctx, connection, sessionID, &configOptions, grokModels, harness, key, value)
+			_, err := applySessionSelector(ctx, connection, sessionID, &configOptions, harness, key, value)
 			if err == nil {
 				continue
 			}
@@ -859,7 +835,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		sessionID:             sessionID,
 		configOptions:         configOptions,
 		modes:                 modes,
-		grokModels:            grokModels,
 		enforcement:           enforcement,
 		steeringSupported:     steeringSupported,
 		opencodeWholeTurns:    opencodeWholeTurns,
@@ -1141,7 +1116,7 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 	}
 	previousModel, hadModel := sessionModel(s.configOptions)
 	answer, handled, err = resolveSessionConfigRecovery(s.ctx, s.connection, s.sessionID, spec, s.events,
-		&s.configOptions, s.grokModels, &s.configRecovery, true, request.ElicitationID, &request.Response)
+		&s.configOptions, &s.configRecovery, true, request.ElicitationID, &request.Response)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,13 +1148,12 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
 	previousModel, hadModel := sessionModel(s.configOptions)
-	grokModelChange := s.grokModels != nil && core.GrokHandlesConfigKey(key)
 	// A model change, even one the bridge then refuses and rolls back, can
 	// move the bridge's mode, so the policy follows it.
 	option := core.FindSessionConfigOption(s.configOptions, key)
 	modelChange := (option != nil && option.Category != nil && *option.Category == schema.SessionConfigOptionCategoryModel) ||
 		key == "model"
-	applied, err := applySessionSelector(s.ctx, s.connection, s.sessionID, &s.configOptions, s.grokModels, spec.Harness, key, value)
+	applied, err := applySessionSelector(s.ctx, s.connection, s.sessionID, &s.configOptions, spec.Harness, key, value)
 	if err == nil {
 		model, hasModel := sessionModel(s.configOptions)
 		if modelChange || model != previousModel || hasModel != hadModel {
@@ -1194,9 +1168,6 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 		return s.emit(core.RuntimeEventConfigApplied{
 			RequestID: request.RequestID, Key: key, Value: applied, ConfigOptions: cloneConfigOptions(s.configOptions),
 		})
-	}
-	if grokModelChange && core.GrokResponseWasLost(err) {
-		return fmt.Errorf("Grok model change response was lost; reload the session to reconcile its model state: %w", err)
 	}
 	if modelChange {
 		if err := reconcileExecutionPolicy(s.ctx, s.connection, s.sessionID, spec.Harness, s.enforcement,
@@ -1829,7 +1800,7 @@ func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation)
 		return answer, nil
 	}
 	answer, handled, err = resolveSessionConfigRecovery(s.ctx, s.connection, s.sessionID, s.spec, s.events,
-		&s.configOptions, s.grokModels, &s.configRecovery, false, request.ElicitationID, &request.Response)
+		&s.configOptions, &s.configRecovery, false, request.ElicitationID, &request.Response)
 	if err != nil {
 		return nil, err
 	}

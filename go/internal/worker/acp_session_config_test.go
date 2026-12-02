@@ -385,6 +385,86 @@ func sessionConfigModel(saved *Shared[core.AcceptedSessionConfig]) string {
 	return "<none>"
 }
 
+func TestGrokNativeSessionConfigHasOneEffortSelectorAndUsesItsWireID(t *testing.T) {
+	root := t.TempDir()
+	recording := filepath.Join(root, "grok-opens.jsonl")
+	fixture, err := os.ReadFile(filepath.Join("testdata", "acp", "project-memory", "grok-opens.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recording, fixture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := sessionConfigScript(t, root, "grok.py", `
+import json, sys
+with open(sys.argv[1]) as recording:
+    replies = {entry['method']: entry['result'] for entry in map(json.loads, recording)}
+options = replies['session/new']['configOptions']
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'method' not in request or 'id' not in request:
+        continue
+    method = request['method']
+    if method == 'session/set_config_option':
+        params = request['params']
+        assert params['sessionId'] == replies['session/new']['sessionId'], params
+        assert params['configId'] == 'reasoning_effort', params
+        assert params['value'] in ('medium', 'low'), params
+        effort = next(option for option in options if option['id'] == 'reasoning_effort')
+        effort['currentValue'] = params['value']
+        result = {'configOptions': options}
+    else:
+        result = replies[method]
+    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
+`)
+	spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{})
+	spec.Harness = core.HarnessKindGrok
+	spec.ResumeSession = nil
+	spec.Args = append(spec.Args, recording)
+	runtime := acpFeaturesStart(spec)
+configured:
+	for {
+		switch event := sessionConfigNext(t, runtime.events).(type) {
+		case core.RuntimeEventSessionConfigured:
+			ids := make([]string, 0, len(event.ConfigOptions))
+			for _, option := range event.ConfigOptions {
+				ids = append(ids, string(option.ID))
+			}
+			if !slices.Equal(ids, []string{"model", "reasoning_effort"}) {
+				t.Fatalf("selectors %q", ids)
+			}
+			break configured
+		case core.RuntimeEventStopped:
+			t.Fatal("Grok stopped before configuration completed")
+		}
+	}
+	for _, change := range [][2]string{{"reasoning_effort", "medium"}, {"effort", "low"}} {
+		key, wanted := change[0], change[1]
+		runtime.commands <- CommandRequestSetConfig{RequestID: key, Key: key, Value: wanted}
+	applied:
+		for {
+			switch event := sessionConfigNext(t, runtime.events).(type) {
+			case core.RuntimeEventConfigApplied:
+				if event.RequestID != key {
+					t.Fatalf("request %q, want %q", event.RequestID, key)
+				}
+				if event.Value != wanted {
+					t.Fatalf("%s applied %q, want %q", key, event.Value, wanted)
+				}
+				if current := core.ConfigCurrentValue(event.ConfigOptions, "effort"); current == nil || *current != wanted {
+					t.Fatalf("%s: effort reads %v, want %q", key, current, wanted)
+				}
+				break applied
+			case core.RuntimeEventCommandRejected:
+				t.Fatal(event.Message)
+			case core.RuntimeEventStopped:
+				t.Fatalf("Grok stopped before applying %s", key)
+			}
+		}
+	}
+	runtime.stop(t)
+}
+
 // Hard-won: 21f785d: an effort response replaced the accepted picker model with a transcript ID.
 func TestAcceptedSelectorsSurviveBridgeAndWorkerRestartsBeforeTheNextPrompt(t *testing.T) {
 	root := t.TempDir()
