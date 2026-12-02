@@ -24,6 +24,8 @@ To see it working at the end: start an isolated Mjolnir instance, create a Claud
   - mj-controller passes 2,197 tests. One fails on this host: `installed_digest_matches_bytes_on_linux_and_darwin_with_quoted_paths` runs `shasum`, which is not installed here, and it predates this change (221e1343e).
   - slopcop reports no new findings with the analysis complete.
   - The end-to-end scenario passed again with `mj` and the worker rebuilt from the final tree.
+- [x] (2026-12-02) Milestone 1 superseded. #1670 (0fc96c573, 2026-11-23) deleted `containers/Containerfile.agent-dev`, and the session-base image that replaced it carries only Node.js and the harnesses, so a session's `slopcop` exited 127 again. Like the other tools that left the image, slopcop now comes from the project's mise recipe: `"github:BrokkAi/slopcop" = "0.0.31"` in `mise.toml`, with per-platform checksums in `mise.lock`. A first attempt that baked it into session-base (d2a971317) was reverted (84c034410).
+- [ ] Open: a session's `PATH` puts the mise shims ahead of the worker's credential wrappers, so a plain `slopcop` (and `gh`) runs the mise-installed binary directly and skips the wrapper that supplies the synced login.
 - [ ] Not done here: installing slopcop on raw SSH targets, which also receive the login but have no binary unless the person installed one, and the other harnesses (#1398 to #1404).
 - [ ] Outcomes & Retrospective.
 

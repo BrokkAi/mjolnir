@@ -180,6 +180,53 @@ version = "0.6.14"
 backend = "cargo:flamegraph"
 specifiers = ["0.6.14"]
 
+[[tools."github:BrokkAi/slopcop"]]
+version = "0.0.31"
+backend = "github:BrokkAi/slopcop"
+specifiers = ["0.0.31"]
+
+[tools."github:BrokkAi/slopcop"."platforms.linux-arm64"]
+checksum = "sha256:981db192455ce85653777dae5c2f1a76df6977ab4afb63682d7d599ee7fd5ead"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595689"
+
+[tools."github:BrokkAi/slopcop"."platforms.linux-arm64-musl"]
+checksum = "sha256:981db192455ce85653777dae5c2f1a76df6977ab4afb63682d7d599ee7fd5ead"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595689"
+
+[tools."github:BrokkAi/slopcop"."platforms.linux-x64"]
+checksum = "sha256:31c48b2dd12bfe9f033c9d0da115ae3d6aa17eb92c4903ddc888ddc50e693dbf"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595687"
+
+[tools."github:BrokkAi/slopcop"."platforms.linux-x64-musl"]
+checksum = "sha256:31c48b2dd12bfe9f033c9d0da115ae3d6aa17eb92c4903ddc888ddc50e693dbf"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595687"
+
+[tools."github:BrokkAi/slopcop"."platforms.macos-arm64"]
+checksum = "sha256:1b9ef7c51838e55842404da4999473bb555e7dee9bcd07c43347f58f1cd22092"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595681"
+
+[tools."github:BrokkAi/slopcop"."platforms.macos-x64"]
+checksum = "sha256:a8bfffdb0e3c2451121d3cefe7d83c4c9ba98e6e01b9e9e2e2bd23e7ee56fe19"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595696"
+
+[tools."github:BrokkAi/slopcop"."platforms.windows-x64"]
+checksum = "sha256:cc93ecf507f1207acbb2f31a941c42986965c23632e8b7610e3ec8c5a6aafe79"
+checksum_source = "mise-versions"
+url = "https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/slopcop_v0.0.31_windows_amd64.zip"
+url_api = "https://api.github.com/repos/BrokkAi/slopcop/releases/assets/817595778"
+
 [[tools.go]]
 version = "1.27.3"
 backend = "core:go"

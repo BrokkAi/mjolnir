@@ -9,6 +9,9 @@
 # Ubuntu Noble's apt gh is 2.45.0, which fails against GitHub's sunset
 # projectCards GraphQL field (fixed in gh 2.82.1).
 "aqua:cli/cli" = "2.105.0"
+# slopcop runs SlopCop checks with the login Mjolnir syncs into the session.
+# It is not in the aqua registry, so it comes from its GitHub releases.
+"github:BrokkAi/slopcop" = "0.0.31"
 "cargo:cargo-nextest" = "0.9.143"
 "cargo:cargo-llvm-cov" = "0.8.7"
 "cargo:flamegraph" = "0.6.14"
