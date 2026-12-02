@@ -22,7 +22,9 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -849,11 +851,17 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if command.list {
 			mode = checkpoint.FetchModeListing
 		}
+		// An older worker never wrote this file. `--temp` then keeps
+		// today's rule: this process's temporary directory and `/tmp`.
+		roots := command.roots
+		if sessionTemp, ok := recordedSessionTempDir(); ok {
+			roots = append(slices.Clone(roots), sessionTemp)
+		}
 		spool, err := checkpoint.CreateFetchSpool()
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(command.path, command.roots, command.temp, mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(command.path, roots, command.temp, mode, spool)
 		if err != nil {
 			return exportError(err)
 		}
@@ -937,6 +945,75 @@ func pushError(err checkpoint.PushBranchError) error {
 	default:
 		return err
 	}
+}
+
+// sessionTempDirFile is the file name, beside the installed `hel`, of the
+// session temporary directory.
+const sessionTempDirFile = "session-temp-dir"
+
+// sessionTemporaryDirectory is the temporary directory the session worker
+// will run with.
+//
+// This follows the same variable order as Rust's `std::env::temp_dir`, but
+// reads the login environment the session owner just resolved. It does not
+// read the process that happens to be serving a fetch.
+func sessionTemporaryDirectory(environment harnessinstall.LoginEnvironmentEnvironment) string {
+	named := func(name string) (string, bool) {
+		value, ok := environment[name]
+		return value, ok && value != ""
+	}
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{"TMP", "TEMP", "USERPROFILE"} {
+			if directory, ok := named(name); ok {
+				return directory
+			}
+		}
+		return `C:\Windows\Temp`
+	}
+	if directory, ok := named("TMPDIR"); ok {
+		return directory
+	}
+	return "/tmp"
+}
+
+// recordSessionTempDir writes the session's temporary directory beside the
+// worker binary in root. Only the Unix login re-exec calls it.
+func recordSessionTempDir(root string, environment harnessinstall.LoginEnvironmentEnvironment) error {
+	directory := sessionTemporaryDirectory(environment)
+	if !utf8.ValidString(directory) {
+		return errors.New("session temporary directory is not UTF-8")
+	}
+	if err := core.AtomicWrite(filepath.Join(root, sessionTempDirFile), []byte(directory+"\n")); err != nil {
+		return fmt.Errorf("record the session temporary directory: %w", err)
+	}
+	return nil
+}
+
+// recordedSessionTempDir is the session temporary directory recorded next to
+// this worker binary.
+//
+// `argv[0]` is `{worker root}/hel` even when that path is a symlink. The
+// file is absent when an older worker started the session.
+func recordedSessionTempDir() (string, bool) {
+	if len(os.Args) == 0 {
+		return "", false
+	}
+	// Rust's `Path::parent` is absent for a root, where filepath.Dir
+	// returns the root itself.
+	argv0 := os.Args[0]
+	installDir := filepath.Dir(argv0)
+	if !filepath.IsAbs(installDir) || installDir == filepath.Clean(argv0) {
+		return "", false
+	}
+	text, err := os.ReadFile(filepath.Join(installDir, sessionTempDirFile))
+	if err != nil || !utf8.Valid(text) {
+		return "", false
+	}
+	directory := strings.TrimSpace(string(text))
+	if directory == "" {
+		return "", false
+	}
+	return directory, true
 }
 
 // writeStdout writes an export payload to standard output unchanged. A diff
