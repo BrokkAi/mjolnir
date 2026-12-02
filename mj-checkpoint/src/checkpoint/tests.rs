@@ -495,10 +495,37 @@ fn an_antigravity_checkpoint_keeps_the_live_conversation_and_follows_the_workspa
         "brain/other/.system_generated/steps/2/output.txt",
         "another conversation's output",
     );
-    // The conversation's own files: the full output its database points at.
+    // The conversation's own files: top-level transcripts and user artifacts
+    // are kept, while agy's unbounded `.system_generated/` runtime clutter
+    // (per-step tool outputs, chunked logs, dead task logs, delivered messages,
+    // and nested task `.system_generated/` dirs) stays out of checkpoints.
+    write(
+        &format!("brain/{NATIVE}/.system_generated/logs/transcript.jsonl"),
+        "compact transcript",
+    );
+    write(
+        &format!("brain/{NATIVE}/.system_generated/logs/transcript_full.jsonl"),
+        "full transcript",
+    );
+    write(
+        &format!("brain/{NATIVE}/.system_generated/logs/chunks/transcript/0001.jsonl"),
+        "chunked copy",
+    );
     write(
         &format!("brain/{NATIVE}/.system_generated/steps/2/output.txt"),
-        "the full output",
+        "per-step tool output",
+    );
+    write(
+        &format!("brain/{NATIVE}/.system_generated/tasks/task-1.log"),
+        "dead background task",
+    );
+    write(
+        &format!("brain/{NATIVE}/.system_generated/messages/m1.json"),
+        "delivered message",
+    );
+    write(
+        &format!("brain/{NATIVE}/task-1/.system_generated/messages/m2.json"),
+        "nested task message",
     );
     write(&format!("brain/{NATIVE}/notes/plan.md"), "an artifact");
 
@@ -518,7 +545,8 @@ fn an_antigravity_checkpoint_keeps_the_live_conversation_and_follows_the_workspa
     assert_eq!(
         native,
         [
-            format!("antigravity-cli/brain/{NATIVE}/.system_generated/steps/2/output.txt"),
+            format!("antigravity-cli/brain/{NATIVE}/.system_generated/logs/transcript.jsonl"),
+            format!("antigravity-cli/brain/{NATIVE}/.system_generated/logs/transcript_full.jsonl"),
             format!("antigravity-cli/brain/{NATIVE}/notes/plan.md"),
             format!("antigravity-cli/conversations/{NATIVE}.db"),
         ]
@@ -604,10 +632,22 @@ fn an_antigravity_checkpoint_keeps_the_live_conversation_and_follows_the_workspa
     assert_eq!(record, antigravity_workspace_record(NATIVE, &[&new_uri]));
     assert_eq!(
         fs::read_to_string(retained.join(format!(
-            "antigravity-cli/brain/{NATIVE}/.system_generated/steps/2/output.txt"
+            "antigravity-cli/brain/{NATIVE}/.system_generated/logs/transcript_full.jsonl"
         )))
         .unwrap(),
-        "the full output"
+        "full transcript"
+    );
+    assert_eq!(
+        fs::read_to_string(retained.join(format!("antigravity-cli/brain/{NATIVE}/notes/plan.md")))
+            .unwrap(),
+        "an artifact"
+    );
+    assert!(
+        !retained
+            .join(format!(
+                "antigravity-cli/brain/{NATIVE}/.system_generated/steps/2/output.txt"
+            ))
+            .exists()
     );
     drop(restored);
 
