@@ -455,7 +455,7 @@ func TestDetachingRetiresInheritedInputEvenAfterTheComposerIsCleared(t *testing.
 			dtEqual(t, drafts[0].Source, "tui-client-a")
 			dtEqual(t, drafts[0].OwnerPid, dtPtr(uint32(1234)))
 			// Explicit recovery is still supported after retiring the seed.
-			recovered := dtMust(readDetachedDraftAt(database, drafts[0].ID))
+			recovered := dtSome(dtMust(readDetachedDraftAt(database, drafts[0].ID)))
 			dtEqual(t, recovered.SessionID, record.ID)
 			dtEqual(t, recovered.Text, current)
 			dtTrue(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput == "")
@@ -614,11 +614,11 @@ func TestTerminalDraftRecoveryMakesAnIdenticalSelfTransferVisible(t *testing.T) 
 	}
 	dtOK(t, save(1, "seed", nil))
 	draftID := dtMust(listDetachedDraftsAt(database, workspace.ID))[0].ID
-	recovered := dtMust(readDetachedDraftAt(database, draftID))
+	recovered := dtSome(dtMust(readDetachedDraftAt(database, draftID)))
 	dtEqual(t, recovered.SessionID, record.ID)
 	dtEqual(t, recovered.Text, "seed")
 
-	dtEqual(t, dtMust(readDetachedDraftAt(database, draftID)), recovered)
+	dtEqual(t, dtSome(dtMust(readDetachedDraftAt(database, draftID))), recovered)
 	dtMust(discardDetachedDraftsAt(database, workspace.ID, &draftID))
 
 	// A retry or identical newer save must leave the recovered source hidden.

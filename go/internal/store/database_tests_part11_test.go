@@ -1317,14 +1317,13 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	for _, id := range []string{revisioned, legacy} {
 		sources = append(sources, core.RetiredDetachedDraft{
 			DraftID:  id,
-			Revision: dtMust(readDetachedDraftAt(path, id)).Revision,
+			Revision: dtSome(dtMust(readDetachedDraftAt(path, id))).Revision,
 		})
 	}
 
 	dtOK(t, save(connection, "destination", 3, "merged", slices.Clone(sources)))
 	for _, source := range sources {
-		_, err := readDetachedDraftAt(path, source.DraftID)
-		dtOK(t, err)
+		dtTrue(t, dtMust(readDetachedDraftAt(path, source.DraftID)) != nil)
 	}
 
 	_, err := connection.Exec(`CREATE TEMP TRIGGER refuse_legacy_retirement BEFORE DELETE ON detached_drafts
@@ -1332,8 +1331,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtOK(t, err)
 	dtTrue(t, save(connection, "destination", 4, "merged", slices.Clone(sources)) != nil)
 	for _, source := range sources {
-		_, err := readDetachedDraftAt(path, source.DraftID)
-		dtOK(t, err)
+		dtTrue(t, dtMust(readDetachedDraftAt(path, source.DraftID)) != nil)
 	}
 	dtTrue(t, slices.ContainsFunc(dtMust(listDetachedDraftsAt(path, workspace.ID)), func(draft core.DetachedDraft) bool {
 		return draft.Source == "destination" && draft.Text == "old composer"
@@ -1346,7 +1344,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtOK(t, save(otherTerminal, "original", 3, "newer source edit", nil))
 	dtOK(t, save(connection, "destination", 4, "merged", sources))
 
-	updatedSource := dtMust(readDetachedDraftAt(path, revisioned))
+	updatedSource := dtSome(dtMust(readDetachedDraftAt(path, revisioned)))
 	dtEqual(t, updatedSource.Revision, dtPtr(int64(3)))
 	dtEqual(t, updatedSource.Text, "newer source edit")
 	visible := dtMust(listDetachedDraftsAt(path, workspace.ID))
@@ -1354,8 +1352,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtTrue(t, slices.ContainsFunc(visible, func(draft core.DetachedDraft) bool {
 		return draft.Source == "destination" && draft.Text == "merged"
 	}))
-	_, err = readDetachedDraftAt(path, legacy)
-	dtTrue(t, err != nil)
+	dtTrue(t, dtMust(readDetachedDraftAt(path, legacy)) == nil)
 
 	dtOK(t, save(connection, "destination", 5, "merged with newer edit", []core.RetiredDetachedDraft{{
 		DraftID:  revisioned,
