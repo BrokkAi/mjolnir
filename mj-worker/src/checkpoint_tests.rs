@@ -789,4 +789,24 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
         json["untracked"].as_array().unwrap().len(),
         2 + usize::from(cfg!(target_os = "linux"))
     );
+
+    fs::write(&scratch, "untracked\n").unwrap();
+    let module = repo.join("module");
+    fs::write(module.join(".git"), "gitdir: missing\n").unwrap();
+    let assert_parent_only = || {
+        let result = crate::checkpoint::run_suspend_preflight(&spec, &SystemGit).unwrap();
+        assert_eq!(result.untracked[0].path, Path::new("scratch.txt"));
+        assert_eq!(
+            result.untracked.len(),
+            1 + usize::from(cfg!(target_os = "linux"))
+        );
+    };
+    assert_parent_only();
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&module).unwrap();
+        std::os::unix::fs::symlink(&repo, &module).unwrap();
+        assert_parent_only();
+    }
 }

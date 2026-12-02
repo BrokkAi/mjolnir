@@ -140,13 +140,20 @@ pub(crate) fn untracked_paths_with_submodules(
 ) -> Result<Vec<PathBuf>> {
     let mut paths = crate::archive::git::untracked_paths(runner, checkout)?;
     for gitlink in gitlinks(runner, checkout)? {
+        let git_dir = gitlink.join(".git");
+        if let Err(error) = crate::archive::git::ensure_no_symlink_ancestors(checkout, &git_dir) {
+            tracing::warn!(checkout = %checkout.display(), submodule = %gitlink.display(), %error, "could not list retained untracked files in submodule");
+            continue;
+        }
         let directory = checkout.join(&gitlink);
-        if directory.join(".git").exists() {
-            paths.extend(
-                untracked_paths_with_submodules(runner, &directory)?
-                    .into_iter()
-                    .map(|path| gitlink.join(path)),
-            );
+        if !checkout.join(git_dir).exists() {
+            continue;
+        }
+        match untracked_paths_with_submodules(runner, &directory) {
+            Ok(names) => paths.extend(names.into_iter().map(|path| gitlink.join(path))),
+            Err(error) => {
+                tracing::warn!(submodule = %directory.display(), %error, "could not list retained untracked files in submodule")
+            }
         }
     }
     paths.sort();
