@@ -16,8 +16,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// TurnReviewDriver is one turn review, from the capture that starts it to
-// the action that ends it.
+// TurnReviewDriver is one before-push review, from its committed-change
+// capture to its resolution.
 type TurnReviewDriver struct {
 	reviewID string
 	seed     core.TurnReviewSeed

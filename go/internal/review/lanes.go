@@ -113,7 +113,7 @@ func UserMessagesPacket(messages []core.UserMessage, currentTask string) string 
 		rendered = append(rendered, fmt.Sprintf("<user_message index=\"%d\"%s>\n%s\n</user_message>",
 			index+1, attributes, message.Text))
 	}
-	return BoundReviewSection(strings.Join(rendered, "\n\n"), UserMessagesLimit, "older user messages")
+	return BoundReviewSection(strings.Join(rendered, "\n\n"), UserMessagesLimit, "middle user messages")
 }
 
 // repositoriesSection is each repository's root and the exact command that
