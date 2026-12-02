@@ -333,6 +333,26 @@ type QueuedRelayPrompt struct {
 	CreatedAtMs int64  `json:"created_at_ms"`
 }
 
+// UnmarshalJSON requires command_id and created_at_ms, as serde does. Other
+// fields, such as the payload a revision-29 entry kept, are ignored.
+func (p *QueuedRelayPrompt) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		CommandID   *string `json:"command_id"`
+		CreatedAtMs *int64  `json:"created_at_ms"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.CommandID == nil {
+		return errors.New("missing field `command_id`")
+	}
+	if wire.CreatedAtMs == nil {
+		return errors.New("missing field `created_at_ms`")
+	}
+	p.CommandID, p.CreatedAtMs = *wire.CommandID, *wire.CreatedAtMs
+	return nil
+}
+
 // ActiveRelayPrompt is the payload-free active prompt identity exposed in
 // attach/status responses.
 type ActiveRelayPrompt struct {
