@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -162,6 +163,65 @@ func ReadAPIEndpointFrom(path string) (*APIEndpointMetadata, error) {
 	return &endpoint, nil
 }
 
+func WriteAPIEndpoint(metadata *APIEndpointMetadata) error {
+	return WriteAPIEndpointTo(APIEndpointPath(), metadata)
+}
+
+func WriteAPIEndpointTo(path string, metadata *APIEndpointMetadata) error {
+	parent := filepath.Dir(path)
+	if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
+		return err
+	}
+	body, err := daemonMarshalPretty(metadata)
+	if err != nil {
+		return err
+	}
+	// os.CreateTemp creates the file with mode 0600 on Unix, as Rust's
+	// NamedTempFile does.
+	file, err := os.CreateTemp(parent, ".tmp")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	if _, err = file.Write(body); err == nil {
+		err = file.Sync()
+	}
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			_ = os.Remove(temporary)
+			return fmt.Errorf("replace %s: %w", path, err)
+		}
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		_ = os.Remove(temporary)
+		return fmt.Errorf("publish %s: %w", path, err)
+	}
+	return nil
+}
+
+// RemoveAPIEndpointIfMatching removes api-endpoint.json when matches accepts
+// it. The caller serializes publication and cleanup with its ownership lock.
+func RemoveAPIEndpointIfMatching(matches func(*APIEndpointMetadata) bool) error {
+	path := APIEndpointPath()
+	endpoint, err := ReadAPIEndpointFrom(path)
+	if err != nil {
+		return err
+	}
+	if endpoint != nil && matches(endpoint) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
 // DaemonContainerEnv is the environment variable naming the container a
 // daemon was launched in.
 const DaemonContainerEnv = core.DaemonContainerEnv
@@ -212,6 +272,8 @@ type ContainerDaemonRecord struct {
 	Address         netip.AddrPort     `json:"address"`
 	Token           string             `json:"token"`
 	StartedAt       string             `json:"started_at"`
+	APIAddress      *netip.AddrPort    `json:"api_address,omitempty" serde:"default"`
+	APIToken        *string            `json:"api_token,omitempty" serde:"default"`
 }
 
 func (v *ContainerDaemonRecord) UnmarshalJSON(data []byte) error {
@@ -305,12 +367,14 @@ func daemonMarshalPretty(v any) ([]byte, error) {
 // `mj daemon endpoint --json`. This is not local PID metadata and must never
 // be written to daemon.json.
 type DaemonEndpoint struct {
-	ConfigPath      *string        `json:"config_path" serde:"default"`
-	ProtocolVersion uint32         `json:"protocol_version"`
-	BuildVersion    string         `json:"build_version"`
-	ControlAddress  netip.AddrPort `json:"control_address"`
-	Token           string         `json:"token"`
-	InstanceID      string         `json:"instance_id"`
+	ConfigPath      *string         `json:"config_path" serde:"default"`
+	ProtocolVersion uint32          `json:"protocol_version"`
+	BuildVersion    string          `json:"build_version"`
+	ControlAddress  netip.AddrPort  `json:"control_address"`
+	Token           string          `json:"token"`
+	InstanceID      string          `json:"instance_id"`
+	APIAddress      *netip.AddrPort `json:"api_address,omitempty" serde:"default"`
+	APIToken        *string         `json:"api_token,omitempty" serde:"default"`
 }
 
 func (v DaemonEndpoint) MarshalJSON() ([]byte, error) {
@@ -5578,14 +5642,61 @@ func (c *DaemonClient) Endpoint(ctx context.Context) (DaemonEndpoint, error) {
 	if err != nil {
 		return DaemonEndpoint{}, err
 	}
-	return DaemonEndpoint{
+	var api *APIEndpointMetadata
+	if connector := c.Connector(); connector == nil || !connector.IsSSH() {
+		if api, err = c.matchingLocalAPIEndpoint(&identity); err != nil {
+			return DaemonEndpoint{}, err
+		}
+	}
+	endpoint := DaemonEndpoint{
 		ProtocolVersion: c.metadata.ProtocolVersion,
 		BuildVersion:    identity.BuildVersion,
 		ControlAddress:  c.metadata.Address,
 		Token:           c.metadata.Token,
 		InstanceID:      identity.InstanceID,
-	}, nil
+	}
+	if api != nil {
+		address, token := api.Address, api.Token
+		endpoint.APIAddress, endpoint.APIToken = &address, &token
+	}
+	return endpoint, nil
 }
+
+func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIEndpointMetadata, error) {
+	if identity.InstanceID == "" {
+		return nil, nil
+	}
+	endpoint, err := ReadAPIEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	if endpoint == nil || endpoint.Pid != c.metadata.Pid || endpoint.InstanceID != identity.InstanceID ||
+		endpoint.Token == "" {
+		return nil, nil
+	}
+	return endpoint, nil
+}
+
+// DirectAPIEndpoint is the daemon's direct HTTP API base URL and bearer
+// token, or ok false when it has published none this client can reach.
+func (c *DaemonClient) DirectAPIEndpoint(identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
+	if connector := c.Connector(); connector != nil && connector.IsSSH() {
+		if c.sshLease == nil {
+			return "", "", false, nil
+		}
+		baseURL, token, ok = c.sshLease.APIEndpoint()
+		return baseURL, token, ok, nil
+	}
+	endpoint, err := c.matchingLocalAPIEndpoint(identity)
+	if err != nil || endpoint == nil {
+		return "", "", false, err
+	}
+	return "http://" + endpoint.Address.String(), endpoint.Token, true, nil
+}
+
+// SSHLease keeps the process-private forward alive for an HTTP client that
+// outlives this control connection.
+func (c *DaemonClient) SSHLease() *SshLease { return c.sshLease }
 
 // Request speaks the daemon's advertised dialect, not this build's:
 // management requests must reach daemons of any protocol version, and the
