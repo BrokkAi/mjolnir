@@ -144,6 +144,10 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: relay snapshot types other than the queue entries (for example `ActiveRelayPrompt`) decode without requiring fields serde requires, so a Go reader accepts snapshots a Rust reader rejects. The queue entries were fixed in b94358e19; the rest is a known gap, to be closed type by type against the Rust derives.
 
+- Observation: overwriting a copy from a step's tip undid the early, already-applied change 0fc96c573 had made to `configuration.md` and `PODMAN.md` (batch 7), because the tip predates that commit. 0fc96c573, b1200383e and e14e4a6fe, which the replay had not reached, are no longer skipped: the replay visits them and checks that their changes are all in `go/` (the brief's "already there" rule). e818721b6 and 8a8ea94d0 lie behind `replayed-through` and stay listed.
+
+- Observation: `TestAFreshRelayAnswersAsTheRustWorkerDid` replays frames recorded from a Rust worker at relay protocol 85. From protocol 86 (759349b71) both Rust and Go refuse them, so the test now rewrites `protocol_version` to the current version and still compares the answers byte for byte (340740385). Re-record the frames from a Rust worker built at the replayed commit when the scenario suite next runs, and drop the rewrite.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
