@@ -605,11 +605,11 @@ func TestTerminalDraftRecoveryMakesAnIdenticalSelfTransferVisible(t *testing.T) 
 	record.WorkspaceID = workspace.ID
 	record.DraftInput = "seed"
 	dtOK(t, SaveSessionTo(database, &record))
-	save := func(revision int64, text string, retiredDraftIDs []string) error {
+	save := func(revision int64, text string, retiredDrafts []core.RetiredDetachedDraft) error {
 		return dtSaveTerminalDraft(database, record.ID, "terminal-a", 1234, revision, core.DetachedSessionDraft{
-			Text:            text,
-			InheritedInput:  dtPtr("seed"),
-			RetiredDraftIDs: retiredDraftIDs,
+			Text:           text,
+			InheritedInput: dtPtr("seed"),
+			RetiredDrafts:  retiredDrafts,
 		})
 	}
 	dtOK(t, save(1, "seed", nil))
@@ -627,7 +627,10 @@ func TestTerminalDraftRecoveryMakesAnIdenticalSelfTransferVisible(t *testing.T) 
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput, "")
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(database, workspace.ID))), 0)
 	// An explicit transfer back into this same terminal makes the row visible.
-	dtOK(t, save(3, "seed", []string{draftID}))
+	dtOK(t, save(3, "seed", []core.RetiredDetachedDraft{{
+		DraftID:  draftID,
+		Revision: recovered.Revision,
+	}}))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput, "")
 	visible := dtMust(listDetachedDraftsAt(database, workspace.ID))
 	dtEqual(t, len(visible), 1)

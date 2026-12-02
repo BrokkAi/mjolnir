@@ -35,16 +35,16 @@ type draftPersistence struct {
 	failed   bool
 }
 
-// pendingRetirement is Rust's `(u64, String)`: the revision that added the
-// retirement and the source draft it retires.
+// pendingRetirement is Rust's `(u64, RetiredDetachedDraft)`: the revision
+// that added the retirement and the source snapshot it retires.
 type pendingRetirement struct {
 	revision uint64
-	draftID  string
+	source   core.RetiredDetachedDraft
 }
 
-// MarshalJSON writes serde's tuple form, `[revision, "draft id"]`.
+// MarshalJSON writes serde's tuple form, `[revision, {"draft_id": ...}]`.
 func (r pendingRetirement) MarshalJSON() ([]byte, error) {
-	return json.Marshal([]any{r.revision, r.draftID})
+	return json.Marshal([]any{r.revision, r.source})
 }
 
 func (s *draftPersistence) scheduleSave() {
@@ -131,13 +131,13 @@ func (c *composerDraftCache) capture(sessionID string, text string, inheritedInp
 
 // retireDraft schedules a save that retires the recovered source draft
 // with it, and returns that save's revision.
-func (c *composerDraftCache) retireDraft(sessionID string, draftID string) uint64 {
+func (c *composerDraftCache) retireDraft(sessionID string, source core.RetiredDetachedDraft) uint64 {
 	state, ok := c.persistence[sessionID]
 	if !ok {
 		panic("capture the recovered draft first")
 	}
 	state.scheduleSave()
-	state.pendingRetirements = append(state.pendingRetirements, pendingRetirement{revision: state.desired, draftID: draftID})
+	state.pendingRetirements = append(state.pendingRetirements, pendingRetirement{revision: state.desired, source: source})
 	return state.desired
 }
 
@@ -181,10 +181,10 @@ func (c *composerDraftCache) start(sessionID string, retry bool) (uint64, core.D
 	revision := state.desired
 	state.inFlight = &revision
 	draft := c.drafts[sessionID]
-	draft.RetiredDraftIDs = nil
+	draft.RetiredDrafts = nil
 	for _, pending := range state.pendingRetirements {
 		if pending.revision <= state.desired {
-			draft.RetiredDraftIDs = append(draft.RetiredDraftIDs, pending.draftID)
+			draft.RetiredDrafts = append(draft.RetiredDrafts, pending.source)
 		}
 	}
 	return revision, draft, true

@@ -124,7 +124,7 @@ func (c *dashboardContext) workspaceDraftRecoveryError(sessionID string) *string
 // applyWorkspaceDraftRecovery installs a recovered draft into the session's
 // composers and schedules the save that retires its source; a draft that
 // cannot merge leaves both the composer and the source as they are.
-func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, draftID string, sessionID string, text string) {
+func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, source core.RetiredDetachedDraft, sessionID string, text string) {
 	panic("unported: mj-cli/src/dashboard/drafts.rs DashboardContext::apply_workspace_draft_recovery")
 }
 

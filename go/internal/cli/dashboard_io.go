@@ -783,9 +783,9 @@ type workspaceManagementResult struct {
 	detailsPending bool
 }
 
-// recoveredWorkspaceDraft is Rust's `(draft_id, session_id, text)`.
+// recoveredWorkspaceDraft is Rust's `(source, session_id, text)`.
 type recoveredWorkspaceDraft struct {
-	draftID   string
+	source    core.RetiredDetachedDraft
 	sessionID string
 	text      string
 }

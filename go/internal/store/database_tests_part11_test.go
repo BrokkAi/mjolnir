@@ -1290,15 +1290,15 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtOK(t, SaveSessionTo(path, &record))
 	connection := dtMust(open(path))
 	defer connection.Close()
-	save := func(source string, revision int64, text string, retiredDraftIDs []string) error {
+	save := func(connection *Connection, source string, revision int64, text string, retiredDrafts []core.RetiredDetachedDraft) error {
 		return saveTerminalDraftIn(connection, record.ID, source, 42, revision, &core.DetachedSessionDraft{
-			Text:            text,
-			RetiredDraftIDs: retiredDraftIDs,
-			InheritedInput:  nil,
+			Text:           text,
+			RetiredDrafts:  retiredDrafts,
+			InheritedInput: nil,
 		})
 	}
-	dtOK(t, save("original", 2, "revisioned", nil))
-	dtOK(t, save("destination", 3, "old composer", nil))
+	dtOK(t, save(connection, "original", 2, "revisioned", nil))
+	dtOK(t, save(connection, "destination", 3, "old composer", nil))
 	var revisioned string
 	found := false
 	for _, draft := range dtMust(listDetachedDraftsAt(path, workspace.ID)) {
@@ -1311,20 +1311,26 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	legacyID := dtMust(seedLegacyDetachedDraft(path, workspace.ID, &record.ID, "legacy", nil, "legacy copy"))
 	dtTrue(t, legacyID != nil)
 	legacy := *legacyID
-	sources := []string{revisioned, legacy}
+	var sources []core.RetiredDetachedDraft
+	for _, id := range []string{revisioned, legacy} {
+		sources = append(sources, core.RetiredDetachedDraft{
+			DraftID:  id,
+			Revision: dtMust(readDetachedDraftAt(path, id)).Revision,
+		})
+	}
 
-	dtOK(t, save("destination", 3, "merged", slices.Clone(sources)))
-	for _, id := range sources {
-		_, err := readDetachedDraftAt(path, id)
+	dtOK(t, save(connection, "destination", 3, "merged", slices.Clone(sources)))
+	for _, source := range sources {
+		_, err := readDetachedDraftAt(path, source.DraftID)
 		dtOK(t, err)
 	}
 
 	_, err := connection.Exec(`CREATE TEMP TRIGGER refuse_legacy_retirement BEFORE DELETE ON detached_drafts
          WHEN OLD.revision IS NULL BEGIN SELECT RAISE(ABORT, 'retirement failed'); END;`)
 	dtOK(t, err)
-	dtTrue(t, save("destination", 4, "merged", slices.Clone(sources)) != nil)
-	for _, id := range sources {
-		_, err := readDetachedDraftAt(path, id)
+	dtTrue(t, save(connection, "destination", 4, "merged", slices.Clone(sources)) != nil)
+	for _, source := range sources {
+		_, err := readDetachedDraftAt(path, source.DraftID)
 		dtOK(t, err)
 	}
 	dtTrue(t, slices.ContainsFunc(dtMust(listDetachedDraftsAt(path, workspace.ID)), func(draft core.DetachedDraft) bool {
@@ -1333,13 +1339,32 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 
 	_, err = connection.Exec("DROP TRIGGER refuse_legacy_retirement")
 	dtOK(t, err)
-	dtOK(t, save("destination", 4, "merged", sources))
+	otherTerminal := dtMust(open(path))
+	defer otherTerminal.Close()
+	dtOK(t, save(otherTerminal, "original", 3, "newer source edit", nil))
+	dtOK(t, save(connection, "destination", 4, "merged", sources))
+
+	updatedSource := dtMust(readDetachedDraftAt(path, revisioned))
+	dtEqual(t, updatedSource.Revision, dtPtr(int64(3)))
+	dtEqual(t, updatedSource.Text, "newer source edit")
 	visible := dtMust(listDetachedDraftsAt(path, workspace.ID))
+	dtEqual(t, len(visible), 2)
+	dtTrue(t, slices.ContainsFunc(visible, func(draft core.DetachedDraft) bool {
+		return draft.Source == "destination" && draft.Text == "merged"
+	}))
+	_, err = readDetachedDraftAt(path, legacy)
+	dtTrue(t, err != nil)
+
+	dtOK(t, save(connection, "destination", 5, "merged with newer edit", []core.RetiredDetachedDraft{{
+		DraftID:  revisioned,
+		Revision: updatedSource.Revision,
+	}}))
+	visible = dtMust(listDetachedDraftsAt(path, workspace.ID))
 	dtEqual(t, len(visible), 1)
-	dtEqual(t, visible[0].Text, "merged")
+	dtEqual(t, visible[0].Text, "merged with newer edit")
 	var revision int64
 	dtOK(t, connection.QueryRow("SELECT revision FROM detached_drafts WHERE draft_id = ?1 AND recovered_at IS NOT NULL", revisioned).Scan(&revision))
-	dtEqual(t, revision, int64(2))
+	dtEqual(t, revision, int64(3))
 	var exists bool
 	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", legacy).Scan(&exists))
 	dtTrue(t, !exists)

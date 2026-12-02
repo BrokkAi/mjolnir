@@ -3784,6 +3784,7 @@ type DaemonReplyWorkspaceDrafts struct {
 type DaemonReplyRecoveredDraft struct {
 	SessionID string `json:"session_id"`
 	Text      string `json:"text"`
+	Revision  *int64 `json:"revision"`
 }
 
 type DaemonReplyCount struct {
@@ -6692,12 +6693,12 @@ func (c *DaemonClient) CancelContainerUpgrade(ctx context.Context, sessionID str
 	return daemonExpectDone(reply, err, "unexpected container-upgrade cancellation reply")
 }
 
-// RecoverDraft fetches a detached draft: its session and text. The
-// destination terminal save retires the source.
-func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) (string, string, error) {
+// RecoverDraft fetches a detached draft: its session, text and revision.
+// The destination terminal save retires the source.
+func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) (string, string, *int64, error) {
 	reply, err := c.Request(ctx, DaemonActionRecoverDraft{DraftID: draftID})
 	matched, err := daemonExpect[DaemonReplyRecoveredDraft](reply, err, "unexpected recover-draft reply")
-	return matched.SessionID, matched.Text, err
+	return matched.SessionID, matched.Text, matched.Revision, err
 }
 
 // DiscardDrafts discards one detached draft of a workspace, or all of them
