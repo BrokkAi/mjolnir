@@ -3,7 +3,6 @@
 package transcript
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -251,18 +250,24 @@ func projectToolCallUpdate(
 			return err
 		}
 		presentationChanged := ToolCallUpdateChangesPresentation(&materializedCall, &fields)
-		var previous []byte
+		var previous *core.OpaqueToolCall
 		if staleStatus {
-			if previous, err = projectionJSON(materializedCall); err != nil {
+			value, err := projectionJSON(materializedCall)
+			if err != nil {
 				return err
 			}
+			call := core.OpaqueToolCallFromValue(value)
+			previous = &call
 		}
 		UpdateToolCall(&materializedCall, &fields)
 		value, err := projectionJSON(materializedCall)
 		if err != nil {
 			return err
 		}
-		if previous == nil || !bytes.Equal(previous, value) {
+		// Rust compares the calls as values (`previous.as_ref() !=
+		// Some(&materialized_call)`), so a re-announced rawInput whose keys
+		// come in another order is no change.
+		if previous == nil || !previous.Equal(core.OpaqueToolCallFromValue(value)) {
 			status := toolCallStatus(&materializedCall)
 			if presentationChanged || body.Presentation == nil || body.Presentation.SummaryVersion < ToolSummaryVersion ||
 				(body.Presentation.OutputLineCount != nil &&
@@ -276,11 +281,7 @@ func projectToolCallUpdate(
 	item.Body = body
 	applyTerminalMetadata(&item, update.Meta)
 	if staleStatus {
-		unchanged, err := transcriptBodiesEqual(existing.Body, item.Body)
-		if err != nil {
-			return err
-		}
-		if unchanged {
+		if core.TranscriptValuesEqual(existing.Body, item.Body) {
 			return nil
 		}
 	}
@@ -367,20 +368,6 @@ func projectSessionInfoUpdate(
 func toolCallUpdateHasFields(update *schema.ToolCallUpdate) bool {
 	return update.Kind != nil || update.Status != nil || update.Title != nil || update.Name != nil ||
 		update.Content != nil || update.Locations != nil || update.RawInput != nil || update.RawOutput != nil
-}
-
-// transcriptBodiesEqual is Rust's TranscriptBody PartialEq, compared through
-// the serialized bodies.
-func transcriptBodiesEqual(left, right core.TranscriptBody) (bool, error) {
-	leftJSON, err := json.Marshal(left)
-	if err != nil {
-		return false, err
-	}
-	rightJSON, err := json.Marshal(right)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(leftJSON, rightJSON), nil
 }
 
 // storedToolCallPresentation is the presentation stored with a call, given
