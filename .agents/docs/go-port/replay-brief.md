@@ -47,11 +47,18 @@ the one writing agent may move it.
    - `ported`: Go files name this Rust file. Translate the diff into them,
      code and tests, keeping doc comments in step with the Rust ones.
    - `copy`: the Go tree holds a copy of this fixture, golden file or asset.
-     Write the file's bytes as of the commit over the copy
-     (`git show <sha>:<path> > <copy>`); delete the copy when the commit
-     deletes the file. Copies stay byte-identical to Rust: never edit one to
-     fit Go output. Do not run `go/scripts/sync-assets.sh` during the replay;
-     it copies from the working tree, which is at the target.
+     The copy must end each step byte-identical to the Rust file at the
+     step's tip. When the commit is its own step, write the file as of the
+     commit over the copy (`git show <sha>:<path> > <copy>`). When a merge
+     brought the commit in, the commit's own file comes from an older base
+     and may undo other changes: take the file from the step's tip
+     (`git show <tip>:<path>`) in the step's last commit that touches it.
+     When the Go copy is already ahead of the tip, because an
+     `already-applied` commit changed it, apply the commit's diff to the copy
+     instead and say so in the commit body. Delete the copy when the commit
+     deletes the file. Never edit a copy to fit Go output. Do not run
+     `go/scripts/sync-assets.sh` during the replay; it copies from the
+     working tree, which is at the target.
    - `new-file`: a new fixture or asset in a ported crate. Copy it into the
      package's `testdata/` (test-only) or `data/` (read at run time), laid out
      as that package's existing copies are.
@@ -72,7 +79,15 @@ the one writing agent may move it.
 
    - Tests: port every test the commit adds, changes or removes, with the
      same inputs and the same assertions. The plan's "Test fidelity rules"
-     list what a reviewer rejects. Keep `Hard-won:` markers.
+     list what a reviewer rejects. Keep `Hard-won:` markers. When the commit
+     changes a Rust test whose Go port turns out to be missing a part, port
+     the whole test.
+   - Test-only items: a Rust item under `#[cfg(test)]` goes in a `_test.go`
+     file of the package, not in the production file.
+   - Rust itself red: when a Rust test or golden file is wrong at the commit
+     you are on and a later Rust commit corrects it, keep the Go side as
+     Rust has it and let the Go test fail. Name the Rust commit that
+     corrects it in the commit body and in your report.
    - Declarations only: where the Go body is `panic("unported: ...")`, keep it
      unported. Keep the declarations in step with Rust: add, rename and remove
      functions, types and constants, and change signatures, giving new
@@ -107,10 +122,18 @@ the one writing agent may move it.
                                               each package that uses an exported
                                               name you changed
 
-   Run the tests you touched first with `-run`, then the package. A test must
-   pass because the code is right. Never weaken, skip or delete a test to get
-   there. The coordinator's prompt lists tests that already failed before your
-   batch; do not count those, and do not add to them.
+   Run the tests you touched first with `-run`, then the package. The
+   packages `worker`, `tui`, `store` and `chat` are slow: `worker` and `tui`
+   each take longer than Go's default ten-minute test timeout. For those, run
+   per commit only the tests the commit touches and the tests of the functions
+   it changes, with `-run`. Run each of them whole, with `-timeout 60m`, once
+   after the batch's last commit that touches it, and fix what that finds in
+   a follow-up commit titled `go port: fix <what> (rust <sha>)`, naming the
+   Rust commit the fix belongs to.
+
+   A test must pass because the code is right. Never weaken, skip or delete a
+   test to get there. The coordinator's prompt lists tests that already
+   failed before your batch; do not count those, and do not add to them.
 
 5. At the last commit of a step, check the step as a whole: read
    `git diff <previous>..<tip>` for the files that matter and confirm the Go
