@@ -1607,7 +1607,6 @@ func turnStallTimeout() *time.Duration {
 // when anything last arrived, and which tool calls are open.
 func turnStallFacts(spec *LaunchSpec) core.ActivityFacts {
 	facts := core.DefaultActivityFacts()
-	facts.BackgroundCommands, facts.QueuedCommands = spec.TurnContext.Counts()
 	if at, ok := spec.ACPActivity.LastAtMs(); ok {
 		facts.LastAcpActivityAtMs = &at
 	}

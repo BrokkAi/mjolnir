@@ -1461,8 +1461,6 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 		state.LastACPActivityAtMs = &at
 	}
 	state.CurrentStepStartedAtMs = r.stepClock.StartedAtMs()
-	state.ToolsInFlight = r.foregroundTools.Snapshot()
-	state.ForegroundToolStartedAtMs = r.foregroundTools.NewestStartedAtMs()
 	terminals := make([]core.ActiveAgentTerminal, 0, len(r.activeAgentTerminals))
 	for _, id := range slices.Sorted(maps.Keys(r.activeAgentTerminals)) {
 		terminals = append(terminals, r.activeAgentTerminals[id])
@@ -1483,6 +1481,11 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	state.TaskSettledAtMs = facts.TaskSettledAtMs
 	state.BackgroundNeeded = facts.BackgroundNeeded
 	state.Activity = core.Classify(&facts)
+	if count := len(facts.ToolsInFlight); count > 0 {
+		started := facts.ToolsInFlight[count-1].StartedAtMs
+		state.ForegroundToolStartedAtMs = &started
+	}
+	state.ToolsInFlight = facts.ToolsInFlight
 	// The worker alone decides whether it still owes a retry of a failed
 	// turn (the durable intent, apart from its submit gate); the daemon only
 	// reads the answer. authentication_retry_waiting is retired.
@@ -2024,9 +2027,6 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 		acpReady, sessionSetup = &notReady, &ready
 	case core.RelayObservationSessionRestarted, core.RelayObservationClosing, core.RelayObservationClosed:
 		acpReady, sessionSetup = &notReady, &notReady
-		// A restart or a close ends the harness process that owned whatever
-		// it had left running, so nothing it reported is still alive.
-		r.forgetHarnessProcesses()
 	case core.RelayObservationSessionOpened:
 		sessionSetup = &notReady
 	}
@@ -2150,15 +2150,6 @@ func (r *DurableRelay) RecordSessionUpdate(update acpschema.SessionUpdate) (uint
 		if err := r.openHarnessTurnIfAllowed(); err != nil {
 			return 0, err
 		}
-	}
-	started := core.EpochMillis()
-	if step := r.stepClock.StartedAtMs(); step != nil {
-		started = *step
-	}
-	r.foregroundTools.ObserveWithStart(&update, started)
-	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
-		r.trackAgentTerminalToolCall(&update)
-		r.trackKimiBackgroundAgent(&update)
 	}
 	ordinal, err := r.RecordObservation(core.RelayObservationSessionUpdate{Update: update})
 	if err != nil {
@@ -2359,14 +2350,6 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 			entry.state.TurnOrdinal = nil
 		}
 	}
-	return r.finishTurnActivity()
-}
-
-// finishTurnActivity forgets provisional tool statuses at a boundary the
-// harness itself has confirmed. Independently tracked background work
-// survives into idle.
-func (r *DurableRelay) finishTurnActivity() error {
-	r.foregroundTools.Clear()
 	return r.persistActivityTransition()
 }
 
@@ -2410,10 +2393,12 @@ func (r *DurableRelay) opensHarnessTurn(update *acpschema.SessionUpdate) bool {
 	// 0.94.0 dist/tool-calls/renderer.js (unfinished) on 2026-10-23; the file
 	// is unchanged in 0.97.0. Our terminal inventory/card is not evidence of
 	// a parent model cycle: a child may request it while the parent remains
-	// idle.
+	// idle. Reannouncing a retired call also cannot establish a new cycle.
 	return isAgentOutput(update) &&
 		update.Kind != acpschema.SessionUpdateKindToolCallUpdate &&
-		!(update.Kind == acpschema.SessionUpdateKindToolCall && core.IsFallbackTerminalToolCall(update.ToolCall)) &&
+		!(update.Kind == acpschema.SessionUpdateKindToolCall &&
+			(core.IsFallbackTerminalToolCall(update.ToolCall) ||
+				r.foregroundTools.IsRetired(string(update.ToolCall.ToolCallID)))) &&
 		r.canOpenHarnessTurn()
 }
 

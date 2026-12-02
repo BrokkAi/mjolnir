@@ -2030,6 +2030,7 @@ func TestToolCallUpdateThenResentToolCallSurvivesTheProjection(t *testing.T) {
 	projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
 		ToolCallID: "call-1",
 		Status:     projectionStatus(schema.ToolCallStatusCompleted),
+		RawOutput:  json.RawMessage(`"preserved result"`),
 	}))
 	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{ToolCallID: "call-1", Title: "shell (retried)"}))
 
@@ -2042,6 +2043,12 @@ func TestToolCallUpdateThenResentToolCallSurvivesTheProjection(t *testing.T) {
 	}
 	if title := projectionCallMember(t, item, "title"); title != "shell (retried)" {
 		t.Fatalf("title = %#v", title)
+	}
+	if status := item.Body.(core.TranscriptBodyTool).Call.TypedStatus(); status != acp.ToolCallStatusCompleted {
+		t.Fatalf("status = %v", status)
+	}
+	if output := projectionCallMember(t, item, "rawOutput"); output != "preserved result" {
+		t.Fatalf("rawOutput = %#v", output)
 	}
 }
 
@@ -2897,6 +2904,120 @@ func TestInterruptedMailboxWakeBeforeRestartProducesOneUnreadInterruption(t *tes
 			if got := session.InterruptionEventOrdinals(); !reflect.DeepEqual(got, []uint64{interruptedAt}) {
 				t.Fatalf("interruptions = %v, want [%d]", got, interruptedAt)
 			}
+		}
+	}
+}
+
+func TestForegroundToolProjectionRetiresOnlyTheEndingTurn(t *testing.T) {
+	promptResult := core.RelayCommandOutcomePrompt{StopReason: "end_turn", Usage: nil, Diagnostic: nil, WorkFacts: nil}
+	prompt := core.RelayCommandKindPrompt
+	clearContext := core.RelayCommandKindClearContext
+	for _, boundary := range []core.RelayObservation{
+		core.RelayObservationCommandCompleted{
+			CommandID:        "running",
+			Command:          &prompt,
+			BarrierCommandID: nil,
+			Outcome:          promptResult,
+		},
+		core.RelayObservationCommandInterrupted{
+			CommandID:      "running",
+			Command:        core.RelayCommandKindPrompt,
+			Reason:         nil,
+			ContinuationID: nil,
+			Message:        "Interrupted",
+		},
+		core.RelayObservationCommandRejected{
+			CommandID: "running",
+			Command:   core.RelayCommandKindPrompt,
+			Reason:    nil,
+			Message:   "Rejected",
+		},
+		core.RelayObservationCommandCompleted{
+			CommandID:        "clear",
+			Command:          &clearContext,
+			BarrierCommandID: nil,
+			Outcome:          core.RelayCommandOutcomeContextCleared{NativeSessionID: "other", Memory: nil},
+		},
+		core.RelayObservationClosed{},
+		core.RelayObservationSessionRestarted{},
+		core.RelayObservationHarnessTurnSettled{PromptInFlight: false, Autonomous: nil, Origin: nil},
+	} {
+		session := core.MaterializedSessionEmpty("tool-projection")
+		announce := func(id string) core.RelayObservation {
+			return projectionToolCall(schema.ToolCall{ToolCallID: schema.ToolCallId(id), Title: "Build"})
+		}
+		projectionApplyObservation(t, &session, announce("historical-unowned"))
+		switch boundary.(type) {
+		case core.RelayObservationSessionRestarted, core.RelayObservationHarnessTurnSettled:
+			projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		default:
+			projectionApplyObservation(t, &session, projectionQueued("running", projectionPrompt("Build"), 100))
+			projectionApplyObservation(t, &session, projectionStarted("running", 100))
+		}
+		projectionApplyObservation(t, &session, announce("foreground"))
+		projectionApplyObservation(t, &session, projectionFallbackTerminalTool("detached", "Build"))
+		projectionApplyObservation(t, &session, core.RelayObservationCommandRejected{
+			CommandID: "never-started",
+			Command:   core.RelayCommandKindPrompt,
+			Reason:    nil,
+			Message:   "cancelled before start",
+		})
+		row := func(session *core.MaterializedSession, id string) core.TranscriptItem {
+			t.Helper()
+			item := projectionFindItem(session, ToolItemID(id))
+			if item == nil {
+				t.Fatalf("%T: no row %s", boundary, id)
+			}
+			return cloneTranscriptItem(item)
+		}
+		status := func(item core.TranscriptItem) acp.ToolCallStatus {
+			t.Helper()
+			body, ok := item.Body.(core.TranscriptBodyTool)
+			if !ok {
+				t.Fatalf("expected tool, got %#v", item.Body)
+			}
+			return body.Call.TypedStatus()
+		}
+		before := row(&session, "foreground")
+		if got := status(before); got != acp.ToolCallStatusPending {
+			t.Fatalf("%T: status before = %v", boundary, got)
+		}
+		projectionApplyObservation(t, &session, boundary)
+		settled := row(&session, "foreground")
+		if got := status(settled); got != acp.ToolCallStatusFailed {
+			t.Fatalf("%T: settled status = %v", boundary, got)
+		}
+		if settled.CreatedAtMs != before.CreatedAtMs || settled.Position != before.Position {
+			t.Fatalf("%T: settled = %#v, before = %#v", boundary, settled, before)
+		}
+		if settled.LastChangedAtMs <= before.LastChangedAtMs {
+			t.Fatalf("%T: last changed %d, before %d", boundary, settled.LastChangedAtMs, before.LastChangedAtMs)
+		}
+		if got := status(row(&session, "historical-unowned")); got != acp.ToolCallStatusPending {
+			t.Fatalf("%T: historical status = %v", boundary, got)
+		}
+		if got := status(row(&session, core.FallbackTerminalToolCallID("detached"))); got != acp.ToolCallStatusInProgress {
+			t.Fatalf("%T: fallback status = %v", boundary, got)
+		}
+
+		update := func(fields schema.ToolCallUpdate) core.RelayObservation {
+			fields.ToolCallID = "foreground"
+			return projectionToolCallUpdate(fields)
+		}
+		projectionApplyObservation(t, &session, announce("foreground"))
+		projectionApplyObservation(t, &session, update(schema.ToolCallUpdate{Status: projectionStatus(schema.ToolCallStatusInProgress)}))
+		projectionAssertJSONEqual(t, row(&session, "foreground"), settled, "the re-announced settled row")
+
+		projectionApplyObservation(t, &session, update(schema.ToolCallUpdate{
+			Status:    projectionStatus(schema.ToolCallStatusCompleted),
+			RawOutput: json.RawMessage(`"Done"`),
+		}))
+		updated := row(&session, "foreground")
+		if got := status(updated); got != acp.ToolCallStatusCompleted {
+			t.Fatalf("%T: updated status = %v", boundary, got)
+		}
+		if output := projectionCallMember(t, &updated, "rawOutput"); output != "Done" {
+			t.Fatalf("%T: rawOutput = %#v", boundary, output)
 		}
 	}
 }

@@ -1106,7 +1106,7 @@ func (r *DurableRelay) agentTerminalStartFailed(id string) error {
 
 func (r *DurableRelay) AgentTerminalClosed(terminalID string) error {
 	delete(r.activeAgentTerminals, terminalID)
-	r.foregroundTools.Close(core.FallbackTerminalToolCallID(terminalID))
+	r.foregroundTools.RetireTerminal(terminalID)
 	r.closedAgentTerminals[terminalID] = struct{}{}
 	return r.persistActivityTransition()
 }
@@ -1117,7 +1117,7 @@ func (r *DurableRelay) AgentTerminalClosed(terminalID string) error {
 func (r *DurableRelay) retireAgentTerminalConnection(connectionID string) error {
 	for id := range r.activeAgentTerminals {
 		if terminalRegistryOwnsTerminal(connectionID, id) {
-			r.foregroundTools.Close(core.FallbackTerminalToolCallID(id))
+			r.foregroundTools.RetireTerminal(id)
 			delete(r.activeAgentTerminals, id)
 		}
 	}

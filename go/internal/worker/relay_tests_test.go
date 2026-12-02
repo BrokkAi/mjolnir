@@ -4340,6 +4340,94 @@ func TestAnUnsettledToolCallIsForegroundWorkEvenWithoutATurnMarker(t *testing.T)
 	}
 }
 
+func TestSettledHarnessToolCannotReopenWhileAnOverlappingPromptRuns(t *testing.T) {
+	temp := t.TempDir()
+	relay := relayTestsClaudeRelay(t, temp)
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	submitRelay(relay, "overlap-prompt", prompt("continue"))
+	rtMust(relay.RecordObservation(core.RelayObservationCommandStarted{CommandID: "overlap-prompt", StartedAtMs: 42}))
+	inProgress := schema.ToolCallStatusInProgress
+	rtMust(relay.RecordSessionUpdate(schema.SessionUpdate{
+		Kind:     schema.SessionUpdateKindToolCall,
+		ToolCall: &schema.ToolCall{ToolCallID: "prompt-tool", Title: "Build", Status: &inProgress},
+	}))
+
+	rtNoErr(relay.settleHarnessTurn(rtString("claude"), "end_turn"))
+	rtMust(relay.RecordSessionUpdate(schema.SessionUpdate{
+		Kind:           schema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &schema.ToolCallUpdate{ToolCallID: "call-1", Status: &inProgress},
+	}))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	state := relay.OperationalState()
+	var ids []string
+	for _, tool := range state.ToolsInFlight {
+		ids = append(ids, tool.ToolCallID)
+	}
+	rtEqual(t, ids, []string{"prompt-tool"})
+	rtEqual(t, state.ActivePrompt.CommandID, "overlap-prompt")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtMust(relay.RecordCommandCompleted("overlap-prompt", rtPromptOutcome("end_turn")))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	state = relay.OperationalState()
+	if len(state.ToolsInFlight) != 0 {
+		t.Fatalf("%#v", state.ToolsInFlight)
+	}
+	if state.HarnessTurn != nil {
+		t.Fatal("retired cards cannot start a new cycle")
+	}
+}
+
+func TestAntigravityAdoptsToolAnnouncedBeforeItsAutonomousTurn(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{
+		NativeSessionID:               "agy",
+		Resumed:                       false,
+		NativeContinuityLost:          false,
+		ReplacedUnusedNativeSessionID: nil,
+	}))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	if relay.snapshot.AutonomousHarnessTurn() != nil {
+		t.Fatal("no autonomous turn is open yet")
+	}
+	rtEqual(t, len(relay.OperationalState().ToolsInFlight), 1)
+
+	rtNoErr(relay.antigravityPreInvocation(rtString("agy"), nil))
+	if relay.snapshot.AutonomousHarnessTurn() == nil {
+		t.Fatal("the pre-invocation hook opens an autonomous turn")
+	}
+	rtNoErr(relay.settleHarnessTurn(rtString("antigravity"), "end_turn"))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	if tools := relay.OperationalState().ToolsInFlight; len(tools) != 0 {
+		t.Fatalf("%#v", tools)
+	}
+}
+
+func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	if _, err := relay.RecordSessionUpdate(toolCallUpdate()); err == nil {
+		t.Fatal("the injected append fault fails the update")
+	}
+	if !relay.ToolsInFlight().IsEmpty() {
+		t.Fatal("a rolled-back update opens no tool")
+	}
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	rtEqual(t, len(relay.ToolsInFlight().Snapshot()), 1)
+
+	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	if _, err := relay.RecordObservation(core.RelayObservationSessionRestarted{}); err == nil {
+		t.Fatal("the injected append fault fails the restart")
+	}
+	rtEqual(t, len(relay.ToolsInFlight().Snapshot()), 1)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	if !relay.ToolsInFlight().IsEmpty() {
+		t.Fatal("a committed restart retires the tool")
+	}
+}
+
 func TestCompletedSubagentToolUpdateKeepsAParentPromptBusy(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))

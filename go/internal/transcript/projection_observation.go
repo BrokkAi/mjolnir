@@ -143,6 +143,8 @@ func keepHandoffState(current *core.MaterializedSession, configuration *core.Ses
 	}
 }
 
+const clearingContextText = "Clearing context…"
+
 func projectSteeredPrompt(
 	current *core.MaterializedSession,
 	index *ProjectionIndex,
@@ -373,6 +375,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		// nothing that can finish it. Without this the session stays
 		// Running with open streams, which canonical export refuses.
 		if _, running := current.Execution.(core.MaterializedExecutionStateRunning); running && current.ActiveTurn == nil {
+			settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 			pushSystemWithID(mutation, event,
 				fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 				"Work interrupted by session restart")
@@ -401,6 +404,14 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		if observation.PromptInFlight {
 			break
 		}
+		var settledStart *uint64
+		if turn := observation.Autonomous; turn != nil {
+			start := turn.StartOrdinal
+			settledStart = &start
+		} else {
+			settledStart = index.runningTurnStart(current)
+		}
+		settleForegroundTools(index, mutation, settledStart, event)
 		if turn := observation.Autonomous; turn != nil {
 			start := turn.StartOrdinal
 			commandID := core.HarnessTurnID(start)
@@ -456,9 +467,13 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationMailboxHookLeaseCreated, core.RelayObservationMailboxHookLeaseReturned:
 	case core.RelayObservationClosing:
+		// The Closing state drops the autonomous turn clock. Retire its
+		// open calls while the starting marker is still identifiable.
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosing{})
 	case core.RelayObservationClosed:
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayObservationManagedSubagentConfigured,
@@ -502,7 +517,7 @@ func projectCommandQueued(
 		return nil
 	case core.RelayCommandClearContext:
 		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: observation.CreatedAtMs})
-		pushSystem(mutation, event, "Clearing context…")
+		pushSystem(mutation, event, clearingContextText)
 		return nil
 	}
 	// Every command that carries a prompt starts a user turn, so the
@@ -672,6 +687,7 @@ func projectCommandCompleted(
 	})
 	switch outcome := observation.Outcome.(type) {
 	case core.RelayCommandOutcomeContextCleared:
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		mutation.ClearTurnOutcome = true
 		mutation.ClearMailbox = true
 		closeStreams(index, mutation, event.RecordedAtMs)
@@ -694,6 +710,12 @@ func projectCommandCompleted(
 		})
 	case core.RelayCommandOutcomePrompt:
 		if !goalRunning(&current.Configuration) {
+			var start *uint64
+			if current.ActiveTurn != nil && current.ActiveTurn.BelongsTo(commandID) {
+				position := index.promptStart(current.ActiveTurn)
+				start = &position
+			}
+			settleForegroundTools(index, mutation, start, event)
 			closeStreams(index, mutation, event.RecordedAtMs)
 			setExecution(mutation, core.MaterializedExecutionStateIdle{})
 		}
@@ -733,6 +755,7 @@ func projectCommandCompleted(
 			upsert(mutation, item)
 		}
 	case core.RelayCommandOutcomeClosed:
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayCommandOutcomeQueueChanged:
@@ -866,6 +889,12 @@ func projectCommandFailure(
 	// WorkerRestarted proves the bridge stopped; its last native execution
 	// update cannot keep this interrupted prompt running.
 	bridgeStopped := !failure.rejected && failure.reason != nil && *failure.reason == core.OutcomeReasonWorkerRestarted
+	var start *uint64
+	if active != nil {
+		position := index.promptStart(active)
+		start = &position
+	}
+	settleForegroundTools(index, mutation, start, event)
 	if (active != nil || (current.ActiveTurn == nil && promptWasStarted)) &&
 		(bridgeStopped || !goalRunning(&current.Configuration)) {
 		closeStreams(index, mutation, event.RecordedAtMs)

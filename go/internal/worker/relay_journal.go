@@ -888,6 +888,7 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	previousNativeSessionID := r.snapshot.NativeSessionID
 	previousAssessment := r.snapshot.Assessment
 	if staged != nil {
+		r.retireToolsAtBoundary(staged, event.Observation)
 		r.snapshot = *staged
 	} else if err := core.ApplyRelayEvent(&r.snapshot, &event); err != nil {
 		// Applying is still what moves the frontier, so a misclassified
@@ -895,6 +896,9 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// here either: this event was digested from this exact frontier,
 		// which RelayEventDigest already validated.
 		return 0, err
+	}
+	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
+		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
 	if !relayOptionalStringEqual(r.snapshot.NativeSessionID, previousNativeSessionID) {
 		r.forgetAntigravityState()
@@ -987,6 +991,73 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	}
 	r.serviceLiveBaselines()
 	return ordinal, nil
+}
+
+func (r *DurableRelay) retireToolsAtBoundary(next *core.RelaySnapshot, observation core.RelayObservation) {
+	switch observed := observation.(type) {
+	case core.RelayObservationSessionRestarted, core.RelayObservationClosing, core.RelayObservationClosed:
+		r.forgetHarnessProcesses()
+		return
+	case core.RelayObservationCommandCompleted:
+		if _, closed := observed.Outcome.(core.RelayCommandOutcomeClosed); closed {
+			r.forgetHarnessProcesses()
+			return
+		}
+	}
+	if prompt := r.snapshot.ActivePrompt; prompt != nil &&
+		(next.ActivePrompt == nil || next.ActivePrompt.CommandID != prompt.CommandID) {
+		r.foregroundTools.RetireOwner(core.ForegroundOwnerPrompt{Value: prompt.CommandID})
+	}
+	previousTurn := r.snapshot.AutonomousHarnessTurn()
+	nextTurn := next.AutonomousHarnessTurn()
+	if (previousTurn == nil) != (nextTurn == nil) || (previousTurn != nil && *previousTurn != *nextTurn) {
+		if previousTurn != nil {
+			r.foregroundTools.RetireOwner(core.ForegroundOwnerHarnessTurn{Value: previousTurn.FirstOrdinal})
+		}
+		if nextTurn != nil {
+			r.foregroundTools.AdoptUnowned(core.ForegroundOwnerHarnessTurn{Value: nextTurn.FirstOrdinal})
+		}
+	}
+	if completed, ok := observation.(core.RelayObservationCommandCompleted); ok {
+		if _, cleared := completed.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
+			// Bridge retirement already reset the generation before the new
+			// session opened. Only dispose of markerless foreground leftovers.
+			r.foregroundTools.RetireOwner(core.ForegroundOwnerUnowned{})
+		}
+	}
+}
+
+func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, recordedAtMs int64) {
+	if (update.Kind == acpschema.SessionUpdateKindToolCall || update.Kind == acpschema.SessionUpdateKindToolCallUpdate) &&
+		r.snapshot.Execution != core.RelayExecutionStateClosing &&
+		r.snapshot.Execution != core.RelayExecutionStateClosed {
+		var owner core.ForegroundOwner = core.ForegroundOwnerUnowned{}
+		terminal, hosted := "", false
+		if update.Kind == acpschema.SessionUpdateKindToolCall && core.IsFallbackTerminalToolCall(update.ToolCall) {
+			for _, content := range update.ToolCall.Content {
+				if content.Terminal != nil {
+					terminal, hosted = string(content.Terminal.TerminalID), true
+					break
+				}
+			}
+		}
+		if hosted {
+			owner = core.ForegroundOwnerHostedTerminal{Value: terminal}
+		} else if prompt := r.snapshot.ActivePrompt; prompt != nil {
+			owner = core.ForegroundOwnerPrompt{Value: prompt.CommandID}
+		} else if turn := r.snapshot.AutonomousHarnessTurn(); turn != nil {
+			owner = core.ForegroundOwnerHarnessTurn{Value: turn.FirstOrdinal}
+		}
+		started := recordedAtMs
+		if step := r.stepClock.StartedAtMs(); step != nil {
+			started = *step
+		}
+		r.foregroundTools.ObserveForOwner(update, started, owner)
+	}
+	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
+		r.trackAgentTerminalToolCall(update)
+		r.trackKimiBackgroundAgent(update)
+	}
 }
 
 // relayOptionalStringEqual is Option<String> equality.
