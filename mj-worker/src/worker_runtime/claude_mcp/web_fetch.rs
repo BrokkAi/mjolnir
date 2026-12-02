@@ -1,7 +1,27 @@
 use super::*;
 
-#[derive(Default)]
-pub(super) struct FetchCache(Mutex<CacheState>);
+// Eviction bounds retain abandoned pages, not requests: a miss transparently re-fetches.
+const CACHE_TTL: Duration = Duration::from_secs(300);
+const CACHE_MAX_ENTRIES: usize = 16;
+const CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub(super) struct FetchCache {
+    state: Mutex<CacheState>,
+    ttl: Duration,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for FetchCache {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(CacheState::default()),
+            ttl: CACHE_TTL,
+            max_entries: CACHE_MAX_ENTRIES,
+            max_bytes: CACHE_MAX_BYTES,
+        }
+    }
+}
 
 #[derive(Default)]
 struct CacheState {
@@ -16,6 +36,61 @@ struct KeyState {
     document: Option<CachedFetch>,
 }
 
+impl CacheState {
+    fn expire(&mut self, now: std::time::Instant, ttl: Duration) {
+        self.entries.retain(|_, entry| {
+            if entry
+                .document
+                .as_ref()
+                .is_some_and(|doc| now.duration_since(doc.last_used) >= ttl)
+            {
+                entry.document = None;
+            }
+            entry.in_flight > 0 || entry.document.is_some()
+        });
+    }
+
+    fn enforce_limits(
+        &mut self,
+        protected: &(String, String),
+        max_entries: usize,
+        max_bytes: usize,
+    ) {
+        loop {
+            let (count, bytes) = self
+                .entries
+                .values()
+                .filter_map(|e| e.document.as_ref())
+                .fold((0usize, 0usize), |(count, bytes), doc| {
+                    (count + 1, bytes.saturating_add(doc.content.len()))
+                });
+            if count <= max_entries && bytes <= max_bytes {
+                break;
+            }
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(key, _)| *key != protected)
+                .filter_map(|(key, entry)| {
+                    entry
+                        .document
+                        .as_ref()
+                        .map(|doc| (key.clone(), doc.last_used))
+                })
+                .min_by_key(|(_, used)| *used)
+                .map(|(key, _)| key);
+            let Some(key) = oldest else {
+                break;
+            };
+            let entry = self.entries.get_mut(&key).unwrap();
+            entry.document = None;
+            if entry.in_flight == 0 {
+                self.entries.remove(&key);
+            }
+        }
+    }
+}
+
 struct FetchGuard<'a> {
     cache: &'a FetchCache,
     key: (String, String),
@@ -24,17 +99,19 @@ struct FetchGuard<'a> {
 
 impl FetchGuard<'_> {
     fn complete(&self, document: Option<CachedFetch>) {
-        let mut cache = self.cache.0.lock().unwrap();
+        let mut cache = self.cache.state.lock().unwrap();
+        cache.expire(std::time::Instant::now(), self.cache.ttl);
         let state = cache.entries.get_mut(&self.key).unwrap();
         if state.latest == self.generation {
-            state.document = document;
+            state.document = document.filter(|doc| doc.content.len() <= self.cache.max_bytes);
+            cache.enforce_limits(&self.key, self.cache.max_entries, self.cache.max_bytes);
         }
     }
 }
 
 impl Drop for FetchGuard<'_> {
     fn drop(&mut self) {
-        let mut cache = self.cache.0.lock().unwrap();
+        let mut cache = self.cache.state.lock().unwrap();
         let state = cache.entries.get_mut(&self.key).unwrap();
         state.in_flight -= 1;
         if state.in_flight == 0 && state.document.is_none() {
@@ -52,6 +129,7 @@ struct CachedFetch {
     bytes: usize,
     content: String,
     notice: Option<String>,
+    last_used: std::time::Instant,
 }
 
 impl CachedFetch {
@@ -163,11 +241,13 @@ pub(super) async fn fetch(cache: &FetchCache, a: Value) -> Result<Value> {
     let started = std::time::Instant::now();
     let key = (url.clone(), format.to_owned());
     let guard = {
-        let mut state = cache.0.lock().unwrap();
+        let mut state = cache.state.lock().unwrap();
+        state.expire(started, cache.ttl);
         if offset > 0
             && let Some(entry) = state.entries.get_mut(&key)
-            && let Some(document) = &entry.document
+            && let Some(document) = &mut entry.document
         {
+            document.last_used = started;
             let (result, truncated) = document.page(&url, format, offset, max, true, started);
             if !truncated {
                 entry.document = None;
@@ -254,6 +334,7 @@ pub(super) async fn fetch(cache: &FetchCache, a: Value) -> Result<Value> {
         bytes: body.len(),
         content,
         notice,
+        last_used: std::time::Instant::now(),
     };
     let (result, truncated) = document.page(&url, format, offset, max, false, started);
     guard.complete(truncated.then_some(document));
@@ -430,14 +511,14 @@ mod tests {
             .unwrap();
         assert_eq!(last["cached"], true);
         assert_eq!(last["truncated"], false);
-        assert!(cache.0.lock().unwrap().entries.is_empty());
+        assert!(cache.state.lock().unwrap().entries.is_empty());
         let fresh = fetch(&cache, json!({"url":url,"max_chars":4}))
             .await
             .unwrap();
         assert_eq!(fresh["cached"], false);
         let refresh = fetch(&cache, json!({"url":url})).await.unwrap();
         assert_eq!(refresh["cached"], false);
-        assert!(cache.0.lock().unwrap().entries.is_empty());
+        assert!(cache.state.lock().unwrap().entries.is_empty());
         assert_eq!(server.await.unwrap().len(), 3);
     }
 
@@ -524,6 +605,118 @@ mod tests {
         assert_eq!(page["cached"], true);
         assert_eq!(page["content"], "content");
         server.await.unwrap();
-        assert!(cache.0.lock().unwrap().entries.is_empty());
+        assert!(cache.state.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn claude_mcp_http_expired_cache_refetches() {
+        let response = (
+            "200 OK\r\nContent-Type: text/plain".into(),
+            b"abcdefghij".to_vec(),
+        );
+        let (url, server) = serve(vec![response.clone(), response]).await;
+        // Zero TTL expires entries immediately on the next access without subtracting
+        // from Instant::now(), which can underflow on freshly booted CI VMs.
+        let cache = FetchCache {
+            ttl: Duration::ZERO,
+            ..FetchCache::default()
+        };
+        fetch(&cache, json!({"url":url,"max_chars":2}))
+            .await
+            .unwrap();
+        let page = fetch(&cache, json!({"url":url,"offset":2,"max_chars":2}))
+            .await
+            .unwrap();
+        assert_eq!(page["cached"], false);
+        assert_eq!(page["content"], "cd");
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn claude_mcp_http_cache_lru_entry_and_byte_limits() {
+        let response = (
+            "200 OK\r\nContent-Type: text/plain".into(),
+            b"abcdefghij".to_vec(),
+        );
+        let (base, server) = serve(vec![response.clone(); 6]).await;
+        let cache = FetchCache {
+            max_entries: 2,
+            max_bytes: 20,
+            ..FetchCache::default()
+        };
+        let a = format!("{base}a");
+        let b = format!("{base}b");
+        let c = format!("{base}c");
+        for url in [&a, &b] {
+            fetch(&cache, json!({"url":url,"max_chars":2}))
+                .await
+                .unwrap();
+        }
+        let hit = fetch(&cache, json!({"url":a,"offset":2,"max_chars":2}))
+            .await
+            .unwrap();
+        assert_eq!(hit["cached"], true);
+        fetch(&cache, json!({"url":c,"max_chars":2})).await.unwrap();
+        {
+            let state = cache.state.lock().unwrap();
+            assert_eq!(state.entries.len(), 2);
+            assert!(!state.entries.contains_key(&(b.clone(), "markdown".into())));
+        }
+        assert_eq!(
+            fetch(&cache, json!({"url":a,"offset":2,"max_chars":2}))
+                .await
+                .unwrap()["cached"],
+            true
+        );
+        assert_eq!(
+            fetch(&cache, json!({"url":b,"offset":2,"max_chars":2}))
+                .await
+                .unwrap()["cached"],
+            false
+        );
+        // Byte pressure evicts older documents even when the entry limit allows more.
+        let byte_cache = FetchCache {
+            max_entries: 4,
+            max_bytes: 15,
+            ..FetchCache::default()
+        };
+        fetch(&byte_cache, json!({"url":a,"max_chars":2}))
+            .await
+            .unwrap();
+        fetch(&byte_cache, json!({"url":b,"max_chars":2}))
+            .await
+            .unwrap();
+        {
+            let state = byte_cache.state.lock().unwrap();
+            assert_eq!(state.entries.len(), 1);
+            assert!(state.entries.contains_key(&(b.clone(), "markdown".into())));
+        }
+        assert_eq!(server.await.unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn claude_mcp_http_oversized_document_is_served_without_retention() {
+        let response = (
+            "200 OK\r\nContent-Type: text/plain".into(),
+            b"abcdefghij".to_vec(),
+        );
+        let (url, server) = serve(vec![response.clone(), response]).await;
+        let cache = FetchCache {
+            max_bytes: 5,
+            ..FetchCache::default()
+        };
+        let page = fetch(&cache, json!({"url":url,"max_chars":2}))
+            .await
+            .unwrap();
+        assert_eq!(page["content"], "ab");
+        assert_eq!(page["truncated"], true);
+        assert!(cache.state.lock().unwrap().entries.is_empty());
+        let page = fetch(&cache, json!({"url":url,"offset":2,"max_chars":2}))
+            .await
+            .unwrap();
+        assert_eq!(page["content"], "cd");
+        assert_eq!(page["cached"], false);
+        assert!(cache.state.lock().unwrap().entries.is_empty());
+        assert_eq!(server.await.unwrap().len(), 2);
     }
 }

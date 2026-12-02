@@ -30,8 +30,8 @@ After this change, an agent calling `web_fetch` will negotiate native `text/mark
 
 ## Decision Log
 
-- Decision: Guard `FetchCache` writes/evictions with a per-key monotonic generation counter and RAII `in_flight` guard inside the same `Mutex`.
-  Rationale: Prevents an older slow concurrent fetch from overwriting or evicting a newer fast fetch's cached document, while still cleaning up key state when cancelled or finished with no cached document.
+- Decision: Guard `FetchCache` writes/evictions with a per-key monotonic generation counter and RAII `in_flight` guard inside the same `Mutex`, and bound abandoned-page retention with `CACHE_TTL` (5 min), `CACHE_MAX_ENTRIES` (16), and `CACHE_MAX_BYTES` (8 MiB).
+  Rationale: Prevents an older slow concurrent fetch from overwriting or evicting a newer fast fetch's cached document, prevents abandoned first-page reads from accumulating memory over a long-lived worker's lifetime, and never fails or truncates any fetch because cache eviction/skip simply falls back to a transparent origin re-fetch.
   Date/Author: 2026-12-02 / parent session.
 
 - Decision: Add `gzip` and `brotli` features to workspace `reqwest` in `Cargo.toml` instead of manual decompression.
