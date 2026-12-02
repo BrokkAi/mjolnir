@@ -1,5 +1,57 @@
 use super::*;
 
+async fn fold_antigravity_segment(
+    events: &mpsc::Sender<RuntimeEvent>,
+    accumulated: &mut Option<mj_core::usage::TokenUsage>,
+    response: &PromptResponse,
+    whole_turn: bool,
+) -> Result<()> {
+    let Some(raw) = response.usage.clone() else {
+        return Ok(());
+    };
+    let meta = raw.meta.clone();
+    let mut usage = mj_core::usage::TokenUsage::from_acp(HarnessKind::Antigravity, raw);
+    if whole_turn && let Err(error) = antigravity_usage::normalize(&mut usage, meta.as_ref()) {
+        emit_runtime_event(events, RuntimeEvent::Warning { message: format!("Antigravity usage could not be reconciled; turn accounting is incomplete: {error:#}") }).await?;
+    }
+    merge_segment_usage(accumulated, Some(usage));
+    Ok(())
+}
+
+fn merge_segment_usage(
+    accumulated: &mut Option<mj_core::usage::TokenUsage>,
+    usage: Option<mj_core::usage::TokenUsage>,
+) {
+    let Some(usage) = usage else { return };
+    let Some(total) = accumulated.as_mut() else {
+        *accumulated = Some(usage);
+        return;
+    };
+    total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
+    total.input_tokens = total.input_tokens.saturating_add(usage.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(usage.output_tokens);
+    fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+        match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+        }
+    }
+    total.thought_tokens = sum(total.thought_tokens, usage.thought_tokens);
+    total.cached_read_tokens = sum(total.cached_read_tokens, usage.cached_read_tokens);
+    total.cached_write_tokens = sum(total.cached_write_tokens, usage.cached_write_tokens);
+    if total.scope != mj_core::usage::UsageScope::Turn
+        || usage.scope != mj_core::usage::UsageScope::Turn
+    {
+        total.scope = mj_core::usage::UsageScope::Unspecified;
+    }
+    total.provider_details = None;
+}
+
+enum SteerOutcome {
+    Rpc(std::result::Result<serde_json::Value, agent_client_protocol::Error>),
+    Prompt(std::result::Result<PromptResponse, PromptSteerError>),
+}
+
 /// Keep evidence from the ACP response before the worker records a text error.
 fn startup_request_error(error: agent_client_protocol::Error, step: &str) -> anyhow::Error {
     let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_acp(&error);
@@ -224,7 +276,9 @@ pub(super) async fn serve_session(
             .iter()
             .any(|value| value == "backgroundSubagents")
     });
-    let steering_supported = steering_supported_from_meta(initialized.meta.as_ref());
+    let meta_steering_supported = steering_supported_from_meta(initialized.meta.as_ref());
+    let use_prompt_steering = spec.harness == HarnessKind::Antigravity && !meta_steering_supported;
+    let steering_supported = meta_steering_supported || use_prompt_steering;
     let availability_supported = initialized
         .meta
         .as_ref()
@@ -1100,6 +1154,7 @@ pub(super) async fn serve_session(
                 let mut prompt_running = true;
                 let mut cancel_deadline = None;
                 let mut pending_steer: Option<PendingSteer> = None;
+                let mut accumulated_usage = None;
                 let mut steering_deadline = None;
                 // The pending ACP request owns this turn. Jev may assess
                 // unfinished work after the harness replies, never complete
@@ -1119,6 +1174,32 @@ pub(super) async fn serve_session(
                         }
                         response = &mut prompt, if prompt_running => {
                             spec.acp_activity.mark();
+                            if pending_steer.as_ref().is_some_and(|pending| matches!(pending.mode, PendingSteerMode::Prompt(_))) {
+                                let pending = pending_steer.take().expect("prompt steer present");
+                                let PendingSteerMode::Prompt(next) = pending.mode else { unreachable!() };
+                                match &response {
+                                    Ok(resp) => {
+                                        fold_antigravity_segment(events, &mut accumulated_usage, resp, antigravity_whole_turns).await?;
+                                        if let Some(failure) = mj_core::diagnostic::SessionFailure::from_meta(resp.meta.as_ref()).filter(mj_core::diagnostic::SessionFailure::is_error) {
+                                            let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_session_failure(&failure);
+                                            let (_, message) = session_failure_outcome(&diagnostic);
+                                            emit_runtime_event(events, RuntimeEvent::Warning { message }).await?;
+                                        }
+                                        if cancel_deadline.is_some() {
+                                            connection.send_notification(CancelNotification::new(session_id.clone()))?;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_acp(error);
+                                        let (_, warning) = prompt_error_outcome(spec.harness, error, &diagnostic, &last_agent_message.text());
+                                        if let Some(message) = warning { emit_runtime_event(events, RuntimeEvent::Warning { message }).await?; }
+                                    }
+                                }
+                                steering_deadline = None;
+                                prompt = Box::pin(async move { next.await.map_err(|error| match error { PromptSteerError::Rpc(error) => error, PromptSteerError::Prepare(error) => agent_client_protocol::Error::internal_error().data(serde_json::Value::String(error)) }) });
+                                emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
+                                continue;
+                            }
                             spec.step_clock.end_turn();
                             // A cancelled turn is over once its prompt answers.
                             pending_elicitations.end_withdrawal();
@@ -1254,6 +1335,8 @@ pub(super) async fn serve_session(
                                     stop_reason
                                 }
                             };
+                            merge_segment_usage(&mut accumulated_usage, usage);
+                            let usage = accumulated_usage.take();
                             if let Some(diagnostic) = diagnostic.as_mut()
                                 && mj_core::credentials::turn_diagnostic_reports_auth_failure(diagnostic)
                             {
@@ -1392,18 +1475,32 @@ pub(super) async fn serve_session(
                             }).await?;
                         }
                         steer_outcome = async {
-                            pending_steer
-                                .as_mut()
-                                .expect("steering branch is guarded")
-                                .response
-                                .as_mut()
-                                .await
+                            match &mut pending_steer.as_mut().expect("steering branch is guarded").mode {
+                                PendingSteerMode::Rpc(response) => SteerOutcome::Rpc(response.await),
+                                PendingSteerMode::Prompt(response) => SteerOutcome::Prompt(response.await),
+                            }
                         }, if pending_steer.is_some() => {
                             steering_deadline = None;
-                            let pending = pending_steer
-                                .take()
-                                .expect("steering branch is guarded");
-                            settle_steer(events, pending, steer_outcome).await?;
+                            let pending = pending_steer.take().expect("steering branch is guarded");
+                            match steer_outcome {
+                                SteerOutcome::Rpc(outcome) => settle_steer(events, pending, outcome).await?,
+                                SteerOutcome::Prompt(Err(error)) => {
+                                    let (definite, message) = match error {
+                                        PromptSteerError::Prepare(message) => (true, message),
+                                        PromptSteerError::Rpc(error) => {
+                                            let definite = matches!(error.code, agent_client_protocol::ErrorCode::INVALID_REQUEST | agent_client_protocol::ErrorCode::INVALID_PARAMS | agent_client_protocol::ErrorCode::METHOD_NOT_FOUND | agent_client_protocol::ErrorCode::AUTH_REQUIRED) || error.message.contains("Can't add this prompt to session") || error.message.contains("waiting for a permission or question answer");
+                                            (definite, error.to_string())
+                                        }
+                                    };
+                                    if definite { emit_runtime_event(events, RuntimeEvent::CommandRejected { request_id: pending.request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, message: format!("Steering failed: {message}. The prompt remains queued.") }).await?; }
+                                    else { emit_runtime_event(events, RuntimeEvent::CommandInterrupted { request_id: pending.request_id, reason: mj_core::event_outcome::OutcomeReason::RuntimeFailure, message: format!("Steering delivery is unconfirmed: {message}") }).await?; }
+                                }
+                                SteerOutcome::Prompt(Ok(response)) => {
+                                    emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
+                                    if let Ok(Ok(old)) = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await { fold_antigravity_segment(events, &mut accumulated_usage, &old, antigravity_whole_turns).await?; }
+                                    prompt = Box::pin(async move { Ok(response) });
+                                }
+                            }
                         }
                         command = requests.recv() => match command {
                             Some(CommandRequest::CancelTurnFor { request_id: cancel_id, active_prompt_id }) => {
@@ -1429,7 +1526,7 @@ pub(super) async fn serve_session(
                                         message: if !steering_supported { "This harness does not support steering" } else { "The requested turn is no longer available for steering" }.into(),
                                      reason: mj_core::event_outcome::OutcomeReason::AdmissionRejected }).await?;
                                 } else {
-                                    pending_steer = Some(start_steer(connection, &session_id, steer_id, steering_prompt));
+                                    pending_steer = Some(start_steer(connection, &session_id, steer_id, steering_prompt, use_prompt_steering));
                                     steering_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(30));
                                 }
                             }
@@ -1459,7 +1556,8 @@ pub(super) async fn serve_session(
                                             message: "Steering is not available. The prompt remains queued; cancel the turn explicitly to apply it next.".into(),
                                          reason: mj_core::event_outcome::OutcomeReason::AdmissionRejected }).await?;
                                     } else {
-                                        pending_steer = Some(start_steer(connection, &session_id, cancel_id, steering_prompt));
+                                        pending_steer = Some(start_steer(connection, &session_id, cancel_id, steering_prompt, use_prompt_steering));
+                                        steering_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(30));
                                     }
                                 } else {
                                     apply_cancel(connection, &session_id, cancel_id, events, terminals, pending_elicitations).await?;

@@ -3464,11 +3464,7 @@ async fn apply_profile_configuration(
                 .await
                 .context("prepare Antigravity profile")?;
             boundary_mailbox_hook_available = mailbox_hook_available;
-            mailbox_delivery_mode = Some(if mailbox_hook_available {
-                mj_core::mailbox::MailboxDeliveryMode::ToolBoundary
-            } else {
-                mj_core::mailbox::MailboxDeliveryMode::TurnBoundary
-            });
+            mailbox_delivery_mode = Some(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
             false // Antigravity receives its MCP servers through ACP.
         }
         HarnessKind::OpenCode => {
