@@ -4,7 +4,6 @@ package client
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -130,7 +129,7 @@ func (c *HttpDaemonClient) RenameWorkspace(ctx context.Context, workspaceID, nam
 	if err != nil {
 		return err
 	}
-	return c.httpNoContent(c.jsonRequest(ctx, http.MethodPatch, path, map[string]any{"name": name}))
+	return c.PatchJSONNoContent(ctx, path, map[string]any{"name": name})
 }
 
 func (c *HttpDaemonClient) TouchWorkspace(ctx context.Context, workspaceID string) error {
