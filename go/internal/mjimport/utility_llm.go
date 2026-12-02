@@ -171,7 +171,6 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 	}
 	var candidates []UtilityCandidate
 	var reasons []string
-	var missingCredentials []string
 	var failure *utilityResolveKind
 	recordFailure := func(kind utilityResolveKind) {
 		if failure != nil && *failure != kind {
@@ -202,7 +201,8 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			continue
 		}
 		if result.backend == nil {
-			missingCredentials = append(missingCredentials, profileID+": credentials are unavailable")
+			recordFailure(utilityResolveKindNoUtilityModel)
+			reasons = append(reasons, profileID+": credentials are unavailable")
 			continue
 		}
 		quotaClass, quotaScore := UtilityQuotaClassUnknown, uint8(0)
@@ -258,16 +258,10 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 	}
 	slices.SortStableFunc(candidates, func(left, right UtilityCandidate) int { return candidateOrder(&left, &right) })
 	if len(candidates) == 0 {
-		var kind utilityResolveKind
-		switch {
-		case failure != nil:
+		kind := utilityResolveKindSelectionFailed
+		if failure != nil {
 			kind = *failure
-		case len(missingCredentials) != 0:
-			kind = utilityResolveKindNoUtilityModel
-		default:
-			kind = utilityResolveKindSelectionFailed
 		}
-		reasons = append(reasons, missingCredentials...)
 		return nil, &utilityResolveError{
 			kind:   kind,
 			detail: "no usable utility model: " + strings.Join(reasons, "; "),

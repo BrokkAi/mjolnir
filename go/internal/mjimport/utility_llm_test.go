@@ -147,6 +147,7 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 		}
 		config.Profiles[id] = profile
 	}
+	config.Profiles["unauthenticated"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(root, "unauthenticated"))
 
 	resets := int64(nowSeconds()) + 3600
 	report := client.ProfileQuota{
@@ -165,19 +166,25 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 		t.Fatal(err)
 	}
 
+	failure := func(kind core.DaemonGuardianFailureKind) *core.DaemonGuardianFailure {
+		return &core.DaemonGuardianFailure{Kind: kind}
+	}
+	profiles := config.Profiles
 	for _, tc := range []struct {
 		ids      []string
-		expected core.DaemonGuardianFailure
+		expected *core.DaemonGuardianFailure
 	}{
-		{[]string{"exhausted", "unsupported", "broken"}, core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindUtilitySelectionFailed}},
-		{[]string{"exhausted"}, core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindUtilityQuotaExhausted}},
-		{[]string{"unsupported"}, core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindUtilityNoSupportedModel}},
-		{[]string{"broken"}, core.DaemonGuardianFailure{Kind: core.DaemonGuardianFailureKindUtilityDiscoveryFailed}},
+		{[]string{"exhausted", "unsupported", "broken"}, failure(core.DaemonGuardianFailureKindUtilitySelectionFailed)},
+		{[]string{"exhausted", "unauthenticated"}, failure(core.DaemonGuardianFailureKindUtilitySelectionFailed)},
+		{[]string{"unauthenticated"}, nil},
+		{[]string{"exhausted"}, failure(core.DaemonGuardianFailureKindUtilityQuotaExhausted)},
+		{[]string{"unsupported"}, failure(core.DaemonGuardianFailureKindUtilityNoSupportedModel)},
+		{[]string{"broken"}, failure(core.DaemonGuardianFailureKindUtilityDiscoveryFailed)},
 	} {
 		config := config
 		config.Profiles = map[string]core.HarnessProfile{}
 		for _, id := range tc.ids {
-			config.Profiles[id] = runtime.backendCache[id].profile
+			config.Profiles[id] = profiles[id]
 		}
 		// Each resolve prunes the cache for disabled profiles.
 		selection := &UtilityLlmRuntime{backendCache: maps.Clone(runtime.backendCache)}
@@ -189,11 +196,17 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 			t.Fatalf("%v: error = %v", tc.ids, err)
 		}
 		outcome := guardianSelectionFailure(err)
+		if tc.expected == nil {
+			if _, fallback := outcome.(GuardianUtilityOutcomeNoUtilityModel); !fallback {
+				t.Fatalf("expected ACP fallback for missing credentials alone, received %#v", outcome)
+			}
+			continue
+		}
 		failed, ok := outcome.(GuardianUtilityOutcomeFailed)
 		if !ok {
 			t.Fatalf("%v: expected a Guardian failure, received %#v", tc.ids, outcome)
 		}
-		if !reflect.DeepEqual(failed.Error, tc.expected) {
+		if !reflect.DeepEqual(failed.Error, *tc.expected) {
 			t.Fatalf("%v: failure = %q, want %q", tc.ids, failed.Error.AsStr(), tc.expected.AsStr())
 		}
 		encoded, err := json.Marshal(outcome)
