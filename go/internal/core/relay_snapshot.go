@@ -979,9 +979,13 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 
 // ActivityState is what this session is doing. Older workers can publish an
 // inferred idle state even while their authoritative native inventory
-// reports a task.
+// reports a task, so a reported task takes the classification of the same
+// facts. The daemon's quota check, published over the worker's state, still
+// shows.
 func (s *RelayOperationalState) ActivityState() ActivityState {
-	if s.Activity.Kind != "" && BackgroundCommandOldestAntigravityTaskStart(s.BackgroundCommands) == nil {
+	if s.Activity.Kind != "" &&
+		(s.Activity.Kind == ActivityStateCheckingQuota ||
+			BackgroundCommandOldestAntigravityTaskStart(s.BackgroundCommands) == nil) {
 		return s.Activity
 	}
 	facts := s.Facts()
