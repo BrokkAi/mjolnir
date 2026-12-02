@@ -4,7 +4,6 @@ package client
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -152,16 +151,10 @@ func (c *HttpDaemonClient) ScanRecovery(ctx context.Context, allInstances bool) 
 	return body.value, err
 }
 
-// DestroyRecovery sends once: an explicit handoff refusal is the caller's
-// to report, not a reason to destroy again.
 func (c *HttpDaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID, confirmation string, allInstances bool) error {
-	spec, err := jsonBody(http.MethodPost, "/api/v1/recovery/destroy", DestroyRecoveryRequest{
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/recovery/destroy", DestroyRecoveryRequest{
 		SessionID: sessionID, TargetID: targetID, Confirmation: confirmation, AllInstances: allInstances,
 	})
-	if err != nil {
-		return err
-	}
-	_, err = httpJSON[httpUnit](ctx, c, spec, false)
 	return err
 }
 
