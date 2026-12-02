@@ -482,31 +482,38 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 		return answers
 	}
 	for _, submitted := range r.submittedFields(response.Content) {
-		value := "[hidden]"
+		secret := r.FieldIsSecret(submitted.field)
+		selectedOption := elicitationIsSelect(submitted.field.Kind)
+		value := ""
 		var optionLabel *string
-		if !r.FieldIsSecret(submitted.field) {
-			switch typed := submitted.value.(type) {
-			case ElicitationValueString:
-				value = string(typed)
-			case ElicitationValueStringArray:
-				value = strings.Join(typed, ", ")
-			case ElicitationValueInteger:
-				value = strconv.FormatInt(int64(typed), 10)
-			case ElicitationValueNumber:
-				value = elicitationFloatText(float64(typed))
-			case ElicitationValueBoolean:
-				value = strconv.FormatBool(bool(typed))
+		if selectedOption {
+			displayed := "[hidden]"
+			if !secret {
+				displayed = submitted.field.replyValueText(submitted.value)
 			}
-			if elicitationIsSelect(submitted.field.Kind) {
-				if display := submitted.field.replyValueText(submitted.value); display != value {
-					optionLabel = &display
+			optionLabel = &displayed
+		} else {
+			value = "[hidden]"
+			if !secret {
+				switch typed := submitted.value.(type) {
+				case ElicitationValueString:
+					value = string(typed)
+				case ElicitationValueStringArray:
+					value = strings.Join(typed, ", ")
+				case ElicitationValueInteger:
+					value = strconv.FormatInt(int64(typed), 10)
+				case ElicitationValueNumber:
+					value = elicitationFloatText(float64(typed))
+				case ElicitationValueBoolean:
+					value = strconv.FormatBool(bool(typed))
 				}
 			}
 		}
 		answers = append(answers, TrustedUserAnswerField{
-			FieldLabel:  submitted.title,
-			Value:       value,
-			OptionLabel: optionLabel,
+			FieldLabel:     submitted.title,
+			SelectedOption: selectedOption,
+			Value:          value,
+			OptionLabel:    optionLabel,
 		})
 	}
 	return answers

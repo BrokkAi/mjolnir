@@ -2347,8 +2347,9 @@ func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, resolved *R
 	if resolved.Answers != nil {
 		for _, field := range *resolved.Answers {
 			answer := TrustedUserAnswerField{
-				FieldLabel: TrimMiddle(field.FieldLabel),
-				Value:      TrimMiddle(field.Value),
+				FieldLabel:     TrimMiddle(field.FieldLabel),
+				SelectedOption: field.SelectedOption,
+				Value:          TrimMiddle(field.Value),
 			}
 			if field.OptionLabel != nil {
 				label := TrimMiddle(*field.OptionLabel)
