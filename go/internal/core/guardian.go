@@ -28,6 +28,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -672,6 +673,14 @@ type DelegatedParentInstruction struct {
 
 func (i *DelegatedParentInstruction) UnmarshalJSON(data []byte) error {
 	type plain DelegatedParentInstruction
+	members, err := transcriptObject(data)
+	if err != nil {
+		return err
+	}
+	// serde reads none of the fields from null.
+	if err := relayRejectNullFields(members, reflect.TypeFor[plain](), nil); err != nil {
+		return err
+	}
 	return transcriptStrictDecode(data, (*plain)(i), true)
 }
 
