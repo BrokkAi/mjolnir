@@ -1766,6 +1766,16 @@ func resolveNewSessionProjectTarget(
 // the target, and the project directory, reading the daemon's launch options
 // and the current folder. It refuses, naming every missing flag at once,
 // when it cannot settle them.
+// newSessionProjectPathIsAbsolute judges a project path as the daemon will:
+// with target POSIX semantics for an SSH daemon, with this machine's
+// otherwise.
+func newSessionProjectPathIsAbsolute(path string, daemonIsSSH bool) bool {
+	if daemonIsSSH {
+		return core.IsAbsolute(path)
+	}
+	return filepath.IsAbs(path)
+}
+
 func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspace *string) (
 	api *apiClient,
 	workspaceID string,
@@ -1786,16 +1796,19 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		}
 		chosenWorkspace = &id
 	}
-	absoluteOrBundle := args.bundle != nil
-	if args.projectDirectory != nil {
-		absoluteOrBundle = filepath.IsAbs(*args.projectDirectory)
-	}
-	if chosenWorkspace != nil && args.target != nil && (args.profile != nil || args.model != nil) && absoluteOrBundle {
-		connected, err := apiClientConnect(ctx)
+	if chosenWorkspace != nil && args.target != nil && (args.profile != nil || args.model != nil) &&
+		(args.projectDirectory != nil || args.bundle != nil) {
+		connector, err := client.DaemonConnectorShared(ctx)
 		if err != nil {
 			return nil, "", nil, nil, nil, err
 		}
-		return connected, *chosenWorkspace, args.target, args.projectDirectory, nil, nil
+		if args.projectDirectory == nil || newSessionProjectPathIsAbsolute(*args.projectDirectory, connector.IsSSH()) {
+			connected, err := apiClientConnect(ctx)
+			if err != nil {
+				return nil, "", nil, nil, nil, err
+			}
+			return connected, *chosenWorkspace, args.target, args.projectDirectory, nil, nil
+		}
 	}
 	var listed []core.WorkspaceRecord
 	listedOK := false

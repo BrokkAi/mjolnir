@@ -19,6 +19,40 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func TestDetectsLogOptionsWithoutMatchingOptionValues(t *testing.T) {
+	for _, row := range []struct {
+		args     []string
+		expected bool
+	}{
+		{[]string{"-E", "user.log"}, true},
+		{[]string{"-Euser.log"}, true},
+		{[]string{"-p", "2222", "-vE", "user.log"}, true},
+		{[]string{"-o", "-Evalue", "-E", "user.log"}, true},
+		{[]string{"-o", "-Evalue", "-i", "-Eidentity"}, false},
+		{[]string{"-vo-Evalue", "-p22"}, false},
+		{[]string{"-p", "2222", "--", "-E"}, false},
+		{[]string{"host", "-E"}, false},
+		{[]string{}, false},
+	} {
+		if got := hasLogOption(row.args); got != row.expected {
+			t.Fatalf("%q: %v, want %v", row.args, got, row.expected)
+		}
+	}
+}
+
+func TestMergesClientLogWithRemoteStderr(t *testing.T) {
+	for _, row := range []struct{ stderr, log, expected string }{
+		{"", " \r\n", ""},
+		{"", "connection refused\r\n", "connection refused"},
+		{"remote error\n", "", "remote error"},
+		{" remote error\r\n", " connection refused\r\n", "remote error\nconnection refused"},
+	} {
+		if got := mergeDiagnostics(row.stderr, row.log); got != row.expected {
+			t.Fatalf("%q + %q = %q, want %q", row.stderr, row.log, got, row.expected)
+		}
+	}
+}
+
 // Hard-won: 5159ed294: a forwarding diagnostic printed before bind() released the token to another listener
 func TestCompetingListenerNeverReceivesControlToken(t *testing.T) {
 	listener, address := daemonTestListener(t)

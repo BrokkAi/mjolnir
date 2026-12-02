@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -31,6 +32,88 @@ const (
 	DiscoveryIntentStart DiscoveryIntent = iota
 	DiscoveryIntentExisting
 )
+
+// hasLogOption reports whether the user's ssh arguments already name a log
+// file with -E. Option values are skipped, so "-o -Evalue" is not -E.
+func hasLogOption(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		options, ok := strings.CutPrefix(args[i], "-")
+		if !ok || options == "" || strings.HasPrefix(options, "-") {
+			break
+		}
+		for j, option := range options {
+			if option == 'E' {
+				return true
+			}
+			// OpenSSH consumes the rest of the option group or the next
+			// argument as the value of these options.
+			if strings.ContainsRune("BbcDeFIiJLlmOoPpQRSWw", option) {
+				if j+1 == len(options) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// redirectClientLog is, on Windows, the -E arguments that send the ssh
+// client's own log to a new temporary file, and that file's path; nothing
+// elsewhere or when the user already passed -E. The caller removes the file.
+func redirectClientLog(sshArgs []string) ([]string, string, error) {
+	if runtime.GOOS != "windows" || hasLogOption(sshArgs) {
+		return nil, "", nil
+	}
+	// Inbox Win32 OpenSSH 9.5p2 can hang logging a connection error to
+	// piped stderr (PowerShell/Win32-OpenSSH#2448). Close the temporary
+	// file handle before ssh opens it with -E.
+	file, err := os.CreateTemp("", "mj-ssh-*.log")
+	if err != nil {
+		return nil, "", fmt.Errorf("create OpenSSH client log: %w", err)
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, "", fmt.Errorf("create OpenSSH client log: %w", err)
+	}
+	return []string{"-E", core.OpenSSHLocalPath(path)}, path, nil
+}
+
+// removeClientLog removes a client log redirectClientLog created, as
+// dropping Rust's TempPath does.
+func removeClientLog(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Debug("could not remove the OpenSSH client log", "path", path, "error", err)
+	}
+}
+
+func mergeDiagnostics(stderr, clientLog string) string {
+	var parts []string
+	for _, text := range []string{strings.TrimSpace(stderr), strings.TrimSpace(clientLog)} {
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// sshDiagnostics is ssh's stderr, merged on Windows with the client log
+// redirectClientLog captured (logPath empty for none).
+func sshDiagnostics(stderr []byte, logPath string) string {
+	lossy := strings.ToValidUTF8(string(stderr), "\uFFFD")
+	if runtime.GOOS != "windows" {
+		return lossy
+	}
+	var log []byte
+	if logPath != "" {
+		log, _ = os.ReadFile(logPath)
+	}
+	return mergeDiagnostics(lossy, strings.ToValidUTF8(string(log), "\uFFFD"))
+}
 
 // Discover discovers process-private remote credentials. No client-side
 // daemon or store is consulted. Cancelling ctx cancels the SSH process
@@ -53,18 +136,24 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 	if intent == DiscoveryIntentExisting {
 		args = append(args, "--existing")
 	}
-	sshArgs := append([]string{"-o", "BatchMode=yes"}, placement.SSHArgs...)
+	logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
+	if err != nil {
+		return DaemonEndpoint{}, err
+	}
+	defer removeClientLog(clientLog)
+	sshArgs := append(logArgs, "-o", "BatchMode=yes")
+	sshArgs = append(sshArgs, placement.SSHArgs...)
 	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(args))
 	output, err := core.Capture(ctx, exec.Command("ssh", sshArgs...))
 	if err != nil {
 		return DaemonEndpoint{}, fmt.Errorf("discover SSH daemon: %w", err)
 	}
-	stderr := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD"))
-	if output.Status.ExitCode() == 127 {
-		return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
-			sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)
-	}
 	if !output.Status.Success() {
+		stderr := strings.TrimSpace(sshDiagnostics(output.Stderr, clientLog))
+		if output.Status.ExitCode() == 127 {
+			return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
+				sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)
+		}
 		return DaemonEndpoint{}, fmt.Errorf("SSH daemon discovery failed (%s): %s", daemonExitStatus(output.Status), stderr)
 	}
 	var endpoint DaemonEndpoint
@@ -129,6 +218,9 @@ type SshLease struct {
 	LocalAddr netip.AddrPort
 	Endpoint  DaemonEndpoint
 	child     *core.SupervisedChild
+	// clientLog is the Windows ssh client log (redirectClientLog); empty
+	// elsewhere.
+	clientLog string
 }
 
 // Metadata is the credentials for the forwarded connection, never persisted
@@ -153,6 +245,7 @@ func (l *SshLease) Terminate(ctx context.Context) error {
 // Close stops and reaps SSH, as dropping the Rust lease does.
 func (l *SshLease) Close() {
 	l.child.Close()
+	removeClientLog(l.clientLog)
 }
 
 // Open discovers and authenticates a supervised tunnel. Cancellation (ctx,
@@ -237,22 +330,30 @@ func openWithPort(
 		// connection the master would own the listener, and stopping this
 		// child would not remove the forward. OpenSSH keeps the first value of
 		// an option, so these override the user's `ssh_args` and ssh_config.
-		args := []string{
+		logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
+		if err != nil {
+			return nil, err
+		}
+		args := append(logArgs,
 			"-N",
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ExitOnForwardFailure=yes",
 			"-o", "BatchMode=yes",
+		)
+		forward := []string{"-L", fmt.Sprintf("127.0.0.1:%d:%s", localAddr.Port(), forwardDestination(endpoint.ControlAddress))}
+		if runtime.GOOS == "windows" {
+			args = append(append(args, forward...), placement.SSHArgs...)
+		} else {
+			args = append(append(args, placement.SSHArgs...), forward...)
 		}
-		args = append(args, placement.SSHArgs...)
-		args = append(args,
-			"-L", fmt.Sprintf("127.0.0.1:%d:%s", localAddr.Port(), forwardDestination(endpoint.ControlAddress)),
-			*placement.Host)
+		args = append(args, *placement.Host)
 		child, err := core.SupervisedChildSpawn(exec.Command("ssh", args...))
 		if err != nil {
+			removeClientLog(clientLog)
 			return nil, err
 		}
-		lease := &SshLease{LocalAddr: localAddr, Endpoint: endpoint, child: child}
+		lease := &SshLease{LocalAddr: localAddr, Endpoint: endpoint, child: child, clientLog: clientLog}
 		fresh, exited, err := sshTunnelReady(ctx, placement, remoteInstance, intent, lease)
 		if err != nil {
 			lease.Close()
@@ -260,7 +361,7 @@ func openWithPort(
 		}
 		switch {
 		case exited != nil:
-			stderr := strings.ToValidUTF8(string(lease.child.Stderr()), "\uFFFD")
+			stderr := sshDiagnostics(lease.child.Stderr(), lease.clientLog)
 			collision := false
 			var shown []string
 			for _, line := range sshLines(stderr) {
@@ -288,7 +389,14 @@ func openWithPort(
 			// An unreachable lease stops and reaps its SSH, as dropping the
 			// last Rust Arc does; a replaced lease stays alive while any
 			// client still holds it.
-			runtime.AddCleanup(lease, func(child *core.SupervisedChild) { child.Close() }, lease.child)
+			type owned struct {
+				child     *core.SupervisedChild
+				clientLog string
+			}
+			runtime.AddCleanup(lease, func(owned owned) {
+				owned.child.Close()
+				removeClientLog(owned.clientLog)
+			}, owned{lease.child, lease.clientLog})
 			return lease, nil
 		}
 	}
