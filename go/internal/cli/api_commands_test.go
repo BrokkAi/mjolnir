@@ -48,6 +48,31 @@ func refused(argv ...string) bool {
 
 func stringPointer(value string) *string { return &value }
 
+func TestNewSessionFastPathUsesSSHDaemonPathSemantics(t *testing.T) {
+	project := "/srv/project"
+	if !newSessionProjectPathIsAbsolute(project, true) {
+		t.Fatal("a POSIX root path is absolute on an SSH daemon")
+	}
+	if newSessionProjectPathIsAbsolute("srv/project", true) {
+		t.Fatal("a relative path is not absolute on an SSH daemon")
+	}
+	if got := newSessionProjectPathIsAbsolute(project, false); got != filepath.IsAbs(project) {
+		t.Fatalf("local judgement %v", got)
+	}
+	if runtime.GOOS == "windows" {
+		if newSessionProjectPathIsAbsolute(project, false) {
+			t.Fatal("a rootless drive path is not absolute on Windows")
+		}
+		drivePath := `C:\srv\project`
+		if !newSessionProjectPathIsAbsolute(drivePath, false) {
+			t.Fatal("a drive path is absolute on Windows")
+		}
+		if newSessionProjectPathIsAbsolute(drivePath, true) {
+			t.Fatal("a drive path is not absolute on an SSH daemon")
+		}
+	}
+}
+
 func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is #[cfg(unix)]")

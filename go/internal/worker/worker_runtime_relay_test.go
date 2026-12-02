@@ -4258,7 +4258,7 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 	runtimeRelayJoinOk(t, coordinator, "recovered relay coordinator")
 }
 
-// Esc's non-targeted cancellation interrupts a Claude cycle with no active
+// Esc's exact cancellation interrupts a Claude cycle with no active
 // prompt; the queued user prompt starts once that cycle reports its result.
 // Hard-won: #1225: adapter cancellation could discard a prompt Hel had already shown as active.
 func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing.T) {
@@ -4287,11 +4287,28 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 		t.Fatalf("Esc's prompt remains owned by the relay until cancellation settles: %#v", queued)
 	}
 
-	runtimeRelaySubmitLocked(t, relay, "stop-harness-turn", core.RelayCommandCancelTurn{})
+	var startOrdinal uint64
+	{
+		state := relay.Lock()
+		interrupt := state.OperationalState().TurnControls.Interrupt
+		exact, ok := interrupt.(core.RelayCommandCancelTurnTarget)
+		autonomous, isAutonomous := exact.Target.(core.TurnInterruptTargetAutonomous)
+		if !ok || !isAutonomous {
+			state.Unlock()
+			t.Fatalf("Claude must publish its autonomous turn ordinal: %#v", interrupt)
+		}
+		runtimeRelayTestsSubmit(t, state.DurableRelay, "stop-harness-turn", interrupt)
+		state.Unlock()
+		startOrdinal = autonomous.StartOrdinal
+	}
 	runtimeRelayMust(t, wakes.trySend())
-	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancel)
-	if !ok || cancel.SteeringPrompt != nil {
-		t.Fatal("CancelTurn must reach session/cancel without adapter-queued text")
+	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancelUnpromptedTurn)
+	dispatched, isAutonomous := cancel.Target.(core.TurnInterruptTargetAutonomous)
+	if !ok || !isAutonomous {
+		t.Fatal("the autonomous target must reach the ACP command loop")
+	}
+	if dispatched.StartOrdinal != startOrdinal {
+		t.Fatalf("dispatched ordinal %d, want %d", dispatched.StartOrdinal, startOrdinal)
 	}
 	if cancel.RequestID != "stop-harness-turn" {
 		t.Fatalf("cancel = %q", cancel.RequestID)

@@ -637,6 +637,10 @@ func runMain(parsed cli) error {
 	if err := core.ApplyInstanceFlag(parsed.instance); err != nil {
 		return err
 	}
+	if parsed.command == nil && !stdinAndStdoutAreTerminals() {
+		printNoninteractiveWelcome()
+		return nil
+	}
 	_, daemonRun := parsed.command.(commandDaemonRun)
 	if daemonRun {
 		// Set this before starting work: the launcher's session checkout can
@@ -2019,6 +2023,11 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 // detaches when it returns.
 func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, openWorkspaceManager bool, goStart *dashboardGo, updateNotice controller.StartupUpdateNotice, noSplash bool) (dashboardExit, error) {
 	panic("unported: mj-cli/src/main.rs run_workspace_dashboard")
+}
+
+func printNoninteractiveWelcome() {
+	fmt.Println("Welcome to Mjolnir")
+	fmt.Println("Run `mj doctor` for non-interactive validation.")
 }
 
 // dashboardStartup is what the dashboard needs before it can draw.

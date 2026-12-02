@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -22,12 +23,13 @@ type claudeProbe struct {
 
 func newClaudeProbe(t *testing.T) *claudeProbe {
 	t.Helper()
-	return claudeProbeWithReplayedAutonomousTurn(t, false)
+	return openClaudeProbe(t, false, nil)
 }
 
-func claudeProbeWithReplayedAutonomousTurn(t *testing.T, replay bool) *claudeProbe {
+func openClaudeProbe(t *testing.T, replay bool, terminalOwner *weak.Pointer[RelayCell]) *claudeProbe {
 	t.Helper()
 	spec := acpDriveSpec("claude-probe", core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+	spec.TerminalOwner = terminalOwner
 	// These probes exercise the person's permission form.
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.MjolnirGuardian = false
@@ -551,7 +553,7 @@ func TestASteerStillWaitingForItsAcknowledgementIsSettledBeforeThePromptEnds(t *
 }
 
 func TestAutonomousTurnSpawnsAreLiveEdgesAndNotReplayedHistory(t *testing.T) {
-	probe := claudeProbeWithReplayedAutonomousTurn(t, true)
+	probe := openClaudeProbe(t, true, nil)
 	probe.autonomousTurn("live-turn")
 	replaySeen := false
 	for {

@@ -319,7 +319,13 @@ func ApplyRelayEvent(snapshot *RelaySnapshot, event *RelayEvent) error {
 		recoveryCancelPending := false
 		if IsRestartContinuation(*id) {
 			for _, dispatch := range snapshot.Dispatches {
-				if _, cancelTurn := dispatch.Command.(RelayCommandCancelTurn); cancelTurn {
+				_, cancelTurn := dispatch.Command.(RelayCommandCancelTurn)
+				if exact, ok := dispatch.Command.(RelayCommandCancelTurnTarget); ok {
+					if target, ok := exact.Target.(TurnInterruptTargetQueuedRestart); ok && target.CommandID == *id {
+						cancelTurn = true
+					}
+				}
+				if cancelTurn {
 					switch dispatch.State {
 					case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
 						recoveryCancelPending = true
@@ -802,6 +808,25 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 	case RelayCommandApplyQueuedFor:
 		id := command.ActivePromptID
 		snapshot.CancellingPromptID = &id
+	case RelayCommandCancelTurnTarget:
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			id := target.CommandID
+			snapshot.CancellingPromptID = &id
+		case TurnInterruptTargetQueuedRestart:
+			id := target.CommandID
+			snapshot.CancellingPromptID = &id
+		case TurnInterruptTargetCapacityRetry:
+			if snapshot.ActivePrompt != nil && snapshot.ActivePrompt.CommandID == target.CommandID {
+				id := target.CommandID
+				snapshot.CancellingPromptID = &id
+			}
+		case TurnInterruptTargetGoalResume, TurnInterruptTargetQuotaRecovery:
+		case TurnInterruptTargetAutonomous:
+			if snapshot.CancellingHarnessTurn == nil || snapshot.CancellingHarnessTurn.FirstOrdinal != target.StartOrdinal {
+				snapshot.CancellingHarnessTurn = &HarnessTurnCancel{FirstOrdinal: target.StartOrdinal}
+			}
+		}
 	case RelayCommandCancel, RelayCommandCancelTurn:
 		snapshot.CancellingPromptID = nil
 		if snapshot.ActivePrompt != nil {
@@ -935,8 +960,9 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 		} else {
 			withdraw()
 		}
-	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor,
-		RelayCommandClearContext, RelayCommandRestoreExecutionMode, RelayCommandSetSessionMode:
+	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget,
+		RelayCommandApplyQueuedFor, RelayCommandClearContext, RelayCommandRestoreExecutionMode,
+		RelayCommandSetSessionMode:
 		withdraw()
 	}
 	// A quota goal resume is automatic work, not the user taking over.
@@ -1244,6 +1270,16 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 		if _, ok := outcome.(RelayCommandOutcomeGoalControlled); !ok {
 			return incompatible()
 		}
+	case RelayCommandCancelTurnTarget:
+		if _, ok := outcome.(RelayCommandOutcomeCancelled); !ok {
+			return incompatible()
+		}
+		if target, ok := command.Target.(TurnInterruptTargetAutonomous); ok &&
+			snapshot.CancellingHarnessTurn != nil && snapshot.CancellingHarnessTurn.FirstOrdinal == target.StartOrdinal {
+			applied := *snapshot.CancellingHarnessTurn
+			applied.Applied = true
+			snapshot.CancellingHarnessTurn = &applied
+		}
 	case RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
 		// A cancel acknowledgement does not end its originating prompt, and
 		// must never retarget cancellation to a later one.
@@ -1500,6 +1536,25 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 	case RelayCommandApplyQueuedFor:
 		if snapshot.CancellingPromptID != nil && *snapshot.CancellingPromptID == command.ActivePromptID {
 			snapshot.CancellingPromptID = nil
+		}
+	case RelayCommandCancelTurnTarget:
+		clearPrompt := func(promptID string) {
+			if snapshot.CancellingPromptID != nil && *snapshot.CancellingPromptID == promptID {
+				snapshot.CancellingPromptID = nil
+			}
+		}
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetQueuedRestart:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetCapacityRetry:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetGoalResume, TurnInterruptTargetQuotaRecovery:
+		case TurnInterruptTargetAutonomous:
+			if stop := snapshot.CancellingHarnessTurn; stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied {
+				snapshot.CancellingHarnessTurn = nil
+			}
 		}
 	case RelayCommandCancel, RelayCommandCancelTurn:
 		snapshot.CancellingPromptID = nil
@@ -1972,8 +2027,9 @@ func ValidateRelaySnapshotFrontiers(snapshot *RelaySnapshot) error {
 // automated recovery.
 func cancelsCapacityRetry(command RelayCommand) bool {
 	switch command.(type) {
-	case RelayCommandPrompt, RelayCommandCancel, RelayCommandCancelTurn, RelayCommandSetConfig,
-		RelayCommandRestoreExecutionMode, RelayCommandGoalControl, RelayCommandSetSessionMode, RelayCommandClose:
+	case RelayCommandPrompt, RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnTarget,
+		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
+		RelayCommandSetSessionMode, RelayCommandClose:
 		return true
 	}
 	return false

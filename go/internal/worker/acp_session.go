@@ -1059,6 +1059,30 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		return nil, false, s.setSessionMode(request)
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+	case CommandRequestCancelUnpromptedTurn:
+		var outcome error
+		owned := false
+		if s.spec.TerminalOwner != nil {
+			if owner := s.spec.TerminalOwner.Value(); owner != nil {
+				relay := owner.Lock()
+				// Keep the relay's turn identity pinned until the ACP
+				// notification is sent. The coordinator may settle this turn
+				// while the request is waiting in the ACP inbox.
+				if relay.OwnsUnpromptedInterrupt(request.Target) {
+					owned = true
+					outcome = cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
+				}
+				relay.Unlock()
+			}
+		}
+		if !owned {
+			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+		}
+		s.pending.endWithdrawal()
+		if err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
+			return nil, true, err
+		}
+		return nil, false, nil
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
@@ -1611,6 +1635,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 				cancelDeadline = time.NewTimer(cancelAckTimeout)
+			case CommandRequestCancelUnpromptedTurn:
+				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
+					"The requested turn is no longer running"); err != nil {
+					return nil, true, err
+				}
 			case CommandRequestSteer:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil || !s.steeringSupported {
 					message := "The requested turn is no longer available for steering"

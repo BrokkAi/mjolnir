@@ -910,6 +910,7 @@ type ChatState struct {
 	promptInFlight               bool
 	steeringSupported            *bool
 	targetedTurnControlSupported bool
+	publishesInterruptTargets    bool
 	turnControls                 *core.TurnControls
 	activePromptID               *string
 	steering                     *core.SteeringOperation
@@ -917,7 +918,7 @@ type ChatState struct {
 	turnControlSubmitting        bool
 	turnControlError             *string
 	turnControlTarget            *string
-	turnControlAwaitingState     *string
+	turnControlAwaitingState     *turnControlAwaiting
 	turnControlDialogOpen        bool
 	turnControlDialog            Dialog[Control]
 	// sessionActivity is what the session is doing beyond phase: the turn the

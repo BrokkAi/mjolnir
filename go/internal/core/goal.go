@@ -212,18 +212,24 @@ func goalDecode(value any, out any, nullable bool) error {
 	return json.Unmarshal(encoded, out)
 }
 
-// goalRequireFields fails as serde fails when a required field is absent.
+// goalRequireFields fails as serde fails for a struct whose required fields
+// (neither an Option nor #[serde(default)]) are fields: on a null where the
+// struct belongs, and on a required field that is absent or null.
 func goalRequireFields(data []byte, fields ...string) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return errors.New("invalid type: null, expected a struct")
+	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(data, &members); err != nil {
 		return err
 	}
-	if members == nil {
-		return nil
-	}
 	for _, field := range fields {
-		if _, ok := members[field]; !ok {
+		value, ok := members[field]
+		if !ok {
 			return fmt.Errorf("missing field `%s`", field)
+		}
+		if string(bytes.TrimSpace(value)) == "null" {
+			return fmt.Errorf("invalid type: null for field `%s`", field)
 		}
 	}
 	return nil

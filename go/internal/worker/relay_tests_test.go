@@ -6316,6 +6316,206 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	}
 }
 
+func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
+	for _, row := range []struct {
+		target      core.TurnInterruptTarget
+		finishFirst bool
+	}{
+		{core.TurnInterruptTargetActivePrompt{CommandID: "original-prompt"}, false},
+		{core.TurnInterruptTargetQueuedRestart{CommandID: core.RestartContinuationID("original")}, true},
+		{core.TurnInterruptTargetCapacityRetry{CommandID: core.NewCapacityRetry(1, 7, 0).CommandID}, true},
+	} {
+		var commandID string
+		switch target := row.target.(type) {
+		case core.TurnInterruptTargetActivePrompt:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetQueuedRestart:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetCapacityRetry:
+			commandID = target.CommandID
+		default:
+			panic("unreachable")
+		}
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+		submitRelay(relay, commandID, prompt("first task"))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 {
+			t.Fatalf("%s should be running: %#v", commandID, claimed)
+		}
+		rtEqual(t, claimed[0].CommandID, commandID)
+		submitRelay(relay, "queued-followup", prompt("next task"))
+		if relay.airTasks == nil {
+			relay.airTasks = map[string]*AirTaskEntry{}
+		}
+		relay.airTasks["held-native"] = &AirTaskEntry{
+			sessionID: "native",
+			taskID:    "held-native",
+			state:     AirTaskState{Kind: AirTaskStateKindHeldTurn},
+		}
+		if !relay.hasHeldClaudeTurn() {
+			t.Fatal("the native turn is held")
+		}
+		controls := relay.OperationalState().TurnControls
+		interrupt := controls.Interrupt
+		rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, controls.Primary.Command, interrupt)
+		_, refusal, err := relay.submitCommand("stale-interrupt", core.RelayCommandCancelTurnTarget{Target: row.target})
+		rtNoErr(err)
+		if refusal == nil {
+			t.Fatal("the stale exact interrupt must be refused")
+		}
+		rtEqual(t, refusal.Message, "Turn or queue changed; refresh the available controls")
+
+		if row.finishFirst {
+			// Completing the prompt promotes the held native turn.
+			finishPrompt(relay, commandID)
+			if relay.hasHeldClaudeTurn() {
+				t.Fatal("the held turn was promoted")
+			}
+			if !relay.snapshot.HarnessTurn.Autonomous {
+				t.Fatal("the promoted turn is autonomous")
+			}
+		}
+		submitRelay(relay, "interrupt", interrupt)
+		claimed = rtMust(relay.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, "interrupt")
+		rtEqual(t, claimed[0].Command, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, queuedCommandIDs(relay), []string{"queued-followup"})
+	}
+}
+
+func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	submitRelay(relay, "original-turn", prompt("first task"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("second task"))
+
+	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	interrupt := relay.OperationalState().TurnControls.Interrupt
+	if interrupt == nil {
+		t.Fatal("an interrupt is published")
+	}
+	target := core.RestartContinuationID("original-turn")
+	rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+		Target: core.TurnInterruptTargetQueuedRestart{CommandID: target},
+	}))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, target)
+	submitRelay(relay, "interrupt-promoted", interrupt)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, interrupt)
+	rtMust(relay.RecordCommandCompleted("interrupt-promoted", core.RelayCommandOutcomeCancelled{}))
+	finishPrompt(relay, target)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "later-prompt")
+	rtRefused(t, relay, "stale-queued-interrupt", interrupt)
+	if relay.snapshot.CancellingPromptID != nil {
+		t.Fatalf("cancelling %q", *relay.snapshot.CancellingPromptID)
+	}
+}
+
+func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
+	for _, row := range []struct{ promoted, crashAfterAcceptance bool }{{false, false}, {false, true}, {true, false}} {
+		root := t.TempDir()
+		relay := rtMust(DurableRelayOpen(root, session, "test"))
+		retry := core.NewCapacityRetry(1, 7, 0)
+		retryID := retry.CommandID
+		relay.snapshot.CapacityRetry = &retry
+		rtNoErr(relay.persistSnapshot())
+		control := relay.OperationalState().TurnControls.Interrupt
+		if control == nil {
+			t.Fatal("an interrupt is published")
+		}
+		rtEqual(t, control, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetCapacityRetry{CommandID: retryID},
+		}))
+
+		if row.promoted {
+			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+			if !rtMust(relay.SubmitDueCapacityRetry(60_000)) {
+				t.Fatal("the retry is due")
+			}
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, retryID)
+		}
+		if row.crashAfterAcceptance {
+			id := "interrupt-retry"
+			rtMust(relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{
+				CommandID:   "interrupt-retry",
+				Command:     control,
+				CreatedAtMs: 1,
+			}))
+			relay = rtMust(DurableRelayOpen(root, session, "test"))
+		} else {
+			submitRelay(relay, "interrupt-retry", control)
+		}
+		if relay.snapshot.CapacityRetry != nil {
+			t.Fatalf("%#v", relay.snapshot.CapacityRetry)
+		}
+		if row.promoted {
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "interrupt-retry")
+			rtEqual(t, relay.snapshot.CancellingPromptID, rtString(retryID))
+		} else {
+			rtNoClaims(t, relay)
+			rtEqual(t, relay.snapshot.HandledCommands["interrupt-retry"].Outcome,
+				core.RelayCommandOutcome(core.RelayCommandOutcomeCancelled{}))
+			if relay.snapshot.CancellingPromptID != nil {
+				t.Fatalf("cancelling %q", *relay.snapshot.CancellingPromptID)
+			}
+			submitRelay(relay, "later-prompt", prompt("continue ordinary work"))
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "later-prompt")
+		}
+	}
+}
+
+func TestAutonomousInterruptIsWithheldForCodexAndRevalidatedBeforeSend(t *testing.T) {
+	for _, policy := range []HarnessTurnPolicy{
+		HarnessTurnPolicyClaudeAdapter,
+		HarnessTurnPolicyAntigravity,
+		HarnessTurnPolicyCodexAdapter,
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(policy)
+		startOrdinal := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		}
+		published := relay.OperationalState().TurnControls.Interrupt
+		if policy == HarnessTurnPolicyCodexAdapter {
+			if published != nil {
+				t.Fatalf("%#v", published)
+			}
+			rtRefused(t, relay, "autonomous-interrupt", command)
+			continue
+		}
+		rtEqual(t, published, command)
+		submitRelay(relay, "autonomous-interrupt", command)
+		rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "autonomous-interrupt")
+		if !relay.OwnsUnpromptedInterrupt(core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal}) {
+			t.Fatal("the relay owns the autonomous turn it was asked to stop")
+		}
+		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
+		next := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+		if relay.OwnsUnpromptedInterrupt(core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal}) {
+			t.Fatal("a settled turn is no longer owned")
+		}
+		rtMust(relay.RecordCommandCompleted("autonomous-interrupt", core.RelayCommandOutcomeCancelled{}))
+		if _, ok := relay.UnansweredHarnessTurnStop(); ok {
+			t.Fatal("no stop is unanswered")
+		}
+		rtEqual(t, relay.OperationalState().TurnControls.Interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: next},
+		}))
+	}
+}
+
 // Hard-won: 8ba3d377e: settings at the queue head made both automatic and manual steering unusable.
 func TestPublishedApplyQueuedPreservesSettingsOrderAndSurvivesReconnect(t *testing.T) {
 	temp := t.TempDir()

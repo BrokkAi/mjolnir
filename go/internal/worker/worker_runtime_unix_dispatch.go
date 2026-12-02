@@ -1710,6 +1710,18 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		}
 	case core.RelayCommandCancelTurnFor:
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
+	case core.RelayCommandCancelTurnTarget:
+		switch target := command.Target.(type) {
+		case core.TurnInterruptTargetActivePrompt:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetQueuedRestart:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetCapacityRetry:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetAutonomous, core.TurnInterruptTargetGoalResume:
+			return CommandRequestCancelUnpromptedTurn{RequestID: requestID, Target: target}
+		}
+		return nil
 	case core.RelayCommandApplyQueuedFor:
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
 	case core.RelayCommandCancelTurn:

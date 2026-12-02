@@ -1136,7 +1136,7 @@ func TestRemotePodmanCleanupConfirmationUsesTheRecordedHelperResource(t *testing
 func TestSetupSmokeTestRemovesAContainerAfterAFailedExec(t *testing.T) {
 	executor := newFakeExecutor(1)
 
-	err := RunSetupSmokeTest(containerTarget(core.TargetsTargetTemplateAppleContainer,
+	_, err := RunSetupSmokeTest(containerTarget(core.TargetsTargetTemplateAppleContainer,
 		containerTemplate("ubuntu:24.04", core.ImagePullPolicyAuto, nil, core.TargetsPodmanWorkspaceStorage{})), "setup-123", executor)
 	if err == nil {
 		t.Fatal("the smoke test passed after a failed exec")

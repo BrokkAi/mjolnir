@@ -237,7 +237,9 @@ const (
 	// instead. The version stays at 85 so it never goes back down, but no
 	// request is gated on it; the next capability takes 86, never 85.
 	RelayRetiredCheckpointQueuedPromptProtocol uint32 = 85
-	RelayProtocolVersion                       uint32 = RelayRetiredCheckpointQueuedPromptProtocol
+	// 86 adds exact targets for worker-published interruption.
+	RelayCancelTurnTargetProtocol uint32 = 86
+	RelayProtocolVersion          uint32 = RelayCancelTurnTargetProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -291,7 +293,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 28 is breaking: older writers lose command pins and native-use evidence.
 // Revision 29 is breaking: older writers drop an active in-place move dispatch hold.
 // Revision 30 is breaking: the dispatch is the only stored live command payload.
-const RelayStateVersion uint32 = 30
+// Revision 31 is breaking: older readers cannot replay CancelTurnTarget commands.
+const RelayStateVersion uint32 = 31
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

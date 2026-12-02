@@ -349,13 +349,7 @@ func normalizedCellEffort(effort *string) *string {
 	if trimmed == "" {
 		return nil
 	}
-	lower := []byte(trimmed)
-	for index, b := range lower {
-		if 'A' <= b && b <= 'Z' {
-			lower[index] = b + 'a' - 'A'
-		}
-	}
-	normalized := string(lower)
+	normalized := quotaASCIILower(trimmed)
 	return &normalized
 }
 

@@ -570,6 +570,11 @@ type CommandRequestCancelTurnFor struct {
 	ActivePromptID string
 }
 
+type CommandRequestCancelUnpromptedTurn struct {
+	RequestID string
+	Target    core.TurnInterruptTarget
+}
+
 type CommandRequestSteer struct {
 	RequestID      string
 	ActivePromptID string
@@ -596,6 +601,7 @@ func (CommandRequestResolveElicitation) isCommandRequest()   {}
 func (CommandRequestStopBackgroundTask) isCommandRequest()   {}
 func (CommandRequestReloadLaunchConfig) isCommandRequest()   {}
 func (CommandRequestCancelTurnFor) isCommandRequest()        {}
+func (CommandRequestCancelUnpromptedTurn) isCommandRequest() {}
 func (CommandRequestSteer) isCommandRequest()                {}
 func (CommandRequestCancel) isCommandRequest()               {}
 func (CommandRequestClose) isCommandRequest()                {}

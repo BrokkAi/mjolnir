@@ -115,6 +115,8 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		return RelayDismissQuestionProtocol
 	case RelayCommandClearNotifications, RelayCommandNotificationsRead:
 		return RelayNotificationStackProtocol
+	case RelayCommandCancelTurnTarget:
+		return RelayCancelTurnTargetProtocol
 	case RelayCommandApplyQueuedFor:
 		return RelayTurnControlsProtocol
 	case RelayCommandSetSubagentWait:
@@ -212,7 +214,7 @@ func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 		RelayCommandMailboxWake, RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota,
 		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
 		RelayCommandSetSessionMode, RelayCommandCancelTurn, RelayCommandSteer, RelayCommandCancelTurnFor,
-		RelayCommandApplyQueuedFor, RelayCommandCancel, RelayCommandClose:
+		RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor, RelayCommandCancel, RelayCommandClose:
 		return true
 	}
 	return false
@@ -250,7 +252,7 @@ func RelayCommandKindOf(command RelayCommand) RelayCommandKind {
 		return RelayCommandKindGoalControl
 	case RelayCommandSetSessionMode:
 		return RelayCommandKindSetSessionMode
-	case RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
+	case RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor:
 		return RelayCommandKindCancelTurn
 	case RelayCommandSteer:
 		return RelayCommandKindSteer
@@ -879,6 +881,13 @@ func (s *RelayOperationalState) ShareUnchangedFields(previous *RelayOperationalS
 func (s *RelayOperationalState) AcceptsPromptImages() bool {
 	return s.AgentCapabilities != nil && s.AgentCapabilities.PromptCapabilities != nil &&
 		s.AgentCapabilities.PromptCapabilities.Image != nil && *s.AgentCapabilities.PromptCapabilities.Image
+}
+
+// PublishesInterruptTargets reports whether the worker publishes exact
+// interrupt targets (RelayCancelTurnTargetProtocol). Rust's doc comment here
+// repeats the protocol-17 note of SupportsTargetedTurnControl.
+func (s *RelayOperationalState) PublishesInterruptTargets() bool {
+	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayCancelTurnTargetProtocol
 }
 
 // SupportsTargetedTurnControl: targeted turn control was introduced with
@@ -2432,6 +2441,42 @@ func (v RelayCommandCancelTurnFor) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "cancel_turn_for", plain(v))
 }
 
+// Interrupt exactly the worker-published target.
+type RelayCommandCancelTurnTarget struct {
+	Target TurnInterruptTarget `json:"target"`
+}
+
+func (RelayCommandCancelTurnTarget) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandCancelTurnTarget.
+func (v RelayCommandCancelTurnTarget) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandCancelTurnTarget
+	return relayAdjacentJSON("type", "data", "cancel_turn_target", plain(v))
+}
+
+// UnmarshalJSON decodes Target through its variant table.
+func (v *RelayCommandCancelTurnTarget) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Target json.RawMessage `json:"target"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	v.Target = nil
+	if len(wire.Target) == 0 {
+		return nil
+	}
+	if string(bytes.TrimSpace(wire.Target)) == "null" {
+		return errors.New("invalid type: null for field `target`")
+	}
+	target, err := UnmarshalTurnInterruptTargetJSON(wire.Target)
+	if err != nil {
+		return err
+	}
+	v.Target = target
+	return nil
+}
+
 // Interrupt this turn only while the intended queued change is still first.
 type RelayCommandApplyQueuedFor struct {
 	ActivePromptID  string `json:"active_prompt_id"`
@@ -2577,6 +2622,7 @@ var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error
 	"cancel_turn":              relayVariant[RelayCommandCancelTurn, RelayCommand](true),
 	"steer":                    relayVariant[RelayCommandSteer, RelayCommand](true),
 	"cancel_turn_for":          relayVariant[RelayCommandCancelTurnFor, RelayCommand](true),
+	"cancel_turn_target":       relayVariant[RelayCommandCancelTurnTarget, RelayCommand](true),
 	"apply_queued_for":         relayVariant[RelayCommandApplyQueuedFor, RelayCommand](true),
 	"resolve_steering":         relayVariant[RelayCommandResolveSteering, RelayCommand](true),
 	"cancel":                   relayVariant[RelayCommandCancel, RelayCommand](true),

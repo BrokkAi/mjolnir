@@ -126,23 +126,24 @@ func SCPUpload(ssh *SshTarget, source string, remote string, recursive bool) Com
 	if recursive {
 		args = append(args, "-r")
 	}
-	args = append(args, scpLocalPath(source), ssh.Destination+":"+remote)
+	args = append(args, OpenSSHLocalPath(source), ssh.Destination+":"+remote)
 	return scpCommand(ssh, args)
 }
 
 // SCPDownload downloads a remote file from the SSH host.
 func SCPDownload(ssh *SshTarget, remote string, local string) CommandSpec {
 	args := scpArgs(ssh)
-	args = append(args, ssh.Destination+":"+remote, scpLocalPath(local))
+	args = append(args, ssh.Destination+":"+remote, OpenSSHLocalPath(local))
 	return scpCommand(ssh, args)
 }
 
-// scpLocalPath is a controller path as `scp` must see it. `scp` reads an
-// argument with a colon before any separator as `host:path`, and Windows
+// OpenSSHLocalPath is a controller path without a Windows verbatim prefix,
+// for OpenSSH arguments. `scp` reads an argument with a colon before any
+// separator as `host:path`, and Windows
 // OpenSSH exempts only a plain drive letter, so a verbatim path from
 // canonicalization (`\\?\C:\...`) would name the host `\\?\C`. Spell it
 // without the verbatim prefix; nothing else about the path changes.
-func scpLocalPath(path string) string {
+func OpenSSHLocalPath(path string) string {
 	if runtime.GOOS != "windows" {
 		return path
 	}
