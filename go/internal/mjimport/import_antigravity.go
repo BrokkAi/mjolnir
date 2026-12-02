@@ -64,25 +64,34 @@ func antigravityCandidates(home string, adapter sessionwikiAdapter, cache *Nativ
 			missing := "Antigravity conversation database is missing"
 			file, issue = path, &missing
 		}
+		summary, hasSummary := summaries[id]
 		var metadata NativeMetadata
-		if summary, ok := summaries[id]; ok {
+		switch {
+		case hasSummary && summary.ParentSessionID != nil && *summary.ParentSessionID != "":
+			continue
+		case hasSummary && summary.Cwd != nil && antigravityHasAbsoluteCwd(*summary.Cwd):
 			metadata = summary
-		} else {
-			// Older captures may have no summary. Read the opening log
-			// record for a workspace without walking the conversation.
+		default:
+			// The summary has no usable workspace, or there is no summary:
+			// the conversation log records one.
 			index := slices.IndexFunc(store.Files, func(log string) bool { return importPathStartsWith(log, path) })
 			if index < 0 {
 				continue
 			}
 			log := store.Files[index]
-			prelude, err := cache.nativeMetadata(log, func() (*NativeMetadata, error) { return antigravityLogPrelude(log) })
+			logMetadata, err := cache.nativeMetadata(log, func() (*NativeMetadata, error) { return antigravityLogWorkspace(log) })
 			if err != nil {
 				return nil, err
 			}
-			if prelude == nil {
+			if logMetadata == nil {
 				continue
 			}
-			metadata = *prelude
+			if hasSummary {
+				metadata = summary
+				metadata.Cwd = logMetadata.Cwd
+			} else {
+				metadata = *logMetadata
+			}
 		}
 		candidate, err := nativeCandidateFromMetadata(adapter, path, file, metadata, issue)
 		if err != nil {
@@ -95,34 +104,66 @@ func antigravityCandidates(home string, adapter sessionwikiAdapter, cache *Nativ
 	return candidates, nil
 }
 
-// antigravityLogPrelude is the workspace the first record of a log names.
-func antigravityLogPrelude(path string) (*NativeMetadata, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, importIOError(err)
-	}
-	defer file.Close()
-	first, err := bufio.NewReader(file).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, importIOError(err)
-	}
-	if !utf8.ValidString(first) {
-		return nil, errors.New("stream did not contain valid UTF-8")
-	}
-	row, err := jsonvalue.Parse([]byte(first))
+// antigravityHasAbsoluteCwd is whether a recorded workspace is a usable
+// absolute directory.
+func antigravityHasAbsoluteCwd(cwd string) bool {
+	_, ok := absoluteNativeCwd(cwd)
+	return ok
+}
+
+// antigravityLogWorkspace is the workspace the last record of a log that
+// names one names (SessionWiki's `util::for_each_line` over the log, plain
+// or zstd, each line read lossily as UTF-8).
+func antigravityLogWorkspace(path string) (*NativeMetadata, error) {
+	source, err := sessionwikiLineReader(path)
 	if err != nil {
 		return nil, err
 	}
+	defer source.Close()
+	reader := bufio.NewReader(source)
 	metadata := &NativeMetadata{}
-	for _, field := range []string{"workspaceUri", "workspace_uri", "cwd", "workspace"} {
-		if text, ok := importJSONIndex(row, field).(string); ok {
-			if cwd, ok := antigravityRecordedPath(text); ok {
-				metadata.Cwd = &cwd
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, importIOError(err)
+		}
+		if line == "" {
+			return metadata, nil
+		}
+		if row, parseErr := jsonvalue.Parse([]byte(strings.ToValidUTF8(line, "\uFFFD"))); parseErr == nil {
+			if workspace, ok := antigravityWorkspaceCwd(row); ok {
+				metadata.Cwd = &workspace
 			}
-			break
+		}
+		if err != nil {
+			return metadata, nil
 		}
 	}
-	return metadata, nil
+}
+
+// antigravityWorkspaceCwd is the workspace a log record names: the first
+// non-blank one of its workspace fields, top level or nested, that names a
+// directory.
+func antigravityWorkspaceCwd(row any) (string, bool) {
+	var values []any
+	for _, field := range []string{"workspaceUri", "workspace_uri", "cwd", "workspace"} {
+		values = append(values, importJSONIndex(row, field))
+	}
+	for _, pointer := range [][]string{{"workspace", "uri"}, {"workspace", "cwd"}, {"metadata", "cwd"}, {"metadata", "workspaceUri"}} {
+		if value, ok := importJSONPointer(row, pointer...); ok {
+			values = append(values, value)
+		}
+	}
+	for _, value := range values {
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			continue
+		}
+		if cwd, ok := antigravityRecordedPath(text); ok {
+			return cwd, true
+		}
+	}
+	return "", false
 }
 
 // antigravityRecordedPath is the directory a recorded workspace names: a
@@ -191,6 +232,10 @@ func antigravityReadSummaries(path string) (map[string]NativeMetadata, error) {
 		if uriList != nil {
 			if list, ok := antigravityWorkspaceURIs(*uriList); ok {
 				for _, uri := range list {
+					uri = strings.TrimSpace(uri)
+					if uri == "" {
+						continue
+					}
 					if cwd, ok := antigravityRecordedPath(uri); ok {
 						metadata.Cwd = &cwd
 						break

@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -415,6 +416,68 @@ func nativeTestCount(t *testing.T, conn *sql.Conn, query string, arguments ...an
 		t.Fatalf("%s: %v", query, err)
 	}
 	return count
+}
+
+func TestAntigravityImportRecoversWorkspaceFromLogWhenSummaryHasNone(t *testing.T) {
+	directory := t.TempDir()
+	home := filepath.Join(directory, "agy")
+	cwd := filepath.Join(directory, "workspace with spaces")
+	// url::Url::from_directory_path(&cwd).to_string()
+	workspaceURI := "file://" + (&url.URL{Path: filepath.ToSlash(cwd) + "/"}).EscapedPath()
+	root := filepath.Join(home, "antigravity-cli")
+	conversation := filepath.Join(root, "brain/session-id")
+	importTestMkdir(t, conversation)
+	importTestWrite(t, filepath.Join(conversation, "transcript.jsonl"), strings.Join([]string{
+		nativeTestJSON(t, map[string]any{"type": "USER_INPUT", "step_index": 1, "content": "Read the workspace"}),
+		nativeTestJSON(t, map[string]any{"cwd": "  ", "metadata": map[string]any{"workspaceUri": workspaceURI}}),
+		"malformed JSONL row",
+		nativeTestJSON(t, map[string]any{"type": "PLANNER_RESPONSE", "step_index": 2, "content": "Found it"}),
+	}, "\n"))
+	databases := filepath.Join(root, "conversations")
+	if err := os.Mkdir(databases, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nativeTestOpenSQLite(t, filepath.Join(databases, "session-id.db"))
+	summaries := nativeTestOpenSQLite(t, filepath.Join(root, "conversation_summaries.db"))
+	nativeTestExec(t, summaries, `CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT
+             )`)
+	nativeTestExec(t, summaries, "INSERT INTO conversation_summaries VALUES ('session-id', 'Summary title', NULL)")
+
+	kind := core.HarnessKindAntigravity
+	var sessions []NativeSessionListing
+	if err := ScanNativeSessions(kind, home, NewNativeScanCache(), func(progress SessionScanProgress[NativeSessionListing]) {
+		if progress.Session != nil {
+			sessions = append(sessions, *progress.Session)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 {
+		t.Fatalf("expected one Antigravity session, got %#v", sessions)
+	}
+	listing := sessions[0]
+	importTestEqual(t, listing.Title, "Summary title")
+	if importComparePaths(listing.Cwd, cwd) != 0 {
+		t.Fatalf("cwd = %s, want %s", listing.Cwd, cwd)
+	}
+	if listing.UnavailableReason != nil {
+		t.Fatalf("unavailable: %s", *listing.UnavailableReason)
+	}
+
+	located, err := LocateNativeSession(kind, home, ClaudeSessionSelectionLatest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	importTestEqual(t, located.NativeSessionID, "session-id")
+	importNeedsSessionwiki(t)
+	transcript, err := ReadNativeTranscript(kind, located.SourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if importComparePaths(transcript.Cwd, cwd) != 0 {
+		t.Fatalf("transcript cwd = %s, want %s", transcript.Cwd, cwd)
+	}
 }
 
 func TestAntigravityDshAndOpencodeImportVerifiedNativeState(t *testing.T) {

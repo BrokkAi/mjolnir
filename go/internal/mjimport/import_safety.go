@@ -147,14 +147,36 @@ func (c *ImportControl) Report(progress ImportArchiveProgress) error {
 // HarnessConfigHome resolves a harness's configuration home without ever
 // modifying it.
 //
-// The environment override wins; otherwise the harness's default directory
-// beneath the user's home is used, the same pair first-run setup discovers.
+// The environment override wins. Standalone dsh-acp defaults to a directory
+// in the current workspace. Other harnesses default to the user's home.
 func HarnessConfigHome(kind core.HarnessKind) (string, error) {
+	var environmentHome *string
 	if value, ok := os.LookupEnv(kind.HomeEnv()); ok {
-		return kind.HomeFromEnvironment(value), nil
+		environmentHome = &value
+	}
+	home, ok := resolveHarnessConfigHome(kind, environmentHome, func() (string, bool) {
+		cwd, err := os.Getwd()
+		return cwd, err == nil
+	})
+	if !ok {
+		return "", fmt.Errorf("cannot determine %s home; set %s", kind.DisplayName(), kind.HomeEnv())
+	}
+	return home, nil
+}
+
+func resolveHarnessConfigHome(kind core.HarnessKind, environmentHome *string, currentDir func() (string, bool)) (string, bool) {
+	if environmentHome != nil && *environmentHome != "" {
+		return kind.HomeFromEnvironment(*environmentHome), true
+	}
+	if kind == core.HarnessKindDsh {
+		cwd, ok := currentDir()
+		if !ok {
+			return "", false
+		}
+		return importJoin(cwd, ".dsh-acp"), true
 	}
 	if home, ok := core.UserHome(); ok {
-		return filepath.Join(home, kind.DefaultHomeLeaf()), nil
+		return filepath.Join(home, kind.DefaultHomeLeaf()), true
 	}
-	return "", fmt.Errorf("cannot determine %s home; set %s", kind.DisplayName(), kind.HomeEnv())
+	return "", false
 }
