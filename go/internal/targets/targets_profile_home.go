@@ -25,12 +25,19 @@ func TargetProfileHome(locator *core.TargetsTargetLocator, sessionID string, pro
 // subdirectory of a per-session root under the data directory, and the whole
 // root is what belongs to the session.
 func RemovableProfileRoot(locator *core.TargetsTargetLocator, sessionID string, profile *core.HarnessProfile) string {
+	if locator.Kind == core.TargetsTargetLocatorLocalBare && !profile.Kind.NestedHome() {
+		return core.Text(core.Join(locator.WorkerRoot, "profile"))
+	}
+	return sessionProfileRoot(locator, sessionID)
+}
+
+// sessionProfileRoot is the profile root to remove when the original harness
+// profile is unknown. Local bare sessions with a non-nested home keep it
+// inside the worker root.
+func sessionProfileRoot(locator *core.TargetsTargetLocator, sessionID string) string {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare:
-		if profile.Kind.NestedHome() {
-			return LocalNestedProfileRoot(sessionID)
-		}
-		return core.Text(core.Join(locator.WorkerRoot, "profile"))
+		return LocalNestedProfileRoot(sessionID)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		return ".local/share/hel/profiles/" + sessionID
 	default:

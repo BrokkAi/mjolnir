@@ -834,17 +834,54 @@ func TestPerWorkerPlansAcceptABorrowedContainerAndLeaveItAlone(t *testing.T) {
 	for _, expected := range []string{
 		"/var/lib/hel/workers/" + borrowedChild,
 		"/var/lib/hel/profiles/" + borrowedChild,
-		".local/share/hel/profiles/" + borrowedChild,
 	} {
 		if !strings.Contains(script, expected) {
 			t.Fatalf("%s lacks %s", script, expected)
 		}
+	}
+	if strings.Contains(script, ".local/share/hel/profiles/") {
+		t.Fatalf("a container child's cleanup names a bare-host profile: %s", script)
 	}
 	if strings.Contains(script, "/var/lib/hel/workers/"+testSession) {
 		t.Fatalf("a child must never remove its parent's worker root: %s", script)
 	}
 	if strings.Contains(script, "podman rm") || strings.Contains(script, "docker rm") {
 		t.Fatalf("a child must never remove the borrowed container: %s", script)
+	}
+	ssh := testSSH()
+	workerID := borrowedChild
+	sshLocator := &core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &ssh,
+		Workspace: ".local/share/hel/workspaces/" + testSession,
+		WorkerID:  &workerID,
+	}
+	cleanup, err = BorrowedWorkerCleanupPlan(sshLocator, borrowedChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshArguments := cleanup.Scripts()[0].Args
+	command := sshArguments[len(sshArguments)-1]
+	removal := ""
+	for _, line := range strings.Split(command, "\n") {
+		if strings.Contains(line, "rm -rf --") {
+			removal = line
+			break
+		}
+	}
+	if removal == "" {
+		t.Fatalf("called unwrap on None: no removal line in %s", command)
+	}
+	if !strings.Contains(removal, ".local/share/hel/workers/"+borrowedChild) {
+		t.Fatalf("%s lacks the child's worker root", removal)
+	}
+	if !strings.Contains(removal, ".local/share/hel/profiles/"+borrowedChild) {
+		t.Fatalf("%s lacks the child's profile root", removal)
+	}
+	for _, forbidden := range []string{testSession, "workspaces", "/var/lib/hel/profiles/"} {
+		if strings.Contains(removal, forbidden) {
+			t.Fatalf("%s names %s", removal, forbidden)
+		}
 	}
 }
 

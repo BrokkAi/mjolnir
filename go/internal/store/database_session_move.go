@@ -580,7 +580,22 @@ func CommitMoveDestinationOwns(operation *core.MoveOperation, destinationSession
 		if err := saveMoveOperationWith(tx, operation); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, tx.Commit()
+		var purged []string
+		if !operation.InPlace {
+			var destinationEnvironment string
+			if err := tx.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1",
+				destinationSession.ID).Scan(&destinationEnvironment); err != nil {
+				return struct{}{}, err
+			}
+			if purged, err = purgeBorrowedDescendantsInTx(tx, destinationSession.ID, &destinationEnvironment); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return struct{}{}, err
+		}
+		unlinkDeletedSessions(DatabasePath(), purged)
+		return struct{}{}, nil
 	})
 	return err
 }

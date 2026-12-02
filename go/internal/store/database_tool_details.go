@@ -10,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -240,6 +243,44 @@ func decodeFrame(frame []byte, expectedStableID string) (core.TranscriptBody, er
 		return nil, fmt.Errorf("decode tool detail transcript body: %w", err)
 	}
 	return decoded, nil
+}
+
+func unlinkDeletedSessions(dbPath string, sessionIDs []string) {
+	for _, sessionID := range sessionIDs {
+		if err := RemoveSessionToolDetails(dataDirFrom(dbPath), sessionID); err != nil {
+			slog.Warn("session deleted but its tool detail file could not be removed", "session_id", sessionID, "error", err.Error())
+		}
+	}
+}
+
+// sweepOrphanedToolDetails: the writer calls this before accepting work, so
+// the existence check and unlink cannot race a new session or tool detail
+// append.
+func sweepOrphanedToolDetails(connection Queryer, dbPath string) error {
+	entries, err := os.ReadDir(filepath.Join(dataDirFrom(dbPath), "tool-details"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("scan tool details for orphaned files: %w", err)
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".mjtd")
+		if !ok || !utf8.ValidString(entry.Name()) {
+			continue
+		}
+		if core.ValidateID("session", id) != nil || !entry.Type().IsRegular() {
+			continue
+		}
+		var exists bool
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)", id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			unlinkDeletedSessions(dbPath, []string{id})
+		}
+	}
+	return nil
 }
 
 func RemoveSessionToolDetails(dataDir, sessionID string) error {

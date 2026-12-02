@@ -392,6 +392,9 @@ func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOw
 		slog.Info("optimized SQLite query planner statistics",
 			"elapsed_ms", time.Since(optimizeStarted).Milliseconds())
 	}
+	if err := sweepOrphanedToolDetails(connection, path); err != nil {
+		slog.Warn("could not finish orphaned tool detail sweep", "error", err.Error())
+	}
 	state, err := readSchemaState(connection)
 	if err != nil {
 		_ = connection.Close()

@@ -908,15 +908,23 @@ func RestoreResumedSession(session *core.SessionRecord, environmentID string) er
 // SettleSupersededMoveSource restores the source and releases Move's restore
 // authority in one commit. Read the latest intent here: destination
 // retirement may have updated it.
-func SettleSupersededMoveSource(session *core.SessionRecord, environmentID *string, operationID string) error {
+func SettleSupersededMoveSource(session *core.SessionRecord, environmentID *string, operationID string, suspended bool) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil, &operationID)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
+			&closedMove{operationID: operationID, suspended: suspended})
 	})
 	return err
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *string) error {
+// closedMove is the cancelled Move a resume publication closes, and whether
+// the session was suspended (Rust's `(&str, bool)`).
+type closedMove struct {
+	operationID string
+	suspended   bool
+}
+
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -983,11 +991,21 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		}
 	}
 	if closeMove != nil {
-		if err := resolveCancelledMoveForCloseWith(tx, session.ID, *closeMove, session.UpdatedAt); err != nil {
+		if err := resolveCancelledMoveForCloseWith(tx, session.ID, closeMove.operationID, session.UpdatedAt); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	var purged []string
+	if closeMove != nil && closeMove.suspended && session.State == core.SessionStateStopped {
+		if purged, err = purgeBorrowedDescendantsInTx(tx, session.ID, nil); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	unlinkDeletedSessions(path, purged)
+	return nil
 }
 
 // SaveLifecycleSession updates only the fields a lifecycle transition owns on
@@ -1421,6 +1439,14 @@ func SaveFailedClose(session *core.SessionRecord) (core.SessionRecord, error) {
 // its cancelled Move. Check the old placement before publishing the terminal
 // lifecycle state.
 func SaveClosedSession(session *core.SessionRecord) error {
+	return saveClosedSessionWith(session, true)
+}
+
+func SaveTemporaryClose(session *core.SessionRecord) error {
+	return saveClosedSessionWith(session, false)
+}
+
+func saveClosedSessionWith(session *core.SessionRecord, suspended bool) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save closed session", func(connection *Connection) (unitResult, error) {
 		if err := validateSessionRecord(&sessionCopy); err != nil {
@@ -1472,7 +1498,78 @@ func SaveClosedSession(session *core.SessionRecord) error {
 				return unitResult{}, err
 			}
 		}
-		return unitResult{}, tx.Commit()
+		var purged []string
+		if suspended && sessionCopy.State == core.SessionStateStopped {
+			if purged, err = purgeBorrowedDescendantsInTx(tx, sessionCopy.ID, nil); err != nil {
+				return unitResult{}, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return unitResult{}, err
+		}
+		unlinkDeletedSessions(DatabasePath(), purged)
+		return unitResult{}, nil
+	})
+	return err
+}
+
+// SaveSuspendedSession settles an explicit suspend without a fresh
+// checkpoint.
+func SaveSuspendedSession(session *core.SessionRecord) error {
+	if err := validateSessionRecord(session); err != nil {
+		return err
+	}
+	if session.State != core.SessionStateStopped {
+		return errors.New("suspend has not settled")
+	}
+	sessionCopy := *session
+	_, err := submitDatabaseWrite("settle suspend", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
+			return unitResult{}, err
+		}
+		purged, err := purgeBorrowedDescendantsInTx(tx, sessionCopy.ID, nil)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return unitResult{}, err
+		}
+		unlinkDeletedSessions(DatabasePath(), purged)
+		return unitResult{}, nil
+	})
+	return err
+}
+
+// SettleStoppedSuspend: an already-stopped parent needs no record rewrite.
+// In particular, deferred cleanup can update its locator independently.
+func SettleStoppedSuspend(sessionID string) error {
+	_, err := submitDatabaseWrite("settle already-stopped suspend", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		var stopped bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state='stopped')", sessionID).Scan(&stopped); err != nil {
+			return unitResult{}, err
+		}
+		if !stopped {
+			return unitResult{}, errors.New("suspend no longer names a stopped session")
+		}
+		purged, err := purgeBorrowedDescendantsInTx(tx, sessionID, nil)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return unitResult{}, err
+		}
+		unlinkDeletedSessions(DatabasePath(), purged)
+		return unitResult{}, nil
 	})
 	return err
 }
@@ -2268,10 +2365,15 @@ func deleteSessionFrom(path string, sessionID string) error {
 		return err
 	}
 	defer connection.Close()
-	if err := core.ValidateID("session", sessionID); err != nil {
+	tx, err := connection.Begin()
+	if err != nil {
 		return err
 	}
-	if _, err := connection.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
+	defer tx.Rollback()
+	if err := deleteSessionInTx(tx, sessionID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	removeDeletedSessionToolDetails(path, sessionID)
@@ -2279,9 +2381,63 @@ func deleteSessionFrom(path string, sessionID string) error {
 }
 
 func removeDeletedSessionToolDetails(path string, sessionID string) {
-	if err := RemoveSessionToolDetails(dataDirFrom(path), sessionID); err != nil {
-		slog.Warn("session deleted but its tool detail file could not be removed", "session_id", sessionID, "error", err.Error())
+	unlinkDeletedSessions(path, []string{sessionID})
+}
+
+func deleteSessionInTx(tx *Transaction, sessionID string) error {
+	if err := core.ValidateID("session", sessionID); err != nil {
+		return err
 	}
+	_, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID)
+	return err
+}
+
+// purgeBorrowedDescendantsInTx deletes the closed (stopped or error)
+// descendants that borrow rootSessionID's environment, leaf first, and
+// returns their IDs. A descendant bound to excludeEnvironmentID is kept.
+func purgeBorrowedDescendantsInTx(tx *Transaction, rootSessionID string, excludeEnvironmentID *string) ([]string, error) {
+	// Walk borrowed ancestry only. A candidate with a retained descendant
+	// must also survive, since subagent_sessions retains a parent reference.
+	ids, err := committedStrings(tx, `WITH RECURSIVE
+         borrowed(id, depth, path, owner, state, environment_id) AS (
+             SELECT ?1, 0, '/' || hex(?1) || '/', NULL, NULL, NULL
+             UNION ALL
+             SELECT a.child_session_id, b.depth + 1,
+                    b.path || hex(a.child_session_id) || '/', e.owner_session_id, s.state, e.environment_id
+             FROM borrowed b
+             JOIN subagent_sessions a ON a.parent_session_id=b.id
+             JOIN sessions s ON s.session_id=a.child_session_id
+             JOIN environment_bindings eb ON eb.session_id=s.session_id
+             JOIN environments e ON e.environment_id=eb.environment_id
+             WHERE e.owner_session_id <> s.session_id
+               AND instr(b.path, '/' || hex(a.child_session_id) || '/')=0
+         ),
+         candidates AS (
+             SELECT id, depth FROM borrowed
+             WHERE owner=?1 AND state IN ('stopped', 'error')
+               AND (?2 IS NULL OR environment_id <> ?2)
+         ),
+         retained(id) AS (
+             SELECT c.id FROM candidates c
+             JOIN subagent_sessions a ON a.parent_session_id=c.id
+             WHERE NOT EXISTS (SELECT 1 FROM candidates WHERE id=a.child_session_id)
+             UNION
+             SELECT c.id FROM retained r
+             JOIN subagent_sessions a ON a.child_session_id=r.id
+             JOIN candidates c ON c.id=a.parent_session_id
+         )
+         SELECT id FROM candidates
+         WHERE id NOT IN (SELECT id FROM retained)
+         ORDER BY depth DESC, id`, rootSessionID, excludeEnvironmentID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if err := deleteSessionInTx(tx, id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // SetSessionDraftInput overwrites the unsent chat input carried across a

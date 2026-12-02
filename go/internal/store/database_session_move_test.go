@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // moveTestOperation is the tests' Move intent for session: Rust's
@@ -172,6 +173,129 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	withoutSnapshot := moveTestLoad(t, connection, source.ID)
 	if withoutSnapshot == nil || !reflect.DeepEqual(withoutSnapshot.Selection, restored.Selection) {
 		t.Fatalf("selection without a snapshot = %+v", withoutSnapshot)
+	}
+}
+
+func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *testing.T) {
+	const name = "TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers"
+	const child = "MJ_TEST_MOVE_BORROWED_TRANSCRIPTS"
+	if _, ok := os.LookupEnv(child); !ok {
+		directory := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
+			Env(child, "1").
+			IsolatedStore(directory).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	place := func(parent *core.SessionRecord, generation string) {
+		t.Helper()
+		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: fmt.Sprintf("/fixture/%s/parent", generation)}
+		dtOK(t, SaveSession(parent))
+	}
+	addChild := func(id, parentID string, state core.SessionState, own bool) {
+		t.Helper()
+		record := session(id, "project")
+		record.State = state
+		relation := testSubagent(parentID, id)
+		relation.Orchestrator = id == "old" || id == "orchestrator"
+		if id == "independent-reviewer" {
+			relation.Kind = core.SubagentKindReviewer
+		}
+		dtOK(t, RegisterSubagentWithStartup(&record, &relation, []StartupDelivery{}, nil, nil, own))
+		body := string(dtMust(json.Marshal(core.TranscriptBody(core.TranscriptBodySystem{Text: id}))))
+		dtMust(AppendToolDetail(core.DataDir(), id, "detail", body))
+	}
+	exists := func(id string) bool {
+		t.Helper()
+		row := dtMust(LoadSessionRecord(id)) != nil
+		_, err := os.Stat(filepath.Join(core.DataDir(), "tool-details", id+".mjtd"))
+		if file := err == nil; row != file {
+			t.Fatalf("%s: row %v, tool details %v", id, row, file)
+		}
+		return row
+	}
+	place(&parent, "historical")
+	addChild("old", "parent", core.SessionStateRunning, false)
+	addChild("nested", "old", core.SessionStateStopped, false)
+	addChild("orchestrator", "parent", core.SessionStateRunning, true)
+	addChild("orchestrator-child", "orchestrator", core.SessionStateStopped, false)
+	addChild("ancestor", "parent", core.SessionStateRunning, false)
+	addChild("independent-reviewer", "ancestor", core.SessionStateStopped, true)
+	for _, update := range []struct {
+		id    string
+		state core.SessionState
+	}{
+		{"old", core.SessionStateError},
+		{"orchestrator", core.SessionStateStopped},
+		{"ancestor", core.SessionStateStopped},
+	} {
+		owner := dtMust(LoadSessionRecord(update.id))
+		if owner == nil {
+			t.Fatalf("called unwrap on None: %s", update.id)
+		}
+		owner.State = update.state
+		dtOK(t, SaveLifecycleSession(owner))
+	}
+	place(&parent, "source")
+	addChild("source", "parent", core.SessionStateStopped, false)
+	intent := moveTestOperation(&parent)
+	intent.InPlace = true
+	intent.Phase = core.MovePhaseDispatchReleased
+	dtOK(t, CommitInPlaceDispatchReleased(&intent))
+	if !(exists("source") && exists("old")) {
+		t.Fatal("an in-place dispatch must not purge")
+	}
+	intent.InPlace = false
+	intent.Phase = core.MovePhaseCancelled
+	dtOK(t, SaveMoveOperation(&intent))
+	if !(exists("source") && exists("old")) {
+		t.Fatal("a cancelled Move must not purge")
+	}
+	intent.Phase = core.MovePhaseDestinationStarting
+	dtOK(t, SaveMoveOperation(&intent))
+
+	place(&parent, "destination")
+	addChild("destination", "parent", core.SessionStateStopped, false)
+	addChild("live", "parent", core.SessionStateRunning, false)
+	intent.Phase = core.MovePhaseDestinationOwns
+	intent.DestinationTarget = parent.Target
+	intent.QueueAdmissionStarted = true
+	connection := dtMust(open(DatabasePath()))
+	defer connection.Close()
+	dtMust(connection.Exec(`CREATE TRIGGER reject_purge BEFORE DELETE ON sessions
+            WHEN OLD.session_id='source' BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;`))
+	err := CommitMoveDestinationOwns(&intent, &parent)
+	if err == nil || !strings.Contains(err.Error(), "injected purge failure") {
+		t.Fatalf("commit error = %v", err)
+	}
+	dtEqual(t, dtMust(LoadMoveOperation("parent")).Phase, core.MovePhaseDestinationStarting)
+	if !(exists("nested") && exists("old") && exists("source")) {
+		t.Fatal("a failed purge must keep every borrower")
+	}
+
+	dtMust(connection.Exec("DROP TRIGGER reject_purge"))
+	dtOK(t, CommitMoveDestinationOwns(&intent, &parent))
+	dtEqual(t, dtMust(LoadMoveOperation("parent")).Phase, core.MovePhaseDestinationOwns)
+	for _, id := range []string{"old", "nested", "source"} {
+		if exists(id) {
+			t.Fatalf("%s survived the ownership fence", id)
+		}
+	}
+	for _, id := range []string{
+		"destination",
+		"live",
+		"orchestrator",
+		"orchestrator-child",
+		"ancestor",
+		"independent-reviewer",
+	} {
+		if !exists(id) {
+			t.Fatalf("%s was purged", id)
+		}
 	}
 }
 

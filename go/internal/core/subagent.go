@@ -1945,7 +1945,7 @@ func WakeFailureDecode(text string) (string, *WakeFailure) {
 
 // FailedChildCloseGuidance is guidance for a parent whose child's lifecycle
 // is in Error.
-const FailedChildCloseGuidance = "Use close_agent to close this child, then spawn a replacement if needed."
+const FailedChildCloseGuidance = "Use close to close this child, then spawn a replacement if needed."
 
 // LoginInvalidReason is what a parent is told about a profile whose login
 // the provider refused.

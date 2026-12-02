@@ -1136,3 +1136,83 @@ func TestLoadToolCallDetailJoinsSpilledReferencedStandaloneTerminal(t *testing.T
 	dtEqual(t, body.TerminalOutputs[0].Output.Text(), fullTerminalOutput)
 	dtEqual(t, body.TerminalOutputs[0].ExitCode, dtPtr(uint32(0)))
 }
+
+func TestWriterStartupSweepsToolDetailsForDeletedSessionsOnly(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "controller.sqlite")
+	liveSessions(t, path, [][2]string{{"kept", "project"}, {"deleted", "project"}})
+	body := string(dtMust(json.Marshal(core.TranscriptBody(core.TranscriptBodySystem{Text: "details"}))))
+	frame := dtMust(AppendToolDetail(directory, "kept", "item", body))
+	dtMust(AppendToolDetail(directory, "deleted", "item", body))
+	// Model a crash immediately after SQL commit, before the file is unlinked.
+	connection := dtMust(open(path))
+	dtExec(t, connection, "DELETE FROM sessions WHERE session_id='deleted'")
+	dtOK(t, connection.Close())
+	owner := dtMust(startDatabaseWriterAt(path, false))
+	if _, err := os.Stat(filepath.Join(directory, "tool-details/deleted.mjtd")); err == nil {
+		t.Fatal("the deleted session's tool details survived the startup sweep")
+	}
+	kept := dtMust(ReadToolDetail(directory, "kept", "item", frame.Offset, frame.Len))
+	dtEqual(t, string(dtMust(json.Marshal(kept))), body)
+	dtOK(t, owner.Shutdown())
+}
+
+func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesThem(t *testing.T) {
+	const child = "MJ_TEST_SUSPEND_BORROWED_TRANSCRIPT_ROLLBACK"
+	if _, ok := os.LookupEnv(child); !ok {
+		directory := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::tests",
+			"TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesThem",
+		)).
+			Env(child, "1").
+			IsolatedStore(directory).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	childRecord := session("child", "project")
+	childRecord.State = core.SessionStateStopped
+	relation := testSubagent("parent", "child")
+	dtOK(t, SaveSubagentSession(&childRecord, &relation))
+	dataDir := core.DataDir()
+	detail := filepath.Join(dataDir, "tool-details/child.mjtd")
+	dtMust(AppendToolDetail(dataDir, "child", "detail", "{}"))
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+
+	parent.State = core.SessionStateStopped
+	dtOK(t, SaveTemporaryClose(&parent))
+	if dtMust(LoadSessionRecord("child")) == nil || !exists(detail) {
+		t.Fatal("a temporary close must keep the closed child and its details")
+	}
+	parent.State = core.SessionStateDestroying
+	dtOK(t, SaveLifecycleSession(&parent))
+
+	connection := dtMust(open(DatabasePath()))
+	defer connection.Close()
+	dtMust(connection.Exec(`CREATE TRIGGER reject_child_delete BEFORE DELETE ON sessions
+        WHEN OLD.session_id='child' BEGIN SELECT RAISE(ABORT, 'injected child delete failure'); END;`))
+	parent.State = core.SessionStateStopped
+	err := SaveClosedSession(&parent)
+	if err == nil || !strings.Contains(err.Error(), "injected child delete failure") {
+		t.Fatalf("closing error = %v", err)
+	}
+	dtEqual(t, dtMust(LoadSessionRecord("parent")).State, core.SessionStateDestroying)
+	if dtMust(LoadSessionRecord("child")) == nil || !exists(detail) {
+		t.Fatal("a failed purge must keep the child and its details")
+	}
+
+	dtMust(connection.Exec("DROP TRIGGER reject_child_delete"))
+	dtOK(t, SaveClosedSession(&parent))
+	dtEqual(t, dtMust(LoadSessionRecord("parent")).State, core.SessionStateStopped)
+	if dtMust(LoadSessionRecord("child")) != nil || exists(detail) {
+		t.Fatal("suspend must purge the closed child and its details")
+	}
+}

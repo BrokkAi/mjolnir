@@ -267,15 +267,10 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 		script = ControlScriptWithoutControl("")
 	}
 	script = script.MapScript(func(script string) string {
-		script += fmt.Sprintf("rm -rf -- %s\n", core.PosixQuote(workerRoot))
-		if locator.Kind == core.TargetsTargetLocatorLocalBare {
-			script += fmt.Sprintf("rm -rf -- %s\n", core.PosixQuote(LocalNestedProfileRoot(childSessionID)))
-		} else {
-			script += fmt.Sprintf("rm -rf -- %s %s\n",
-				core.PosixQuote("/var/lib/hel/profiles/"+childSessionID),
-				core.PosixQuote(".local/share/hel/profiles/"+childSessionID))
-		}
-		return script
+		return fmt.Sprintf("%srm -rf -- %s %s\n",
+			script,
+			core.PosixQuote(workerRoot),
+			core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
 	})
 	purpose := "stop a borrowed-target sub-agent and remove its private worker state"
 	if stopped != nil {
