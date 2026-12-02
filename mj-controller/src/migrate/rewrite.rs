@@ -605,9 +605,11 @@ mod config_migration_tests {
             ssh.identity_file.as_deref(),
             Some(new_home.join(".ssh/id_key").as_path())
         );
+        // Argument text is compared as a string, so the expected path is joined
+        // part by part: the rewrite emits the host's separators throughout.
         assert_eq!(
             ssh.extra_args[0],
-            format!("-i{}", new_home.join(".ssh/other").display())
+            format!("-i{}", new_home.join(".ssh").join("other").display())
         );
         let mj_core::config::TargetTemplate::SshBare { ssh, .. } =
             &reloaded.targets["personal-ssh-target"]
@@ -620,7 +622,7 @@ mod config_migration_tests {
         );
         assert_eq!(
             ssh.extra_args[0],
-            format!("-i{}", new_home.join(".ssh/other").display())
+            format!("-i{}", new_home.join(".ssh").join("other").display())
         );
         let Machine::AwsEc2 {
             identity_file,
@@ -636,7 +638,7 @@ mod config_migration_tests {
         );
         assert_eq!(
             ssh_args[1],
-            new_home.join(".ssh/aws-extra").to_string_lossy()
+            new_home.join(".ssh").join("aws-extra").to_string_lossy()
         );
         let Machine::Ssh { ssh, .. } = &reloaded.machines["source"] else {
             panic!("source machine expected")

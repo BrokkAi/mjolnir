@@ -1874,7 +1874,10 @@ mod tests {
         );
         assert_eq!(
             ssh.extra_args[2],
-            spec.new_home.join(".ssh/remote-extra").to_string_lossy()
+            spec.new_home
+                .join(".ssh")
+                .join("remote-extra")
+                .to_string_lossy()
         );
         let lease: TargetRuntimeSettings = serde_json::from_str(
             &connection
@@ -1895,7 +1898,10 @@ mod tests {
         );
         assert_eq!(
             ssh.extra_args[2],
-            spec.new_home.join(".ssh/remote-extra").to_string_lossy()
+            spec.new_home
+                .join(".ssh")
+                .join("remote-extra")
+                .to_string_lossy()
         );
         let runtime: TargetRuntimeSettings = serde_json::from_str(
             &connection
@@ -1917,7 +1923,10 @@ mod tests {
         assert!(ssh.extra_args[0].contains(spec.new_config_root.to_str().unwrap()));
         assert_eq!(
             ssh.extra_args[2],
-            spec.new_home.join(".ssh/remote-extra").to_string_lossy()
+            spec.new_home
+                .join(".ssh")
+                .join("remote-extra")
+                .to_string_lossy()
         );
         assert_eq!(
             connection
@@ -1955,7 +1964,10 @@ mod tests {
         );
         assert_eq!(
             op.granted_keys[0].ssh_target.as_ref().unwrap().ssh_args[0],
-            format!("-i{}", spec.new_home.join(".ssh/grant-extra").display())
+            format!(
+                "-i{}",
+                spec.new_home.join(".ssh").join("grant-extra").display()
+            )
         );
         assert_eq!(
             op.checkpoint.unwrap().archive_path,
@@ -2018,7 +2030,17 @@ mod tests {
         let cache: String = connection
             .query_row("SELECT host FROM host_snapshot_cache", [], |row| row.get(0))
             .unwrap();
-        assert!(cache.contains(spec.new_home.join(".ssh/cache-key").to_str().unwrap()));
+        // The key is JSON, which escapes a Windows path's separators, so the
+        // argument is compared after decoding rather than searched as text.
+        let cached: mj_core::targets::SshTarget =
+            serde_json::from_str(cache.strip_prefix("ssh:").unwrap()).unwrap();
+        assert_eq!(
+            cached.ssh_args[1],
+            spec.new_home
+                .join(".ssh")
+                .join("cache-key")
+                .to_string_lossy()
+        );
         let sizes: Vec<(String, i64)> = {
             let mut q = connection
                 .prepare("SELECT host,cpus FROM host_container_sizes ORDER BY host")
