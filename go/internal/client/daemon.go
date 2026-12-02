@@ -4477,7 +4477,7 @@ const (
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
 	// ProtocolVersion: dashboard reads, terminal presence, and session
 	// settings use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 3
+	ProtocolVersion = preHTTPSessionActionsProtocol + 4
 	// RemovedCheckpointMessage is the guidance for clients sending the
 	// removed checkpoint action.
 	RemovedCheckpointMessage = "The checkpoint action was removed; suspend saves the session."
