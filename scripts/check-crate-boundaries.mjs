@@ -57,7 +57,7 @@ const unifiedFeatures = {
   tokio: ['full', 'test-util'],
   serde: ['derive', 'rc', 'alloc'],
   'tokio-util': ['rt', 'compat', 'io', 'codec'],
-  reqwest: ['rustls-no-provider', 'blocking', 'json', 'query', 'stream'],
+  reqwest: ['rustls-no-provider', 'blocking', 'json', 'query', 'stream', 'gzip', 'brotli'],
   image: ['png', 'jpeg', 'webp'],
 };
 for (const pkg of metadata.packages) {
