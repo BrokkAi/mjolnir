@@ -1131,7 +1131,7 @@ func TestSSHBareAndSSHContainerInstallsShareOneWorkerCache(t *testing.T) {
 
 func TestDockerUploadsAndReplacementsAreUsableByTheNonRootWorker(t *testing.T) {
 	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
-		t.Skip("requires Docker and the locally installed agent-dev image")
+		t.Skip("requires Docker and the locally installed daemon image")
 	}
 	fixture := NewPodmanInstallFixture()
 	defer fixture.Close()
@@ -1146,7 +1146,7 @@ func TestDockerUploadsAndReplacementsAreUsableByTheNonRootWorker(t *testing.T) {
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: containerID}
 	process := core.ProcessExecutor{}
 	if _, err := targets.ExecuteChecked(process, core.NewCommandSpec("docker", []string{
-		"run", "--pull=never", "-d", "--name", containerID, "ghcr.io/brokkai/mjolnir/agent-dev:latest", "sleep", "infinity",
+		"run", "--pull=never", "-d", "--name", containerID, "ghcr.io/brokkai/mjolnir/daemon:latest", "sleep", "infinity",
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -1271,111 +1271,6 @@ func TestPodmanWorkerStartAndUpgradeUseEachContainersRecordedIdentity(t *testing
 			if strings.Contains(command, "exec ") && !strings.Contains(command, "chown -R") && strings.Contains(command, "--user") {
 				t.Fatalf("%s worker promotion must inherit the configured user: %s", entry.kind, command)
 			}
-		}
-	}
-}
-
-// The Containerfile is a copy of containers/Containerfile.agent-dev as Rust
-// include_str!s it. The copy carries e14e4a6fe's codex-acp 1.15.1 pin, the
-// commit that moved the Go core pins and the image together after the
-// pinned Rust snapshot; the image file was retired in 0fc96c573.
-func TestBridgeFallbackPinsMatchTheAgentDevContainerfile(t *testing.T) {
-	containerfileBytes, err := os.ReadFile("testdata/containers/Containerfile.agent-dev")
-	if err != nil {
-		t.Fatal(err)
-	}
-	containerfile := string(containerfileBytes)
-	lockstep := "The image and the bridge_launch() npx fallbacks have to stay in lockstep, otherwise a container session and an npx session run different adapter versions."
-
-	if codex := "codex-acp@" + core.CodexACPVersion; !strings.Contains(containerfile, codex) {
-		t.Fatalf("containers/Containerfile.agent-dev must install %s. %s", codex, lockstep)
-	}
-	if claude := "claude-agent-acp@" + core.ClaudeACPVersion; !strings.Contains(containerfile, claude) {
-		t.Fatalf("containers/Containerfile.agent-dev must install %s. %s", claude, lockstep)
-	}
-	if claudeCode := "@anthropic-ai/claude-code@" + core.ClaudeCLIVersion; !strings.Contains(containerfile, claudeCode) {
-		t.Fatalf("containers/Containerfile.agent-dev must install %s", claudeCode)
-	}
-	if !strings.Contains(containerfile, "ENV CLAUDE_CODE_EXECUTABLE=/usr/local/bin/claude") {
-		t.Fatal("the image does not name the Claude executable")
-	}
-	if muse := core.MuseACPPackage + "@" + core.MuseACPVersion; !strings.Contains(containerfile, muse) {
-		t.Fatalf("containers/Containerfile.agent-dev must install %s. %s", muse, lockstep)
-	}
-	museCheck := "require('/usr/local/lib/node_modules/" + core.MuseACPPackage + "/package.json').version\")\" = \"" + core.MuseACPVersion + "\" ]"
-	if !strings.Contains(containerfile, museCheck) {
-		t.Fatalf("containers/Containerfile.agent-dev must check the installed adapter is %s; a stale check fails only when the image is published", core.MuseACPVersion)
-	}
-	if !strings.Contains(containerfile, "OPENCODE_DISABLE_AUTOUPDATE=1") {
-		t.Fatal("the image leaves OpenCode updates on")
-	}
-	var antigravity map[string]any
-	if err := json.Unmarshal([]byte(readFixture(t, "../harnessinstall/assets/antigravity/runtime.json")), &antigravity); err != nil {
-		t.Fatal(err)
-	}
-	if antigravity["version"] != core.AntigravityVersion {
-		t.Fatalf("antigravity runtime %v, pin %s", antigravity["version"], core.AntigravityVersion)
-	}
-	for _, line := range []string{
-		"COPY mj-harness-install/assets/antigravity/runtime.json /opt/mjolnir/antigravity-runtime.json",
-		"RUN python3 /opt/mjolnir/install-antigravity.py /opt/mjolnir/antigravity-runtime.json /usr/local/bin",
-		"ENV AGY_CLI_DISABLE_AUTO_UPDATE=true",
-	} {
-		if !strings.Contains(containerfile, line) {
-			t.Fatalf("the image lacks %q", line)
-		}
-	}
-
-	for _, pkg := range []string{
-		"@moonshot-ai/kimi-code@" + core.KimiVersion,
-		"@xai-official/grok@" + core.GrokVersion,
-		"@opencode/cli@" + core.OpencodeVersion,
-	} {
-		if !strings.Contains(containerfile, pkg) {
-			t.Fatalf("containers/Containerfile.agent-dev must install %s", pkg)
-		}
-	}
-
-	// DSH has no managed installation. The image installs the pinned npm
-	// package, and the launch otherwise fetches that same version through
-	// npx.
-	dsh := core.DshACPPackage + "@" + core.DshACPVersion
-	if !strings.Contains(containerfile, dsh) {
-		t.Fatalf("containers/Containerfile.agent-dev must install %s", dsh)
-	}
-	command, arguments := BridgeLaunch(core.HarnessKindDsh, core.ExecutionPolicyConfiguredApprovals)
-	if command != "sh" {
-		t.Fatal(command)
-	}
-	if !slices.ContainsFunc(arguments, func(argument string) bool { return strings.Contains(argument, "npx -y "+dsh) }) {
-		t.Fatalf("the DSH launch must fetch the pinned %s", dsh)
-	}
-
-	var pkg, lock map[string]any
-	if err := json.Unmarshal([]byte(readFixture(t, "../harnessinstall/assets/harnesses/claude/package.json")), &pkg); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(readFixture(t, "../harnessinstall/assets/harnesses/claude/package-lock.json")), &lock); err != nil {
-		t.Fatal(err)
-	}
-	lookup := func(value any, keys ...string) any {
-		for _, key := range keys {
-			object, ok := value.(map[string]any)
-			if !ok {
-				return nil
-			}
-			value = object[key]
-		}
-		return value
-	}
-	for _, dependency := range []struct{ name, version string }{
-		{"@agentclientprotocol/claude-agent-acp", core.ClaudeACPVersion},
-		{"@anthropic-ai/claude-code", core.ClaudeCLIVersion},
-	} {
-		if lookup(pkg, "dependencies", dependency.name) != dependency.version ||
-			lookup(lock, "packages", "", "dependencies", dependency.name) != dependency.version ||
-			lookup(lock, "packages", "node_modules/"+dependency.name, "version") != dependency.version {
-			t.Fatalf("%s is not pinned at %s", dependency.name, dependency.version)
 		}
 	}
 }

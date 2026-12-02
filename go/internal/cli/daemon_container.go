@@ -50,8 +50,7 @@ const containerInstanceLabel = "ai.brokk.mjolnir.daemon-instance"
 // exec of the launch script.
 const containerQueryTimeout = 60 * time.Second
 
-// containerPullTimeout: pulling the agent-dev image is gigabytes on a first
-// start.
+// containerPullTimeout: pulls can take longer than local engine queries.
 const containerPullTimeout = 30 * 60 * time.Second
 
 const containerOutputLimit = 1024 * 1024
@@ -586,8 +585,8 @@ func containerLogTail(ctx context.Context, program, name string) string {
 // with the same roots the daemon uses. It returns false when this is a host
 // placement, so the caller runs the command locally. The nested command
 // carries the container's name in core.DaemonContainerEnv, like the daemon:
-// it runs in the daemon container, so it uses the image's harnesses and
-// cannot try to launch another container.
+// it runs in the daemon container, so it uses the daemon's managed harness
+// installations and cannot try to launch another container.
 func execInContainer(ctx context.Context, args []string, interactive bool) (bool, error) {
 	if _, inContainer := core.DaemonContainer(); inContainer {
 		return false, nil
@@ -742,7 +741,7 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 			carried = *revision
 		}
 		return "", fmt.Sprintf("image %s carries Mjolnir revision %s, not this build's %s; "+
-			"`scripts/build-agent-dev-image.sh %s` builds one for this build from its checkout",
+			"`scripts/build-daemon-image.sh %s` builds one for this build from its checkout",
 			candidate, carried, wanted, program), nil
 	}
 	if pullError == nil {
