@@ -200,6 +200,55 @@ func retiredDestroyOrderWith(connection Queryer, sessionID string) ([]string, er
 	return order, nil
 }
 
+func retiredOwnsUnreclaimedEnvironment(connection Queryer, id string) (bool, error) {
+	var owns bool
+	err := connection.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM environments WHERE owner_session_id=?1 AND phase<>'reclaimed')", id,
+	).Scan(&owns)
+	return owns, err
+}
+
+// RetainStoppedRetiredBorrower retains a stopped retired borrower when its
+// row still owns resources or is needed by an independent child. It unbinds
+// the borrower without removing worker leases, which remain the shared
+// environment owner's cleanup responsibility.
+func RetainStoppedRetiredBorrower(sessionID string) (bool, error) {
+	return submitDatabaseWrite("settle stopped retired borrower", func(connection *Connection) (bool, error) {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer transaction.Rollback()
+		retired, err := retiredHarnessIsRetired(transaction, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if !retired {
+			return false, fmt.Errorf("session %s is not retired", sessionID)
+		}
+		children, err := retiredChildren(transaction, sessionID)
+		if err != nil {
+			return false, err
+		}
+		retain := len(children) != 0
+		if !retain {
+			if retain, err = retiredOwnsUnreclaimedEnvironment(transaction, sessionID); err != nil {
+				return false, err
+			}
+		}
+		if retain {
+			if _, err := transaction.Exec(`DELETE FROM environment_bindings WHERE session_id=?1 AND environment_id IN
+                 (SELECT environment_id FROM environments WHERE owner_session_id<>?1)`, sessionID); err != nil {
+				return false, err
+			}
+		}
+		if err := transaction.Commit(); err != nil {
+			return false, err
+		}
+		return retain, nil
+	})
+}
+
 func DeleteRetiredHarnessSession(sessionID string) (bool, error) {
 	return submitDatabaseWrite("delete retired-harness session", func(connection *Connection) (bool, error) {
 		return retiredRemoveSessionWith(connection, DatabasePath(), sessionID)
@@ -227,10 +276,8 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 		return false, fmt.Errorf("cannot delete retired-harness session %s while it has child sessions: %s",
 			id, strings.Join(children, ", "))
 	}
-	var ownsEnvironment bool
-	if err := transaction.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM environments WHERE owner_session_id=?1 AND phase<>'reclaimed')", id,
-	).Scan(&ownsEnvironment); err != nil {
+	ownsEnvironment, err := retiredOwnsUnreclaimedEnvironment(transaction, id)
+	if err != nil {
 		return false, err
 	}
 	if ownsEnvironment {
