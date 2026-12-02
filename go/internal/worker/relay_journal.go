@@ -1006,24 +1006,38 @@ func (r *DurableRelay) retireToolsAtBoundary(next *core.RelaySnapshot, observati
 	}
 	if prompt := r.snapshot.ActivePrompt; prompt != nil &&
 		(next.ActivePrompt == nil || next.ActivePrompt.CommandID != prompt.CommandID) {
-		r.foregroundTools.RetireOwner(core.ForegroundOwnerPrompt{Value: prompt.CommandID})
+		owner := core.ForegroundOwnerPrompt{Value: prompt.CommandID}
+		if next.Goal.Running() && next.Execution == core.RelayExecutionStateRunning {
+			var continuingOwner core.ForegroundOwner = core.ForegroundOwnerUnowned{}
+			if next.HarnessTurn != nil {
+				continuingOwner = core.ForegroundOwnerHarnessTurn{Value: next.HarnessTurn.FirstOrdinal}
+			}
+			r.foregroundTools.TransferOwner(owner, continuingOwner)
+		} else {
+			r.foregroundTools.RetireOwner(owner)
+		}
 	}
-	previousTurn := r.snapshot.AutonomousHarnessTurn()
-	nextTurn := next.AutonomousHarnessTurn()
+	previousTurn := r.snapshot.HarnessTurn
+	nextTurn := next.HarnessTurn
 	if (previousTurn == nil) != (nextTurn == nil) || (previousTurn != nil && *previousTurn != *nextTurn) {
 		if previousTurn != nil {
 			r.foregroundTools.RetireOwner(core.ForegroundOwnerHarnessTurn{Value: previousTurn.FirstOrdinal})
 		}
-		if nextTurn != nil {
-			r.foregroundTools.AdoptUnowned(core.ForegroundOwnerHarnessTurn{Value: nextTurn.FirstOrdinal})
+		if nextTurn != nil && next.ActivePrompt == nil {
+			r.foregroundTools.TransferOwner(core.ForegroundOwnerUnowned{}, core.ForegroundOwnerHarnessTurn{Value: nextTurn.FirstOrdinal})
 		}
 	}
+	markerlessGoalEnded := r.snapshot.Goal.Running() &&
+		!next.Goal.Running() &&
+		next.ActivePrompt == nil &&
+		nextTurn == nil
+	contextCleared := false
 	if completed, ok := observation.(core.RelayObservationCommandCompleted); ok {
-		if _, cleared := completed.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
-			// Bridge retirement already reset the generation before the new
-			// session opened. Only dispose of markerless foreground leftovers.
-			r.foregroundTools.RetireOwner(core.ForegroundOwnerUnowned{})
-		}
+		_, contextCleared = completed.Outcome.(core.RelayCommandOutcomeContextCleared)
+	}
+	if markerlessGoalEnded || contextCleared {
+		// No remaining turn can retire markerless calls after this boundary.
+		r.foregroundTools.RetireOwner(core.ForegroundOwnerUnowned{})
 	}
 }
 
@@ -1045,7 +1059,7 @@ func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, re
 			owner = core.ForegroundOwnerHostedTerminal{Value: terminal}
 		} else if prompt := r.snapshot.ActivePrompt; prompt != nil {
 			owner = core.ForegroundOwnerPrompt{Value: prompt.CommandID}
-		} else if turn := r.snapshot.AutonomousHarnessTurn(); turn != nil {
+		} else if turn := r.snapshot.HarnessTurn; turn != nil {
 			owner = core.ForegroundOwnerHarnessTurn{Value: turn.FirstOrdinal}
 		}
 		started := recordedAtMs

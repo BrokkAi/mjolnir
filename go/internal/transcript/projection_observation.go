@@ -143,8 +143,6 @@ func keepHandoffState(current *core.MaterializedSession, configuration *core.Ses
 	}
 }
 
-const clearingContextText = "Clearing context…"
-
 func projectSteeredPrompt(
 	current *core.MaterializedSession,
 	index *ProjectionIndex,
@@ -371,11 +369,18 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 		pushSystemWithID(mutation, event,
 			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
+		if current.ActiveTurn == nil {
+			start := index.runningTurnStart(current)
+			if start == nil {
+				adopted := index.adoptedAutonomousStart(current, event.Ordinal)
+				start = &adopted
+			}
+			settleForegroundTools(index, mutation, start, event)
+		}
 		// A restart during a turn the harness started on its own leaves
 		// nothing that can finish it. Without this the session stays
 		// Running with open streams, which canonical export refuses.
 		if _, running := current.Execution.(core.MaterializedExecutionStateRunning); running && current.ActiveTurn == nil {
-			settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 			pushSystemWithID(mutation, event,
 				fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 				"Work interrupted by session restart")
@@ -539,7 +544,7 @@ func projectCommandQueued(
 		return nil
 	case core.RelayCommandClearContext:
 		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: observation.CreatedAtMs})
-		pushSystem(mutation, event, clearingContextText)
+		pushSystem(mutation, event, "Clearing context…")
 		return nil
 	}
 	// Every command that carries a prompt starts a user turn, so the
@@ -709,7 +714,12 @@ func projectCommandCompleted(
 	})
 	switch outcome := observation.Outcome.(type) {
 	case core.RelayCommandOutcomeContextCleared:
-		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
+		start := index.runningTurnStart(current)
+		if start == nil {
+			adopted := index.adoptedAutonomousStart(current, event.Ordinal)
+			start = &adopted
+		}
+		settleForegroundTools(index, mutation, start, event)
 		mutation.ClearTurnOutcome = true
 		mutation.ClearMailbox = true
 		closeStreams(index, mutation, event.RecordedAtMs)

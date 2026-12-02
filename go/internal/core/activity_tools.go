@@ -125,12 +125,12 @@ func (t *ToolsInFlight) ObserveForOwner(update *schema.SessionUpdate, startedAtM
 	}
 }
 
-func (t *ToolsInFlight) AdoptUnowned(owner ForegroundOwner) {
+func (t *ToolsInFlight) TransferOwner(from ForegroundOwner, to ForegroundOwner) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for id, entry := range t.entries {
-		if entry.owner == (ForegroundOwnerUnowned{}) {
-			entry.owner = owner
+		if entry.owner == from {
+			entry.owner = to
 			t.entries[id] = entry
 		}
 	}

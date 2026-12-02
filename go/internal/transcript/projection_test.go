@@ -2961,7 +2961,7 @@ func TestForegroundToolProjectionRetiresOnlyTheEndingTurn(t *testing.T) {
 		announce := func(id string) core.RelayObservation {
 			return projectionToolCall(schema.ToolCall{ToolCallID: schema.ToolCallId(id), Title: "Build"})
 		}
-		projectionApplyObservation(t, &session, announce("historical-unowned"))
+		projectionSeedOlderOpenToolInCompletedTurn(t, &session, "historical-unowned")
 		projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
 		switch boundary.(type) {
 		case core.RelayObservationSessionRestarted, core.RelayObservationHarnessTurnSettled:
@@ -3056,45 +3056,51 @@ func projectionToolStatus(t testing.TB, session *core.MaterializedSession, id st
 	return body.Call.TypedStatus()
 }
 
+func projectionSeedOlderOpenToolInCompletedTurn(t testing.TB, session *core.MaterializedSession, id string) {
+	t.Helper()
+	projectionApplyObservation(t, session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 10})
+	previousStart := session.AppliedEventOrdinal
+	projectionAnnouncePendingTool(t, session, id)
+	origin := "antigravity"
+	projectionApplyObservation(t, session, core.RelayObservationHarnessTurnSettled{
+		PromptInFlight: false,
+		Origin:         &origin,
+		Autonomous: &core.SettledHarnessTurn{
+			StartOrdinal: previousStart,
+			StopReason:   "end_turn",
+			WorkFacts:    nil,
+		},
+	})
+	// Simulate an unsettled row saved by the older projector.
+	historical := projectionFindItem(session, ToolItemID(id))
+	if historical == nil {
+		t.Fatalf("no row for tool %s", id)
+	}
+	edited := cloneTranscriptItem(historical)
+	body, ok := edited.Body.(core.TranscriptBodyTool)
+	if !ok {
+		t.Fatal("expected a tool")
+	}
+	body.Call.Edit(func(value *any) {
+		object := (*value).(jsonvalue.Object)
+		object.Set("status", "pending")
+		*value = object
+	})
+	edited.Body = body
+	for i, item := range session.Transcript {
+		if item == historical {
+			session.Transcript[i] = &edited
+		}
+	}
+}
+
 func TestAutonomousBoundarySettlesAdoptedToolsWithoutChangingPriorTurnHistory(t *testing.T) {
 	for _, prefix := range []string{"first", "completed", "restarted"} {
 		for _, endsByRestart := range []bool{false, true} {
 			session := core.MaterializedSessionEmpty("antigravity-tools")
 			origin := "antigravity"
 			if prefix != "first" {
-				projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 10})
-				previousStart := session.AppliedEventOrdinal
-				projectionAnnouncePendingTool(t, &session, "historical")
-				projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnSettled{
-					PromptInFlight: false,
-					Origin:         &origin,
-					Autonomous: &core.SettledHarnessTurn{
-						StartOrdinal: previousStart,
-						StopReason:   "end_turn",
-						WorkFacts:    nil,
-					},
-				})
-				// Simulate an unsettled row saved by the older projector.
-				historical := projectionFindItem(&session, "tool:historical")
-				if historical == nil {
-					t.Fatal("no historical row")
-				}
-				edited := cloneTranscriptItem(historical)
-				body, ok := edited.Body.(core.TranscriptBodyTool)
-				if !ok {
-					t.Fatal("expected a tool")
-				}
-				body.Call.Edit(func(value *any) {
-					object := (*value).(jsonvalue.Object)
-					object.Set("status", "pending")
-					*value = object
-				})
-				edited.Body = body
-				for i, item := range session.Transcript {
-					if item == historical {
-						session.Transcript[i] = &edited
-					}
-				}
+				projectionSeedOlderOpenToolInCompletedTurn(t, &session, "historical")
 			}
 			if prefix == "restarted" {
 				projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
@@ -3124,5 +3130,55 @@ func TestAutonomousBoundarySettlesAdoptedToolsWithoutChangingPriorTurnHistory(t 
 				}
 			}
 		}
+	}
+}
+
+func TestRestartingAnIdleSessionSettlesMarkerlessToolsSinceTheLastCompletion(t *testing.T) {
+	session := core.MaterializedSessionEmpty("restart-markerless")
+	projectionSeedOlderOpenToolInCompletedTurn(t, &session, "historical")
+	projectionAnnouncePendingTool(t, &session, "markerless")
+	if !projectionIsIdle(&session) {
+		t.Fatalf("execution = %#v", session.Execution)
+	}
+
+	projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
+
+	if got := projectionToolStatus(t, &session, "markerless"); got != acp.ToolCallStatusFailed {
+		t.Fatalf("markerless = %v", got)
+	}
+	if got := projectionToolStatus(t, &session, "historical"); got != acp.ToolCallStatusPending {
+		t.Fatalf("historical = %v", got)
+	}
+	if ordinals := session.InterruptionEventOrdinals(); len(ordinals) != 0 {
+		t.Fatalf("interruptions = %v", ordinals)
+	}
+}
+
+func TestClearingContextSettlesAutonomousToolsAfterTheClearNotice(t *testing.T) {
+	session := core.MaterializedSessionEmpty("clear-autonomous")
+	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 10})
+	projectionAnnouncePendingTool(t, &session, "autonomous")
+	projectionApplyObservation(t, &session, core.RelayObservationCommandQueued{
+		CommandID:     "clear",
+		Command:       core.RelayCommandClearContext{},
+		CreatedAtMs:   300,
+		InsertAtFront: false,
+	})
+	if got := projectionToolStatus(t, &session, "autonomous"); got != acp.ToolCallStatusPending {
+		t.Fatalf("autonomous before the clear = %v", got)
+	}
+	clearContext := core.RelayCommandKindClearContext
+	projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{
+		CommandID:        "clear",
+		Command:          &clearContext,
+		BarrierCommandID: nil,
+		Outcome:          core.RelayCommandOutcomeContextCleared{NativeSessionID: "cleared", Memory: nil},
+	})
+
+	if got := projectionToolStatus(t, &session, "autonomous"); got != acp.ToolCallStatusFailed {
+		t.Fatalf("autonomous = %v", got)
+	}
+	if !projectionIsIdle(&session) {
+		t.Fatalf("execution = %#v", session.Execution)
 	}
 }

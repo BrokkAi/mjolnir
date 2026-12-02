@@ -209,10 +209,9 @@ func (x *ProjectionIndex) insert(item *core.TranscriptItem) {
 
 func (x *ProjectionIndex) insertAt(item *core.TranscriptItem, position int) {
 	stream := projectionStream{position: item.Position, stableID: item.StableID}
-	if system, isSystem := item.Body.(core.TranscriptBodySystem); item.IsTurnStart() ||
+	if item.IsTurnStart() ||
 		strings.HasPrefix(item.StableID, core.SessionRestartItemPrefix) ||
-		strings.HasPrefix(item.StableID, core.ContextBoundaryPrefix) ||
-		(isSystem && system.Text == clearingContextText && item.StableID == fmt.Sprintf("system:%d", item.Position)) {
+		strings.HasPrefix(item.StableID, core.ContextBoundaryPrefix) {
 		x.turnBoundaries[item.Position] = item.StableID
 	}
 	switch body := item.Body.(type) {
