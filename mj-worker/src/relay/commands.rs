@@ -3670,6 +3670,11 @@ impl DurableRelay {
         }
         if self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
             && self.snapshot.active_prompt.is_some()
+            && self
+                .snapshot
+                .pending_mailbox_events
+                .iter()
+                .any(|event| event.wake)
         {
             return Ok(RelayResponsePayload::MailboxDrained {
                 lease_id: None,

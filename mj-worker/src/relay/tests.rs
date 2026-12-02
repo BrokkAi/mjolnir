@@ -1003,18 +1003,18 @@ fn antigravity_autonomous_mailbox_lease_blocks_waking_steer_until_ack() {
             .unwrap();
     relay.set_steering_supported(Some(true));
     relay.set_automatic_steering(true);
+    queue_prompt(&mut relay, "prompt-first", "work");
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
     submit_relay(
         &mut relay,
         "first-mail",
         RelayCommand::DeliverMailboxEvent {
-            event: mailbox_fixture_event("first", true),
+            event: mailbox_fixture_event("first", false),
         },
     );
-    let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "autonomous");
+    let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "active");
     assert_eq!(count, 1);
     let lease = lease.unwrap();
-    queue_prompt(&mut relay, "prompt-first", "work");
-    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
     submit_relay(
         &mut relay,
         "second-mail",
@@ -1023,6 +1023,7 @@ fn antigravity_autonomous_mailbox_lease_blocks_waking_steer_until_ack() {
         },
     );
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    assert_eq!(drain_mailbox_for_test(&mut relay, "waking-hook").1, 0);
     relay.ack_mailbox(&lease).unwrap();
     let claimed = relay.claim_pending_commands(true).unwrap();
     assert!(matches!(claimed.as_slice(), [command] if command.steering_prompt.is_some()));

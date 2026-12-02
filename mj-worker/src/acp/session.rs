@@ -49,7 +49,71 @@ fn merge_segment_usage(
 
 enum SteerOutcome {
     Rpc(std::result::Result<serde_json::Value, agent_client_protocol::Error>),
-    Prompt(std::result::Result<PromptResponse, PromptSteerError>),
+    Preparing(std::result::Result<Vec<ContentBlock>, String>),
+    Sent(std::result::Result<PromptResponse, agent_client_protocol::Error>),
+}
+
+async fn report_prompt_steer_error(
+    events: &mpsc::Sender<RuntimeEvent>,
+    request_id: String,
+    error: &agent_client_protocol::Error,
+) -> Result<()> {
+    let definite = matches!(
+        error.code,
+        agent_client_protocol::ErrorCode::INVALID_REQUEST
+            | agent_client_protocol::ErrorCode::INVALID_PARAMS
+            | agent_client_protocol::ErrorCode::METHOD_NOT_FOUND
+            | agent_client_protocol::ErrorCode::AUTH_REQUIRED
+    ) || error.message.contains("Can't add this prompt to session")
+        || error
+            .message
+            .contains("waiting for a permission or question answer");
+    let event = if definite {
+        RuntimeEvent::CommandRejected {
+            request_id,
+            reason: mj_core::event_outcome::OutcomeReason::CommandFailed,
+            message: format!("Steering failed: {error}. The prompt remains queued."),
+        }
+    } else {
+        RuntimeEvent::CommandInterrupted {
+            request_id,
+            reason: mj_core::event_outcome::OutcomeReason::RuntimeFailure,
+            message: format!("Steering delivery is unconfirmed: {error}"),
+        }
+    };
+    emit_runtime_event(events, event).await
+}
+
+async fn report_previous_prompt(
+    events: &mpsc::Sender<RuntimeEvent>,
+    accumulated: &mut Option<mj_core::usage::TokenUsage>,
+    response: &std::result::Result<PromptResponse, agent_client_protocol::Error>,
+    whole_turn: bool,
+    harness: HarnessKind,
+    last_message: &str,
+) -> Result<()> {
+    match response {
+        Ok(resp) => {
+            fold_antigravity_segment(events, accumulated, resp, whole_turn).await?;
+            if let Some(failure) =
+                mj_core::diagnostic::SessionFailure::from_meta(resp.meta.as_ref())
+                    .filter(mj_core::diagnostic::SessionFailure::is_error)
+            {
+                let diagnostic =
+                    mj_core::diagnostic::TurnDiagnostic::from_session_failure(&failure);
+                let (_, message) = session_failure_outcome(&diagnostic);
+                emit_runtime_event(events, RuntimeEvent::Warning { message }).await?;
+            }
+        }
+        Err(error) => {
+            let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_acp(error);
+            let (_, warning) = prompt_error_outcome(harness, error, &diagnostic, last_message);
+            if let Some(message) = warning {
+                emit_runtime_event(events, RuntimeEvent::Warning { message }).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Keep evidence from the ACP response before the worker records a text error.
@@ -1155,6 +1219,8 @@ pub(super) async fn serve_session(
                 let mut cancel_deadline = None;
                 let mut pending_steer: Option<PendingSteer> = None;
                 let mut accumulated_usage = None;
+                let mut completed_steer_response: Option<PromptResponse> = None;
+                let mut unsettled_promoted_steer: Option<(String, String)> = None;
                 let mut steering_deadline = None;
                 // The pending ACP request owns this turn. Jev may assess
                 // unfinished work after the harness replies, never complete
@@ -1172,33 +1238,71 @@ pub(super) async fn serve_session(
                                 message: "Plan approved; waiting for Claude to finish planning before restoring the policy mode.".into(),
                             }).await?;
                         }
+                        steer_outcome = async {
+                            match &mut pending_steer.as_mut().expect("guarded").mode {
+                                PendingSteerMode::Rpc(response) => SteerOutcome::Rpc(response.await),
+                                PendingSteerMode::PromptPreparing(response) => SteerOutcome::Preparing(response.await),
+                                PendingSteerMode::PromptSent(response) => SteerOutcome::Sent(response.await),
+                            }
+                        }, if pending_steer.is_some() => {
+                            let pending = pending_steer.take().expect("guarded");
+                            match steer_outcome {
+                                SteerOutcome::Preparing(Ok(blocks)) => {
+                                    pending_steer = Some(PendingSteer { mode: PendingSteerMode::PromptSent(Box::pin(connection.send_request(PromptRequest::new(session_id.clone(), blocks)).block_task())), ..pending });
+                                }
+                                SteerOutcome::Preparing(Err(message)) => {
+                                    steering_deadline = None;
+                                    emit_runtime_event(events, RuntimeEvent::CommandRejected { request_id: pending.request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, message: format!("Steering failed: {message}. The prompt remains queued.") }).await?;
+                                }
+                                SteerOutcome::Rpc(outcome) => { steering_deadline = None; settle_steer(events, pending, outcome).await?; }
+                                SteerOutcome::Sent(Err(error)) => {
+                                    steering_deadline = None;
+                                    report_prompt_steer_error(events, pending.request_id, &error).await?;
+                                }
+                                SteerOutcome::Sent(Ok(response)) => {
+                                    steering_deadline = None;
+                                    emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
+                                    completed_steer_response = Some(response);
+                                }
+                            }
+                        }
                         response = &mut prompt, if prompt_running => {
                             spec.acp_activity.mark();
-                            if pending_steer.as_ref().is_some_and(|pending| matches!(pending.mode, PendingSteerMode::Prompt(_))) {
+                            let mut response = response;
+                            if let Some(steer_response) = completed_steer_response.take() {
+                                report_previous_prompt(events, &mut accumulated_usage, &response, antigravity_whole_turns, spec.harness, &last_agent_message.text()).await?;
+                                response = Ok(steer_response);
+                            } else if pending_steer.as_ref().is_some_and(|pending| !matches!(pending.mode, PendingSteerMode::Rpc(_))) {
                                 let pending = pending_steer.take().expect("prompt steer present");
-                                let PendingSteerMode::Prompt(next) = pending.mode else { unreachable!() };
-                                match &response {
-                                    Ok(resp) => {
-                                        fold_antigravity_segment(events, &mut accumulated_usage, resp, antigravity_whole_turns).await?;
-                                        if let Some(failure) = mj_core::diagnostic::SessionFailure::from_meta(resp.meta.as_ref()).filter(mj_core::diagnostic::SessionFailure::is_error) {
-                                            let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_session_failure(&failure);
-                                            let (_, message) = session_failure_outcome(&diagnostic);
-                                            emit_runtime_event(events, RuntimeEvent::Warning { message }).await?;
-                                        }
-                                        if cancel_deadline.is_some() {
-                                            connection.send_notification(CancelNotification::new(session_id.clone()))?;
-                                        }
-                                    }
-                                    Err(error) => {
-                                        let diagnostic = mj_core::diagnostic::TurnDiagnostic::from_acp(error);
-                                        let (_, warning) = prompt_error_outcome(spec.harness, error, &diagnostic, &last_agent_message.text());
-                                        if let Some(message) = warning { emit_runtime_event(events, RuntimeEvent::Warning { message }).await?; }
-                                    }
-                                }
                                 steering_deadline = None;
-                                prompt = Box::pin(async move { next.await.map_err(|error| match error { PromptSteerError::Rpc(error) => error, PromptSteerError::Prepare(error) => agent_client_protocol::Error::internal_error().data(serde_json::Value::String(error)) }) });
-                                emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
-                                continue;
+                                match pending.mode {
+                                    PendingSteerMode::PromptPreparing(_) => {
+                                        emit_runtime_event(events, RuntimeEvent::SteerReturned { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
+                                    }
+                                    PendingSteerMode::PromptSent(next) => {
+                                        let clean = matches!(&response, Ok(resp) if resp.stop_reason == StopReason::EndTurn && mj_core::diagnostic::SessionFailure::from_meta(resp.meta.as_ref()).filter(mj_core::diagnostic::SessionFailure::is_error).is_none()) && cancel_deadline.is_none();
+                                        report_previous_prompt(events, &mut accumulated_usage, &response, antigravity_whole_turns, spec.harness, &last_agent_message.text()).await?;
+                                        if cancel_deadline.is_some() { connection.send_notification(CancelNotification::new(session_id.clone()))?; }
+                                        prompt = next;
+                                        if clean {
+                                            emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
+                                        } else {
+                                            unsettled_promoted_steer = Some((pending.request_id, pending.queued_command_id));
+                                        }
+                                        continue;
+                                    }
+                                    PendingSteerMode::Rpc(_) => unreachable!(),
+                                }
+                            }
+                            if let Some((steer_id, queued_command_id)) = unsettled_promoted_steer.take() {
+                                match &response {
+                                    Err(error) => report_prompt_steer_error(events, steer_id, error).await?,
+                                    Ok(resp) if mj_core::diagnostic::SessionFailure::from_meta(resp.meta.as_ref()).filter(mj_core::diagnostic::SessionFailure::is_error).is_some() => {
+                                        emit_runtime_event(events, RuntimeEvent::CommandInterrupted { request_id: steer_id, reason: mj_core::event_outcome::OutcomeReason::RuntimeFailure, message: "Steering delivery is unconfirmed: the harness reported a session failure".into() }).await?;
+                                    }
+                                    Ok(resp) if resp.stop_reason == StopReason::Cancelled => emit_runtime_event(events, RuntimeEvent::SteerReturned { request_id: steer_id, queued_command_id }).await?,
+                                    Ok(_) => emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: steer_id, queued_command_id }).await?,
+                                }
                             }
                             spec.step_clock.end_turn();
                             // A cancelled turn is over once its prompt answers.
@@ -1474,34 +1578,6 @@ pub(super) async fn serve_session(
                                 message: "No steering acknowledgment after 30s. Delivery is unconfirmed; the prompt remains held.".into(),
                             }).await?;
                         }
-                        steer_outcome = async {
-                            match &mut pending_steer.as_mut().expect("steering branch is guarded").mode {
-                                PendingSteerMode::Rpc(response) => SteerOutcome::Rpc(response.await),
-                                PendingSteerMode::Prompt(response) => SteerOutcome::Prompt(response.await),
-                            }
-                        }, if pending_steer.is_some() => {
-                            steering_deadline = None;
-                            let pending = pending_steer.take().expect("steering branch is guarded");
-                            match steer_outcome {
-                                SteerOutcome::Rpc(outcome) => settle_steer(events, pending, outcome).await?,
-                                SteerOutcome::Prompt(Err(error)) => {
-                                    let (definite, message) = match error {
-                                        PromptSteerError::Prepare(message) => (true, message),
-                                        PromptSteerError::Rpc(error) => {
-                                            let definite = matches!(error.code, agent_client_protocol::ErrorCode::INVALID_REQUEST | agent_client_protocol::ErrorCode::INVALID_PARAMS | agent_client_protocol::ErrorCode::METHOD_NOT_FOUND | agent_client_protocol::ErrorCode::AUTH_REQUIRED) || error.message.contains("Can't add this prompt to session") || error.message.contains("waiting for a permission or question answer");
-                                            (definite, error.to_string())
-                                        }
-                                    };
-                                    if definite { emit_runtime_event(events, RuntimeEvent::CommandRejected { request_id: pending.request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, message: format!("Steering failed: {message}. The prompt remains queued.") }).await?; }
-                                    else { emit_runtime_event(events, RuntimeEvent::CommandInterrupted { request_id: pending.request_id, reason: mj_core::event_outcome::OutcomeReason::RuntimeFailure, message: format!("Steering delivery is unconfirmed: {message}") }).await?; }
-                                }
-                                SteerOutcome::Prompt(Ok(response)) => {
-                                    emit_runtime_event(events, RuntimeEvent::SteerApplied { request_id: pending.request_id, queued_command_id: pending.queued_command_id }).await?;
-                                    if let Ok(Ok(old)) = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await { fold_antigravity_segment(events, &mut accumulated_usage, &old, antigravity_whole_turns).await?; }
-                                    prompt = Box::pin(async move { Ok(response) });
-                                }
-                            }
-                        }
                         command = requests.recv() => match command {
                             Some(CommandRequest::CancelTurnFor { request_id: cancel_id, active_prompt_id }) => {
                                 if active_prompt_id != request_id || !prompt_running || cancel_deadline.is_some() {
@@ -1520,7 +1596,7 @@ pub(super) async fn serve_session(
                                 }).await?;
                             }
                             Some(CommandRequest::Steer { request_id: steer_id, active_prompt_id, steering_prompt }) => {
-                                if active_prompt_id != request_id || !prompt_running || cancel_deadline.is_some() || pending_steer.is_some() || !steering_supported {
+                                if active_prompt_id != request_id || !prompt_running || cancel_deadline.is_some() || pending_steer.is_some() || completed_steer_response.is_some() || unsettled_promoted_steer.is_some() || !steering_supported {
                                     emit_runtime_event(events, RuntimeEvent::CommandRejected {
                                         request_id: steer_id,
                                         message: if !steering_supported { "This harness does not support steering" } else { "The requested turn is no longer available for steering" }.into(),
@@ -1534,7 +1610,7 @@ pub(super) async fn serve_session(
                                 request_id: cancel_id,
                                 steering_prompt,
                             }) => {
-                                if steering_prompt.is_some() && pending_steer.is_some() {
+                                if steering_prompt.is_some() && (pending_steer.is_some() || completed_steer_response.is_some() || unsettled_promoted_steer.is_some()) {
                                     emit_runtime_event(events, RuntimeEvent::CommandRejected { request_id: cancel_id, message: "Steering is already pending".into() , reason: mj_core::event_outcome::OutcomeReason::AdmissionRejected }).await?;
                                     continue;
                                 }

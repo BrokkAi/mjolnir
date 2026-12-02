@@ -1947,11 +1947,6 @@ pub(super) fn steering_supported_from_meta(
         .unwrap_or(false)
 }
 
-pub(super) enum PromptSteerError {
-    Prepare(String),
-    Rpc(agent_client_protocol::Error),
-}
-
 pub(super) enum PendingSteerMode {
     Rpc(
         Pin<
@@ -1965,9 +1960,10 @@ pub(super) enum PendingSteerMode {
             >,
         >,
     ),
-    Prompt(
-        Pin<Box<dyn Future<Output = std::result::Result<PromptResponse, PromptSteerError>> + Send>>,
+    PromptPreparing(
+        Pin<Box<dyn Future<Output = std::result::Result<Vec<ContentBlock>, String>> + Send>>,
     ),
+    PromptSent(ActivePrompt),
 }
 
 pub(super) struct PendingSteer {
@@ -2003,16 +1999,15 @@ pub(super) fn start_steer(
     let session_id = session_id.clone();
     let queued_command_id = steering_prompt.queued_command_id.clone();
     let mode = if use_prompt_steering {
-        PendingSteerMode::Prompt(Box::pin(async move {
-            let prompt = resolve_steering_prompt(steering_prompt)
-                .await
-                .map_err(PromptSteerError::Prepare)?;
-            connection
-                .send_request(PromptRequest::new(session_id, prompt))
-                .block_task()
-                .await
-                .map_err(PromptSteerError::Rpc)
-        }))
+        if steering_prompt.attachment_root.is_some() {
+            PendingSteerMode::PromptPreparing(Box::pin(resolve_steering_prompt(steering_prompt)))
+        } else {
+            PendingSteerMode::PromptSent(Box::pin(
+                connection
+                    .send_request(PromptRequest::new(session_id, steering_prompt.prompt))
+                    .block_task(),
+            ))
+        }
     } else {
         PendingSteerMode::Rpc(Box::pin(async move {
             let prompt = resolve_steering_prompt(steering_prompt)

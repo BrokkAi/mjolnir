@@ -10908,10 +10908,33 @@ async fn antigravity_steered_prompt_finishes_before_original() {
     exercise_antigravity_prompt_steering(2).await;
 }
 
+#[tokio::test]
+async fn antigravity_cancelled_handoff_returns_steer() {
+    exercise_antigravity_prompt_steering(3).await;
+}
+
+#[tokio::test]
+async fn antigravity_failed_handoff_rejects_refused_steer() {
+    exercise_antigravity_prompt_steering(4).await;
+}
+
+#[test]
+fn antigravity_original_finishes_during_attachment_preparation() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_antigravity_prompt_steering(5));
+}
+
 async fn exercise_antigravity_prompt_steering(scenario: u8) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (client, server) = tokio::io::duplex(65536);
     let (finish_tx, mut finish_rx) = mpsc::channel::<()>(1);
+    let (handoff_tx, mut handoff_rx) = mpsc::channel::<()>(1);
+    let (original_tx, mut original_rx) = mpsc::channel::<()>(1);
     let bridge = mj_core::runtime::spawn(async move {
         let (read, mut write) = tokio::io::split(server);
         let mut lines = BufReader::new(read).lines();
@@ -10931,12 +10954,17 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                             refuse_next = false;
                             Some(serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Can't add this prompt to session agy: the running prompt is waiting for a permission or question answer"}}))
                         },
+                        "session/prompt" if active.is_some() && (3..=4).contains(&scenario) => {
+                            let old = active.replace(id).unwrap();
+                            let response = serde_json::json!({"jsonrpc":"2.0","id":old,"error":{"code":-32603,"message":"original failed"}});
+                            write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+                            handoff_tx.send(()).await.unwrap();
+                            None
+                        },
                         "session/prompt" if active.is_some() && scenario == 2 => {
-                            let old = active.take().unwrap();
                             let next = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}});
                             write.write_all(format!("{next}\n").as_bytes()).await.unwrap();
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                            Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
+                            None
                         },
                         "session/cancel" => {
                             let old = active.take().unwrap();
@@ -10945,7 +10973,7 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                         "session/prompt" => {
                             if let Some(old) = active.replace(id) {
                                 Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
-                            } else { None }
+                            } else { original_tx.send(()).await.unwrap(); None }
                         },
                         "session/set_mode" => Some(serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}})),
                         _ => None,
@@ -10954,7 +10982,11 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                 }
                 Some(()) = finish_rx.recv() => {
                     let id = active.take().unwrap();
-                    let response = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}});
+                    let response = match scenario {
+                        3 => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}),
+                        4 => serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"refused"}}),
+                        _ => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}),
+                    };
                     write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
                 }
             }
@@ -10997,6 +11029,17 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     {
         panic!("driver stopped: {:?}", driver.await);
     }
+    original_rx.recv().await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    if scenario == 5 {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        started_rx.await.unwrap();
+    }
     if scenario == 0 {
         tx.send(CommandRequest::Steer {
             request_id: "refused".into(),
@@ -11022,19 +11065,90 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
             active_prompt_id: "first".into(),
             steering_prompt: ClaimedSteeringPrompt {
                 queued_command_id: id.into(),
-                attachment_root: None,
+                attachment_root: (scenario == 5).then(|| temp.path().to_path_buf()),
                 prompt: vec![ContentBlock::Text(TextContent::new(id))],
             },
         })
         .await
         .unwrap();
-        wait_for_runtime_event(
-            &mut event_rx,
-            |e| matches!(e, RuntimeEvent::SteerApplied { request_id, .. } if request_id == id),
-        )
-        .await;
+        if scenario == 5 {
+            tx.send(CommandRequest::Steer {
+                request_id: "blocked".into(),
+                active_prompt_id: "first".into(),
+                steering_prompt: ClaimedSteeringPrompt {
+                    queued_command_id: "blocked".into(),
+                    attachment_root: None,
+                    prompt: vec![ContentBlock::Text(TextContent::new("blocked"))],
+                },
+            })
+            .await
+            .unwrap();
+            wait_for_runtime_event(&mut event_rx, |event| matches!(event, RuntimeEvent::CommandRejected { request_id, .. } if request_id == "blocked")).await;
+            finish_tx.send(()).await.unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(event, RuntimeEvent::SteerApplied { .. }));
+                if matches!(event, RuntimeEvent::SteerReturned { request_id, .. } if request_id == id)
+                {
+                    break;
+                }
+            }
+            let _ = release_tx.send(());
+        } else if scenario >= 3 {
+            handoff_rx.recv().await.unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(event, RuntimeEvent::SteerApplied { .. }));
+                if matches!(event, RuntimeEvent::Warning { .. }) {
+                    break;
+                }
+            }
+            finish_tx.send(()).await.unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(
+                    !matches!(event, RuntimeEvent::SteerApplied { .. }),
+                    "premature application: {event:?}"
+                );
+                if matches!(&event, RuntimeEvent::SteerReturned { request_id, .. } if scenario == 3 && request_id == id)
+                    || matches!(&event, RuntimeEvent::CommandRejected { request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, .. } if scenario == 4 && request_id == id)
+                {
+                    break;
+                }
+            }
+        } else {
+            wait_for_runtime_event(
+                &mut event_rx,
+                |e| matches!(e, RuntimeEvent::SteerApplied { request_id, .. } if request_id == id),
+            )
+            .await;
+        }
     }
-    if scenario == 0 {
+    if scenario == 0 || scenario == 2 {
+        if scenario == 2 {
+            tx.send(CommandRequest::Steer {
+                request_id: "blocked".into(),
+                active_prompt_id: "first".into(),
+                steering_prompt: ClaimedSteeringPrompt {
+                    queued_command_id: "blocked".into(),
+                    attachment_root: None,
+                    prompt: vec![ContentBlock::Text(TextContent::new("blocked"))],
+                },
+            })
+            .await
+            .unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(
+                    !matches!(event, RuntimeEvent::PromptFinished { .. }),
+                    "original prompt finished before release"
+                );
+                if matches!(event, RuntimeEvent::CommandRejected { request_id, .. } if request_id == "blocked")
+                {
+                    break;
+                }
+            }
+        }
         finish_tx.send(()).await.unwrap();
     }
     if scenario == 1 {
@@ -11049,6 +11163,12 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
         matches!(e, RuntimeEvent::PromptFinished { .. })
     })
     .await;
+    if scenario >= 3 {
+        drop(tx);
+        driver.await.unwrap().unwrap();
+        bridge.abort();
+        return;
+    }
     let RuntimeEvent::PromptFinished {
         usage: Some(usage),
         stop_reason,
