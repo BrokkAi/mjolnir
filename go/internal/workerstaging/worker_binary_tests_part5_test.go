@@ -601,6 +601,8 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 	case core.HarnessKindAntigravity:
 		return []fixtureEntry{
 			{"antigravity-cli/antigravity-oauth-token", true},
+			{"antigravity-cli/settings.json", true},
+			{"config/projects/default-cli-project.json", true},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
 			{"antigravity-cli/conversations/old.db", false},

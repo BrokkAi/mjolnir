@@ -45,6 +45,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
@@ -707,6 +708,36 @@ func stubRuntimeBridge(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestHarnessLaunchRecordsTheProfileTempDirRelativeToItsWorkspace(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "worker")
+	workspace := filepath.Join(temp, "workspace")
+	relative := fmt.Sprintf("harness-temp-%s ", filepath.Base(temp))
+	expected := core.Join(workspace, relative)
+	runtimeRelayMust(t, os.MkdirAll(expected, 0o755))
+	login, err := harnessinstall.Resolve(context.Background())
+	runtimeRelayMust(t, err)
+	if value, ok := login["TMPDIR"]; ok && value == relative {
+		t.Fatalf("the login environment already names %q", relative)
+	}
+
+	config := launchConfig(filepath.Join(temp, "profile"))
+	config.Cwd = workspace
+	config.BridgeCommand = stubRuntimeBridge(t, temp)
+	config.HarnessRuntime = core.HarnessRuntimePolicyImage
+	config.Environment["TMPDIR"] = relative
+	expectDaemonLaunchFailure(t, root, config)
+
+	if !filepath.IsAbs(expected) {
+		t.Fatalf("%q is not absolute", expected)
+	}
+	recorded, err := os.ReadFile(filepath.Join(root, "session-temp-dir"))
+	runtimeRelayMust(t, err)
+	if string(recorded) != expected {
+		t.Fatalf("recorded %q, want %q", recorded, expected)
+	}
 }
 
 // gitRepository creates `repository` under temp with one commit on main.

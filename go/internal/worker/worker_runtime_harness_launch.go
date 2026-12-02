@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,94 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
+
+func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string) map[string]string {
+	environment := make(map[string]string, len(inherited)+len(spec.Environment))
+	maps.Copy(environment, inherited)
+	maps.Copy(environment, spec.Environment)
+	// Remove exclusions after the merge so a target's login environment
+	// cannot reintroduce a variable already stripped from the spec (#1160).
+	for _, name := range spec.ExcludedEnvironment {
+		delete(environment, name)
+	}
+	return environment
+}
+
+// finalizeSessionBridge refreshes the accepted model and the
+// temporary-directory record for the session bridge that is about to start.
+func finalizeSessionBridge(launch *LaunchSpec) error {
+	if launch.BridgeSpecPath == nil {
+		return nil
+	}
+	path := *launch.BridgeSpecPath
+	root, ok := workerRuntimePathParent(path)
+	if !ok {
+		return errors.New("ACP supervisor spec needs a worker root")
+	}
+	spec, err := AcpSupervisorSpecRead(path)
+	if err != nil {
+		return err
+	}
+	before := maps.Clone(spec.Environment)
+	if spec.Environment == nil {
+		spec.Environment = map[string]string{}
+	}
+	if err := pinAcceptedBridgeSelectors(launch.Harness, spec.Environment, launch.StartupModel()); err != nil {
+		return err
+	}
+	if !maps.Equal(spec.Environment, before) {
+		if err := spec.writeSpec(path); err != nil {
+			return err
+		}
+	}
+
+	environment := supervisorEnvironment(&spec, launch.Environment)
+	names := []string{"TMPDIR"}
+	if runtime.GOOS == "windows" {
+		names = []string{"TMP", "TEMP", "USERPROFILE"}
+	}
+	directory := ""
+	for _, name := range names {
+		if value := environment[name]; value != "" {
+			directory = value
+			break
+		}
+	}
+	if directory == "" {
+		directory = defaultTempDirectory()
+	}
+	if !filepath.IsAbs(directory) {
+		// The supervisor applies its spec's cwd from its own launch directory.
+		base, err := gitEnvAbsolute(launch.Cwd)
+		if err != nil {
+			return err
+		}
+		directory = core.Join(core.Join(base, spec.Cwd), directory)
+	}
+	if !utf8.ValidString(directory) {
+		return errors.New("session temporary directory is not UTF-8")
+	}
+	if err := core.AtomicWrite(core.Join(root, "session-temp-dir"), []byte(directory)); err != nil {
+		return fmt.Errorf("record the session temporary directory: %w", err)
+	}
+	return nil
+}
+
+// defaultTempDirectory is the temporary directory a process uses when its
+// environment names none (Rust's `std::env::temp_dir` fallback).
+func defaultTempDirectory() string {
+	if directory, ok := appleUserTempDirectory(); ok {
+		return directory
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return `C:\Windows\Temp`
+	case "android":
+		return "/data/local/tmp"
+	default:
+		return "/tmp"
+	}
+}
 
 // PreparedHarnessLaunch keeps this preparation alive until the supervisor
 // holds its installation lease. Release is Rust's Drop of the leases.

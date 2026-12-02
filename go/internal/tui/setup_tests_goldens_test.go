@@ -118,6 +118,7 @@ func TestGoldenSettingsRoot(t *testing.T) {
 		appendSetupState(&output, page.label, setupAt(t, page.path...), 100, 30)
 	}
 
+	appendSetupState(&output, "Podman runtime RAM admission", setupAt(t, "targets", "podman"), 120, 30)
 	runtimeActions := setupAt(t, "targets")
 	appendSetupState(&output, "runtime collection actions", runtimeActions, 100, 30)
 	for range 10 {

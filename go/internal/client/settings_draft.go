@@ -136,6 +136,27 @@ func ConfigFromDraft(draft any) (core.Config, error) {
 			settingsSet(&draft, entries, section)
 		}
 	}
+	if targets, ok := settingsObject(settingsGet(draft, "targets")); ok {
+		for index := range targets {
+			kind, ok := settingsString(settingsGet(targets[index].Value, "kind"))
+			if !ok {
+				continue
+			}
+			standard, ok := targetMemoryHardLimitDefault(kind)
+			if !ok {
+				continue
+			}
+			fields, ok := settingsObject(targets[index].Value)
+			if !ok {
+				continue
+			}
+			if limit, isBool := settingsBool(settingsGet(fields, "memory_hard_limit")); isBool && limit == standard {
+				fields.SwapDelete("memory_hard_limit")
+				targets[index].Value = fields
+			}
+		}
+		settingsSet(&draft, targets, "targets")
+	}
 	// UI projections inspect sources only. Saving/warming serializes those
 	// sources for credential resolution in the background request.
 	return core.WithEnvironmentSourcesOnly(func() configResult {

@@ -3766,7 +3766,44 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		}
 		switch updatedHarness {
 		case core.HarnessKindClaude:
-			boundaryMailboxHookAvailable = verifyHook("Claude", configureClaudeMailboxHook)
+			var role *core.SubagentMcpRole
+			if subagentRole, ok := launchConfig.SubagentMCPRole(); ok {
+				role = &subagentRole
+			}
+			oracle, orchestratorsEnabled := launchConfig.Oracle, launchConfig.OrchestratorsEnabled
+			subtleSubagents := launchConfig.SubtleSubagents
+			reviewTools := launchConfig.ReviewTools()
+			// profileErr is the preparation's own error; the step's error
+			// is the task's (Rust's JoinError).
+			type claudeProfile struct {
+				available  bool
+				profileErr error
+			}
+			profile, taskErr, timedOut := inPlaceRestartStep(ctx, func() (claudeProfile, error) {
+				// An in-place profile switch replaces these files with the
+				// destination profile. Restore the worker-owned servers and
+				// permissions before Claude reads them.
+				if _, err := configureClaudeSubagentMCP(relayRoot, hookSessionID, hookHome, role, oracle, orchestratorsEnabled, subtleSubagents, reviewTools); err != nil {
+					return claudeProfile{profileErr: err}, nil
+				}
+				available, err := configureClaudeMailboxHook(relayRoot, hookSessionID, hookHome)
+				return claudeProfile{available: available, profileErr: err}, nil
+			})
+			switch {
+			case timedOut:
+				prepared.Release()
+				return answer(compactionError(core.RelayErrorCodeInternal,
+					"Claude profile preparation timed out during in-place harness restart"))
+			case taskErr != nil:
+				prepared.Release()
+				return answer(compactionError(core.RelayErrorCodeInternal,
+					fmt.Sprintf("Claude profile task failed during in-place harness restart: %v", taskErr)))
+			case profile.profileErr != nil:
+				prepared.Release()
+				return answer(compactionError(core.RelayErrorCodeInternal,
+					fmt.Sprintf("prepare Claude profile for in-place harness restart: %v", profile.profileErr)))
+			}
+			boundaryMailboxHookAvailable = profile.available
 		case core.HarnessKindAntigravity:
 			boundaryMailboxHookAvailable = verifyHook("Antigravity", configureAntigravityMailboxHook)
 			mode := core.MailboxDeliveryModeTurnBoundary

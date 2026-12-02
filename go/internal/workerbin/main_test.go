@@ -160,6 +160,100 @@ func TestFetchStorageAcceptsLargeFilesAndRefusesTruncatedInput(t *testing.T) {
 	}
 }
 
+// Hard-won: #1661: fetch refused the session's own TMPDIR.
+func TestFetchAllowsTheSessionTempDirWhenTheProcessTempDirDiffers(t *testing.T) {
+	const child = "MJ_TEST_FETCH_SESSION_TEMP"
+	if mode, ok := os.LookupEnv(child); ok {
+		path, ok := os.LookupEnv("MJ_TEST_FETCH_PATH")
+		if !ok {
+			t.Fatal("MJ_TEST_FETCH_PATH is not set")
+		}
+		err := runCommand(context.Background(), commandWorker{workerArgs{command: workerCommandFetch{
+			path:  path,
+			roots: nil,
+			temp:  true,
+			list:  false,
+		}}}, nil)
+		switch {
+		case mode == "allow" && err == nil:
+			return
+		case mode == "allow":
+			t.Fatalf("%v", err)
+		case mode == "refuse" && err != nil:
+			if message := err.Error(); !strings.Contains(message, "outside the directories a session shares") {
+				t.Fatal(message)
+			}
+			return
+		case mode == "refuse":
+			t.Fatal("a path outside every fetch root was fetched")
+		default:
+			t.Fatalf("unknown fetch child mode %s", mode)
+		}
+	}
+
+	// Rust's CARGO_MANIFEST_DIR: the package's source directory, which is
+	// neither `/tmp` nor the child's temporary directory.
+	scratch, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempDirIn := func() string {
+		directory, err := os.MkdirTemp(scratch, ".tmp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(directory) })
+		return directory
+	}
+	sessionTemp := tempDirIn()
+	processTemp := tempDirIn()
+	outside := tempDirIn()
+	evidence := filepath.Join(sessionTemp, "evidence.txt")
+	if err := os.WriteFile(evidence, []byte("session-temp-ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("no"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(filepath.Dir(executable), sessionTempDirFile)
+	if err := os.WriteFile(marker, []byte(sessionTemp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(marker) })
+
+	run := func(mode string, path string) core.CommandOutput {
+		command := core.NewCommandSpec(executable, []string{"-test.run=^" + t.Name() + "$", "-test.count=1"})
+		command.Env = map[string]string{
+			child:                mode,
+			"MJ_TEST_FETCH_PATH": path,
+		}
+		for _, key := range []string{"TMPDIR", "TEMP", "TMP"} {
+			command.Env[key] = processTemp
+		}
+		output, err := core.CancellableProcessExecutorWithTimeout(30 * time.Second).Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output
+	}
+	allowed := run("allow", evidence)
+	if allowed.Status != 0 {
+		t.Fatalf("status %d: %s%s", allowed.Status, allowed.Stdout, allowed.Stderr)
+	}
+	if !bytes.Contains(allowed.Stdout, []byte("session-temp-ok")) {
+		t.Fatalf("fetched payload missing: %s", allowed.Stdout)
+	}
+	refused := run("refuse", secret)
+	if refused.Status != 0 {
+		t.Fatalf("the refusal is asserted in the child: %s%s", refused.Stdout, refused.Stderr)
+	}
+}
+
 func TestFileInjectionStreamsLargeStdinWhileDrainingWorkerOutput(t *testing.T) {
 	const childRoot = "MJ_TEST_FILE_INPUT_ROOT"
 	if root, ok := os.LookupEnv(childRoot); ok {

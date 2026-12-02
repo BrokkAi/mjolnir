@@ -1349,6 +1349,17 @@ func TestSetupProtectsActiveDependenciesButAllowsAdditionsRepairsAndDefaults(t *
 	if err := state.ValidateSetupUpdate(&before, &after); err != nil {
 		t.Fatal(err)
 	}
+	after = stateCloneConfig(before)
+	podman, ok = after.Targets[session.TargetTemplateID].(TargetTemplateLocalPodman)
+	if !ok {
+		t.Fatal("sample session uses a podman target")
+	}
+	hardLimit := true
+	podman.ContainerTemplate.MemoryHardLimit = &hardLimit
+	after.Targets[session.TargetTemplateID] = podman
+	if err := state.ValidateSetupUpdate(&before, &after); err != nil {
+		t.Fatal(err)
+	}
 	// Any other container change is still refused.
 	after = stateCloneConfig(before)
 	podman = after.Targets[session.TargetTemplateID].(TargetTemplateLocalPodman)

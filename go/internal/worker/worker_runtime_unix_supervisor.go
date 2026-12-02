@@ -309,15 +309,11 @@ func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, pa
 		}
 		defer lease.Drop()
 	}
-	environment, err := harnessinstall.WithOverrides(ctx, spec.Environment)
+	inherited, err := harnessinstall.Resolve(ctx)
 	if err != nil {
 		return err
 	}
-	// Removed after the merge, so a value the target's login environment
-	// sets is removed as well (#1160).
-	for _, name := range spec.ExcludedEnvironment {
-		delete(environment, name)
-	}
+	environment := supervisorEnvironment(&spec, inherited)
 	command := exec.Command(spec.Command, spec.Args...)
 	command.Env = make([]string, 0, len(environment))
 	for name, value := range environment {

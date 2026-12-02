@@ -11,11 +11,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,6 +28,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // runtimeUnixStreamPair is tokio's UnixStream::pair.
@@ -1146,7 +1149,9 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	}
 }
 
+// Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	launchPath := filepath.Join(root, "launch.json")
@@ -1172,7 +1177,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
 	commands := newCommandChannel(4)
-	restart := func(id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
+	restartOn := func(commands *commandChannel, id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
 			RequestID:       id,
 			ProtocolVersion: core.RelayProtocolVersion,
@@ -1180,6 +1185,9 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				OperationID: "move-op-1", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
 		}, commands, relay, shared, root)
+	}
+	restart := func(id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
+		return restartOn(commands, id, config)
 	}
 	unchanged := func() {
 		t.Helper()
@@ -1227,6 +1235,220 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatalf("response = %#v", response.Body)
 	}
 	unchanged()
+	// When ACP accepts the reload, launch.json IS updated, harness_restarted
+	// is marked, shared credentials switch to the restarted harness/home, and
+	// the reloaded environment merges target_environment + MJ_KEEP_DIR while
+	// excluding disallowed keys and preserving the raw launch.json payload.
+	okCommands := newCommandChannel(4)
+	destHome := filepath.Join(root, "profile")
+	if err := os.MkdirAll(destHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	type reloadedLaunch struct {
+		environment map[string]string
+		supervisor  *ReloadSupervisorSpec
+		delivered   bool
+	}
+	acceptor := core.Spawn(func() reloadedLaunch {
+		reload, ok := (<-okCommands.receiver()).(CommandRequestReloadLaunchConfig)
+		if !ok {
+			return reloadedLaunch{}
+		}
+		// Read what the replacement Claude process will read, before
+		// acknowledging its startup. A failed check fails the test; the
+		// reload is still acknowledged so the restart under test returns.
+		readJSON := func(name string) any {
+			data, err := os.ReadFile(filepath.Join(destHome, name))
+			if err != nil {
+				t.Error(err)
+				return nil
+			}
+			var value any
+			if err := json.Unmarshal(data, &value); err != nil {
+				t.Errorf("%s: %v", name, err)
+				return nil
+			}
+			return value
+		}
+		at := func(value any, keys ...string) any {
+			for _, key := range keys {
+				object, _ := value.(map[string]any)
+				value = object[key]
+			}
+			return value
+		}
+		config := readJSON(".claude.json")
+		for _, server := range []string{"mj-agents", "mj-review"} {
+			if command := at(config, "mcpServers", server, "command"); command != filepath.Join(root, "hel") {
+				t.Errorf("%s command = %v", server, command)
+			}
+		}
+		if alwaysLoad := at(config, "mcpServers", "mj-agents", "alwaysLoad"); alwaysLoad != true {
+			t.Errorf("mj-agents alwaysLoad = %v", alwaysLoad)
+		}
+		settings := readJSON("settings.json")
+		allow, isArray := at(settings, "permissions", "allow").([]any)
+		if !isArray {
+			t.Errorf("permissions.allow = %v", at(settings, "permissions", "allow"))
+		}
+		if !slices.Contains(allow, any("Bash(rg)")) {
+			t.Errorf("allow lost the profile's own entry: %v", allow)
+		}
+		for _, tool := range []string{
+			"mcp__mj-agents__send_message",
+			"mcp__mj-agents__spawn_worker",
+			"mcp__mj-review__request_review",
+		} {
+			if !slices.Contains(allow, any(tool)) {
+				t.Errorf("missing %s", tool)
+			}
+		}
+		reload.Resolved <- nil
+		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
+	})
+	destCredBytes := []byte(`{"claudeAiOauth":{"accessToken":"reloaded-tok"}}`)
+	destMarker := core.HarnessAuthenticationMarker(core.HarnessKindClaude, destHome)
+	if err := os.WriteFile(destMarker, destCredBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	updatedLaunch := launchConfig(destHome)
+	updatedLaunch.Harness = core.HarnessKindClaude
+	if err := json.Unmarshal([]byte(`{"mode":"mjolnir"}`), &updatedLaunch.Subagents); err != nil {
+		t.Fatal(err)
+	}
+	updatedLaunch.ReviewTrigger = core.ReviewTriggerPush
+	updatedLaunch.HarnessHome = destHome
+	updatedLaunch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": destHome}
+	updatedLaunch.SessionID = "session-1"
+	updatedLaunch.Cwd = root
+	reloadedModel := "reloaded-model"
+	updatedLaunch.InitialModel = &reloadedModel
+	updatedLaunch.TargetEnvironment["MJ_TARGET_MARKER"] = "from-target"
+	updatedLaunch.TargetEnvironment[core.FastinoKeyEnvironment] = "secret-fastino"
+	updatedLaunch.ExcludedEnvironment = append(updatedLaunch.ExcludedEnvironment, "EXCLUDED_SECRET")
+	updatedLaunch.Environment["EXCLUDED_SECRET"] = "must-strip"
+	// A malformed destination profile must fail before restarting the
+	// bridge, and release its reservation so a repaired profile can retry.
+	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Rust hands this request a clone of the launch.
+	badProfileLaunch := updatedLaunch
+	badProfileLaunch.Environment = maps.Clone(updatedLaunch.Environment)
+	badProfileLaunch.TargetEnvironment = maps.Clone(updatedLaunch.TargetEnvironment)
+	badProfileLaunch.ExcludedEnvironment = slices.Clone(updatedLaunch.ExcludedEnvironment)
+	failed := restartOn(okCommands, "r-restart-bad-profile", badProfileLaunch)
+	refused, ok := failed.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatal("malformed Claude configuration was accepted")
+	}
+	if !strings.Contains(refused.Error.Message, "prepare Claude profile") {
+		t.Fatalf("%#v", refused.Error)
+	}
+	if body, err := os.ReadFile(supervisorPath); err != nil || string(body) != "original-supervisor-spec" {
+		t.Fatalf("acp-supervisor.json = %q, %v", body, err)
+	}
+	if !reflect.DeepEqual(shared.snapshot(), initialCredentials) {
+		t.Fatal("the shared credentials changed")
+	}
+	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destHome, "settings.json"), []byte(`{"permissions":{"allow":["Bash(rg)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	steering := true
+	guard = relay.Lock()
+	guard.SetSteeringSupported(&steering)
+	guard.Unlock()
+	okResponse := restartOn(okCommands, "r-restart-ok", updatedLaunch)
+	if accepted, ok := okResponse.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("response = %#v", okResponse.Body)
+	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
+		t.Fatalf("payload = %#v", accepted.Payload)
+	}
+	reloaded, joinErr := acceptor.Join(context.Background())
+	if joinErr != nil {
+		t.Fatal(joinErr)
+	}
+	if !reloaded.delivered {
+		t.Fatal("ReloadLaunchConfig delivered")
+	}
+	refreshed := shared.snapshot()
+	if refreshed.err != nil {
+		t.Fatalf("reloaded credential endpoint: %v", refreshed.err)
+	}
+	if refreshed.endpoint.Harness != core.HarnessKindClaude || refreshed.endpoint.Home != destHome || refreshed.endpoint.Marker != destMarker {
+		t.Fatalf("refreshed endpoint = %#v", refreshed.endpoint)
+	}
+	observed := relay.Observe()
+	loginIdentity := observed.loginIdentity
+	observed.Unlock()
+	credState := credentialResponse(context.Background(), core.RelayRequestEnvelope{
+		RequestID:       "r-cred-state",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestCredentialState{},
+	}, shared.snapshot(), root, loginIdentity)
+	if stated, ok := credState.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("credential state = %#v", credState.Body)
+	} else if state, ok := stated.Payload.(core.RelayResponsePayloadCredentialState); !ok || !state.Present {
+		t.Fatalf("credential state payload = %#v", stated.Payload)
+	}
+	guard = relay.Lock()
+	loginPath := guard.authenticationLoginPath
+	steeringSupported := guard.OperationalState().SteeringSupported
+	guard.Unlock()
+	if loginPath == nil || *loginPath != destMarker {
+		t.Fatalf("authentication login path = %v", loginPath)
+	}
+	if steeringSupported == nil || !*steeringSupported {
+		t.Fatal("in-place restart into a private staged Claude home must preserve hook-backed steering")
+	}
+	if marker, ok := reloaded.environment["MJ_TARGET_MARKER"]; !ok || marker != "from-target" {
+		t.Fatalf("reloaded MJ_TARGET_MARKER = %q, %v", marker, ok)
+	}
+	if _, ok := reloaded.environment[core.FastinoKeyEnvironment]; ok {
+		t.Fatal("FASTINO_KEY must be stripped from reloaded environment")
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepSession := "session-1"
+	expectedKeep, err := core.SnapshotKeepDir(canonicalRoot, &keepSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keep, ok := reloaded.environment[core.SessionKeepDirEnv]; !ok || keep != expectedKeep {
+		t.Fatalf("reloaded %s = %q, want %q", core.SessionKeepDirEnv, keep, expectedKeep)
+	}
+	if reloaded.supervisor == nil {
+		t.Fatal("supervisor spec sent")
+	}
+	spec := reloaded.supervisor.Spec
+	if marker, ok := spec.Environment["MJ_TARGET_MARKER"]; !ok || marker != "from-target" {
+		t.Fatalf("supervisor MJ_TARGET_MARKER = %q, %v", marker, ok)
+	}
+	if keep, ok := spec.Environment[core.SessionKeepDirEnv]; !ok || keep != expectedKeep {
+		t.Fatalf("supervisor %s = %q, want %q", core.SessionKeepDirEnv, keep, expectedKeep)
+	}
+	if _, ok := spec.Environment["EXCLUDED_SECRET"]; ok {
+		t.Fatal("excluded environment variable must be stripped from supervisor spec")
+	}
+	persistedBody, err := os.ReadFile(launchPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted core.WorkerLaunchConfig
+	if err := json.Unmarshal(persistedBody, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.InitialModel == nil || *persisted.InitialModel != "reloaded-model" {
+		t.Fatalf("persisted initial model = %v", persisted.InitialModel)
+	}
+	if _, ok := persisted.Environment["MJ_TARGET_MARKER"]; ok {
+		t.Fatal("persisted launch.json must keep target_environment separate from environment")
+	}
 }
 
 func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing.T) {

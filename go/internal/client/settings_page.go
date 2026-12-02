@@ -213,6 +213,13 @@ func HiddenKey(path []string, value any, key string) bool {
 	// is not a setting. Review is on exactly when reviewers exist.
 	case settingsPathIs(path, "review"):
 		return key == "trigger"
+	case settingsPathIs(path, "targets", "*") && key == "memory_hard_limit":
+		kind, ok := settingsString(settingsGet(value, "kind"))
+		if !ok {
+			return true
+		}
+		_, offered := targetMemoryHardLimitDefault(kind)
+		return !offered
 	// Approvals are a remote-machine setting: a bare runtime here always uses
 	// the configured approvals.
 	case settingsPathIs(path, "targets", "*"):

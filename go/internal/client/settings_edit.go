@@ -187,9 +187,16 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 			if replacement[i].Key == "kind" {
 				continue
 			}
-			if previous, found := settingsObjectGet(oldParent, replacement[i].Key); found {
-				replacement[i].Value = settingsClone(previous)
+			previous, found := settingsObjectGet(oldParent, replacement[i].Key)
+			if !found {
+				continue
 			}
+			if replacement[i].Key == "memory_hard_limit" {
+				if standard, ok := settingsObjectGet(defaults, replacement[i].Key); ok && settingsEqual(standard, previous) {
+					continue
+				}
+			}
+			replacement[i].Value = settingsClone(previous)
 		}
 		replacement.Set("kind", value)
 		settingsPointerMut(draft, Pointer(parentPath), func(target *any) { *target = replacement })

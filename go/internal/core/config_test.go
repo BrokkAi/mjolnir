@@ -198,6 +198,7 @@ func TestAContainerTargetWithoutAnImageUsesTheDefaultAndNamesUnknownKeys(t *test
 
 	// The list of known keys is every setting a container table can carry.
 	everySetting := ContainerTemplate{
+		MemoryHardLimit:  configTestPtr(true),
 		Image:            "a:1",
 		PullPolicy:       ImagePullPolicyNever,
 		Platform:         configTestPtr("linux/amd64"),
@@ -2686,7 +2687,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 func TestAnAppleContainerRuntimeNamesAnSSHMachineAndSurvivesARoundTrip(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "config.toml")
-	configTestWrite(t, path, fmt.Sprintf(`version = %d
+	source := fmt.Sprintf(`version = %d
 [machines.mac]
 kind = "ssh"
 host = "mac.example.com"
@@ -2700,7 +2701,8 @@ host = "ec2.example.com"
 [targets.ec2-nitro]
 kind = "nitro"
 machine = "ec2"
-`, ConfigVersion))
+`, ConfigVersion)
+	configTestWrite(t, path, source)
 	config := configTestLoad(t, path)
 	// A Nitro sandbox is the same shape: a stored `nitro` runtime on an SSH
 	// machine fuses into the remote kind, and a saved file never mentions it.
@@ -2716,6 +2718,14 @@ machine = "ec2"
 	}
 	if nitro.ExecutionPolicy() != ExecutionPolicyUnconstrained || !ContainerMemoryIsHardLimit(nitro) {
 		t.Fatal("nitro policy")
+	}
+	configTestWrite(t, path, source+"memory_hard_limit = false\n")
+	configTestContains(t, configTestLoadError(t, path), "cannot disable memory_hard_limit")
+	configTestWrite(t, path, source+"memory_hard_limit = true\n")
+	strict := configTestLoad(t, path)
+	configTestSave(t, strict, path)
+	if !serdeEqual(configTestLoad(t, path).Targets, strict.Targets) {
+		t.Fatal("strict targets changed")
 	}
 	// No machine can host a sandbox but an SSH one.
 	local := filepath.Join(directory, "local.toml")

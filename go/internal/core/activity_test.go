@@ -559,6 +559,12 @@ func TestAntigravityReplacementWaitsForAnAuthoritativeEmptyTaskInventory(t *test
 	if state.SafeToReplace(harness) || replacer.SafeToReplaceFor(harness, WorkerReplacementAutomaticUpgrade) {
 		t.Fatal("a live native task is replaceable")
 	}
+	// The daemon's quota check is published over the worker's state.
+	state.Activity = ActivityState{Kind: ActivityStateCheckingQuota}
+	// Hard-won: #1643: the native-task override hid the daemon's CheckingQuota behind Background.
+	if got := state.ActivityState(); !reflect.DeepEqual(got, ActivityState{Kind: ActivityStateCheckingQuota}) {
+		t.Fatalf("activity = %+v", got)
+	}
 
 	// Losing the observation is not evidence that the task finished.
 	state.BackgroundCommands = state.BackgroundCommands[:1]

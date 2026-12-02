@@ -10,3 +10,10 @@ import "syscall"
 func bridgeSignalName(syscall.Signal) string {
 	return ""
 }
+
+// finalizeSessionBridge does nothing outside Unix: Rust calls
+// worker_runtime::harness_launch::finalize_session_bridge only under
+// cfg(unix).
+func finalizeSessionBridge(*LaunchSpec) error {
+	return nil
+}

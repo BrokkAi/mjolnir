@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,42 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// RefreshProfiles and Probe are the two QuotaManager methods
+// mj-accounts/src/quota.rs compiles only under cfg(test).
+
+// RefreshProfiles refreshes each profile independently so one slow harness
+// cannot delay the others. onReport runs per profile in completion order, so
+// fast harnesses report without waiting for the slowest one in the batch.
+// The batch is the whole configured set: profiles outside it are dropped.
+// The daemon's poller runs each check as its own task instead (#1595).
+func (m *QuotaManager) RefreshProfiles(ctx context.Context, requests []QuotaRefreshRequest, onReport func(QuotaRefreshOutcome)) {
+	batch := make(map[string]struct{}, len(requests))
+	for _, request := range requests {
+		batch[request.ProfileID] = struct{}{}
+	}
+	for profileID := range m.reports {
+		if _, kept := batch[profileID]; !kept {
+			delete(m.reports, profileID)
+		}
+	}
+	m.Probe(ctx, requests, onReport)
+	m.stopClientsOutsideBatch(ctx, batch)
+}
+
+// Probe probes exactly these profiles and leaves every other report alone.
+// A check that panics takes the test down, as Rust's `expect` on its task
+// does.
+func (m *QuotaManager) Probe(ctx context.Context, requests []QuotaRefreshRequest, onReport func(QuotaRefreshOutcome)) {
+	results := make(chan ProbeResult, len(requests))
+	for _, request := range requests {
+		check := m.StartProbe(request)
+		go func() { results <- check(ctx) }()
+	}
+	for range requests {
+		onReport(m.FinishProbe(<-results))
+	}
+}
 
 func quotaZaiProfile(t *testing.T, home, baseURL string) core.HarnessProfile {
 	t.Helper()

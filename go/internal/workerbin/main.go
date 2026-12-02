@@ -22,7 +22,9 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -849,11 +851,20 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if command.list {
 			mode = checkpoint.FetchModeListing
 		}
+		// The session temporary directory is part of the caller's `--temp`
+		// permission. An older worker never wrote this file; `--temp` then
+		// keeps today's rule: this process's temporary directory and `/tmp`.
+		roots := command.roots
+		if command.temp {
+			if sessionTemp, ok := recordedSessionTempDir(); ok {
+				roots = append(slices.Clone(roots), sessionTemp)
+			}
+		}
 		spool, err := checkpoint.CreateFetchSpool()
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(command.path, command.roots, command.temp, mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(command.path, roots, command.temp, mode, spool)
 		if err != nil {
 			return exportError(err)
 		}
@@ -937,6 +948,75 @@ func pushError(err checkpoint.PushBranchError) error {
 	default:
 		return err
 	}
+}
+
+// sessionTempDirFile is the file name, beside the installed `hel`, of the
+// session temporary directory.
+const sessionTempDirFile = "session-temp-dir"
+
+// recordedSessionTempDir is the session temporary directory recorded next to
+// this worker binary.
+//
+// `argv[0]` is `{worker root}/hel` even when that path is a symlink. The
+// file is absent when an older worker started the session.
+func recordedSessionTempDir() (string, bool) {
+	if len(os.Args) == 0 {
+		return "", false
+	}
+	parent, ok := pathParent(os.Args[0])
+	if !ok {
+		return "", false
+	}
+	// SSH and EC2 targets launch `.local/share/hel/workers/<id>/hel` relative
+	// to the directory the command runs in, so resolve a relative parent
+	// against it. An empty parent means `hel` came from a `PATH` search:
+	// there is no worker root to read, and the working directory must not
+	// stand in for it.
+	var installDir string
+	switch {
+	case filepath.IsAbs(parent):
+		installDir = parent
+	case parent == "":
+		return "", false
+	default:
+		workingDirectory, err := os.Getwd()
+		if err != nil {
+			return "", false
+		}
+		// Joined as written, as Rust's `Path::join` does: cleaning a `..`
+		// away would name another directory when a component is a symlink.
+		installDir = core.Join(workingDirectory, parent)
+	}
+	text, err := os.ReadFile(core.Join(installDir, sessionTempDirFile))
+	if err != nil || !utf8.Valid(text) {
+		return "", false
+	}
+	if len(text) == 0 {
+		return "", false
+	}
+	return string(text), true
+}
+
+// pathParent is Rust's `Path::parent`: the path without its last component,
+// empty for a single relative component, and absent for an empty path or one
+// that ends in its root or prefix.
+func pathParent(path string) (string, bool) {
+	volume := filepath.VolumeName(path)
+	rest := path[len(volume):]
+	end := len(rest)
+	for end > 0 && os.IsPathSeparator(rest[end-1]) {
+		end--
+	}
+	if end == 0 {
+		return "", false
+	}
+	for end > 0 && !os.IsPathSeparator(rest[end-1]) {
+		end--
+	}
+	for end > 1 && os.IsPathSeparator(rest[end-1]) {
+		end--
+	}
+	return volume + rest[:end], true
 }
 
 // writeStdout writes an export payload to standard output unchanged. A diff
