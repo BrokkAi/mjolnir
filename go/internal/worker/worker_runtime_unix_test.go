@@ -507,7 +507,7 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	preparationStarted := make(chan struct{}, 1)
 	releasePreparation := make(chan struct{})
 	prep := core.Spawn(func() preparationStop {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -616,7 +616,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, stop := supervisePreparation(cancellation, temp, status, func(context.Context) (struct{}, error) {
+	_, stop := supervisePreparation(cancellation, temp, make(chan struct{}, 1), status, func(context.Context) (struct{}, error) {
 		return struct{}{}, panicFakePreparation()
 	})
 	failure := preparationStartupFailure(t, stop)
@@ -640,7 +640,7 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	blockingFinished := make(chan struct{}, 1)
 	type supervised struct{ stop preparationStop }
 	result := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
 			// Set the step snapshot and budget directly without running
 			// preparationStep's startup-breadcrumb disk write inside the
 			// 200ms budget, so heavy parallel load cannot expire the step
@@ -790,7 +790,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 				}
 			}
 			fakeServices := services()
-			_, stop := supervisePreparation(cancellation, root, status, func(context.Context) (struct{}, error) {
+			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (struct{}, error) {
 				_, err := publishStarted(cancellation, cancel, relay, status, &dispatchWakes, fakeServices)
 				return struct{}{}, err
 			})
@@ -824,7 +824,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	pidPath := filepath.Join(root, "fake-harness.pid")
 	type supervised struct{ stop preparationStop }
 	prep := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -1181,6 +1181,15 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 
 // Hard-won: #1672: in-place Move restarted the harness without the session Git setup
 func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
+	exerciseGitSetupRestart(t, false)
+}
+
+func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
+	exerciseGitSetupRestart(t, true)
+}
+
+func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
+	t.Helper()
 	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	launch := launchConfig(root)
@@ -1188,6 +1197,7 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 	launch.Harness = core.HarnessKindClaude
 	launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": root}
 	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), "MJ_TOOL_CACHE_DIR")
 	gitInclude := filepath.Join(root, "image-gitconfig")
 	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
 	durable, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
@@ -1212,23 +1222,31 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer startup.launch.Release()
+	sourceConfig := filepath.Join(startup.gitSetup.path, "gitconfig")
+	sourceWrapper := filepath.Join(startup.gitSetup.path, "bin", "gh")
 	expected := startup.launch.Spec.Environment
-	if !slices.Contains(filepath.SplitList(expected["PATH"]), filepath.Join(root, "bin")) {
-		t.Fatalf("PATH %q lacks %s", expected["PATH"], filepath.Join(root, "bin"))
+	expectedPath := filepath.SplitList(expected["PATH"])
+	if expectedPath[0] != filepath.Join(startup.gitSetup.path, "bin") {
+		t.Fatalf("PATH %q does not start with the Git setup's bin", expected["PATH"])
 	}
-	if expected["GIT_CONFIG_GLOBAL"] != filepath.Join(root, "gitconfig") {
-		t.Fatalf("GIT_CONFIG_GLOBAL = %q", expected["GIT_CONFIG_GLOBAL"])
+	if expected["GIT_CONFIG_GLOBAL"] != sourceConfig {
+		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", expected["GIT_CONFIG_GLOBAL"], sourceConfig)
 	}
-	gitconfigIncludes := func() bool {
+	readFile := func(path string) []byte {
 		t.Helper()
-		body, err := os.ReadFile(filepath.Join(root, "gitconfig"))
+		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(string(body), gitInclude)
+		return body
 	}
-	if !gitconfigIncludes() {
+	sourceConfigBefore := readFile(sourceConfig)
+	if !strings.Contains(string(sourceConfigBefore), gitInclude) {
 		t.Fatal("the session gitconfig does not include the image's")
+	}
+	sourceWrapperBefore := readFile(sourceWrapper)
+	if err := publishGitSetup(root, startup.gitSetup); err != nil {
+		t.Fatal(err)
 	}
 	tokenPath := filepath.Join(root, "github-token")
 	// The daemon may have refreshed the original container token since
@@ -1236,10 +1254,7 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 	if _, err := core.WriteGithubToken(tokenPath, []byte("refreshed-test-token")); err != nil {
 		t.Fatal(err)
 	}
-	tokenBefore, err := os.ReadFile(tokenPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tokenBefore := readFile(tokenPath)
 
 	guard = relay.Lock()
 	_ = guard.Handle(core.RelayRequestEnvelope{
@@ -1250,6 +1265,7 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 	guard.Unlock()
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	launch.NoGithubCredentials = rejectOptOut
 	commands := newCommandChannel(1)
 	type reloaded struct {
 		spec, shell map[string]string
@@ -1260,7 +1276,11 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 		if !ok {
 			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
 		}
-		request.Resolved <- nil
+		if rejectOptOut {
+			request.Resolved <- errors.New("turn active")
+		} else {
+			request.Resolved <- nil
+		}
 		if request.SupervisorSpec == nil {
 			panic("the replacement harness launch has no supervisor spec")
 		}
@@ -1276,27 +1296,148 @@ func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
 			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
 		},
 	}, commands, relay, credentials, root)
-	if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
-		t.Fatalf("response = %#v", response.Body)
-	}
 	environments, err := reload.Join(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
-		want, wantOK := expected[name]
-		if got, ok := environments.spec[name]; ok != wantOK || got != want {
-			t.Errorf("supervisor %s = %q, want %q", name, got, want)
+	candidateConfig := environments.spec["GIT_CONFIG_GLOBAL"]
+	candidateDir := filepath.Dir(candidateConfig)
+	if relative, err := filepath.Rel(root, candidateDir); err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+		t.Fatalf("candidate setup %s is outside %s", candidateDir, root)
+	}
+	if candidateConfig == sourceConfig {
+		t.Fatal("the restart reused the running harness's gitconfig")
+	}
+	exportEnvironment := map[string]string{}
+	if err := AttachSessionGitEnvironment(root, exportEnvironment, false); err != nil {
+		t.Fatal(err)
+	}
+	if rejectOptOut {
+		if _, refused := response.Body.(core.RelayResponseBodyError); !refused {
+			t.Fatalf("response = %#v", response.Body)
 		}
-		if got, ok := environments.shell[name]; ok != wantOK || got != want {
-			t.Errorf("shell %s = %q, want %q", name, got, want)
+		if environments.spec["MJ_GITHUB_CREDENTIALS"] != "disabled" {
+			t.Fatalf("MJ_GITHUB_CREDENTIALS = %q", environments.spec["MJ_GITHUB_CREDENTIALS"])
+		}
+		if _, err := os.Lstat(candidateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected candidate should be removed: %v", err)
+		}
+		if exportEnvironment["GIT_CONFIG_GLOBAL"] != sourceConfig {
+			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], sourceConfig)
+		}
+	} else {
+		if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
+			t.Fatalf("response = %#v", response.Body)
+		}
+		replacementPath := filepath.SplitList(environments.spec["PATH"])
+		if replacementPath[0] != filepath.Join(candidateDir, "bin") {
+			t.Fatalf("replacement PATH %q does not start with the candidate's bin", environments.spec["PATH"])
+		}
+		if !slices.Equal(replacementPath[1:], expectedPath[1:]) {
+			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+		}
+		for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
+			want, wantOK := environments.spec[name]
+			if got, ok := environments.shell[name]; ok != wantOK || got != want {
+				t.Errorf("shell %s = %q, supervisor %q", name, got, want)
+			}
+		}
+		if !strings.Contains(string(readFile(candidateConfig)), gitInclude) {
+			t.Fatal("the candidate gitconfig does not include the image's")
+		}
+		if exportEnvironment["GIT_CONFIG_GLOBAL"] != candidateConfig {
+			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], candidateConfig)
 		}
 	}
-	if !gitconfigIncludes() {
-		t.Fatal("the restart dropped the image's gitconfig include")
+	if !reflect.DeepEqual(readFile(sourceConfig), sourceConfigBefore) {
+		t.Fatal("the restart changed the running harness's gitconfig")
 	}
-	if tokenAfter, err := os.ReadFile(tokenPath); err != nil || !reflect.DeepEqual(tokenAfter, tokenBefore) {
-		t.Fatalf("token = %q (%v), want %q", tokenAfter, err, tokenBefore)
+	if !reflect.DeepEqual(readFile(sourceWrapper), sourceWrapperBefore) {
+		t.Fatal("the restart changed the running harness's gh wrapper")
+	}
+	if tokenAfter := readFile(tokenPath); !reflect.DeepEqual(tokenAfter, tokenBefore) {
+		t.Fatalf("token = %q, want %q", tokenAfter, tokenBefore)
+	}
+}
+
+func TestRestartPreparationWaitsForTheTimedOutWriter(t *testing.T) {
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	profile := filepath.Join(root, "profile-setting")
+	release := make(chan struct{})
+	entered := make(chan string, 1)
+	ctx := context.Background()
+	first, err := acquirePreparationWriter(ctx, relay.preparationWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := make(chan error, 1)
+	go func() {
+		attempt <- preparationWriterTrack(ctx, first, func(prepCtx context.Context) error {
+			budget := newPreparationStepBudget("profile", 200*time.Millisecond)
+			_, err := boundedBlockingPreparationStep(prepCtx, &budget, func(context.Context) (struct{}, error) {
+				setup, err := newGitSetup(filepath.Dir(profile))
+				if err != nil {
+					return struct{}{}, err
+				}
+				defer setup.remove()
+				entered <- setup.path
+				<-release
+				return struct{}{}, os.WriteFile(profile, []byte("first"), 0o666)
+			})
+			return err
+		})
+	}()
+	var abandoned string
+	select {
+	case err := <-attempt:
+		t.Fatalf("writer did not start: %v", err)
+	case abandoned = <-entered:
+	}
+	if err := <-attempt; err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("attempt error = %v", err)
+	}
+	first.release()
+	if _, err := os.Stat(abandoned); err != nil {
+		t.Fatalf("first writer still owns its files: %v", err)
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		second <- func() error {
+			writer, err := acquirePreparationWriter(ctx, relay.preparationWriter)
+			if err != nil {
+				return err
+			}
+			defer writer.release()
+			if body, err := os.ReadFile(profile); err != nil || string(body) != "first" {
+				return fmt.Errorf("profile = %q (%v), want the first writer's", body, err)
+			}
+			if _, err := os.Lstat(abandoned); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("first writer must retire its generation: %v", err)
+			}
+			return os.WriteFile(profile, []byte("second"), 0o666)
+		}()
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("the second writer did not wait for the first: %v", err)
+	default:
+	}
+	if len(relay.preparationWriter) != 1 {
+		t.Fatal("the timed-out writer gave the gate back while its thread was still writing")
+	}
+	close(release)
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second writer never acquired the gate")
+	}
+	if body, err := os.ReadFile(profile); err != nil || string(body) != "second" {
+		t.Fatalf("profile = %q (%v)", body, err)
 	}
 }
 

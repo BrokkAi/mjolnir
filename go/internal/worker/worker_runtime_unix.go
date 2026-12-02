@@ -240,10 +240,13 @@ func preparationDurationDebug(duration time.Duration) string {
 
 // acpPreparationSetup is what building the ACP setup consumes.
 type acpPreparationSetup struct {
-	root                 string
-	config               core.WorkerLaunchConfig
-	sessionEnvironment   map[string]string
-	supervisorSpec       AcpSupervisorSpec
+	root               string
+	config             core.WorkerLaunchConfig
+	sessionEnvironment map[string]string
+	supervisorSpec     AcpSupervisorSpec
+	// gitSetup is the launch's Git setup generation; building the setup
+	// publishes it, or removes it when building fails first.
+	gitSetup             *gitSetup
 	relay                *RelayCell
 	resumeSession        *string
 	nativeSessionHistory NativeSessionHistory
@@ -335,6 +338,12 @@ func (t *startedBridgeTasks) Close() {
 // buildACPSetup writes the ACP supervisor spec and builds the launch the
 // bridge starts from.
 func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
+	unpublished := setup.gitSetup
+	defer func() {
+		if unpublished != nil {
+			unpublished.remove()
+		}
+	}()
 	config := setup.config
 	relay := setup.relay
 	root := setup.root
@@ -347,6 +356,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	acceptedConfig := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	if err := setup.supervisorSpec.writeSpec(supervisorPath); err != nil {
+		return nil, err
+	}
+	unpublished = nil
+	if err := publishGitSetup(root, setup.gitSetup); err != nil {
 		return nil, err
 	}
 	reviewTools := config.ReviewTools()
@@ -1665,12 +1678,54 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 	}
 }
 
+// preparationWriter holds the relay's preparation gate
+// (RelayCell.preparationWriter) for one preparation and counts the work it
+// runs. A timeout can detach a blocking system call; release keeps the gate,
+// through that work, until it exits, so the next preparation never writes
+// beside it.
+type preparationWriter struct {
+	gate    chan struct{}
+	threads *sync.WaitGroup
+}
+
+// acquirePreparationWriter waits for the gate; ctx ends the wait.
+func acquirePreparationWriter(ctx context.Context, gate chan struct{}) (*preparationWriter, error) {
+	select {
+	case gate <- struct{}{}:
+		return &preparationWriter{gate: gate, threads: &sync.WaitGroup{}}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// preparationWriterTrack runs preparation under w: its commands are owned by
+// a child of ctx that ends when it returns, and it and its blocking steps are
+// counted until they exit.
+func preparationWriterTrack[T any](ctx context.Context, w *preparationWriter, preparation func(ctx context.Context) T) T {
+	w.threads.Add(1)
+	defer w.threads.Done()
+	token, stop := context.WithCancel(ctx)
+	defer stop()
+	prepCtx := core.WithPreparationCancellation(token, token)
+	prepCtx = context.WithValue(prepCtx, preparationThreadsKey{}, w.threads)
+	return preparation(prepCtx)
+}
+
+// release gives the gate back once everything w counted has exited (Rust:
+// PreparationWriter's Drop). It does not wait.
+func (w *preparationWriter) release() {
+	go func() {
+		w.threads.Wait()
+		<-w.gate
+	}()
+}
+
 // superviseHarnessPreparation prepares and starts the harness, owning the
 // dispatch wakes until a coordinator takes them. ctx and cancel are the
 // preparation's cancellation token.
 func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes *dispatchWakeChannel, status *core.Watch[preparationSnapshot]) preparationOutcome {
 	wakes := dispatchWakes
-	running, stop := supervisePreparation(ctx, setup.root, status, func(prepCtx context.Context) (*runningHarness, error) {
+	running, stop := supervisePreparation(ctx, setup.root, setup.relay.preparationWriter, status, func(prepCtx context.Context) (*runningHarness, error) {
 		return prepareAndStartHarness(prepCtx, cancel, setup, &wakes, status)
 	})
 	switch stop := stop.(type) {
@@ -1698,31 +1753,38 @@ func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc,
 // stopping, or it keeps serving a sealed relay while the cancelled threads
 // finish under their step's bound, and the controller stops the worker
 // before it removes any of its files.
-func supervisePreparation[T any](ctx context.Context, root string, status *core.Watch[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
+func supervisePreparation[T any](ctx context.Context, root string, gate chan struct{}, status *core.Watch[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
 	var zero T
-	threads := &sync.WaitGroup{}
+	writer, err := acquirePreparationWriter(ctx, gate)
+	if err != nil {
+		return zero, preparationStopCancelled{}
+	}
+	defer writer.release()
 	handoff := &preparationHandoff{}
-	// The preparation's commands run under a child token, which ends when
-	// the preparation does (Rust: the drop guard of
-	// with_preparation_cancellation).
-	token, stopToken := context.WithCancel(ctx)
-	prepCtx := core.WithPreparationCancellation(token, token)
-	prepCtx = context.WithValue(prepCtx, preparationThreadsKey{}, threads)
-	prepCtx = context.WithValue(prepCtx, preparationHandoffKey{}, handoff)
+	handoffCtx := context.WithValue(ctx, preparationHandoffKey{}, handoff)
 	type result struct {
 		value T
 		err   error
 	}
 	results := make(chan result, 1)
+	// The writer counts the preparation itself as well as its blocking
+	// steps, so an abandoned preparation still holds the gate until it
+	// returns.
+	writer.threads.Add(1)
 	go func() {
-		defer stopToken()
+		defer writer.threads.Done()
 		type prepared struct {
 			value T
 			err   error
 		}
 		outcome, panicked := catchPreparationPanic(func() prepared {
-			value, err := preparation(prepCtx)
-			return prepared{value, err}
+			// The preparation's commands run under a child token, which
+			// ends when the preparation does (Rust: the drop guard of
+			// with_preparation_cancellation).
+			return preparationWriterTrack(handoffCtx, writer, func(prepCtx context.Context) prepared {
+				value, err := preparation(prepCtx)
+				return prepared{value, err}
+			})
 		})
 		if panicked != nil {
 			results <- result{err: panicked}
@@ -1784,7 +1846,7 @@ func supervisePreparation[T any](ctx context.Context, root string, status *core.
 	// out); the exit ends any thread that does not.
 	waited := make(chan struct{})
 	go func() {
-		threads.Wait()
+		writer.threads.Wait()
 		close(waited)
 	}()
 	threadTimer := time.NewTimer(time.Until(stepDeadline))
@@ -1947,7 +2009,10 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 // preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
 // launch.
 type preparedHarnessEnvironment struct {
-	launch                       *PreparedHarnessLaunch
+	launch *PreparedHarnessLaunch
+	// gitSetup is the launch's Git setup generation, which the holder
+	// publishes once the launch is accepted or removes.
+	gitSetup                     *gitSetup
 	profileRegistration          bool
 	managedSubagent              bool
 	subagentRole                 *core.SubagentMcpRole
@@ -1968,7 +2033,15 @@ func prepareHarnessEnvironment(
 	relay *RelayCell,
 	status *core.Watch[preparationSnapshot],
 	recordLaunchBaseline bool,
-) (*preparedHarnessEnvironment, error) {
+) (_ *preparedHarnessEnvironment, err error) {
+	// setup is the launch's Git setup generation while this function holds
+	// it; a failure removes it (Rust: the TempDir dropped with the error).
+	var setup *gitSetup
+	defer func() {
+		if err != nil && setup != nil {
+			setup.remove()
+		}
+	}()
 	config.Environment = maps.Clone(config.Environment)
 	if config.Environment == nil {
 		config.Environment = map[string]string{}
@@ -2045,24 +2118,49 @@ func prepareHarnessEnvironment(
 	// Credential sync installs the session's slopcop login in its harness
 	// home.
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
-	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (map[string]string, error) {
+	initialLaunch := status != nil
+	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
+	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
 		}
-		if err := ConfigureGithubCLI(root, sessionEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+		setup, err := newGitSetup(root)
+		if err != nil {
 			return nil, err
+		}
+		// This writer owns its generation until it finishes, even if
+		// preparation stopped waiting for it.
+		defer func() {
+			if err != nil {
+				setup.remove()
+			} else {
+				gitSetupHandoff.deliver(setup)
+			}
+		}()
+		tokenPath := filepath.Join(root, "github-token")
+		if err := configureGitSetup(setup.path, tokenPath, sessionEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+			return nil, err
+		}
+		if initialLaunch && noGithubCredentials {
+			// There is no running harness to protect on worker startup. A
+			// restart can remove this token only after its reload succeeds.
+			if err := core.RemoveGithubToken(tokenPath); err != nil {
+				return nil, err
+			}
 		}
 		if slopcopErr != nil {
 			slog.Warn("slopcop wrapper not installed: " + slopcopErr.Error())
-		} else if err := ConfigureSlopcopCLI(root, filepath.Join(slopcopEndpoint.Home, core.LoginFile)); err != nil {
+		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile)); err != nil {
 			return nil, err
 		}
 		retainChangedEnvironment(sessionEnvironment, explicitEnvironment, baseEnvironment)
 		return sessionEnvironment, nil
 	})
 	if err != nil {
+		gitSetupHandoff.abandon()
 		return nil, err
 	}
+	setup, _ = gitSetupHandoff.take()
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
@@ -2382,20 +2480,28 @@ func prepareHarnessEnvironment(
 	if err != nil {
 		return nil, err
 	}
+	// The step's writer owns the setup until it finishes, even if
+	// preparation stopped waiting for it.
+	freezing := setup
+	setup = nil
+	freezeHandoff := newStepHandoff((*gitSetup).remove)
 	preparedHarness, err := boundedPreparationStep(ctx, &harnessBudget, func(ctx context.Context) (*PreparedHarnessLaunch, error) {
+		defer freezeHandoff.deliver(freezing)
 		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
 		if err != nil {
 			return nil, err
 		}
-		if err := freezeNodeEntrypoints(ctx, root, prepared); err != nil {
+		if err := freezeNodeEntrypoints(ctx, freezing.path, prepared); err != nil {
 			prepared.Release()
 			return nil, err
 		}
 		return prepared, nil
 	})
 	if err != nil {
+		freezeHandoff.abandon()
 		return nil, err
 	}
+	setup, _ = freezeHandoff.take()
 	if projectToolsRoots != nil && projectToolsApplied {
 		if err := projectToolsApplyEnvironment(preparedHarness.environment, *projectToolsRoots, nil); err != nil {
 			guard := relay.Lock()
@@ -2416,8 +2522,11 @@ func prepareHarnessEnvironment(
 		}
 		maps.Copy(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
+	accepted := setup
+	setup = nil
 	return &preparedHarnessEnvironment{
 		launch:                       preparedHarness,
+		gitSetup:                     accepted,
 		profileRegistration:          profileRegistration,
 		managedSubagent:              managedSubagent,
 		subagentRole:                 subagentRole,
@@ -2425,6 +2534,59 @@ func prepareHarnessEnvironment(
 		mailboxDeliveryMode:          mailboxDeliveryMode,
 		projectToolsInstall:          projectToolsPlanned,
 	}, nil
+}
+
+// stepHandoff passes what a blocking step produced to the step's caller,
+// or, when the caller stopped waiting, back to the goroutine that produced
+// it, which discards it once it is done with it (Rust: a value dropped with
+// the abandoned closure's result).
+type stepHandoff[T any] struct {
+	mu        sync.Mutex
+	abandoned bool
+	value     *T
+	discard   func(T)
+}
+
+func newStepHandoff[T any](discard func(T)) *stepHandoff[T] {
+	return &stepHandoff[T]{discard: discard}
+}
+
+// deliver hands value to the caller, or discards it if the caller gave up.
+func (h *stepHandoff[T]) deliver(value T) {
+	h.mu.Lock()
+	if h.abandoned {
+		h.mu.Unlock()
+		h.discard(value)
+		return
+	}
+	h.value = &value
+	h.mu.Unlock()
+}
+
+// take is the delivered value; false when nothing was delivered.
+func (h *stepHandoff[T]) take() (T, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.value == nil {
+		var zero T
+		return zero, false
+	}
+	value := *h.value
+	h.value = nil
+	return value, true
+}
+
+// abandon gives up the value: one already delivered is discarded now, a
+// later one by its producer.
+func (h *stepHandoff[T]) abandon() {
+	h.mu.Lock()
+	h.abandoned = true
+	value := h.value
+	h.value = nil
+	h.mu.Unlock()
+	if value != nil {
+		h.discard(*value)
+	}
 }
 
 // prepareAndStartHarness prepares the session's harness and starts its
@@ -2448,6 +2610,13 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	defer func() {
 		if !leasesTaken {
 			preparedHarness.Release()
+		}
+	}()
+	// The Git setup is this function's until the ACP step takes it.
+	heldGitSetup := environment.gitSetup
+	defer func() {
+		if heldGitSetup != nil {
+			heldGitSetup.remove()
 		}
 	}()
 	{
@@ -2474,6 +2643,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		config:               config,
 		sessionEnvironment:   preparedHarness.environment,
 		supervisorSpec:       preparedHarness.Spec,
+		gitSetup:             heldGitSetup,
 		relay:                relay,
 		resumeSession:        setup.resumeSession,
 		nativeSessionHistory: setup.nativeSessionHistory,
@@ -2483,8 +2653,12 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		runtime:              core.CurrentRuntime(),
 		managedCacheRoot:     managedCacheRoot,
 	}
+	// The step's writer publishes or removes the setup, even if preparation
+	// stopped waiting for it.
+	heldGitSetup = nil
 	preparedACP, err := boundedBlockingPreparationStep(ctx, &acpBudget, func(stepCtx context.Context) (*preparedAcpSetup, error) {
 		if stepCtx.Err() != nil {
+			acpSetup.gitSetup.remove()
 			return nil, errors.New("preparation cancelled before ACP setup")
 		}
 		return buildACPSetup(acpSetup)
@@ -3541,6 +3715,15 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	answer := func(body core.RelayResponseBody) core.RelayResponseEnvelope {
 		return core.RelayResponseEnvelope{RequestID: requestID, ProtocolVersion: protocolVersion, Body: body}
 	}
+	// A previous attempt may already have reported a timeout while its
+	// filesystem writer is still alive. Wait before admission and before any
+	// of this attempt's preparation deadlines start.
+	writer, err := acquirePreparationWriter(ctx, relay.preparationWriter)
+	if err != nil {
+		return answer(compactionError(core.RelayErrorCodeInvalidState,
+			fmt.Sprintf("in-place harness restart abandoned while waiting for an earlier preparation: %v", err)))
+	}
+	defer writer.release()
 	guard := relay.Lock()
 	decision, refusal := guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
 	guard.Unlock()
@@ -3562,19 +3745,35 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	launchConfig := request.LaunchConfig
 	persistedLaunchConfig := request.LaunchConfig
-	startupDirectory, err := os.Getwd()
-	if err != nil {
-		return answer(compactionError(core.RelayErrorCodeInvalidState, fmt.Sprintf("resolve worker startup directory: %v", err)))
+	startupDirectory, getwdErr := os.Getwd()
+	if getwdErr != nil {
+		return answer(compactionError(core.RelayErrorCodeInvalidState, fmt.Sprintf("resolve worker startup directory: %v", getwdErr)))
 	}
 	initializeLaunchEnvironment(&launchConfig, startupDirectory)
 	if err := enforceExecutionPolicy(&launchConfig); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("enforce execution policy for in-place harness restart: %v", err)))
 	}
-	environment, err := prepareHarnessEnvironment(ctx, relayRoot, &launchConfig, relay, nil, false)
-	if err != nil {
-		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("prepare updated harness launch: %v", err)))
+	type preparedEnvironment struct {
+		environment *preparedHarnessEnvironment
+		err         error
 	}
+	preparation := preparationWriterTrack(ctx, writer, func(prepCtx context.Context) preparedEnvironment {
+		environment, err := prepareHarnessEnvironment(prepCtx, relayRoot, &launchConfig, relay, nil, false)
+		return preparedEnvironment{environment, err}
+	})
+	if preparation.err != nil {
+		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("prepare updated harness launch: %v", preparation.err)))
+	}
+	environment := preparation.environment
+	// The candidate Git setup is removed unless the reload is accepted and
+	// it is published; the running harness keeps its own.
+	candidateGitSetup := environment.gitSetup
+	defer func() {
+		if candidateGitSetup != nil {
+			candidateGitSetup.remove()
+		}
+	}()
 	prepared := environment.launch
 	boundaryMailboxHookAvailable := environment.boundaryMailboxHookAvailable
 	updatedMailboxDeliveryMode := environment.mailboxDeliveryMode
@@ -3636,8 +3835,24 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	} else {
 		loginIdentity.observeFile(nil)
 	}
-	if err := persistedLaunchConfig.Write(filepath.Join(relayRoot, "launch.json")); err != nil {
-		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist updated launch.json: %v", err)))
+	accepted := candidateGitSetup
+	candidateGitSetup = nil
+	persistErr := preparationWriterTrack(ctx, writer, func(context.Context) error {
+		if err := publishGitSetup(relayRoot, accepted); err != nil {
+			return err
+		}
+		if persistedLaunchConfig.NoGithubCredentials {
+			if err := core.RemoveGithubToken(filepath.Join(relayRoot, "github-token")); err != nil {
+				return err
+			}
+		}
+		if err := persistedLaunchConfig.Write(filepath.Join(relayRoot, "launch.json")); err != nil {
+			return fmt.Errorf("persist updated launch.json: %w", err)
+		}
+		return nil
+	})
+	if persistErr != nil {
+		return answer(compactionError(core.RelayErrorCodeInternal, persistErr.Error()))
 	}
 	if err := restartGuard.complete(); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist in-place harness restart state: %v", err)))
