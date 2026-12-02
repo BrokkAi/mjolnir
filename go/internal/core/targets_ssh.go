@@ -2042,6 +2042,47 @@ func pushSessionOptions(args *[]string, socket string, probe bool) {
 	}
 }
 
+// configureStdinLifetime: an EOF-watched command needs the stdin channel and
+// sshd's non-PTY process group. OpenSSH's dedicated flags can override
+// earlier `-o` values, so conflicting flags are removed even when they
+// appear in a short-option cluster.
+func configureStdinLifetime(args *[]string) {
+	original := *args
+	result := []string{"-o", "RequestTTY=no", "-o", "StdinNull=no", "-o", "ForkAfterAuthentication=no"}
+	for index := 0; index < len(original); index++ {
+		argument := original[index]
+		options, isOption := strings.CutPrefix(argument, "-")
+		if !isOption || options == "" || options == "-" {
+			result = append(result, original[index:]...)
+			break
+		}
+		retained := "-"
+		for at, option := range options {
+			if option == 'n' || option == 'f' || option == 't' {
+				continue
+			}
+			retained += string(option)
+			// ssh(1) short options that take a value. An attached value
+			// consumes the rest of this argument, including any n, f or t.
+			if strings.ContainsRune("BbcDEeFIiJLlmOoPpQRSWw", option) {
+				value := options[at+utf8.RuneLen(option):]
+				retained += value
+				result = append(result, retained)
+				if value == "" && index+1 < len(original) {
+					index++
+					result = append(result, original[index])
+				}
+				retained = "-"
+				break
+			}
+		}
+		if len(retained) > 1 {
+			result = append(result, retained)
+		}
+	}
+	*args = result
+}
+
 // SessionCommandArgs is the command's arguments with the lease's session
 // options in front.
 func SessionCommandArgs(program string, args []string, ssh *SshTarget, lease *SshSessionLease) []string {

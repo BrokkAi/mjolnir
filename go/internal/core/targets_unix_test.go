@@ -994,6 +994,103 @@ func TestSensitiveStdinIsSentAgainOnEachRetry(t *testing.T) {
 	}
 }
 
+// Hard-won: #1671: closing SSH stdin before the mirror finishes cancels it.
+func TestKeepStdinOpenAllowsNormalCompletion(t *testing.T) {
+	command := NewCommandSpec("sh", []string{"-c", `
+                exec 3<&0
+                (while IFS= read -r _unused; do :; done; printf early-eof) <&3 &
+                watcher=$!
+                dd if=/dev/zero bs=1024 count=128 2>/dev/null
+                sleep 0.1
+                kill "$watcher" || exit 1
+                wait "$watcher" 2>/dev/null || :
+            `}).WithKeepStdinOpen()
+	cancellable := NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(5 * time.Second)
+	for _, executor := range []CommandExecutor{ProcessExecutor{}, cancellable} {
+		output, err := executor.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 || len(output.Stdout) != 128*1024 {
+			t.Fatalf("status %d, %d bytes of stdout", output.Status, len(output.Stdout))
+		}
+	}
+}
+
+// Hard-won: #1671: killing the local SSH client first orphaned remote Git.
+func TestKeepStdinOpenCancelWaitsForEOFCleanup(t *testing.T) {
+	cleaned := filepath.Join(t.TempDir(), "cleaned")
+	cancelled := new(atomic.Bool)
+	command := NewCommandSpec("sh", []string{"-c", `
+                sleep 60 &
+                worker=$!
+                trap 'wait "$worker" 2>/dev/null || :; printf "%s" "$worker" > "$1"; exit 0' TERM
+                exec 3<&0
+                (cat >/dev/null; kill -s TERM 0) <&3 &
+                printf ready
+                wait "$worker"
+            `, "sh", cleaned}).WithKeepStdinOpen().WithStreamReply(func(bytes []byte) {
+		if bytes != nil {
+			cancelled.Store(true)
+		}
+	})
+	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second).Execute(&command)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if !cancelled.Load() {
+		t.Fatal("the command never replied")
+	}
+	pid, err := os.ReadFile(cleaned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !targetsProcessGone(t, string(pid)) {
+		t.Fatalf("process %s survived", pid)
+	}
+}
+
+// targetsProcessGone reports whether no process has the id pid: signal zero
+// checks existence without sending a signal.
+func targetsProcessGone(t *testing.T, pid string) bool {
+	t.Helper()
+	id, err := strconv.Atoi(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return errors.Is(syscall.Kill(id, 0), syscall.ESRCH)
+}
+
+func TestKeepStdinOpenCancelReapsAChildThatIgnoresEOF(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cancelled := new(atomic.Bool)
+	command := NewCommandSpec("sh", []string{"-c", `printf '%s' "$$" > "$1"; printf ready; exec sleep 60`, "sh", pidFile}).
+		WithKeepStdinOpen().
+		WithStreamReply(func(bytes []byte) {
+			if bytes != nil {
+				cancelled.Store(true)
+			}
+		})
+	started := time.Now()
+	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(5 * time.Second).Execute(&command)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if !cancelled.Load() {
+		t.Fatal("the command never replied")
+	}
+	if elapsed := time.Since(started); elapsed < targetsRemoteCancelGrace {
+		t.Fatalf("cancelled after %v, before the %v grace", elapsed, targetsRemoteCancelGrace)
+	}
+	pid, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !targetsProcessGone(t, string(pid)) {
+		t.Fatalf("process %s survived", pid)
+	}
+}
+
 // failAfterReader yields remaining bytes of input, then fails as an
 // upstream that disconnected mid-stream.
 type failAfterReader struct{ remaining int }
