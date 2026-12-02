@@ -164,11 +164,19 @@ the one writing agent may move it.
    When a commit needs no Go change (a Rust-only refactor, a comment in
    unported code), commit with `--allow-empty` and say why in the body.
 
+7. Push after every commit, as soon as it has passed the checks of step 4:
+   `git push origin HEAD:master`. The owner wants work pushed as it is made,
+   not held for the end of a batch. When the push is refused because master
+   moved, run `git fetch origin` and `git merge --no-edit origin/master`,
+   then push again. Never rebase and never force a push. The merge brings in
+   only other people's changes; if it conflicts under `go/`, stop and
+   report. Push follow-up fixes the same way.
+
 ## Limits
 
 Edit only files under `go/`. Do not edit Rust, the plan, or this brief. Do not
-push, create or change branches, rebase, stash, or amend commits that are not
-yours from this batch. Do not start `mj`, a daemon or a worker, and make no
+create or change branches, rebase, force a push, stash, or amend a commit
+once it is pushed. Do not start `mj`, a daemon or a worker, and make no
 model calls. Follow the subprocess, path and test rules in `AGENTS.md`.
 
 ## Report
