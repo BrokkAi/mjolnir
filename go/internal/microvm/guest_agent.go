@@ -369,19 +369,21 @@ func microvmResolveUserInGuest(spec string) (MicrovmResolvedUser, error) {
 // microvmDockerdConfig is where the guest's optional dockerd lives and
 // what it writes.
 type microvmDockerdConfig struct {
-	binary  string
-	socket  string
-	pidfile string
-	logFile string
+	binary     string
+	searchPath string
+	socket     string
+	pidfile    string
+	logFile    string
 }
 
 // microvmDefaultDockerdConfig is DockerdConfig::default.
 func microvmDefaultDockerdConfig() microvmDockerdConfig {
 	return microvmDockerdConfig{
-		binary:  "/usr/bin/dockerd",
-		socket:  "/var/run/docker.sock",
-		pidfile: "/run/docker.pid",
-		logFile: "/run/dockerd.log",
+		binary:     "dockerd",
+		searchPath: microvmDefaultPath,
+		socket:     "/var/run/docker.sock",
+		pidfile:    "/run/docker.pid",
+		logFile:    "/run/dockerd.log",
 	}
 }
 
@@ -553,7 +555,10 @@ func (a *MicrovmAgent) startMain(start MicrovmStartRequest) (pid uint32, release
 
 func (a *MicrovmAgent) startDockerd(gid uint32) error {
 	config := &a.dockerdConfig
-	if !microvmIsExecutable(config.binary) {
+	// Explicit paths bypass PATH lookup. Check them too so absent or
+	// non-executable daemons are skipped before opening the log.
+	binary, ok := microvmResolveProgram(config.binary, config.searchPath, "/")
+	if !ok || !microvmIsExecutable(binary) {
 		return nil
 	}
 	log, err := os.Create(config.logFile)
@@ -564,9 +569,9 @@ func (a *MicrovmAgent) startDockerd(gid uint32) error {
 	// Command, and with it these, when the function returns.
 	defer log.Close()
 	command := &exec.Cmd{
-		Path: config.binary,
+		Path: binary,
 		Args: []string{
-			config.binary,
+			binary,
 			"--exec-opt", "native.cgroupdriver=cgroupfs", "--host",
 			"unix://" + config.socket,
 			"--group",

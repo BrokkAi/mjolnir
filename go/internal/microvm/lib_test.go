@@ -654,12 +654,12 @@ func TestStopFlushesBeforeItAnswersAndThenPowersOff(t *testing.T) {
 }
 
 func microvmTestDockerdConfig(work string) microvmDockerdConfig {
-	return microvmDockerdConfig{
-		binary:  filepath.Join(work, "dockerd"),
-		socket:  filepath.Join(work, "docker.sock"),
-		pidfile: filepath.Join(work, "docker.pid"),
-		logFile: filepath.Join(work, "dockerd.log"),
-	}
+	config := microvmDefaultDockerdConfig()
+	config.socket = filepath.Join(work, "docker.sock")
+	config.pidfile = filepath.Join(work, "docker.pid")
+	config.logFile = filepath.Join(work, "dockerd.log")
+	config.searchPath = work
+	return config
 }
 
 func microvmExecutableFile(t *testing.T, path string, script string) {
@@ -727,8 +727,13 @@ func TestDockerdListensBeforeMainAndExitsBeforeQuiesce(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(work) })
+		sbin := filepath.Join(work, "sbin")
+		if err := os.Mkdir(sbin, 0o777); err != nil {
+			t.Fatal(err)
+		}
 		config := microvmTestDockerdConfig(work)
-		microvmExecutableFile(t, config.binary, `#!/usr/bin/env python3
+		config.searchPath = sbin
+		microvmExecutableFile(t, filepath.Join(sbin, "dockerd"), `#!/usr/bin/env python3
 import os
 import signal
 import socket
@@ -826,8 +831,10 @@ while ready.exists() and not release.exists():
 
 func TestDockerdEarlyExitDoesNotBlockMain(t *testing.T) {
 	work := t.TempDir()
+	binary := filepath.Join(work, "dockerd")
 	config := microvmTestDockerdConfig(work)
-	microvmExecutableFile(t, config.binary, "#!/bin/sh\necho 'dockerd failed' >&2\nexit 1\n")
+	config.binary = binary
+	microvmExecutableFile(t, binary, "#!/bin/sh\necho 'dockerd failed' >&2\nexit 1\n")
 	logFile := config.logFile
 	harness := newMicrovmHarnessWithDockerd(config, false)
 	ran := filepath.Join(work, "main-ran")
