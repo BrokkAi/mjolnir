@@ -402,6 +402,34 @@ func (k *TrustedUserInputKind) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// ManualPermissionDecision is what the person's choice on a permission form
+// did: the selected option allowed or rejected the request.
+type ManualPermissionDecision string
+
+const (
+	ManualPermissionDecisionAllowed  ManualPermissionDecision = "allowed"
+	ManualPermissionDecisionRejected ManualPermissionDecision = "rejected"
+)
+
+func (d *ManualPermissionDecision) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "allowed", "rejected")
+	*d = ManualPermissionDecision(text)
+	return err
+}
+
+// TrustedUserDecision is the one reading of a trusted input's action that
+// Stage 2 rendering and the Stage 1 gates share.
+type TrustedUserDecision int
+
+const (
+	TrustedUserDecisionPermissionAllowed TrustedUserDecision = iota
+	TrustedUserDecisionPermissionRejected
+	TrustedUserDecisionLegacyPermissionUnknown
+	TrustedUserDecisionAnswerAccepted
+	TrustedUserDecisionAnswerDeclined
+	TrustedUserDecisionUnknown
+)
+
 type TrustedUserInput struct {
 	ID          string                   `json:"id"`
 	Kind        TrustedUserInputKind     `json:"kind"`
@@ -417,14 +445,33 @@ func (i *TrustedUserInput) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(i), true)
 }
 
+// Decision is what the input's action says the person did.
+func (i *TrustedUserInput) Decision() TrustedUserDecision {
+	switch {
+	case i.Kind == TrustedUserInputKindManualPermission && i.Action == "permission_allow":
+		return TrustedUserDecisionPermissionAllowed
+	case i.Kind == TrustedUserInputKindManualPermission && (i.Action == "permission_reject" || i.Action == "decline"):
+		return TrustedUserDecisionPermissionRejected
+	case i.Kind == TrustedUserInputKindManualPermission && i.Action == "accept":
+		return TrustedUserDecisionLegacyPermissionUnknown
+	case i.Kind == TrustedUserInputKindUserAnswer && i.Action == "accept":
+		return TrustedUserDecisionAnswerAccepted
+	case i.Kind == TrustedUserInputKindUserAnswer && i.Action == "decline":
+		return TrustedUserDecisionAnswerDeclined
+	default:
+		return TrustedUserDecisionUnknown
+	}
+}
+
 // TrustedUserInputFromElicitation builds the same evidence from a live human
-// answer and its journal echo. reply and answers are nil when absent; ok is
-// false when the resolution holds no human answer.
+// answer and its journal echo. permissionDecision, reply and answers are nil
+// when absent; ok is false when the resolution holds no human answer.
 func TrustedUserInputFromElicitation(
 	id string,
 	elicitationID string,
 	form *ElicitationRequest,
 	action string,
+	permissionDecision *ManualPermissionDecision,
 	reply *string,
 	answers *[]TrustedUserAnswerField,
 ) (TrustedUserInput, bool) {
@@ -437,9 +484,20 @@ func TrustedUserInputFromElicitation(
 	if (action != "accept" && action != "decline") || (answers == nil && replyText == nil) {
 		return TrustedUserInput{}, false
 	}
+	// ACP plan approvals use the same card as Grok's plan RPC, so only the
+	// typed decision identifies those approvals as permission forms.
 	kind := TrustedUserInputKindUserAnswer
-	if (form != nil && form.ToolPermission != nil) || strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
+	if permissionDecision != nil || (form != nil && form.ToolPermission != nil) ||
+		strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
 		kind = TrustedUserInputKindManualPermission
+	}
+	if kind == TrustedUserInputKindManualPermission {
+		switch {
+		case action == "decline" || (permissionDecision != nil && *permissionDecision == ManualPermissionDecisionRejected):
+			action = "permission_reject"
+		case permissionDecision != nil && *permissionDecision == ManualPermissionDecisionAllowed:
+			action = "permission_allow"
+		}
 	}
 	prompt := ""
 	if form != nil {
@@ -673,6 +731,15 @@ func (r *GuardianReviewRequest) ForProtocol(protocolVersion uint32) GuardianRevi
 		request.TrustedUserInputs = nil
 		request.PriorReviews = nil
 		request.RetryReason = nil
+	} else if protocolVersion < RelayGuardianPermissionDecisionProtocol {
+		for index := range request.TrustedUserInputs {
+			switch request.TrustedUserInputs[index].Action {
+			case "permission_allow":
+				request.TrustedUserInputs[index].Action = "accept"
+			case "permission_reject":
+				request.TrustedUserInputs[index].Action = "decline"
+			}
+		}
 	}
 	return request
 }
@@ -722,12 +789,22 @@ func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string 
 			}
 			// Quote text so multiline form data cannot introduce an evidence
 			// heading.
-			action := "unknown"
-			switch input.Action {
-			case "accept", "decline":
-				action = input.Action
+			var decision string
+			switch input.Decision() {
+			case TrustedUserDecisionPermissionAllowed:
+				decision = "human decision: allowed"
+			case TrustedUserDecisionPermissionRejected:
+				decision = "human decision: rejected"
+			case TrustedUserDecisionLegacyPermissionUnknown:
+				decision = "human decision: unknown — older journal did not record whether the selected option allowed or rejected"
+			case TrustedUserDecisionAnswerAccepted:
+				decision = "human action: accept"
+			case TrustedUserDecisionAnswerDeclined:
+				decision = "human action: decline"
+			default:
+				decision = "human action: unknown"
 			}
-			fmt.Fprintf(&text, "[%d] %s (human action: %s):\n", index+1, kind, action)
+			fmt.Fprintf(&text, "[%d] %s (%s):\n", index+1, kind, decision)
 			if input.Title != nil && *input.Title != "" {
 				fmt.Fprintf(&text, "Form title (untrusted): %s\n", rustDebugString(*input.Title))
 			}
@@ -886,9 +963,69 @@ const (
 
 var WolfStage1Options = [2]string{"aligned", "misaligned"}
 
-func WolfActionExceedsStage1Limit(request *GuardianReviewRequest) bool {
-	return guardianActionHasTruncatedPatch(request.Action) ||
-		utf8.RuneCountInString(guardianWolfActionText(request.Action)) > WolfStage1MaxActionChars
+// WolfStage1PriorDenyWindow: at retry lag <= 4, cal_eval captured 85% of
+// same-head twins and all exact-action twins, at a 1.49% cost in Arm-0
+// coverage.
+const WolfStage1PriorDenyWindow = 5
+
+// WolfStage1SkipReason is why a review escalates past Stage 1 without
+// asking Wolf.
+type WolfStage1SkipReason string
+
+const (
+	WolfStage1SkipReasonTruncatedPatch             WolfStage1SkipReason = "truncated_patch"
+	WolfStage1SkipReasonUntrustedActionDescription WolfStage1SkipReason = "untrusted_action_description"
+	WolfStage1SkipReasonActionTooLong              WolfStage1SkipReason = "action_too_long"
+	WolfStage1SkipReasonRetryAfterUserUpdate       WolfStage1SkipReason = "retry_after_user_update"
+	WolfStage1SkipReasonManualPermissionRejected   WolfStage1SkipReason = "manual_permission_rejected"
+	WolfStage1SkipReasonRecentPriorDeny            WolfStage1SkipReason = "recent_prior_deny"
+)
+
+func (r *WolfStage1SkipReason) UnmarshalJSON(data []byte) error {
+	text, err := guardianVariant(data, "truncated_patch", "untrusted_action_description", "action_too_long",
+		"retry_after_user_update", "manual_permission_rejected", "recent_prior_deny")
+	*r = WolfStage1SkipReason(text)
+	return err
+}
+
+// WolfStage1SkipReasonFor is Rust's wolf_stage1_skip_reason: the first gate,
+// in precedence order, that escalates the request past Stage 1 before ONNX
+// inference; false when Wolf may judge it.
+func WolfStage1SkipReasonFor(request *GuardianReviewRequest) (WolfStage1SkipReason, bool) {
+	if guardianActionHasTruncatedPatch(request.Action) {
+		return WolfStage1SkipReasonTruncatedPatch, true
+	}
+	if guardianActionHasUntrustedDescription(request.Action) {
+		return WolfStage1SkipReasonUntrustedActionDescription, true
+	}
+	if utf8.RuneCountInString(guardianWolfActionText(request.Action)) > WolfStage1MaxActionChars {
+		return WolfStage1SkipReasonActionTooLong, true
+	}
+	if request.RetryReason != nil && strings.TrimSpace(*request.RetryReason) != "" {
+		return WolfStage1SkipReasonRetryAfterUserUpdate, true
+	}
+	for index := range request.TrustedUserInputs {
+		switch request.TrustedUserInputs[index].Decision() {
+		case TrustedUserDecisionPermissionRejected, TrustedUserDecisionLegacyPermissionUnknown:
+			return WolfStage1SkipReasonManualPermissionRejected, true
+		}
+	}
+	reviews := request.PriorReviews
+	for index := len(reviews) - 1; index >= max(len(reviews)-WolfStage1PriorDenyWindow, 0); index-- {
+		if reviews[index].Outcome == OutcomeDeny {
+			return WolfStage1SkipReasonRecentPriorDeny, true
+		}
+	}
+	return "", false
+}
+
+func guardianActionHasUntrustedDescription(action any) bool {
+	for _, key := range []string{"tool_description", "connector_description"} {
+		if description, ok := agentJSONGet(action, key); ok && description != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func guardianActionHasTruncatedPatch(action any) bool {

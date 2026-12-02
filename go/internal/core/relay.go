@@ -242,7 +242,10 @@ const (
 	// 87 includes trusted user inputs, prior reviews, and retry context in
 	// guardian requests.
 	RelayGuardianContextAlignmentProtocol uint32 = 87
-	RelayProtocolVersion                  uint32 = RelayGuardianContextAlignmentProtocol
+	// 88 records typed manual permission decisions in Guardian inputs and
+	// relay events.
+	RelayGuardianPermissionDecisionProtocol uint32 = 88
+	RelayProtocolVersion                    uint32 = RelayGuardianPermissionDecisionProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

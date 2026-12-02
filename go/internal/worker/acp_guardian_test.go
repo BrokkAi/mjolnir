@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -573,6 +574,19 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 }
 
 func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
+	for _, tc := range []struct {
+		choice, label string
+		decision      core.TrustedUserDecision
+	}{
+		{"reject", "Reject", core.TrustedUserDecisionPermissionRejected},
+		{"approve", "Approve once", core.TrustedUserDecisionPermissionAllowed},
+	} {
+		guardianAlignmentFormAnswerBeforeEcho(t, tc.choice, tc.label, tc.decision)
+	}
+}
+
+func guardianAlignmentFormAnswerBeforeEcho(t *testing.T, choice, label string, decision core.TrustedUserDecision) {
+	t.Helper()
 	temp := t.TempDir()
 	relay, err := DurableRelayOpen(t.TempDir(), "guardian-answer-order", "test")
 	if err != nil {
@@ -606,7 +620,7 @@ func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
 		ElicitationID: form.ID,
 		Response: core.ElicitationResponse{
 			Action:  core.ElicitationResponseAccept,
-			Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("approve")},
+			Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString(choice)},
 		},
 		Resolved: resolved,
 	}
@@ -620,20 +634,24 @@ func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
 		t.Fatalf("the next review must already have the human answer: %+v", second.TrustedUserInputs)
 	}
 	answer := second.TrustedUserInputs[0]
-	if answer.Action != "accept" {
-		t.Fatalf("action %q", answer.Action)
+	if got := answer.Decision(); got != decision {
+		t.Fatalf("decision %v, want %v", got, decision)
 	}
-	if answer.Answers[0].OptionLabel == nil || *answer.Answers[0].OptionLabel != "Approve once" {
+	if got := session.context.TrustedUserInputs(); !reflect.DeepEqual(got, second.TrustedUserInputs) {
+		t.Fatalf("before the echo %#v, want %#v", got, second.TrustedUserInputs)
+	}
+	if answer.Answers[0].OptionLabel == nil || *answer.Answers[0].OptionLabel != label {
 		t.Fatalf("option label %v", answer.Answers[0].OptionLabel)
 	}
 	var resolution core.RelayObservationElicitationResolved
 	for {
 		if event, ok := guardianNextEvent(t, session.events).(core.RuntimeEventElicitationResolved); ok {
 			resolution = core.RelayObservationElicitationResolved{
-				ElicitationID: event.ElicitationID,
-				Action:        event.Action,
-				Reply:         event.Reply,
-				Answers:       event.Answers,
+				ElicitationID:      event.ElicitationID,
+				Action:             event.Action,
+				Reply:              event.Reply,
+				Answers:            event.Answers,
+				PermissionDecision: event.PermissionDecision,
 			}
 			break
 		}
@@ -648,7 +666,15 @@ func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
 		RequestID: second.RequestID,
 		Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},
 	})
-	guardianAwaitRecorded(t, temp, "session_outcomes", 2)
+	outcomes := guardianAwaitRecorded(t, temp, "session_outcomes", 2)
+	recorded, ok := outcomes[0].(jsonvalue.Object)
+	if !ok {
+		t.Fatalf("outcome %#v", outcomes[0])
+	}
+	outcome, _ := recorded.Get("outcome")
+	if want := `{"outcome": "selected", "optionId": "` + choice + `"}`; !acpFeaturesJSONEqual(outcome, acpFeaturesJSON(t, want)) {
+		t.Fatalf("outcome %s, want %s", afkText(t, []any{outcome}), want)
+	}
 	if len(endpoint.Requests()) != 0 {
 		t.Fatal("a request is still pending")
 	}

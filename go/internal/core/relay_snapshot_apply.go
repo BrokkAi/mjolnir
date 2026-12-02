@@ -2176,6 +2176,7 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			observation.ElicitationID,
 			pendingRequest,
 			observation.Action,
+			observation.PermissionDecision,
 			observation.Reply,
 			observation.Answers,
 		); ok {

@@ -2988,6 +2988,9 @@ type RelayObservationElicitationResolved struct {
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
 	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	// PermissionDecision is what the chosen option of a permission form did;
+	// nil for other forms and in journals before relay protocol 88.
+	PermissionDecision *ManualPermissionDecision `json:"permission_decision,omitempty"`
 }
 
 func (RelayObservationElicitationResolved) isRelayObservation() {}

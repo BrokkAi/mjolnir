@@ -255,7 +255,7 @@ func TestPairsCodexUserNoteWithItsQuestion(t *testing.T) {
 		t.Fatalf("entered %#v", entered)
 	}
 
-	input, ok := TrustedUserInputFromElicitation("elicitation:1:typed-answer", request.ID, &request, "accept", nil, &answers)
+	input, ok := TrustedUserInputFromElicitation("elicitation:1:typed-answer", request.ID, &request, "accept", nil, nil, &answers)
 	if !ok {
 		t.Fatal("the answer was not taken as human input")
 	}

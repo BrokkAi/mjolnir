@@ -541,34 +541,49 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			human = answer
 		}
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, action, human); err != nil {
-		slog.Debug("harness permission result receiver closed", "error", err)
-	}
 	// ACP keeps `cancelled` for a cancelled turn. Skip is a rejection of
 	// this call alone, so it selects the request's one-time rejection.
 	// Cancel reaches here only after the prompt loop cancelled the turn, or
 	// when no turn is running.
 	var selected *schema.PermissionOptionId
-	if ctx.Err() == nil {
-		switch answer := response.(type) {
-		case PendingAnswerHuman:
-			switch answer.Value.Action {
-			case core.ElicitationResponseAccept:
-				if value, ok := answer.Value.Content["choice"].(core.ElicitationValueString); ok {
-					for _, choice := range answers.choices {
-						if string(choice.optionID) == string(value) {
-							option := choice.optionID
-							selected = &option
-							break
-						}
+	switch answer := response.(type) {
+	case PendingAnswerHuman:
+		switch answer.Value.Action {
+		case core.ElicitationResponseAccept:
+			if value, ok := answer.Value.Content["choice"].(core.ElicitationValueString); ok {
+				for _, choice := range answers.choices {
+					if string(choice.optionID) == string(value) {
+						option := choice.optionID
+						selected = &option
+						break
 					}
 				}
-			case core.ElicitationResponseDecline:
-				selected = answers.skip
 			}
-		case PendingAnswerOperatorAway:
+		case core.ElicitationResponseDecline:
 			selected = answers.skip
 		}
+	case PendingAnswerOperatorAway:
+		selected = answers.skip
+	}
+	var permissionDecision *core.ManualPermissionDecision
+	if response != nil {
+		if answer := response.human(); answer != nil {
+			switch answer.Action {
+			case core.ElicitationResponseDecline:
+				rejected := core.ManualPermissionDecisionRejected
+				permissionDecision = &rejected
+			case core.ElicitationResponseAccept:
+				if selected != nil {
+					permissionDecision = selectedPermissionDecision(&request, *selected)
+				}
+			}
+		}
+	}
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, action, human, permissionDecision); err != nil {
+		slog.Debug("harness permission result receiver closed", "error", err)
+	}
+	if ctx.Err() != nil {
+		selected = nil
 	}
 	var harnessAnswer schema.RequestPermissionResponse
 	_, away := response.(PendingAnswerOperatorAway)
@@ -581,6 +596,28 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		harnessAnswer = cancelledPermissionResponse()
 	}
 	return harnessAnswer, nil
+}
+
+// selectedPermissionDecision is what the chosen option of a permission
+// request does: allow or reject the call; nil for an option the request
+// does not list.
+func selectedPermissionDecision(request *schema.RequestPermissionRequest, optionID schema.PermissionOptionId) *core.ManualPermissionDecision {
+	for _, option := range request.Options {
+		if option.OptionID != optionID {
+			continue
+		}
+		var decision core.ManualPermissionDecision
+		switch option.Kind {
+		case schema.PermissionOptionKindAllowOnce, schema.PermissionOptionKindAllowAlways:
+			decision = core.ManualPermissionDecisionAllowed
+		case schema.PermissionOptionKindRejectOnce, schema.PermissionOptionKindRejectAlways:
+			decision = core.ManualPermissionDecisionRejected
+		default:
+			return nil
+		}
+		return &decision
+	}
+	return nil
 }
 
 // acpInternalErrorWithoutData is agent_client_protocol::Error::internal_error().
@@ -741,21 +778,46 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 		action = response.actionName()
 		human = response.human()
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human); err != nil {
+	var selection PlanPermissionAnswer = PlanPermissionAnswerNative{Value: cancelledPermissionResponse()}
+	var selectionErr error
+	if response != nil {
+		harnessResponse := core.ElicitationResponse{Action: core.ElicitationResponseDecline}
+		if human != nil {
+			harnessResponse = *human
+		}
+		selection, selectionErr = plan.answer(request, harnessResponse, d.enforcement)
+	}
+	var permissionDecision *core.ManualPermissionDecision
+	if human != nil {
+		switch human.Action {
+		case core.ElicitationResponseDecline:
+			rejected := core.ManualPermissionDecisionRejected
+			permissionDecision = &rejected
+		case core.ElicitationResponseAccept:
+			if selectionErr == nil {
+				switch answer := selection.(type) {
+				case PlanPermissionAnswerContinueInBypass:
+					allowed := core.ManualPermissionDecisionAllowed
+					permissionDecision = &allowed
+				case PlanPermissionAnswerNative:
+					if outcome := answer.Value.Outcome; outcome.Kind == schema.RequestPermissionOutcomeKindSelected && outcome.Selected != nil {
+						permissionDecision = selectedPermissionDecision(request, outcome.Selected.OptionID)
+					}
+				}
+			}
+		}
+	}
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, permissionDecision); err != nil {
 		slog.Debug("could not report permission response to relay coordinator",
 			"id", id, "operation", "elicitation_resolved", "error", err)
 	}
 	if ctx.Err() != nil {
-		response = nil
+		selection, selectionErr = PlanPermissionAnswerNative{Value: cancelledPermissionResponse()}, nil
 	}
 	var handoffCompletion chan bool
 	answer, err := func() (schema.RequestPermissionResponse, error) {
-		if response == nil {
-			return cancelledPermissionResponse(), nil
-		}
-		selection, err := plan.answer(request, response.harnessResponse(), d.enforcement)
-		if err != nil {
-			return schema.RequestPermissionResponse{}, err
+		if selectionErr != nil {
+			return schema.RequestPermissionResponse{}, selectionErr
 		}
 		switch selection := selection.(type) {
 		case PlanPermissionAnswerNative:
@@ -938,7 +1000,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			action = response.actionName()
 			human = response.human()
 		}
-		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, action, human); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, action, human, nil); err != nil {
 			slog.Debug("could not report elicitation response to relay coordinator",
 				"id", id, "operation", "elicitation_resolved", "error", err)
 		}
@@ -971,7 +1033,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			action = response.actionName()
 			human = response.human()
 		}
-		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, nil); err != nil {
 			slog.Debug("could not report plan review response to relay coordinator",
 				"id", id, "operation", "plan_review_resolved", "error", err)
 		}

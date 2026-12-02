@@ -165,6 +165,13 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 		apply(RelayObservationElicitationRequested{Request: request})
 		apply(RelayObservationElicitationResolved{ElicitationID: tc.id, Action: tc.action, Reply: reply})
 	}
+	rejected := ManualPermissionDecisionRejected
+	apply(RelayObservationElicitationResolved{
+		ElicitationID:      ToolPermissionIDPrefix + "typed-rejection",
+		Action:             "accept",
+		Answers:            &[]TrustedUserAnswerField{},
+		PermissionDecision: &rejected,
+	})
 	for _, id := range []string{"ask", ToolPermissionIDPrefix + "missing-request"} {
 		apply(RelayObservationElicitationResolved{ElicitationID: id, Action: "accept", Reply: text("Yes")})
 	}
@@ -177,10 +184,10 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 	if !reflect.DeepEqual(inputs, restored.TrustedUserInputsClone()) {
 		t.Fatalf("restored %#v, want %#v", restored.TrustedUserInputsClone(), inputs)
 	}
-	if len(inputs) != 4 {
+	if len(inputs) != 5 {
 		t.Fatalf("inputs %#v", inputs)
 	}
-	if inputs[0].ID == inputs[2].ID {
+	if inputs[0].ID == inputs[3].ID {
 		t.Fatal("a legacy form ID can be reused")
 	}
 	for _, check := range []struct {
@@ -192,10 +199,13 @@ func TestGuardianAlignmentReplaysHumanFormAnswersUntilContextIsCleared(t *testin
 		{inputs[1].Kind, TrustedUserInputKindManualPermission},
 		{inputs[1].Prompt, "Proceed?"},
 		{derefOr(inputs[1].LegacyReply), "Skipped"},
-		{inputs[2].Kind, TrustedUserInputKindUserAnswer},
-		{derefOr(inputs[2].LegacyReply), "Yes"},
-		{inputs[3].Kind, TrustedUserInputKindManualPermission},
-		{inputs[3].Prompt, ""},
+		{inputs[1].Decision(), TrustedUserDecisionPermissionRejected},
+		{inputs[2].Decision(), TrustedUserDecisionPermissionRejected},
+		{inputs[2].Action, "permission_reject"},
+		{inputs[3].Kind, TrustedUserInputKindUserAnswer},
+		{derefOr(inputs[3].LegacyReply), "Yes"},
+		{inputs[4].Decision(), TrustedUserDecisionLegacyPermissionUnknown},
+		{inputs[4].Prompt, ""},
 	} {
 		if check.got != check.want {
 			t.Fatalf("got %#v, want %#v in %#v", check.got, check.want, inputs)

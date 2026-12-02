@@ -151,12 +151,12 @@ func TestOversizedUnicodeActionLeavesClassifierDormant(t *testing.T) {
 	ctx := context.Background()
 	classifier := NewGuardianClassifier(t.TempDir(), false)
 	request := guardianRequest(strings.Repeat("α", core.WolfStage1MaxActionChars+1))
-	if verdict := classifier.Classify(ctx, &request); verdict != (GuardianStage1ResultEscalatedActionTooLong{}) {
+	if verdict := classifier.Classify(ctx, &request); verdict != (GuardianStage1ResultEscalated{Reason: core.WolfStage1SkipReasonActionTooLong}) {
 		t.Fatalf("verdict %#v", verdict)
 	}
 	limit := guardianRequest(strings.Repeat("α", core.WolfStage1MaxActionChars))
-	if core.WolfActionExceedsStage1Limit(&limit) {
-		t.Fatal("an action at the limit must be classified")
+	if reason, ok := core.WolfStage1SkipReasonFor(&limit); ok {
+		t.Fatalf("an action at the limit must be classified: %q", reason)
 	}
 	truncated := guardianRequest("git status")
 	truncated.Action = jsonvalue.Object{
@@ -167,7 +167,67 @@ func TestOversizedUnicodeActionLeavesClassifierDormant(t *testing.T) {
 			{Key: "patch_truncated", Value: true},
 		}}},
 	}
-	if verdict := classifier.Classify(ctx, &truncated); verdict != (GuardianStage1ResultEscalatedActionTooLong{}) {
+	if verdict := classifier.Classify(ctx, &truncated); verdict != (GuardianStage1ResultEscalated{Reason: core.WolfStage1SkipReasonTruncatedPatch}) {
+		t.Fatalf("verdict %#v", verdict)
+	}
+	classifier.inner.machine.mu.Lock()
+	kind := classifier.inner.machine.state.kind
+	classifier.inner.machine.mu.Unlock()
+	if kind != guardianClassifierStateDormant {
+		t.Fatalf("state %v", kind)
+	}
+	if err := classifier.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGuardianAlignmentGatesLeaveClassifierDormant(t *testing.T) {
+	ctx := context.Background()
+	classifier := NewGuardianClassifier(t.TempDir(), false)
+	request := guardianRequest("git status")
+	for _, tc := range []struct {
+		field, value string
+		reason       core.WolfStage1SkipReason
+	}{
+		{"retry_reason", `"User update arrived"`, core.WolfStage1SkipReasonRetryAfterUserUpdate},
+		{"trusted_user_inputs", `[{
+			"id": "form", "kind": "manual_permission", "prompt": "Proceed?",
+			"action": "permission_reject"
+		}]`, core.WolfStage1SkipReasonManualPermissionRejected},
+		{"prior_reviews", `[{
+			"tool": "shell", "action_summary": "make deploy", "outcome": "deny"
+		}]`, core.WolfStage1SkipReasonRecentPriorDeny},
+	} {
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := jsonvalue.Parse(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := jsonvalue.Parse([]byte(tc.value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		object := wire.(jsonvalue.Object)
+		object.Set(tc.field, value)
+		encoded, err = json.Marshal(object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gated core.GuardianReviewRequest
+		if err := json.Unmarshal(encoded, &gated); err != nil {
+			t.Fatal(err)
+		}
+		if verdict := classifier.Classify(ctx, &gated); verdict != (GuardianStage1ResultEscalated{Reason: tc.reason}) {
+			t.Fatalf("%s: verdict %#v", tc.field, verdict)
+		}
+	}
+	action := request.Action.(jsonvalue.Object)
+	action.Set("tool_description", "Untrusted description")
+	request.Action = action
+	if verdict := classifier.Classify(ctx, &request); verdict != (GuardianStage1ResultEscalated{Reason: core.WolfStage1SkipReasonUntrustedActionDescription}) {
 		t.Fatalf("verdict %#v", verdict)
 	}
 	classifier.inner.machine.mu.Lock()
