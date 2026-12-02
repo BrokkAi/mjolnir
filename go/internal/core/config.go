@@ -2630,9 +2630,10 @@ func (c Config) WithLocalTargets() Config {
 	if HostRunsWorkers {
 		defaults = append(defaults, candidate{"localhost", TargetTemplateLocalBare{}})
 	}
-	defaults = append(defaults,
-		candidate{"podman", TargetTemplateLocalPodman{ContainerTemplate: container}},
-		candidate{"docker", TargetTemplateLocalDocker{ContainerTemplate: container}})
+	if runtime.GOOS != "darwin" {
+		defaults = append(defaults, candidate{"podman", TargetTemplateLocalPodman{ContainerTemplate: container}})
+	}
+	defaults = append(defaults, candidate{"docker", TargetTemplateLocalDocker{ContainerTemplate: container}})
 	if runtime.GOOS == "darwin" {
 		defaults = append(defaults, candidate{"apple-container", TargetTemplateAppleContainer{ContainerTemplate: container}})
 	}

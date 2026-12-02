@@ -2151,6 +2151,7 @@ func TestASourceThatCannotHoldTheOverlaySkipsCopyOnWrite(t *testing.T) {
 	rendered := wzBufferSymbols(terminal.buffer)
 	wzContains(t, rendered, "rw · writes reach the host directory")
 	wzContains(t, rendered, "ro · read-only")
+	wzContains(t, rendered, "nfs (network filesystem)")
 	wzNotContains(t, rendered, "cow ·")
 
 	// Escape closes only the list; the changed mode is an unsaved edit, so

@@ -111,6 +111,9 @@ func (h podmanHost) command(args []string, purpose string) core.CommandSpec {
 // This intentionally never pulls an image. Image availability is verified by
 // `mj doctor --smoke` and by the subsequent target creation command.
 func VerifyLocalPodman(executor core.CommandExecutor) (ContainerPreflight, error) {
+	if runtime.GOOS == "darwin" {
+		return ContainerPreflight{}, PodmanUnsupportedOnMacos{}
+	}
 	return verifyPodman(podmanHost{}, executor)
 }
 
@@ -538,35 +541,124 @@ func preflightParseU32(text string) (uint32, bool) {
 // signed `container` package supports.
 const AppleContainerMinimumMacos uint32 = 26
 
-// LocalDockerVMShare is why the local Docker daemon cannot overlay host
-// directories, or false when it runs on this Linux host and sees them
-// directly.
-//
-// On macOS every Docker daemon (Docker Desktop, Colima, OrbStack) runs in a
-// Linux VM, as Docker Desktop also does on Linux. The VM reaches host
-// directories through a file share (virtiofs, gRPC FUSE, sshfs, 9p) that
-// cannot back an overlay lower layer, and the local volume driver may not see
-// them at their host path at all (#1152). Bind mounts are translated through
-// the share, so these daemons still get read-only attachments.
-func LocalDockerVMShare(executor core.CommandExecutor) (string, bool, error) {
-	const reason = "Docker runs in a VM that reaches host directories through a file share"
-	if runtime.GOOS != "linux" {
-		return reason, true, nil
+// DockerAttachmentMode is the attachment mode verified by the Docker smoke
+// test and used at launch: the copy-on-write overlay, or read-only
+// attachments for Reason.
+type DockerAttachmentMode struct {
+	ReadOnly bool
+	Reason   string
+}
+
+const dockerVMShareReason = "Docker runs in a VM that reaches host directories through a file share, which cannot back the copy-on-write overlay"
+
+const appleOverlayReason = "Apple container does not support copy-on-write directory overlays"
+
+// dockerAttachmentMode identifies how the daemon reaches its host
+// directories. The Darwin flag selects a smoke source under the host's home
+// directory, shared into the VM.
+func dockerAttachmentMode(ssh *core.SshTarget, executor core.CommandExecutor) (DockerAttachmentMode, bool, error) {
+	readOnly := DockerAttachmentMode{ReadOnly: true, Reason: dockerVMShareReason}
+	var command core.CommandSpec
+	switch {
+	case ssh != nil:
+		command = core.SSHValidationCommand(ssh, []string{
+			"sh",
+			"-c",
+			`os=$(uname -s) || exit; printf '%s\n' "$os"
+if [ "$os" = Linux ]; then docker version --format '{{.Server.Platform.Name}}'; fi`,
+		}, "identify the SSH Docker host and daemon platform")
+	case runtime.GOOS != "linux":
+		return readOnly, runtime.GOOS == "darwin", nil
+	default:
+		command = core.NewCommandSpec("docker", []string{"version", "--format", "{{.Server.Platform.Name}}"}).
+			WithPurpose("identify the Docker daemon platform").
+			WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
 	}
-	command := core.NewCommandSpec("docker", []string{"version", "--format", "{{.Server.Platform.Name}}"}).
-		WithPurpose("identify the Docker daemon platform").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", false, err
+		return DockerAttachmentMode{}, false, err
 	}
 	if output.Status != 0 {
-		return "", false, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
+		return DockerAttachmentMode{}, false, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
 	}
-	if strings.HasPrefix(strings.TrimSpace(preflightLossy(output.Stdout)), "Docker Desktop") {
-		return reason, true, nil
+	stdout := preflightLossy(output.Stdout)
+	platform := stdout
+	if ssh != nil {
+		hostOS, rest, found := strings.Cut(strings.TrimSpace(stdout), "\n")
+		if !found {
+			hostOS, rest = strings.TrimSpace(stdout), ""
+		}
+		hostOS = strings.TrimSpace(hostOS)
+		if hostOS == "" {
+			return DockerAttachmentMode{}, false, errors.New("SSH Docker host did not report its operating system")
+		}
+		if hostOS != "Linux" {
+			return readOnly, hostOS == "Darwin", nil
+		}
+		platform = rest
 	}
-	return "", false, nil
+	if strings.HasPrefix(strings.TrimSpace(platform), "Docker Desktop") {
+		return readOnly, false, nil
+	}
+	return DockerAttachmentMode{}, false, nil
+}
+
+// OverlayReadOnlyReasons is the reasons to mount copy-on-write sources
+// read-only, in source order (false for none). Native engines can use
+// OverlayFS only over supported lower filesystems.
+func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string, executor core.CommandExecutor) ([]*string, error) {
+	if len(sources) == 0 {
+		return []*string{}, nil
+	}
+	same := func(reason *string) []*string {
+		reasons := make([]*string, len(sources))
+		for i := range reasons {
+			if reason != nil {
+				text := *reason
+				reasons[i] = &text
+			}
+		}
+		return reasons
+	}
+	var ssh *core.SshTarget
+	docker := false
+	switch target.Kind {
+	case core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshAppleContainer:
+		reason := appleOverlayReason
+		return same(&reason), nil
+	case core.TargetsTargetTemplateLocalDocker:
+		docker = true
+	case core.TargetsTargetTemplateSshDocker:
+		ssh, docker = target.SSH, true
+	case core.TargetsTargetTemplateLocalPodman:
+	case core.TargetsTargetTemplateSshPodman:
+		ssh = target.SSH
+	default:
+		return same(nil), nil
+	}
+	if docker {
+		mode, _, err := dockerAttachmentMode(ssh, executor)
+		if err != nil {
+			return nil, err
+		}
+		if mode.ReadOnly {
+			return same(&mode.Reason), nil
+		}
+	}
+	filesystems, err := ProbeFilesystemTypes(ssh, sources, executor)
+	if err != nil {
+		return nil, err
+	}
+	reasons := make([]*string, 0, len(filesystems))
+	for _, filesystem := range filesystems {
+		var reason *string
+		if unsupported, ok := core.OverlayUnsupportedFilesystem(filesystem); ok {
+			text := fmt.Sprintf("the overlay is unreliable on %s (%s)", filesystem, unsupported)
+			reason = &text
+		}
+		reasons = append(reasons, reason)
+	}
+	return reasons, nil
 }
 
 // EngineNotInstalled is how the launch options, the session wizard, doctor
@@ -813,9 +905,17 @@ func VerifySSHPodman(ssh *core.SshTarget, executor core.CommandExecutor) (Contai
 	if err != nil {
 		return ContainerPreflight{}, err
 	}
-	platform, ok := probes[platformProbeKey]
-	macosHost := ok && platform.Status == 0 && string(preflightTrimASCII(platform.Stdout)) == "Darwin"
-	preflight, err := verifyPodmanProbes(host, macosHost, func(probe PodmanProbe) (core.CommandOutput, error) {
+	if platform, ok := probes[platformProbeKey]; ok {
+		switch reported := string(preflightTrimASCII(platform.Stdout)); {
+		case platform.Status == 0 && reported == "Darwin":
+			return ContainerPreflight{}, PodmanUnsupportedOnMacos{}
+		case platform.Status == 0 && reported == "Linux":
+		default:
+			return ContainerPreflight{}, fmt.Errorf("%s: Podman requires a Linux host; uname reported %s.",
+				host.failure(), core.RustDebugString(strings.TrimSpace(preflightLossy(platform.Stdout))))
+		}
+	}
+	preflight, err := verifyPodmanProbes(host, func(probe PodmanProbe) (core.CommandOutput, error) {
 		output, ok := probes[probe.Key()]
 		if !ok {
 			message, _ := sshTransportFailure(host, fmt.Sprintf("the preflight output ended before the %s probe", probe.Key()))
@@ -826,16 +926,12 @@ func VerifySSHPodman(ssh *core.SshTarget, executor core.CommandExecutor) (Contai
 	if err != nil {
 		return ContainerPreflight{}, err
 	}
-	// Lingering is systemd's: a Mac has no `loginctl`, and its engine is the
-	// Podman machine rather than a user service.
-	if !macosHost {
-		var linger *core.CommandOutput
-		if output, ok := probes[lingerProbeKey]; ok {
-			linger = &output
-		}
-		if warning := sshPodmanLingerWarning(ssh, linger); warning != nil {
-			preflight.Warnings = append(preflight.Warnings, *warning)
-		}
+	var linger *core.CommandOutput
+	if output, ok := probes[lingerProbeKey]; ok {
+		linger = &output
+	}
+	if warning := sshPodmanLingerWarning(ssh, linger); warning != nil {
+		preflight.Warnings = append(preflight.Warnings, *warning)
 	}
 	return preflight, nil
 }
@@ -864,11 +960,16 @@ const (
 	PodmanPostconditionUIDMap
 )
 
+// PodmanUnsupportedOnMacosMessage is Rust's PODMAN_UNSUPPORTED_ON_MACOS.
+const PodmanUnsupportedOnMacosMessage = "Podman is supported on Linux hosts only; on macOS use Apple container or Docker."
+
+// PodmanUnsupportedOnMacos refuses a Podman target on a macOS host, local or
+// over SSH.
+type PodmanUnsupportedOnMacos struct{}
+
+func (PodmanUnsupportedOnMacos) Error() string { return PodmanUnsupportedOnMacosMessage }
+
 // PodmanProbe is one Podman command whose result is checked.
-//
-// `podman info` works through a remote client, unlike `podman unshare`. That
-// matters on macOS, where Podman always talks to a `podman machine` VM and
-// the client is remote by design.
 type PodmanProbe int
 
 const (
@@ -990,20 +1091,20 @@ func (c PodmanPostcondition) statement() string {
 func (c PodmanPostcondition) Remediation() string {
 	switch c {
 	case PodmanPostconditionVersion:
-		return "Install or upgrade Podman: on macOS `brew install podman` then `podman machine init --now`; Debian/Ubuntu `sudo apt update && sudo apt install -y podman uidmap`; Fedora `sudo dnf install -y podman shadow-utils`."
+		return "Install or upgrade Podman: Debian/Ubuntu `sudo apt update && sudo apt install -y podman uidmap`; Fedora `sudo dnf install -y podman shadow-utils`."
 	case PodmanPostconditionRootless:
-		return "Run Mjolnir as the ordinary user without `sudo`, and use a rootless Podman. On macOS run `podman machine set --rootful=false` and restart the machine; on Linux do not run Podman as root and unset `CONTAINER_HOST` if a remote connection is selected."
+		return "Run Mjolnir as the ordinary user without `sudo`, and use a rootless Podman. Unset `CONTAINER_HOST` if a remote connection is selected."
 	case PodmanPostconditionRemote:
-		return "Unset `CONTAINER_HOST` and `CONTAINER_CONNECTION`, then select the local rootless Podman connection. On macOS the Podman machine connection is the supported local client; a manually configured remote connection is not."
+		return "Unset `CONTAINER_HOST` and `CONTAINER_CONNECTION`, then select the local rootless Podman connection."
 	case PodmanPostconditionInfo:
-		return "Make sure `podman info` succeeds as the user running Mjolnir. On macOS start the Podman machine with `podman machine start`, creating it with `podman machine init --now` if none exists; on Linux install the UID-map helpers (`sudo apt install -y uidmap` on Debian/Ubuntu or `sudo dnf install -y shadow-utils` on Fedora) if Podman reports one is missing."
+		return "Make sure `podman info` succeeds as the user running Mjolnir. Install the UID-map helpers (`sudo apt install -y uidmap` on Debian/Ubuntu or `sudo dnf install -y shadow-utils` on Fedora) if Podman reports one is missing."
 	default:
-		return "Install UID-map helpers (`sudo apt install -y uidmap` on Debian/Ubuntu or `sudo dnf install -y shadow-utils` on Fedora), then add subordinate ranges with `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 \"$USER\"` and start a fresh login session. On macOS, update Podman and recreate the machine if its rootless UID map does not cover container IDs 0 and 1."
+		return "Install UID-map helpers (`sudo apt install -y uidmap` on Debian/Ubuntu or `sudo dnf install -y shadow-utils` on Fedora), then add subordinate ranges with `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 \"$USER\"` and start a fresh login session."
 	}
 }
 
 func verifyPodman(host podmanHost, executor core.CommandExecutor) (ContainerPreflight, error) {
-	return verifyPodmanProbes(host, runtime.GOOS == "darwin", func(probe PodmanProbe) (core.CommandOutput, error) {
+	return verifyPodmanProbes(host, func(probe PodmanProbe) (core.CommandOutput, error) {
 		return executePodmanProbe(executor, host, probe)
 	})
 }
@@ -1011,10 +1112,7 @@ func verifyPodman(host podmanHost, executor core.CommandExecutor) (ContainerPref
 // verifyPodmanProbes applies the rootless Podman postconditions to probe
 // results, however they were obtained: one command each locally, one
 // batched command over SSH.
-//
-// macosHost says the host running `podman` is a Mac, whose engine is always
-// its Podman machine.
-func verifyPodmanProbes(host podmanHost, macosHost bool, probeOutput func(PodmanProbe) (core.CommandOutput, error)) (ContainerPreflight, error) {
+func verifyPodmanProbes(host podmanHost, probeOutput func(PodmanProbe) (core.CommandOutput, error)) (ContainerPreflight, error) {
 	versionOutput, err := probeOutput(PodmanProbeVersion)
 	if err != nil {
 		return ContainerPreflight{}, err
@@ -1039,12 +1137,8 @@ func verifyPodmanProbes(host podmanHost, macosHost bool, probeOutput func(Podman
 			host.failure(), PodmanPostconditionRootless.statement()))
 	}
 
-	// A remote client is expected only on a Mac, whose Podman machine is
-	// that host's engine whether Mjolnir runs there or reaches it over SSH.
-	// On Linux, `serviceIsRemote` means CONTAINER_HOST or a selected
-	// connection points this target at another host's engine, whose paths and
-	// containers are not the ones Mjolnir records.
-	if info.serviceIsRemote && !macosHost {
+	// A remote engine owns different paths and containers than this host.
+	if info.serviceIsRemote {
 		return ContainerPreflight{}, probeFailure(host, PodmanPostconditionRemote, fmt.Sprintf(
 			"%s: %s was not met. `podman info` reports serviceIsRemote=true.",
 			host.failure(), PodmanPostconditionRemote.statement()))
@@ -1526,8 +1620,9 @@ probe() {
     printf '__mj_probe_status__ %s %s\n' "$name" "$status"
     return "$status"
 }
+probe platform uname -s || exit 0
+[ "$out" = Linux ] || exit 0
 probe version podman --version || exit 0
-probe platform uname -s
 probe info podman info --format json
 probe linger sh -c 'loginctl show-user "$(id -u)" --property=Linger --value'
 exit 0
@@ -1545,7 +1640,9 @@ func runSSHPodmanProbes(host podmanHost, executor core.CommandExecutor) (map[str
 		}
 	}
 	probes := parsePodmanProbeOutput(output.Stdout)
-	if _, ok := probes[PodmanProbeVersion.Key()]; !ok {
+	_, version := probes[PodmanProbeVersion.Key()]
+	_, platform := probes[platformProbeKey]
+	if !version && !platform {
 		return nil, podmanProbeRunFailure(host, PodmanProbeVersion, fmt.Sprintf(
 			"the preflight probes returned unparsable output (status %d): %s",
 			output.Status, strings.TrimSpace(preflightLossy(output.Stderr))))

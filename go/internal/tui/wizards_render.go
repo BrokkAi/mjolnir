@@ -1349,7 +1349,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	var protection string
 	switch target.(type) {
 	case core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer:
-		protection = "Apple Container has no :O overlay mode; each extra bind is read-only."
+		protection = "Apple container mounts copy-on-write attachments read-only. Read-write is available."
 	case core.TargetTemplateLocalPodman, core.TargetTemplateSshPodman:
 		protection = "Podman uses :O copy-on-write overlays; read-only skips the overlay."
 	case core.TargetTemplateLocalDocker, core.TargetTemplateSshDocker:
@@ -1362,6 +1362,9 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		protection = "Nitro sandboxes cannot attach host directories; these are dropped when the session starts."
 	default:
 		panic("bare targets do not attach resources")
+	}
+	if reason, ok := mounts.overlayUnavailable(); ok {
+		protection = reason
 	}
 	lines := []chat.Line{
 		chat.RawLine(fmt.Sprintf("Target: %s (%s)", targetID, targetLabel(target))),
