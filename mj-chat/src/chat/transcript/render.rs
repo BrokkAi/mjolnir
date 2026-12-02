@@ -249,15 +249,7 @@ pub fn render_agent_message_head(
 /// now, so this exists only for tests that assert on the whole projection.
 #[cfg(test)]
 pub(crate) fn transcript_lines(chat: &mut ChatState, width: u16) -> Vec<Line<'static>> {
-    prepare_render_cache(
-        &chat.entries,
-        &mut chat.render_cache,
-        width,
-        chat.render_mode,
-        chat.tool_display,
-        &chat.expanded_tool_calls,
-        &chat.expanded_disclosures,
-    );
+    chat.prepare_entry_rows_at_width(width);
     let mut lines = Vec::new();
     for index in 0..chat.entries.len() {
         lines.extend_from_slice(cached_entry_lines(
@@ -678,23 +670,39 @@ pub(super) fn render_disclosure_entry(
         let event_start = rows.len();
         for (line_index, summary) in disclosure.summary.iter().enumerate() {
             let marker = if line_index == 0 { arrow } else { " " };
-            let mut header = vec![Span::styled(format!("{marker} {summary}"), style)];
+            let mut header = Line::from(Span::styled(format!("{marker} {summary}"), style));
+            let mut continuation = None;
             if line_index == 0
                 && let Some(time) = format_event_time(entry.recorded_at_ms)
             {
-                header.push(Span::styled(
+                let suffix = Span::styled(
                     format!("{}{time}", theme::glyphs().footer_separator),
                     theme::muted(),
-                ));
+                );
+                if !open && header.width() + suffix.width() > width {
+                    continuation = Some(Line::from(Span::styled(
+                        format!("  {time}"),
+                        theme::muted(),
+                    )));
+                } else {
+                    header.spans.push(suffix);
+                }
             }
             if open {
                 let (header_rows, _, copies) =
-                    wrap_styled_line_for_copy(Line::from(header), width, ROLE_GUTTER_WIDTH);
+                    wrap_styled_line_for_copy(header, width, ROLE_GUTTER_WIDTH);
                 rows.extend(header_rows);
                 track.copies.extend(copies);
             } else {
-                rows.push(truncate_line_to_width(Line::from(header), width));
+                rows.push(truncate_line_to_width(header, width));
                 track.copies.push(RowCopy::default());
+                if let Some(continuation) = continuation {
+                    let wrapped = wrap_styled_line(continuation, width, ROLE_GUTTER_WIDTH);
+                    track
+                        .copies
+                        .resize_with(track.copies.len() + wrapped.len(), RowCopy::default);
+                    rows.extend(wrapped);
+                }
             }
         }
         if open {
@@ -830,23 +838,40 @@ fn collect_row_links(
     links.extend(run);
 }
 
-/// Format an optional transcript event timestamp as local 24-hour time.
+/// Format a transcript timestamp in local time, including the date on other days.
 pub fn format_event_time(recorded_at_ms: Option<i64>) -> Option<String> {
-    chrono::DateTime::from_timestamp_millis(recorded_at_ms?).map(|time| {
-        time.with_timezone(&chrono::Local)
-            .format("%H:%M")
-            .to_string()
-    })
+    let time = local_event_time(recorded_at_ms)?;
+    Some(format_local_event_time(
+        time,
+        chrono::Local::now().date_naive(),
+    ))
 }
 
-/// Format when a tool call ran as local 24-hour times. A call that took less
+fn local_event_time(recorded_at_ms: Option<i64>) -> Option<chrono::DateTime<chrono::Local>> {
+    Some(chrono::DateTime::from_timestamp_millis(recorded_at_ms?)?.with_timezone(&chrono::Local))
+}
+
+fn format_local_event_time(
+    time: chrono::DateTime<chrono::Local>,
+    same_day: chrono::NaiveDate,
+) -> String {
+    let format = if time.date_naive() == same_day {
+        "%H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    time.format(format).to_string()
+}
+
+/// Format when a tool call ran in local time. A call that took less
 /// than a minute, or has not ended, shows only when it started.
 pub fn format_event_range(started_at_ms: Option<i64>, ended_at_ms: Option<i64>) -> Option<String> {
-    let started = format_event_time(started_at_ms)?;
+    let start = local_event_time(started_at_ms)?;
+    let started = format_local_event_time(start, chrono::Local::now().date_naive());
     match ended_at_ms {
         Some(ended_at_ms) if ended_at_ms - started_at_ms? >= 60_000 => Some(format!(
             "{started}–{}",
-            format_event_time(Some(ended_at_ms))?
+            format_local_event_time(local_event_time(Some(ended_at_ms))?, start.date_naive())
         )),
         _ => Some(started),
     }
