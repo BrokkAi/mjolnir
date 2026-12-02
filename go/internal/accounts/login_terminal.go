@@ -7,15 +7,12 @@ package accounts
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"os/exec"
 	"sync"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -136,78 +133,35 @@ func loginTerminalSize(cols, rows uint16) (width, height int) {
 	return int(cols), int(rows)
 }
 
-// loginQueue is an unbounded channel: pushes never wait for the receiver.
-// The receiver waits on ready and takes everything queued at once.
-type loginQueue[T any] struct {
-	mu    sync.Mutex
-	items []T
-	// closed: the sender is gone (Rust: every Sender dropped).
-	closed bool
-	// abandoned: the receiver is gone, so pushes fail (Rust: the Receiver
-	// dropped).
-	abandoned bool
-	ready     chan struct{}
-}
-
-func newLoginQueue[T any]() *loginQueue[T] {
-	return &loginQueue[T]{ready: make(chan struct{}, 1)}
-}
-
-func (q *loginQueue[T]) signal() {
+// LoginTerminalServeChannels serves a prepared command until the login
+// exits, input closes or the output's receiver goes away. Tests pass a real
+// fixture command through this same runner; production passes this daemon's
+// login entrypoint. input is the terminal's input (closed: the sender is
+// gone); output carries its output, and outputClosed is closed by the
+// receiver when it stops reading (Rust: the Receiver dropped). Cancelling ctx
+// is the daemon stopping or handing off (Rust's `cancellation` token).
+func LoginTerminalServeChannels(
+	ctx context.Context,
+	input <-chan client.TerminalInput,
+	output chan<- client.TerminalOutput,
+	outputClosed <-chan struct{},
+	command *exec.Cmd,
+	cols, rows uint16,
+) error {
 	select {
-	case q.ready <- struct{}{}:
+	case <-ctx.Done():
+		return nil
+	case <-outputClosed:
+		return nil
 	default:
 	}
-}
-
-// push queues item; false when the receiver is gone.
-func (q *loginQueue[T]) push(item T) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.abandoned {
-		return false
-	}
-	q.items = append(q.items, item)
-	q.signal()
-	return true
-}
-
-// close ends the stream once the queued items are taken.
-func (q *loginQueue[T]) close() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.closed = true
-	q.signal()
-}
-
-// abandon drops the receiver: later pushes fail.
-func (q *loginQueue[T]) abandon() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.abandoned = true
-	q.items = nil
-}
-
-// take is everything queued, and whether the stream has ended after it.
-func (q *loginQueue[T]) take() ([]T, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	items := q.items
-	q.items = nil
-	return items, q.closed
-}
-
-// LoginTerminalServe serves a prepared command on stream until the login
-// exits or the connection ends. Tests pass a real fixture command through
-// this same connection executor; production passes this daemon's login
-// entrypoint. Cancelling ctx is the daemon stopping or handing off (Rust's
-// `cancellation` token).
-func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd, cols, rows uint16) error {
 	pty, process, err := startLoginTerminal(command, cols, rows)
 	if err != nil {
-		return client.WriteFrame(stream, client.TerminalOutputFailed{
-			Message: fmt.Sprintf("Start login terminal: %v", err),
-		})
+		select {
+		case output <- client.TerminalOutputFailed{Message: fmt.Sprintf("Start login terminal: %v", err)}:
+		case <-outputClosed:
+		}
+		return nil
 	}
 	// An early return hands an armed root to its independent cleanup owner,
 	// as dropping the Rust Process does.
@@ -222,7 +176,7 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 	var dropOutput sync.Once
 	releaseOutput := func() { dropOutput.Do(func() { close(outputDropped) }) }
 	defer releaseOutput()
-	output := core.SpawnBlocking(func() error {
+	reading := core.SpawnBlocking(func() error {
 		defer close(outputCh)
 		bytes := make([]byte, 8192)
 		forwarding := true
@@ -252,52 +206,44 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 		}
 	})
 
-	// Keep reading TCP while the harness is not reading its terminal.
-	// Otherwise input backpressure hides EOF and a disconnected login cannot
-	// be killed.
-	inputs := newLoginQueue[client.TerminalInput]()
-	disconnected, disconnect := context.WithCancel(ctx)
-	defer disconnect()
-	input := core.Spawn(func() error {
-		defer disconnect()
-		defer inputs.close()
-		for {
-			body, err := client.ReadFrame[json.RawMessage](stream)
-			if err != nil {
-				return err
-			}
-			frame, err := client.UnmarshalTerminalInputJSON(body)
-			if err != nil {
-				return fmt.Errorf("decode daemon frame: %w", err)
-			}
-			if !inputs.push(frame) {
-				return nil
-			}
-		}
-	})
-	abortInput := func() {
-		// Rust aborts the task; a blocked read is woken by its deadline.
-		_ = stream.SetReadDeadline(time.Now())
-	}
-	defer abortInput()
-
-	writes := newLoginQueue[[]byte]()
+	writerCtx, writerCancel := context.WithCancel(ctx)
+	defer writerCancel()
 	writing := core.SpawnBlocking(func() error {
-		defer writes.abandon()
 		for {
-			<-writes.ready
-			chunks, closed := writes.take()
-			for _, chunk := range chunks {
-				if _, err := pty.Write(chunk); err != nil {
+			// Rust's select is biased towards the cancellation.
+			select {
+			case <-writerCtx.Done():
+				return nil
+			default:
+			}
+			var frame client.TerminalInput
+			select {
+			case <-writerCtx.Done():
+				return nil
+			case next, ok := <-input:
+				if !ok {
+					return nil
+				}
+				frame = next
+			}
+			switch frame := frame.(type) {
+			case client.TerminalInputBytes:
+				if _, err := pty.Write(frame.Bytes); err != nil {
 					return err
 				}
-			}
-			if closed {
-				return nil
+			case client.TerminalInputResize:
+				master.mu.Lock()
+				var resized error
+				if master.master != nil {
+					resized = master.master.Resize(loginTerminalSize(frame.Cols, frame.Rows))
+				}
+				master.mu.Unlock()
+				if resized != nil {
+					return resized
+				}
 			}
 		}
 	})
-	defer writes.close()
 
 	exited, err := observeExit(process)
 	if err != nil {
@@ -305,12 +251,16 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 	}
 	observed := false
 	var closing *core.JoinHandle[struct{}]
-	interruptedWrite := false
+	writerJoined := false
 	finished, result := func() (bool, error) {
 		for {
 			var exitedDone <-chan struct{}
 			if !observed {
 				exitedDone = exited.Done()
+			}
+			var writingDone <-chan struct{}
+			if !writerJoined {
+				writingDone = writing.Done()
 			}
 			select {
 			case <-exitedDone:
@@ -324,52 +274,32 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 				}
 				process.terminate()
 				closing = closeConsoleOnExit(master)
-			case <-disconnected.Done():
-				// Connection cancellation is the retry boundary, not login
-				// success.
+			case <-ctx.Done():
 				return false, nil
-			case <-inputs.ready:
-				frames, closed := inputs.take()
-				for _, frame := range frames {
-					switch frame := frame.(type) {
-					case client.TerminalInputBytes:
-						if !writes.push(frame.Bytes) {
-							return false, errors.New("login input writer stopped: channel closed")
-						}
-					case client.TerminalInputResize:
-						master.mu.Lock()
-						var resized error
-						if master.master != nil {
-							resized = master.master.Resize(loginTerminalSize(frame.Cols, frame.Rows))
-						}
-						master.mu.Unlock()
-						if resized != nil {
-							return false, resized
-						}
-					}
+			case <-outputClosed:
+				return false, nil
+			case <-writingDone:
+				writerJoined = true
+				outcome, joinErr := writing.Join(context.Background())
+				if joinErr != nil {
+					return false, fmt.Errorf("join login input writer: %w", joinErr)
 				}
-				if closed {
-					return false, nil
+				if !observed {
+					return false, outcome
+				}
+				if outcome != nil {
+					slog.Debug("login terminal input ended", "error", outcome)
 				}
 			case chunk, ok := <-outputCh:
 				if !ok {
 					return true, nil
 				}
-				written := make(chan error, 1)
-				go func() {
-					written <- client.WriteFrame(stream, client.TerminalOutputBytes{Bytes: chunk})
-				}()
 				select {
-				case <-disconnected.Done():
-					interruptedWrite = true
-					// Rust drops the write; wake the blocked one.
-					_ = stream.SetWriteDeadline(time.Now())
-					<-written
+				case <-ctx.Done():
 					return false, nil
-				case err := <-written:
-					if err != nil {
-						return false, err
-					}
+				case <-outputClosed:
+					return false, nil
+				case output <- client.TerminalOutputBytes{Bytes: chunk}:
 				}
 			}
 		}
@@ -392,13 +322,7 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 		}
 	}
 	process.terminate()
-	abortInput()
-	if inputErr, joinErr := input.Join(context.Background()); joinErr != nil {
-		slog.Warn("login terminal input task failed", "error", joinErr)
-	} else if inputErr != nil {
-		slog.Debug("login terminal input ended", "error", inputErr)
-	}
-	writes.close()
+	writerCancel()
 	if closing != nil {
 		if _, err := closing.Join(context.Background()); err != nil {
 			return fmt.Errorf("close login console: %w", err)
@@ -408,33 +332,33 @@ func LoginTerminalServe(ctx context.Context, stream net.Conn, command *exec.Cmd,
 	if err != nil {
 		return err
 	}
-	outputErr, joinErr := output.Join(context.Background())
+	readErr, joinErr := reading.Join(context.Background())
 	if joinErr != nil {
 		return fmt.Errorf("join login output reader: %w", joinErr)
 	}
-	if outputErr != nil {
-		return outputErr
+	if readErr != nil {
+		return readErr
 	}
-	// The master closes once its reader has drained it (Rust drops it before
-	// the wait; its reader holds a duplicate of the descriptor).
+	// The master closes once its reader has drained it (Rust drops it at the
+	// end; its reader holds a duplicate of the descriptor).
 	master.release()
-	writeErr, joinErr := writing.Join(context.Background())
-	if joinErr != nil {
-		return fmt.Errorf("join login input writer: %w", joinErr)
-	}
-	if writeErr != nil {
-		return writeErr
+	if !writerJoined {
+		writeErr, joinErr := writing.Join(context.Background())
+		if joinErr != nil {
+			return fmt.Errorf("join login input writer: %w", joinErr)
+		}
+		if writeErr != nil {
+			slog.Debug("login terminal input ended", "error", writeErr)
+		}
 	}
 	if result != nil {
 		return result
 	}
 	if finished {
-		return client.WriteFrame(stream, client.TerminalOutputExited{Code: code})
-	}
-	if ctx.Err() != nil && !interruptedWrite {
-		return client.WriteFrame(stream, client.TerminalOutputFailed{
-			Message: "The daemon stopped or handed off; retry Login.",
-		})
+		select {
+		case output <- client.TerminalOutputExited{Code: code}:
+		case <-outputClosed:
+		}
 	}
 	return nil
 }

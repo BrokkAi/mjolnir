@@ -1929,24 +1929,7 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 				return err
 			}
 			defer control.Close()
-			feed, err := listener.Accept()
-			if err != nil {
-				return err
-			}
-			defer feed.Close()
-			request, err := client.ReadFrame[client.RequestEnvelope](feed)
-			if err != nil {
-				return err
-			}
-			if _, ok := request.Action.(client.DaemonActionRuntimeChanges); !ok {
-				return fmt.Errorf("the feed asked %T", request.Action)
-			}
-			close(received)
-			var one [1]byte
-			if read, err := feed.Read(one[:]); read != 0 || err != io.EOF {
-				return fmt.Errorf("the feed connection stayed open: read %d, %v", read, err)
-			}
-			request, err = client.ReadFrame[client.RequestEnvelope](control)
+			request, err := client.ReadFrame[client.RequestEnvelope](control)
 			if err != nil {
 				return err
 			}
@@ -1970,10 +1953,43 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Close()
-	feed, err := client.DaemonClientConnect(ctx, metadata)
+	http, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer http.Close()
+	feed, err := client.NewHttpDaemonClient("http://"+http.Addr().String(), "quota-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServed := make(chan error, 1)
+	go func() {
+		httpServed <- func() error {
+			feed, err := http.Accept()
+			if err != nil {
+				return err
+			}
+			defer feed.Close()
+			request := make([]byte, 4096)
+			count, err := feed.Read(request)
+			if err != nil {
+				return err
+			}
+			if !bytes.HasPrefix(request[:count], []byte("POST /api/v1/runtime/changes ")) {
+				return fmt.Errorf("the feed asked %q", request[:count])
+			}
+			close(received)
+			for {
+				read, err := feed.Read(request)
+				if err == io.EOF && read == 0 {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}()
+	}()
 	// The deadline is QUOTA_REFRESH_WAIT away on a clock the test owns:
 	// firing the timer is tokio's paused clock advanced past it.
 	deadline := make(chan time.Time)
@@ -2004,6 +2020,9 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-httpServed; err != nil {
 		t.Fatal(err)
 	}
 }

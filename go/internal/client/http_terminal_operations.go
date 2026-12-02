@@ -507,7 +507,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 			}
 			result := make(chan sent, 1)
 			go func() {
-				response, err := c.sendOnce(request)
+				response, err := httpSendOnce(c.http, request)
 				result <- sent{response, err}
 			}()
 			// Rust's select is biased towards the end of the body: a body

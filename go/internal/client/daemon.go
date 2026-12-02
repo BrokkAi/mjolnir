@@ -1552,12 +1552,6 @@ type DaemonActionProveIdentity struct {
 	Nonce string `json:"nonce"`
 }
 
-type DaemonActionLoginTerminal struct {
-	ProfileID string `json:"profile_id"`
-	Cols      uint16 `json:"cols"`
-	Rows      uint16 `json:"rows"`
-}
-
 type DaemonActionPing struct{}
 
 // DaemonActionPrepareUpgrade is the frozen upgrade handshake, available from daemon protocol 33
@@ -1581,39 +1575,19 @@ type DaemonActionIdentity struct{}
 
 type DaemonActionStatus struct{}
 
-type DaemonActionAdoptRecovery struct {
-	Request RecoveryAdoptionRequest
-}
-
-type DaemonActionRuntimeChanges struct {
-	Cursor *RuntimeCursor `json:"cursor"`
-	Wait   bool           `json:"wait"`
-	// SubagentParents is a set: sorted and without repeats, as Rust's BTreeSet
-	// serializes.
-	SubagentParents []string `json:"subagent_parents"`
-}
-
 type DaemonActionStop struct{}
 
 func (DaemonActionProveIdentity) isDaemonAction()   {}
-func (DaemonActionLoginTerminal) isDaemonAction()   {}
 func (DaemonActionPing) isDaemonAction()            {}
 func (DaemonActionPrepareUpgrade) isDaemonAction()  {}
 func (DaemonActionUpgradeBlockers) isDaemonAction() {}
 func (DaemonActionIdentity) isDaemonAction()        {}
 func (DaemonActionStatus) isDaemonAction()          {}
-func (DaemonActionAdoptRecovery) isDaemonAction()   {}
-func (DaemonActionRuntimeChanges) isDaemonAction()  {}
 func (DaemonActionStop) isDaemonAction()            {}
 
 func (v DaemonActionProveIdentity) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionProveIdentity
 	return daemonAdjacentStruct("action", "arguments", "prove_identity", plain(v))
-}
-
-func (v DaemonActionLoginTerminal) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionLoginTerminal
-	return daemonAdjacentStruct("action", "arguments", "login_terminal", plain(v))
 }
 
 func (DaemonActionPing) MarshalJSON() ([]byte, error) {
@@ -1636,15 +1610,6 @@ func (DaemonActionStatus) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "status", nil)
 }
 
-func (v DaemonActionAdoptRecovery) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("action", "arguments", "adopt_recovery", v.Request)
-}
-
-func (v DaemonActionRuntimeChanges) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRuntimeChanges
-	return daemonAdjacentStruct("action", "arguments", "runtime_changes", plain(v))
-}
-
 func (DaemonActionStop) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "stop", nil)
 }
@@ -1653,14 +1618,11 @@ func (DaemonActionStop) MarshalJSON() ([]byte, error) {
 // unknown-variant errors.
 var daemonActionVariantNames = []string{
 	"prove_identity",
-	"login_terminal",
 	"ping",
 	"prepare_upgrade",
 	"upgrade_blockers",
 	"identity",
 	"status",
-	"adopt_recovery",
-	"runtime_changes",
 	"stop",
 }
 
@@ -1674,8 +1636,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 	switch name {
 	case "prove_identity":
 		return daemonStructVariant[DaemonActionProveIdentity, DaemonAction](body, "arguments")
-	case "login_terminal":
-		return daemonStructVariant[DaemonActionLoginTerminal, DaemonAction](body, "arguments")
 	case "ping":
 		return DaemonActionPing{}, nil
 	case "prepare_upgrade":
@@ -1686,14 +1646,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return DaemonActionIdentity{}, nil
 	case "status":
 		return DaemonActionStatus{}, nil
-	case "adopt_recovery":
-		var v DaemonActionAdoptRecovery
-		if err := daemonDecodeRequired(body, "arguments", &v.Request); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "runtime_changes":
-		return daemonStructVariant[DaemonActionRuntimeChanges, DaemonAction](body, "arguments")
 	case "stop":
 		return DaemonActionStop{}, nil
 	}
@@ -1795,21 +1747,10 @@ type DaemonReply interface {
 	isDaemonReply()
 }
 
-type DaemonReplyAdoptionInstalled struct {
-	SessionID string `json:"session_id"`
-}
-
-type DaemonReplyAdoptionWaiting struct {
-	Blockers       []string `json:"blockers"`
-	DestroyCommand *string  `json:"destroy_command,omitempty" serde:"default"`
-}
-
 type DaemonReplyIdentityProof struct {
 	// Mac is a JSON array of numbers, as serde writes a Vec<u8>.
 	Mac []byte `json:"mac"`
 }
-
-type DaemonReplyLoginTerminalReady struct{}
 
 type DaemonReplyPong struct{}
 
@@ -1829,46 +1770,15 @@ type DaemonReplyStatus struct {
 	Status DaemonStatus
 }
 
-type DaemonReplyRuntimeChanges struct {
-	Frame RuntimeFrame
-}
-
-// DaemonReplyReplyChunk is one transport fragment of a chunked reply (see
-// DaemonReplyIsChunked); never exposed to consumers. Bytes travel as one
-// base64 string (daemon_reply_fragment.go).
-type DaemonReplyReplyChunk struct {
-	Bytes    []byte `json:"bytes"`
-	Finished bool   `json:"finished"`
-}
-
 type DaemonReplyDone struct{}
 
-func (DaemonReplyAdoptionInstalled) isDaemonReply()  {}
-func (DaemonReplyAdoptionWaiting) isDaemonReply()    {}
-func (DaemonReplyIdentityProof) isDaemonReply()      {}
-func (DaemonReplyLoginTerminalReady) isDaemonReply() {}
-func (DaemonReplyPong) isDaemonReply()               {}
-func (DaemonReplyUpgradePending) isDaemonReply()     {}
-func (DaemonReplyUpgradeBlockers) isDaemonReply()    {}
-func (DaemonReplyIdentity) isDaemonReply()           {}
-func (DaemonReplyStatus) isDaemonReply()             {}
-func (DaemonReplyRuntimeChanges) isDaemonReply()     {}
-func (DaemonReplyReplyChunk) isDaemonReply()         {}
-func (DaemonReplyDone) isDaemonReply()               {}
-
-func (v DaemonReplyAdoptionInstalled) MarshalJSON() ([]byte, error) {
-	type plain DaemonReplyAdoptionInstalled
-	return daemonAdjacentStruct("reply", "value", "adoption_installed", plain(v))
-}
-
-func (v DaemonReplyAdoptionWaiting) MarshalJSON() ([]byte, error) {
-	type plain DaemonReplyAdoptionWaiting
-	return daemonAdjacentStruct("reply", "value", "adoption_waiting", plain(v))
-}
-
-func (DaemonReplyLoginTerminalReady) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("reply", "value", "login_terminal_ready", nil)
-}
+func (DaemonReplyIdentityProof) isDaemonReply()   {}
+func (DaemonReplyPong) isDaemonReply()            {}
+func (DaemonReplyUpgradePending) isDaemonReply()  {}
+func (DaemonReplyUpgradeBlockers) isDaemonReply() {}
+func (DaemonReplyIdentity) isDaemonReply()        {}
+func (DaemonReplyStatus) isDaemonReply()          {}
+func (DaemonReplyDone) isDaemonReply()            {}
 
 func (DaemonReplyPong) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("reply", "value", "pong", nil)
@@ -1890,10 +1800,6 @@ func (v DaemonReplyStatus) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "status", v.Status)
 }
 
-func (v DaemonReplyRuntimeChanges) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "runtime_changes", v.Frame)
-}
-
 func (DaemonReplyDone) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("reply", "value", "done", nil)
 }
@@ -1901,17 +1807,12 @@ func (DaemonReplyDone) MarshalJSON() ([]byte, error) {
 // daemonreplyVariantNames lists the wire names in declaration order, for
 // unknown-variant errors.
 var daemonReplyVariantNames = []string{
-	"adoption_installed",
-	"adoption_waiting",
 	"identity_proof",
-	"login_terminal_ready",
 	"pong",
 	"upgrade_pending",
 	"upgrade_blockers",
 	"identity",
 	"status",
-	"runtime_changes",
-	"reply_chunk",
 	"done",
 }
 
@@ -1923,14 +1824,8 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		return nil, err
 	}
 	switch name {
-	case "adoption_installed":
-		return daemonStructVariant[DaemonReplyAdoptionInstalled, DaemonReply](body, "value")
-	case "adoption_waiting":
-		return daemonStructVariant[DaemonReplyAdoptionWaiting, DaemonReply](body, "value")
 	case "identity_proof":
 		return decodeDaemonReplyIdentityProof(body)
-	case "login_terminal_ready":
-		return DaemonReplyLoginTerminalReady{}, nil
 	case "pong":
 		return DaemonReplyPong{}, nil
 	case "upgrade_pending":
@@ -1953,14 +1848,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 			return nil, err
 		}
 		return v, nil
-	case "runtime_changes":
-		var v DaemonReplyRuntimeChanges
-		if err := daemonDecodeRequired(body, "value", &v.Frame); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "reply_chunk":
-		return decodeDaemonReplyReplyChunk(body)
 	case "done":
 		return DaemonReplyDone{}, nil
 	}
@@ -1989,47 +1876,6 @@ func decodeDaemonReplyIdentityProof(body json.RawMessage) (DaemonReply, error) {
 		return nil, err
 	}
 	return DaemonReplyIdentityProof{Mac: mac}, nil
-}
-
-func (v DaemonReplyReplyChunk) MarshalJSON() ([]byte, error) {
-	bytes, err := replyFragmentSerialize(v.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	type wire struct {
-		Bytes    json.RawMessage `json:"bytes"`
-		Finished bool            `json:"finished"`
-	}
-	return daemonAdjacentStruct("reply", "value", "reply_chunk", wire{Bytes: bytes, Finished: v.Finished})
-}
-
-func decodeDaemonReplyReplyChunk(body json.RawMessage) (DaemonReply, error) {
-	var wire struct {
-		Bytes    json.RawMessage `json:"bytes"`
-		Finished bool            `json:"finished"`
-	}
-	if body == nil {
-		return nil, daemonMissingField("value")
-	}
-	if err := daemonDecodeStruct(body, &wire, false); err != nil {
-		return nil, err
-	}
-	bytes, err := replyFragmentDeserialize(wire.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	return DaemonReplyReplyChunk{Bytes: bytes, Finished: wire.Finished}, nil
-}
-
-// DaemonReplyIsChunked reports the replies that can outgrow one frame. The
-// daemon sends them as DaemonReplyReplyChunk fragments and the client
-// reassembles them.
-func DaemonReplyIsChunked(reply DaemonReply) bool {
-	switch reply.(type) {
-	case DaemonReplyRuntimeChanges:
-		return true
-	}
-	return false
 }
 
 type InterruptAllResult struct {
@@ -2413,53 +2259,6 @@ func ReadFrame[T any](r io.Reader) (T, error) {
 	return value, nil
 }
 
-// ReadResponse reads one reply, reassembling a chunked one before exposing
-// it. All fragments belong to the same response; disconnects discard partial
-// state.
-func ReadResponse(r io.Reader) (ResponseEnvelope, error) {
-	response, err := ReadFrame[ResponseEnvelope](r)
-	if err != nil {
-		return ResponseEnvelope{}, err
-	}
-	if _, chunked := response.Result.Ok.(DaemonReplyReplyChunk); response.Result.Err != nil || !chunked {
-		return response, nil
-	}
-	protocolVersion := response.ProtocolVersion
-	requestID := response.RequestID
-	var body []byte
-	for {
-		if response.ProtocolVersion != protocolVersion || response.RequestID != requestID {
-			return ResponseEnvelope{}, errors.New("daemon crossed reply fragment identities")
-		}
-		chunk, ok := response.Result.Ok.(DaemonReplyReplyChunk)
-		if response.Result.Err != nil || !ok {
-			return ResponseEnvelope{}, errors.New("daemon interrupted a chunked reply")
-		}
-		if len(chunk.Bytes) == 0 {
-			return ResponseEnvelope{}, errors.New("empty reply fragment")
-		}
-		body = append(body, chunk.Bytes...)
-		if chunk.Finished {
-			break
-		}
-		if response, err = ReadFrame[ResponseEnvelope](r); err != nil {
-			return ResponseEnvelope{}, err
-		}
-	}
-	reply, err := UnmarshalDaemonReplyJSON(body)
-	if err != nil {
-		return ResponseEnvelope{}, err
-	}
-	if !DaemonReplyIsChunked(reply) {
-		return ResponseEnvelope{}, errors.New("daemon chunked a reply that is never chunked")
-	}
-	return ResponseEnvelope{
-		ProtocolVersion: protocolVersion,
-		RequestID:       requestID,
-		Result:          DaemonOk(reply),
-	}, nil
-}
-
 // daemonWatch closes stream when ctx ends, as dropping the Rust future that
 // owns an exchange drops its connection. The returned release stops watching
 // and reports whether the stream is still intact; after false the stream is
@@ -2480,7 +2279,8 @@ func daemonAbandon(ctx context.Context, stream net.Conn, release func() bool, er
 	return err
 }
 
-// DaemonClient is one authenticated control connection to a daemon.
+// DaemonClient is the client for daemon management and HTTP endpoint
+// discovery: one authenticated control connection to a daemon.
 type DaemonClient struct {
 	sshLease      *SshLease
 	connector     *DaemonConnector
@@ -2726,7 +2526,7 @@ func (c *DaemonClient) takeStream() (net.Conn, error) {
 
 func (c *DaemonClient) finishExchange(ctx context.Context, stream net.Conn, requestID uint64) (ResponseEnvelope, error) {
 	release := daemonWatch(ctx, stream)
-	response, err := ReadResponse(stream)
+	response, err := ReadFrame[ResponseEnvelope](stream)
 	if err != nil {
 		return ResponseEnvelope{}, daemonAbandon(ctx, stream, release, transportLost(err))
 	}
@@ -2969,66 +2769,18 @@ func (c *DaemonClient) ScanRecovery(ctx context.Context, allInstances bool) (cor
 	return api.ScanRecovery(ctx, allInstances)
 }
 
-// AdoptRecovery runs one adoption on this connection, reporting each wait and
-// the installed session to progress as the daemon streams them.
+// AdoptRecovery runs one adoption, reporting each wait and the installed
+// session to progress as the daemon streams them.
 func (c *DaemonClient) AdoptRecovery(
 	ctx context.Context,
 	adoption RecoveryAdoptionRequest,
 	progress func(RecoveryAdoptionProgress),
 ) error {
-	stream, err := c.takeStream()
+	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	release := daemonWatch(ctx, stream)
-	requestID := c.nextRequestID
-	c.nextRequestID++
-	err = WriteFrame(stream, RequestEnvelope{
-		ProtocolVersion: c.metadata.ProtocolVersion,
-		RequestID:       requestID,
-		Token:           c.metadata.Token,
-		Action:          DaemonActionAdoptRecovery{Request: adoption},
-	})
-	if err != nil {
-		return daemonAbandon(ctx, stream, release, transportLost(err))
-	}
-	for {
-		response, err := ReadResponse(stream)
-		if err != nil {
-			return daemonAbandon(ctx, stream, release, fmt.Errorf(
-				"adoption connection ended before completion; check mj sessions, then rerun recover adopt if needed: %w",
-				transportLost(err)))
-		}
-		if response.ProtocolVersion != c.metadata.ProtocolVersion {
-			return daemonAbandon(ctx, stream, release, errors.New("daemon changed protocol"))
-		}
-		if response.RequestID != requestID {
-			return daemonAbandon(ctx, stream, release,
-				fmt.Errorf("daemon crossed request IDs: expected %d, received %d", requestID, response.RequestID))
-		}
-		if response.Result.Err == nil {
-			switch reply := response.Result.Ok.(type) {
-			case DaemonReplyAdoptionWaiting:
-				progress(RecoveryAdoptionProgressWaiting{Blockers: reply.Blockers, DestroyCommand: reply.DestroyCommand})
-				continue
-			case DaemonReplyAdoptionInstalled:
-				progress(RecoveryAdoptionProgressInstalled{SessionID: reply.SessionID})
-				continue
-			}
-		}
-		if !release() {
-			_ = stream.Close()
-			return ctx.Err()
-		}
-		c.stream = stream
-		if response.Result.Err != nil {
-			return errors.New(*response.Result.Err)
-		}
-		if _, done := response.Result.Ok.(DaemonReplyDone); done {
-			return nil
-		}
-		return fmt.Errorf("unexpected recovery-adoption reply %s", daemonReplyDebug(response.Result.Ok))
-	}
+	return api.AdoptRecovery(ctx, adoption, progress)
 }
 
 func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID, confirmation string, allInstances bool) error {
@@ -3086,9 +2838,11 @@ func (c *DaemonClient) RuntimeChangesForSubagentParents(
 	wait bool,
 	subagentParents []string,
 ) (RuntimeFrame, error) {
-	reply, err := c.Request(ctx, DaemonActionRuntimeChanges{Cursor: cursor, Wait: wait, SubagentParents: subagentParents})
-	matched, err := daemonExpect[DaemonReplyRuntimeChanges](reply, err, "unexpected runtime changes reply")
-	return matched.Frame, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return RuntimeFrame{}, err
+	}
+	return api.RuntimeChangesForSubagentParents(ctx, cursor, wait, subagentParents)
 }
 
 func (c *DaemonClient) SubmitSessionCommand(
@@ -3547,8 +3301,9 @@ const (
 	// policy.
 	OrchestratorsProtocol         = SupervisorsProtocol + 1
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
-	// ProtocolVersion: terminal request-response operations use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 5
+	// ProtocolVersion: terminal operations, including streaming and
+	// interactive requests, use HTTP.
+	ProtocolVersion = preHTTPSessionActionsProtocol + 6
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

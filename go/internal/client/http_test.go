@@ -200,6 +200,201 @@ func httpTestWaitServer(t *testing.T, ctx context.Context, done <-chan error) {
 	}
 }
 
+// httpTestJSONEquals compares body with want as JSON values (Rust compares
+// serde_json Values).
+func httpTestJSONEquals(body []byte, want string) error {
+	var got, expected any
+	if err := json.Unmarshal(body, &got); err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(got, expected) {
+		return fmt.Errorf("body %s, want %s", body, want)
+	}
+	return nil
+}
+
+func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
+	listener := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, listener, nil)
+	reset, err := json.Marshal(RuntimeFrame{Kind: RuntimeFrameResetRequired})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := httpTestServe(func() error {
+		for _, answer := range [][2]string{
+			{"200 OK", string(reset)},
+			{httpTestUnavailable, httpTestHandoff},
+		} {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				return err
+			}
+			if request.line != "POST /api/v1/runtime/changes HTTP/1.1" {
+				request.conn.Close()
+				return fmt.Errorf("request line %q", request.line)
+			}
+			if err := httpTestJSONEquals(request.body, `{"cursor": null, "wait": true, "subagent_parents": ["parent"]}`); err != nil {
+				request.conn.Close()
+				return err
+			}
+			if err := httpTestRespond(request, answer[0], answer[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	changes := func() (RuntimeFrame, error) {
+		return client.RuntimeChangesForSubagentParents(ctx, nil, true, []string{"parent"})
+	}
+	frame, err := changes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Kind != RuntimeFrameResetRequired {
+		t.Fatalf("frame %+v", frame)
+	}
+	if _, err := changes(); !errors.Is(err, DaemonTransportLost{}) {
+		t.Fatalf("error %v is not a lost transport", err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
+func TestAdoptionDispatchesSplitNdjsonProgressBeforeTheFinalResult(t *testing.T) {
+	listener := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, listener, nil)
+	progress := make(chan RecoveryAdoptionProgress, 4)
+	serverDone := httpTestServe(func() error {
+		request, err := httpTestReadRequest(listener)
+		if err != nil {
+			return err
+		}
+		defer request.conn.Close()
+		if request.line != "POST /api/v1/recovery/adopt HTTP/1.1" {
+			return fmt.Errorf("request line %q", request.line)
+		}
+		if _, err := request.conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"event\":\"wait")); err != nil {
+			return err
+		}
+		if _, err := request.conn.Write([]byte("ing\",\"blockers\":[\"active turn\"],\"destroy_command\":\"mj recover destroy\"}\n")); err != nil {
+			return err
+		}
+		switch event := (<-progress).(type) {
+		case RecoveryAdoptionProgressWaiting:
+			if !reflect.DeepEqual(event.Blockers, []string{"active turn"}) {
+				return fmt.Errorf("blockers %q", event.Blockers)
+			}
+			if event.DestroyCommand == nil || *event.DestroyCommand != "mj recover destroy" {
+				return fmt.Errorf("destroy command %v", event.DestroyCommand)
+			}
+		default:
+			return fmt.Errorf("unexpected progress %#v", event)
+		}
+		if _, err := request.conn.Write([]byte("{\"event\":\"installed\",\"session_id\":\"orphan\"}\n")); err != nil {
+			return err
+		}
+		if event, ok := (<-progress).(RecoveryAdoptionProgressInstalled); !ok || event.SessionID != "orphan" {
+			return fmt.Errorf("unexpected progress %#v", event)
+		}
+		_, err = request.conn.Write([]byte("{\"event\":\"done\"}\n"))
+		return err
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := client.AdoptRecovery(ctx, RecoveryAdoptionRequest{
+		SessionID: "orphan",
+		TargetID:  "bare",
+	}, func(event RecoveryAdoptionProgress) { progress <- event })
+	httpTestWaitServer(t, ctx, serverDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
+func TestLoginInputStaysOnTheEndpointThatOpenedTheOutput(t *testing.T) {
+	initial := httpTestListen(t)
+	next := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, initial, next)
+	serverDone := httpTestServe(func() error {
+		output, err := httpTestReadRequest(initial)
+		if err != nil {
+			return err
+		}
+		defer output.conn.Close()
+		if output.line != "POST /api/v1/login-terminal HTTP/1.1" {
+			return fmt.Errorf("request line %q", output.line)
+		}
+		if err := httpTestJSONEquals(output.body, `{"profile_id":"codex","cols":80,"rows":24}`); err != nil {
+			return err
+		}
+		if _, err := output.conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nx-mjolnir-terminal-id: abc123\r\nConnection: close\r\n\r\n{\"Bytes\":[65]}\n")); err != nil {
+			return err
+		}
+		input, err := httpTestReadRequest(initial)
+		if err != nil {
+			return err
+		}
+		if input.line != "POST /api/v1/login-terminal/abc123/input HTTP/1.1" {
+			input.conn.Close()
+			return fmt.Errorf("request line %q", input.line)
+		}
+		if authorization := input.headers.Get("Authorization"); authorization != "Bearer endpoint-secret" {
+			input.conn.Close()
+			return fmt.Errorf("authorization %q", authorization)
+		}
+		if err := httpTestJSONEquals(input.body, `{"Resize":{"cols":120,"rows":40}}`); err != nil {
+			input.conn.Close()
+			return err
+		}
+		if err := httpTestRespond(input, "204 No Content", ""); err != nil {
+			return err
+		}
+		_, err = output.conn.Write([]byte("{\"Exited\":{\"code\":7}}\n"))
+		return err
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	terminal, err := client.OpenLoginTerminal(ctx, "codex", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	client.endpointMu.Lock()
+	client.endpoint = newEndpointState("http://"+next.Addr().String(), "other-secret")
+	client.endpointMu.Unlock()
+	frame, err := terminal.NextOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes, ok := frame.(TerminalOutputBytes); !ok || string(bytes.Bytes) != "A" {
+		t.Fatalf("output %#v", frame)
+	}
+	if err := terminal.SendInput(ctx, TerminalInputResize{Cols: 120, Rows: 40}); err != nil {
+		t.Fatal(err)
+	}
+	frame, err = terminal.NextOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exited, ok := frame.(TerminalOutputExited); !ok || exited.Code != 7 {
+		t.Fatalf("output %#v", frame)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
 func TestInstallMbxExposesHandoffWithoutReplayingTheInstall(t *testing.T) {
 	initial := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, initial, nil)

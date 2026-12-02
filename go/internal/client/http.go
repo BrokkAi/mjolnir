@@ -480,8 +480,10 @@ func (t httpUserAgentTransport) RoundTrip(request *http.Request) (*http.Response
 	return t.inner.RoundTrip(request)
 }
 
-func (c *HttpDaemonClient) sendOnce(request *http.Request) (*http.Response, error) {
-	response, err := c.http.Do(request)
+// httpSendOnce sends request once on client and turns a non-success answer
+// into an HttpApiError.
+func httpSendOnce(client *http.Client, request *http.Request) (*http.Response, error) {
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -509,11 +511,11 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 		return nil, nil, err
 	}
 	if !reconnect || !c.allowReconnect {
-		response, err := c.sendOnce(request)
+		response, err := httpSendOnce(c.http, request)
 		return response, endpoint.sshLease, err
 	}
 	for {
-		response, err := c.sendOnce(request)
+		response, err := httpSendOnce(c.http, request)
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			return response, endpoint.sshLease, err

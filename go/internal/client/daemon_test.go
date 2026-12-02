@@ -244,10 +244,8 @@ func TestAMissingEndpointFileReadsAsAStoppedDaemon(t *testing.T) {
 
 // Hard-won: #1566: a cancelled request left its reply for the next request on a reused daemon connection.
 func TestCancelledRequestCannotReuseACompleteOrPartialResponse(t *testing.T) {
-	// Cancel before the reply, within its length header, within its body,
-	// and between fragments of a chunked response.
-	const betweenFragments = -1
-	for _, prefix := range []int{0, 2, 8, betweenFragments} {
+	// Cancel before the reply, within its length header, and within its body.
+	for _, prefix := range []int{0, 2, 8} {
 		listener, address := daemonTestListener(t)
 		metadata := daemonCancellationMetadata(address)
 		received := make(chan struct{})
@@ -282,24 +280,14 @@ func TestCancelledRequestCannotReuseACompleteOrPartialResponse(t *testing.T) {
 			}
 			frame := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
 			frame = append(frame, body...)
-			written := prefix
-			if prefix == betweenFragments {
-				err := daemonTestRespond(stream, request, DaemonOk[DaemonReply](DaemonReplyReplyChunk{
-					Bytes:    []byte{'{'},
-					Finished: false,
-				}))
-				if err != nil {
-					return err
-				}
-				written = 0
-			} else if _, err := stream.Write(frame[:prefix]); err != nil {
+			if _, err := stream.Write(frame[:prefix]); err != nil {
 				return err
 			}
 			close(received)
 			<-release
 			// Cancellation may already have closed the socket. Either result
 			// is valid; the client must never consume this abandoned reply.
-			_, _ = stream.Write(frame[written:])
+			_, _ = stream.Write(frame[prefix:])
 			return nil
 		})
 		client := daemonTestConnect(t, metadata)
@@ -344,97 +332,6 @@ func (r *daemonTestBlockingReader) Read(buffer []byte) (int, error) {
 	}
 	<-r.unblock
 	return 0, io.ErrClosedPipe
-}
-
-func TestAdoptionProgressKeepsResponseIdentityAndCancelClosesItsConnection(t *testing.T) {
-	for _, cancelAdoption := range []bool{false, true} {
-		listener, address := daemonTestListener(t)
-		metadata := daemonCancellationMetadata(address)
-		release := make(chan struct{})
-		wait := daemonTestServer(t, func() error {
-			stream, err := listener.Accept()
-			if err != nil {
-				return err
-			}
-			defer stream.Close()
-			request, err := ReadFrame[RequestEnvelope](stream)
-			if err != nil {
-				return err
-			}
-			if _, ok := request.Action.(DaemonActionAdoptRecovery); !ok {
-				return fmt.Errorf("expected an adoption, got %T", request.Action)
-			}
-			destroy := "mj recover destroy"
-			err = daemonTestRespond(stream, request, DaemonOk[DaemonReply](DaemonReplyAdoptionWaiting{
-				Blockers:       []string{"current turn"},
-				DestroyCommand: &destroy,
-			}))
-			if err != nil {
-				return err
-			}
-			if cancelAdoption {
-				return daemonTestExpectEOF(stream)
-			}
-			<-release
-			err = daemonTestRespond(stream, request, DaemonOk[DaemonReply](DaemonReplyAdoptionInstalled{SessionID: "orphan"}))
-			if err != nil {
-				return err
-			}
-			return daemonTestRespond(stream, request, DaemonOk[DaemonReply](DaemonReplyDone{}))
-		})
-		client := daemonTestConnect(t, metadata)
-		var installedNotice *string
-		type waiting struct {
-			blockers []string
-			destroy  *string
-		}
-		observed := make(chan waiting, 4)
-		ctx, cancel := context.WithCancel(context.Background())
-		result := make(chan error, 1)
-		go func() {
-			result <- client.AdoptRecovery(ctx, RecoveryAdoptionRequest{
-				SessionID: "orphan",
-				TargetID:  "podman",
-			}, func(event RecoveryAdoptionProgress) {
-				switch event := event.(type) {
-				case RecoveryAdoptionProgressWaiting:
-					observed <- waiting{blockers: event.Blockers, destroy: event.DestroyCommand}
-				case RecoveryAdoptionProgressInstalled:
-					sessionID := event.SessionID
-					installedNotice = &sessionID
-				}
-			})
-		}()
-		select {
-		case err := <-result:
-			t.Fatalf("adoption ended before its boundary: %v", err)
-		case message := <-observed:
-			if !reflect.DeepEqual(message.blockers, []string{"current turn"}) ||
-				message.destroy == nil || *message.destroy != "mj recover destroy" {
-				t.Fatalf("progress %+v", message)
-			}
-		}
-		if cancelAdoption {
-			cancel()
-			<-result
-		} else {
-			close(release)
-			if err := <-result; err != nil {
-				t.Fatal(err)
-			}
-		}
-		cancel()
-		if cancelAdoption != (installedNotice == nil) {
-			t.Fatalf("cancel %v: installed notice %v", cancelAdoption, installedNotice)
-		}
-		if installedNotice != nil && *installedNotice != "orphan" {
-			t.Fatalf("installed %q", *installedNotice)
-		}
-		if (client.stream == nil) != cancelAdoption {
-			t.Fatalf("cancel %v: connection kept %v", cancelAdoption, client.stream != nil)
-		}
-		wait()
-	}
 }
 
 // Only a connection that dropped after the request was sent is marked as a

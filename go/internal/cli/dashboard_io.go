@@ -23,7 +23,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -935,7 +934,7 @@ const runtimeConfirmationMissing = "The operation was saved, but the runtime fee
 
 // awaitingRuntime is Rust's `DashboardIoUpdate::awaiting_runtime`: whether
 // update refers to objects the runtime feed has not delivered yet.
-func awaitingRuntime(update dashboardIoUpdate, ctrl *controller.Controller) bool {
+func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.State) bool {
 	panic("unported: mj-cli/src/dashboard/io.rs awaiting_runtime")
 }
 

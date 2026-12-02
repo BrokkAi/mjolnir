@@ -1,14 +1,11 @@
 // Port of mj-client/src/daemon/login_terminal.rs.
 
-// Dedicated login terminal framing, shared by every placement.
+// Login terminal messages shared by the HTTP client and PTY runner.
 
 package client
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
-	"net"
 )
 
 // TerminalInput is what a client sends a login terminal. Externally tagged
@@ -136,28 +133,4 @@ func UnmarshalTerminalOutputJSON(data []byte) (TerminalOutput, error) {
 		return TerminalOutputFailed{Message: message}, nil
 	}
 	return nil, daemonUnknownVariant(name, []string{"Bytes", "Exited", "Failed"})
-}
-
-// LoginTerminal owns the placement lease until the dedicated terminal
-// closes.
-type LoginTerminal struct {
-	Stream    net.Conn
-	Connector *DaemonConnector
-}
-
-// LoginTerminal consumes a dedicated client; ordinary control traffic must
-// use another connection.
-func (c *DaemonClient) LoginTerminal(ctx context.Context, profileID string, cols, rows uint16) (*LoginTerminal, error) {
-	reply, err := c.Request(ctx, DaemonActionLoginTerminal{ProfileID: profileID, Cols: cols, Rows: rows})
-	if err != nil {
-		return nil, err
-	}
-	if _, ready := reply.(DaemonReplyLoginTerminalReady); !ready {
-		return nil, fmt.Errorf("unexpected login terminal reply %s", daemonReplyDebug(reply))
-	}
-	stream, err := c.takeStream()
-	if err != nil {
-		return nil, err
-	}
-	return &LoginTerminal{Stream: stream, Connector: c.connector}, nil
 }
