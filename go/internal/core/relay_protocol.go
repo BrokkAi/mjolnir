@@ -413,6 +413,12 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "install_attachment"
 	case RelayRequestReadAttachment:
 		return "read_attachment"
+	case RelayRequestFileAttachmentPresent:
+		return "file_attachment_present"
+	case RelayRequestInstallFileAttachment:
+		return "install_file_attachment"
+	case RelayRequestReadFileAttachment:
+		return "read_file_attachment"
 	case RelayRequestCpuUsage:
 		return "cpu_usage"
 	case RelayRequestCredentialState:
@@ -504,6 +510,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayGuardianReviewProtocol
 	case RelayRequestAttachmentPresent, RelayRequestInstallAttachment, RelayRequestReadAttachment:
 		return 8
+	case RelayRequestFileAttachmentPresent, RelayRequestInstallFileAttachment, RelayRequestReadFileAttachment:
+		return RelayFileAttachmentProtocol
 	case RelayRequestStopBackgroundTask:
 		return 9
 	case RelayRequestSubagentRequests, RelayRequestCompleteSubagentRequest:
@@ -1782,6 +1790,43 @@ func (v RelayRequestReadAttachment) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_attachment", plain(v))
 }
 
+type RelayRequestFileAttachmentPresent struct {
+	Reference FileAttachmentRef `json:"reference"`
+}
+
+func (RelayRequestFileAttachmentPresent) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestFileAttachmentPresent.
+func (v RelayRequestFileAttachmentPresent) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestFileAttachmentPresent
+	return relayAdjacentJSON("method", "params", "file_attachment_present", plain(v))
+}
+
+type RelayRequestInstallFileAttachment struct {
+	Reference FileAttachmentRef `json:"reference"`
+	Data      string            `json:"data"`
+}
+
+func (RelayRequestInstallFileAttachment) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestInstallFileAttachment.
+func (v RelayRequestInstallFileAttachment) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestInstallFileAttachment
+	return relayAdjacentJSON("method", "params", "install_file_attachment", plain(v))
+}
+
+type RelayRequestReadFileAttachment struct {
+	Reference FileAttachmentRef `json:"reference"`
+}
+
+func (RelayRequestReadFileAttachment) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReadFileAttachment.
+func (v RelayRequestReadFileAttachment) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestReadFileAttachment
+	return relayAdjacentJSON("method", "params", "read_file_attachment", plain(v))
+}
+
 // Add hidden background context attached to the next real prompt.
 // This mutates only the relay-private snapshot and is never projected as
 // conversation history.
@@ -2353,6 +2398,9 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"attachment_present":              relayRequiredVariant[RelayRequestAttachmentPresent, RelayRequest](),
 	"install_attachment":              relayRequiredVariant[RelayRequestInstallAttachment, RelayRequest](),
 	"read_attachment":                 relayRequiredVariant[RelayRequestReadAttachment, RelayRequest](),
+	"file_attachment_present":         relayRequiredVariant[RelayRequestFileAttachmentPresent, RelayRequest](),
+	"install_file_attachment":         relayRequiredVariant[RelayRequestInstallFileAttachment, RelayRequest](),
+	"read_file_attachment":            relayRequiredVariant[RelayRequestReadFileAttachment, RelayRequest](),
 	"install_prompt_context":          relayRequiredVariant[RelayRequestInstallPromptContext, RelayRequest](),
 	"project_memory_snapshot":         relayRequiredVariant[RelayRequestProjectMemorySnapshot, RelayRequest](),
 	"install_project_memory_snapshot": relayRequiredVariant[RelayRequestInstallProjectMemorySnapshot, RelayRequest](),

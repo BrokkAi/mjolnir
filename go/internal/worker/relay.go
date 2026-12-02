@@ -184,6 +184,9 @@ type RelayCell struct {
 	mu       sync.Mutex
 	relay    *DurableRelay
 	released *relayReleaseWatch
+	// preparationWriter is the gate a harness preparation holds while it
+	// writes the worker's harness files. Rust keeps it on Unix only.
+	preparationWriter *preparationGate
 	// guardian holds the worker's pending guardian reviews for the daemon,
 	// across relay connections. Rust keeps it on Unix only, where the live
 	// guardian relay is served.
@@ -207,7 +210,12 @@ func (w *relayReleaseWatch) bump() {
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
-	return &RelayCell{relay: relay, released: &relayReleaseWatch{changed: make(chan struct{})}, guardian: &GuardianEndpoint{}}
+	return &RelayCell{
+		relay:             relay,
+		released:          &relayReleaseWatch{changed: make(chan struct{})},
+		preparationWriter: &preparationGate{},
+		guardian:          &GuardianEndpoint{},
+	}
 }
 
 // Lock takes the relay for a possible change. Unlock the guard to release

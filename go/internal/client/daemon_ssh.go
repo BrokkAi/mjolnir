@@ -634,7 +634,7 @@ func proveStream(ctx context.Context, stream net.Conn, token string) (bool, erro
 	if err != nil {
 		return false, daemonAbandon(ctx, stream, release, err)
 	}
-	response, err := ReadResponse(stream)
+	response, err := ReadFrame[ResponseEnvelope](stream)
 	if err != nil {
 		return false, daemonAbandon(ctx, stream, release, err)
 	}

@@ -1019,21 +1019,16 @@ func transcribeRecording(ctx context.Context, preferredProfile, path string) (st
 	if err != nil {
 		return "", err
 	}
-	file, err := os.Open(path)
+	defer daemon.Close()
+	audio, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
-	reply, err := daemon.UploadAndConsume(ctx, file, func(blob string) client.DaemonAction {
-		return client.DaemonActionTranscribeAudio{PreferredProfile: preferredProfile, Blob: blob}
-	})
+	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return "", err
 	}
-	if transcription, ok := reply.(client.DaemonReplyTranscription); ok {
-		return transcription.Text, nil
-	}
-	return "", fmt.Errorf("unexpected transcription reply: %s", client.DaemonReplyDebug(reply))
+	return api.TranscribeAudio(ctx, preferredProfile, audio)
 }
 
 func appendDictation(prefix string, transcript string) string {

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	acp "github.com/BrokkAi/acp-go/schema/unstable"
 )
 
 func transcriptTestTextChunk(text string, messageID *string) json.RawMessage {
@@ -41,6 +43,24 @@ func transcriptTestSourcedUserEntry(stableID, text string) ChatEntry {
 		}},
 	}}
 	return entry
+}
+
+func TestTranscriptFileAttachmentUsesFilenameWithoutInternalURI(t *testing.T) {
+	reference, err := NewFileAttachmentRef([]byte("%PDF"), "report.pdf", "application/pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := json.Marshal(reference.ContentBlock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := MaterializedContentText([]json.RawMessage{block}); got != "[file: report.pdf]" {
+		t.Fatalf("materialized %q", got)
+	}
+	broken := acp.ContentBlock{ResourceLink: &acp.ResourceLink{Name: "broken", URI: reference.URI()}}
+	if got, ok := ContentBlockText(&broken); !ok || got != "[invalid file attachment]" {
+		t.Fatalf("broken link %q, %v", got, ok)
+	}
 }
 
 func TestOnlyMessagesTheUserWroteAreUserAuthored(t *testing.T) {

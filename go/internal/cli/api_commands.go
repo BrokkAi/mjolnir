@@ -3574,7 +3574,11 @@ func apiToken(ctx context.Context) error {
 		return err
 	}
 	defer daemon.Close()
-	credential, err := daemon.APICredential(ctx)
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	credential, err := api.APICredential(ctx)
 	if err != nil {
 		return err
 	}
@@ -4047,7 +4051,7 @@ const quotaRefreshWait = 120 * time.Second
 // original connection.
 func pumpQuotaFeed(
 	ctx context.Context,
-	daemon *client.DaemonClient,
+	daemon *client.HttpDaemonClient,
 	cursor *client.RuntimeCursor,
 	metadata client.RuntimeMetadata,
 	deadline time.Time,
@@ -4063,13 +4067,12 @@ func pumpQuotaFeed(
 // flight when it fires is abandoned, which drops the feed's connection.
 func pumpQuotaFeedUntil(
 	ctx context.Context,
-	daemon *client.DaemonClient,
+	daemon *client.HttpDaemonClient,
 	cursor *client.RuntimeCursor,
 	metadata client.RuntimeMetadata,
 	expired <-chan time.Time,
 	done func(*client.RuntimeMetadata) bool,
 ) (*client.RuntimeCursor, client.RuntimeMetadata, error) {
-	defer daemon.Close()
 	type answer struct {
 		frame client.RuntimeFrame
 		err   error
@@ -4091,7 +4094,7 @@ func pumpQuotaFeedUntil(
 		case result = <-answered:
 			cancel()
 		case <-expired:
-			// Cancelling drops the connection, which ends the exchange.
+			// Cancelling abandons the request, which drops its connection.
 			cancel()
 			<-answered
 			return cursor, metadata, nil
@@ -4143,7 +4146,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 		if err := daemon.RefreshQuota(ctx); err != nil {
 			return err
 		}
-		feed, err := client.ConnectExisting(ctx)
+		feed, err := daemon.HTTP(ctx)
 		if err != nil {
 			return err
 		}
@@ -4167,7 +4170,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 			if err := daemon.ProbeQuotaProfiles(ctx, probe, false); err != nil {
 				return err
 			}
-			feed, err := client.ConnectExisting(ctx)
+			feed, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}

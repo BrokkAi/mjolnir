@@ -118,6 +118,30 @@ func (c *HttpDaemonClient) UploadAttachment(ctx context.Context, id string, byte
 	return answer.Attachment, nil
 }
 
+// uploadedFile is the reply to a file attachment upload.
+type uploadedFile struct {
+	File core.FileAttachmentRef `json:"file"`
+}
+
+func (v *uploadedFile) UnmarshalJSON(data []byte) error {
+	type plain uploadedFile
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+func (c *HttpDaemonClient) UploadFileAttachment(ctx context.Context, id, filename string, bytes []byte, mimeType string) (core.FileAttachmentRef, error) {
+	path, err := sessionPath(id, "/attachments?mode=file")
+	if err != nil {
+		return core.FileAttachmentRef{}, err
+	}
+	headers := http.Header{}
+	headers.Set("x-mjolnir-filename", percentEncode(filename))
+	answer, err := HttpPostBytes[uploadedFile](ctx, c, path, bytes, mimeType, headers)
+	if err != nil {
+		return core.FileAttachmentRef{}, err
+	}
+	return answer.File, nil
+}
+
 func (c *HttpDaemonClient) StartTurnReview(ctx context.Context, id string) error {
 	path, err := sessionPath(id, "/review")
 	if err != nil {

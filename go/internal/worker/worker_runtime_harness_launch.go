@@ -266,8 +266,10 @@ func resolveRelativePathEntries(path string, cwd string) (string, error) {
 // freezeNodeEntrypoints keeps Mjolnir's JavaScript entrypoints independent
 // of project-selected Node shims. Provider launch APIs accept an executable
 // path, so those get a private launcher rather than depending on the
-// bridge's PATH again.
-func freezeNodeEntrypoints(ctx context.Context, root string, launch *PreparedHarnessLaunch) error {
+// bridge's PATH again. The launchers go in setup, the directory of the
+// launch's Git setup generation; the caller owns it until this returns, even
+// when the preparation stopped waiting.
+func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHarnessLaunch) error {
 	bridgeUsesNode, err := usesEnvNode(ctx, launch.Spec.Command)
 	if err != nil {
 		return err
@@ -315,7 +317,7 @@ func freezeNodeEntrypoints(ctx context.Context, root string, launch *PreparedHar
 		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, launch.Spec.Command)
 		launch.Spec.Command = node
 	}
-	root = filepath.Join(root, "node-entrypoints")
+	root := filepath.Join(setup, "node-entrypoints")
 	type launcher struct {
 		name string
 		path string

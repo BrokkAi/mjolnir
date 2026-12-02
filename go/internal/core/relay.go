@@ -248,7 +248,9 @@ const (
 	// 89 includes verified delegated parent instructions in guardian
 	// requests.
 	RelayGuardianParentInstructionsProtocol uint32 = 89
-	RelayProtocolVersion                    uint32 = RelayGuardianParentInstructionsProtocol
+	// 90 adds file attachment transfers and prompt references.
+	RelayFileAttachmentProtocol uint32 = 90
+	RelayProtocolVersion        uint32 = RelayFileAttachmentProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

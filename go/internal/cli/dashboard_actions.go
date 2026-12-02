@@ -161,15 +161,13 @@ func spawnWebRequest(context *dashboardContext, action tui.DashboardAction) {
 	panic("unported: mj-cli/src/dashboard/actions.rs spawn_web_request")
 }
 
-func lifecycleMoveOutcome(reply client.DaemonReply) (core.MoveOutcome, error) {
+func lifecycleMoveOutcome(reply client.LifecycleCompletion) (core.MoveOutcome, error) {
 	panic("unported: mj-cli/src/dashboard/actions.rs lifecycle_move_outcome")
 }
 
 func spawnNotificationDismissal(context *dashboardContext, action tui.DashboardAction) {
 	panic("unported: mj-cli/src/dashboard/actions.rs spawn_notification_dismissal")
 }
-
-// The test-only dispatch_restart is declared with the tests.
 
 // requestNotificationDismissal asks the daemon to dismiss one session's
 // notification; the single and the workspace-wide dismissal both send it.

@@ -2386,7 +2386,7 @@ func TestDuplicateImageCommandIsIdempotentAfterAttachmentLoss(t *testing.T) {
 	rtNoErr(store.Install(&reference, bytes))
 	// core's attachment module reads the unstable ACP schema; a relay prompt
 	// is the stable one. Both share the wire form, so the block crosses by
-	// its JSON, as core's relayPromptHasAttachmentReferences does.
+	// its JSON, as core's relayPromptAsUnstable does.
 	var block schema.ContentBlock
 	rtNoErr(json.Unmarshal(rtMust(json.Marshal(reference.ContentBlock())), &block))
 	command := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{block}}

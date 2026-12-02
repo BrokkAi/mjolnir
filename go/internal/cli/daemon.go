@@ -1053,48 +1053,6 @@ func pingDaemon(ctx context.Context, daemon *client.DaemonClient) error {
 	return nil
 }
 
-// WaitForWebAccess waits for the web access publication that owns all local
-// API connection details: advertised URL, listener address, and certificate
-// pin. It answers only client.WebViewerAccessReady.
-func WaitForWebAccess(ctx context.Context, daemon *client.DaemonClient) (client.WebViewerAccess, error) {
-	return waitForWebAccessWithTimeout(ctx, daemon, startTimeout)
-}
-
-// errWebViewerTimeout is the error of a web viewer that did not become
-// ready in time (Rust's Elapsed under its context).
-var errWebViewerTimeout = errors.New("timed out waiting for the web viewer to become ready: deadline has elapsed")
-
-func waitForWebAccessWithTimeout(ctx context.Context, daemon *client.DaemonClient, timeout time.Duration) (client.WebViewerAccess, error) {
-	timed, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	elapsed := func(err error) error {
-		if ctx.Err() == nil && errors.Is(timed.Err(), context.DeadlineExceeded) {
-			return errWebViewerTimeout
-		}
-		return err
-	}
-	for {
-		access, err := daemon.WebAccess(timed)
-		if err != nil {
-			return nil, elapsed(err)
-		}
-		switch access := access.(type) {
-		case client.WebViewerAccessReady:
-			return access, nil
-		case client.WebViewerAccessStarting:
-			if err := sleepContext(timed, client.RetryDelay); err != nil {
-				return nil, elapsed(err)
-			}
-		case client.WebViewerAccessFailed:
-			return nil, fmt.Errorf("the web viewer failed to start: %s", access.Message)
-		case client.WebViewerAccessUnavailable:
-			return nil, fmt.Errorf("the web viewer is unavailable: %s", access.Message)
-		default:
-			return nil, fmt.Errorf("unexpected web viewer access %s", access)
-		}
-	}
-}
-
 // daemonBuild is how the running daemon's build stands against this
 // client's.
 type daemonBuild struct {
@@ -3061,17 +3019,18 @@ func observeAttachment(ctx context.Context, clientID string) (DaemonPresence, er
 		return nil, err
 	}
 	defer daemon.Close()
-	reply, err := daemon.RequestSingle(ctx, client.DaemonActionAttach{ClientID: clientID})
+	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	switch reply.(type) {
-	case client.DaemonReplyDone:
-		return DaemonPresenceAttached{}, nil
-	case client.DaemonReplyUpgradePending:
-		return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
+	attached, err := api.TryAttach(ctx, clientID)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("unexpected attach reply %s", client.DaemonReplyDebug(reply))
+	if attached {
+		return DaemonPresenceAttached{}, nil
+	}
+	return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
 }
 
 // UpgradeTarget is the newer build an upgraded daemon runs.

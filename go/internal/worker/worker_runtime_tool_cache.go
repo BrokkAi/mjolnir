@@ -169,7 +169,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	// The existing Git shell hook restores this after bash login files reset
 	// PATH. Keep a single BASH_ENV owner, including its user-supplied hook.
 	environment["MJ_BUILD_TOOL_BIN"] = bin
-	return shellEnvironmentConfigure(core.Join(private, "shell-env"), environment)
+	return shellEnvironmentConfigureIfNeeded(core.Join(private, "shell-env"), environment)
 }
 
 // toolCacheSplitPaths is Rust's std::env::split_paths on Unix: every entry

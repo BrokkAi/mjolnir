@@ -17,6 +17,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -75,7 +76,12 @@ func encodeSegment(segment string) (string, error) {
 	if segment == "" || segment == "." || segment == ".." {
 		return "", errors.New("invalid API path segment")
 	}
-	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
+	return percentEncode(segment), nil
+}
+
+// percentEncode is value form-urlencoded with spaces as %20.
+func percentEncode(value string) string {
+	return strings.ReplaceAll(core.FormURLEncode(value), "+", "%20")
 }
 
 func proofMAC(token, nonce string) hash.Hash {
@@ -211,7 +217,9 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		response.Header.Get("x-mj-upgrade") == "pending"
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, err
+		// reqwest reports a failed read of the error body as a
+		// reqwest::Error, a failure of the transport.
+		return nil, TransportError{Err: err}
 	}
 	var decoded struct {
 		Error *string `json:"error"`
@@ -232,6 +240,25 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		Message:       message,
 		handoffHeader: handoffHeader,
 	}, nil
+}
+
+// TransportError marks a failure reading a response body. With a failed
+// send (net/http's *url.Error) it is what reqwest calls a reqwest::Error: the
+// exchange failed, not the daemon's answer.
+type TransportError struct{ Err error }
+
+func (e TransportError) Error() string { return e.Err.Error() }
+func (e TransportError) Unwrap() error { return e.Err }
+
+// IsTransportError reports whether err's chain holds a transport failure,
+// as Rust's `error.is::<reqwest::Error>()` does: a failed send or a failed
+// read of an error body. A failed read or decode of a success body in
+// httpJSON is not marked, where Rust's is a reqwest::Error; no caller asks
+// this question of such a result.
+func IsTransportError(err error) bool {
+	var sent *url.Error
+	var body TransportError
+	return errors.As(err, &sent) || errors.As(err, &body)
 }
 
 // NewHttpDaemonClient builds a client of baseURL that sends token as its
@@ -460,8 +487,10 @@ func (t httpUserAgentTransport) RoundTrip(request *http.Request) (*http.Response
 	return t.inner.RoundTrip(request)
 }
 
-func (c *HttpDaemonClient) sendOnce(request *http.Request) (*http.Response, error) {
-	response, err := c.http.Do(request)
+// httpSendOnce sends request once on client and turns a non-success answer
+// into an HttpApiError.
+func httpSendOnce(client *http.Client, request *http.Request) (*http.Response, error) {
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -489,11 +518,11 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 		return nil, nil, err
 	}
 	if !reconnect || !c.allowReconnect {
-		response, err := c.sendOnce(request)
+		response, err := httpSendOnce(c.http, request)
 		return response, endpoint.sshLease, err
 	}
 	for {
-		response, err := c.sendOnce(request)
+		response, err := httpSendOnce(c.http, request)
 		var failure *HttpApiError
 		if !errors.As(err, &failure) || !failure.IsHandoff() {
 			return response, endpoint.sshLease, err
@@ -536,6 +565,25 @@ func jsonBody(method, path string, body any) (*httpRequest, error) {
 		return nil, err
 	}
 	return &httpRequest{method: method, path: path, body: encoded, contentType: "application/json"}, nil
+}
+
+// httpUnit is Rust's `()` as a reply: serde_json reads it only from null.
+type httpUnit struct{}
+
+func (*httpUnit) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) != "null" {
+		return fmt.Errorf("invalid type: %s, expected unit", data)
+	}
+	return nil
+}
+
+// daemonBody decodes a reply as the daemon's TCP replies were decoded
+// (daemonDecodeValue), which fills sealed interfaces and collections of
+// them.
+type daemonBody[T any] struct{ value T }
+
+func (v *daemonBody[T]) UnmarshalJSON(data []byte) error {
+	return daemonDecodeValue(data, &v.value)
 }
 
 func HttpGetJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (T, error) {

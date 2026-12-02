@@ -104,19 +104,39 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 	return next
 }
 
-// relayAttachmentReferences is mj_core::attachment::references for a prompt
-// in the stable ACP schema. The attachment module reads the unstable schema;
-// the two share the wire form, so the prompt crosses by its JSON.
-func relayAttachmentReferences(prompt []acpschema.ContentBlock) ([]core.AttachmentRef, error) {
+// relayVerifyPromptAttachments reads every image and file a prompt in the
+// stable ACP schema references from the worker's store. The attachment module
+// reads the unstable schema; the two share the wire form, so the prompt
+// crosses by its JSON.
+func relayVerifyPromptAttachments(root string, prompt []acpschema.ContentBlock) error {
 	encoded, err := json.Marshal(prompt)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var unstable []acpunstable.ContentBlock
 	if err := json.Unmarshal(encoded, &unstable); err != nil {
-		return nil, err
+		return err
 	}
-	return core.References(unstable)
+	store := core.AttachmentStoreWorker(root)
+	references, err := core.References(unstable)
+	if err != nil {
+		return err
+	}
+	for i := range references {
+		if _, err := store.Read(&references[i]); err != nil {
+			return err
+		}
+	}
+	files, err := core.FileReferences(unstable)
+	if err != nil {
+		return err
+	}
+	for i := range files {
+		if _, err := store.ReadFile(&files[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
@@ -775,16 +795,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 	}
 	if prompt, ok := command.(core.RelayCommandPrompt); ok {
-		references, err := relayAttachmentReferences(prompt.Prompt)
-		if err == nil {
-			store := core.AttachmentStoreWorker(r.root)
-			for i := range references {
-				if _, err = store.Read(&references[i]); err != nil {
-					break
-				}
-			}
-		}
-		if err != nil {
+		if err := relayVerifyPromptAttachments(r.root, prompt.Prompt); err != nil {
 			return invalidRequest(err.Error())
 		}
 	}

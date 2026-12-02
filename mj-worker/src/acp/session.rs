@@ -70,9 +70,11 @@ async fn settle_prompt_steer_response(
                 .into(),
         }
     } else if response.stop_reason == StopReason::Cancelled {
-        RuntimeEvent::SteerReturned {
+        RuntimeEvent::CommandInterrupted {
             request_id,
-            queued_command_id,
+            reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+            message: "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review"
+                .into(),
         }
     } else {
         RuntimeEvent::SteerApplied {
@@ -1254,6 +1256,7 @@ pub(super) async fn serve_session(
                 let stall_policy = spec.stall_policy.unwrap_or_else(turn_stall_policy);
                 let login_fingerprint = spec.login_identity.snapshot().1;
                 record_prompt_use(&opened, events).await?;
+                let prompt_started_at = tokio::time::Instant::now();
                 let mut prompt: ActivePrompt = Box::pin(
                     connection
                         .send_request(PromptRequest::new(session_id.clone(), prompt))
@@ -1270,6 +1273,7 @@ pub(super) async fn serve_session(
                 let mut mode_restoration: Option<PlanModeRestoration<'_>> = None;
                 let mut prompt_running = true;
                 let mut cancel_deadline = None;
+                let mut cancel_send_outcome: Option<String> = None;
                 let mut pending_steer: Option<PendingSteer> = None;
                 let mut accumulated_usage = None;
                 let mut completed_steer_response: Option<PromptResponse> = None;
@@ -1609,6 +1613,22 @@ pub(super) async fn serve_session(
                             )
                             .await;
                         }, if cancel_deadline.is_some() => {
+                            let facts = turn_stall_facts(spec);
+                            let now_ms = mj_core::clock::epoch_millis();
+                            tracing::warn!(
+                                harness = ?spec.harness,
+                                session_id = %session_id,
+                                request_id = %request_id,
+                                prompt_elapsed_ms = prompt_started_at.elapsed().as_millis() as u64,
+                                updates_received = agent_output_count.get().saturating_sub(updates_before),
+                                silent_ms = ?facts.last_acp_activity_at_ms.map(|last| now_ms.saturating_sub(last)),
+                                tools_in_flight = ?facts.tools_in_flight.iter().map(|tool| (
+                                    tool.tool_call_id.as_str(), tool.status, now_ms.saturating_sub(tool.started_at_ms),
+                                )).collect::<Vec<_>>(),
+                                pending_steer = ?pending_steer.as_ref().map(|steer| steer.request_id.as_str()),
+                                cancel_send = cancel_send_outcome.as_deref().unwrap_or("unknown"),
+                                "ACP cancel was not acknowledged within timeout; restarting bridge"
+                            );
                             emit_runtime_event(
                                 events,
                                 RuntimeEvent::Warning {
@@ -1640,7 +1660,8 @@ pub(super) async fn serve_session(
                                 } else {
                                     implementation_rx.close(); approved_plan = None; implementation_deadline = None;
                                     return_preparing_steer(events, &mut pending_steer, &mut steering_deadline).await?;
-                                    apply_cancel(connection, &session_id, cancel_id, events, terminals, pending_elicitations).await?;
+                                    let send_err = apply_cancel(connection, &session_id, cancel_id, events, terminals, pending_elicitations).await?;
+                                    cancel_send_outcome = Some(match send_err { None => "ok".into(), Some(err) => format!("err: {err}") });
                                     cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_ACK_TIMEOUT);
                                 }
                             }
@@ -1693,7 +1714,8 @@ pub(super) async fn serve_session(
                                     }
                                 } else {
                                     return_preparing_steer(events, &mut pending_steer, &mut steering_deadline).await?;
-                                    apply_cancel(connection, &session_id, cancel_id, events, terminals, pending_elicitations).await?;
+                                    let send_err = apply_cancel(connection, &session_id, cancel_id, events, terminals, pending_elicitations).await?;
+                                    cancel_send_outcome = Some(match send_err { None => "ok".into(), Some(err) => format!("err: {err}") });
                                     if cancel_deadline.is_none() {
                                         cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_ACK_TIMEOUT);
                                     }
@@ -1789,6 +1811,7 @@ pub(super) async fn serve_session(
                                     implementation_rx.close(); approved_plan = None; implementation_deadline = None;
                                     let outcome = cancel_prompt_turn(connection, &session_id, terminals, pending_elicitations)
                                         .map_err(|error| format!("cancel ACP prompt: {error}"));
+                                    cancel_send_outcome = Some(match &outcome { Ok(()) => "ok".into(), Err(err) => format!("err: {err}") });
                                     permission.cancel();
                                     if outcome.is_ok() && cancel_deadline.is_none() {
                                         cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_ACK_TIMEOUT);

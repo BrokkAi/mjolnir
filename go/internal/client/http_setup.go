@@ -1,0 +1,257 @@
+// Port of mj-client/src/http/setup.rs.
+
+package client
+
+import (
+	"context"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type RunFirstRunSetupRequest struct {
+	ProjectDirectory *string `json:"project_directory"`
+}
+
+func (v RunFirstRunSetupRequest) MarshalJSON() ([]byte, error) {
+	type plain RunFirstRunSetupRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *RunFirstRunSetupRequest) UnmarshalJSON(data []byte) error {
+	type plain RunFirstRunSetupRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type SaveSetupRequest struct {
+	Original string `json:"original"`
+	Updated  string `json:"updated"`
+}
+
+func (v SaveSetupRequest) MarshalJSON() ([]byte, error) {
+	type plain SaveSetupRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *SaveSetupRequest) UnmarshalJSON(data []byte) error {
+	type plain SaveSetupRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type RecoverWebViewerRequest struct {
+	Action WebViewerRecovery `json:"action"`
+}
+
+func (v RecoverWebViewerRequest) MarshalJSON() ([]byte, error) {
+	type plain RecoverWebViewerRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *RecoverWebViewerRequest) UnmarshalJSON(data []byte) error {
+	type plain RecoverWebViewerRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type SaveSpinnerStyleRequest struct {
+	Style core.SpinnerStyle `json:"style"`
+}
+
+func (v SaveSpinnerStyleRequest) MarshalJSON() ([]byte, error) {
+	type plain SaveSpinnerStyleRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *SaveSpinnerStyleRequest) UnmarshalJSON(data []byte) error {
+	type plain SaveSpinnerStyleRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type SetQuotaPreferencesRequest struct {
+	Prefer []string `json:"prefer"`
+}
+
+func (v SetQuotaPreferencesRequest) MarshalJSON() ([]byte, error) {
+	type plain SetQuotaPreferencesRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *SetQuotaPreferencesRequest) UnmarshalJSON(data []byte) error {
+	type plain SetQuotaPreferencesRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type ProbeQuotaProfilesRequest struct {
+	ProfileIDs []string `json:"profile_ids"`
+	Forced     bool     `json:"forced"`
+}
+
+func (v ProbeQuotaProfilesRequest) MarshalJSON() ([]byte, error) {
+	type plain ProbeQuotaProfilesRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *ProbeQuotaProfilesRequest) UnmarshalJSON(data []byte) error {
+	type plain ProbeQuotaProfilesRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type SubagentOptionsRequest struct {
+	Profile string       `json:"profile"`
+	Model   *string      `json:"model"`
+	Config  *core.Config `json:"config"`
+}
+
+func (v SubagentOptionsRequest) MarshalJSON() ([]byte, error) {
+	type plain SubagentOptionsRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *SubagentOptionsRequest) UnmarshalJSON(data []byte) error {
+	type plain SubagentOptionsRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type WarmProfileCapabilitiesRequest struct {
+	Config core.Config `json:"config"`
+}
+
+func (v WarmProfileCapabilitiesRequest) MarshalJSON() ([]byte, error) {
+	type plain WarmProfileCapabilitiesRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *WarmProfileCapabilitiesRequest) UnmarshalJSON(data []byte) error {
+	type plain WarmProfileCapabilitiesRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type RenameProfileRequest struct {
+	OldID string `json:"old_id"`
+	NewID string `json:"new_id"`
+}
+
+func (v RenameProfileRequest) MarshalJSON() ([]byte, error) {
+	type plain RenameProfileRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *RenameProfileRequest) UnmarshalJSON(data []byte) error {
+	type plain RenameProfileRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+type RenameTargetRequest struct {
+	OldID string `json:"old_id"`
+	NewID string `json:"new_id"`
+}
+
+func (v RenameTargetRequest) MarshalJSON() ([]byte, error) {
+	type plain RenameTargetRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *RenameTargetRequest) UnmarshalJSON(data []byte) error {
+	type plain RenameTargetRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+func (c *HttpDaemonClient) Config(ctx context.Context) (core.Config, error) {
+	body, err := HttpGetJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/configuration")
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) FirstRunSetupDue(ctx context.Context) (bool, error) {
+	return HttpGetJSON[bool](ctx, c, "/api/v1/setup/first-run/due")
+}
+
+func (c *HttpDaemonClient) RunFirstRunSetup(ctx context.Context, projectDirectory *string) (*FirstRunSetupReport, error) {
+	body, err := HttpPostJSON[daemonBody[*FirstRunSetupReport]](ctx, c, "/api/v1/setup/first-run",
+		RunFirstRunSetupRequest{ProjectDirectory: projectDirectory})
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
+	body, err := HttpPostEmpty[daemonBody[[]string]](ctx, c, "/api/v1/setup/doctor")
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) SaveSetup(ctx context.Context, original, updated string) (core.Config, error) {
+	body, err := HttpPostJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/save", SaveSetupRequest{Original: original, Updated: updated})
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) APICredential(ctx context.Context) (string, error) {
+	return HttpGetJSON[string](ctx, c, "/api/v1/terminal/api-credential")
+}
+
+func (c *HttpDaemonClient) WebAccess(ctx context.Context) (WebViewerAccess, error) {
+	body, err := HttpGetJSON[daemonBody[WebViewerAccess]](ctx, c, "/api/v1/terminal/web-viewer/access")
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) RecoverWebViewer(ctx context.Context, action WebViewerRecovery) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/web-viewer/recover", RecoverWebViewerRequest{Action: action})
+	return err
+}
+
+func (c *HttpDaemonClient) InspectWebListener(ctx context.Context) ([]WebListenerProcess, error) {
+	body, err := HttpGetJSON[daemonBody[[]WebListenerProcess]](ctx, c, "/api/v1/terminal/web-viewer/listeners")
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) SaveSpinnerStyle(ctx context.Context, style core.SpinnerStyle) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/spinner-style", SaveSpinnerStyleRequest{Style: style})
+	return err
+}
+
+func (c *HttpDaemonClient) SetQuotaPreferences(ctx context.Context, prefer []string) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/quota/preferences", SetQuotaPreferencesRequest{Prefer: prefer})
+	return err
+}
+
+func (c *HttpDaemonClient) CheckAvailability(ctx context.Context) error {
+	_, err := HttpPostEmpty[httpUnit](ctx, c, "/api/v1/terminal/availability/check")
+	return err
+}
+
+func (c *HttpDaemonClient) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
+	body, err := HttpGetJSON[daemonBody[[]core.HostCapacityRow]](ctx, c, "/api/v1/terminal/capacity")
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) RefreshCapacity(ctx context.Context) error {
+	_, err := HttpPostEmpty[httpUnit](ctx, c, "/api/v1/terminal/capacity/refresh")
+	return err
+}
+
+func (c *HttpDaemonClient) RefreshQuota(ctx context.Context) error {
+	_, err := HttpPostEmpty[httpUnit](ctx, c, "/api/v1/terminal/quota/refresh")
+	return err
+}
+
+func (c *HttpDaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/quota/probe",
+		ProbeQuotaProfilesRequest{ProfileIDs: profileIDs, Forced: forced})
+	return err
+}
+
+func (c *HttpDaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, config *core.Config) (core.SubagentOptions, error) {
+	body, err := HttpPostJSON[daemonBody[core.SubagentOptions]](ctx, c, "/api/v1/terminal/subagent-options",
+		SubagentOptionsRequest{Profile: profile, Model: model, Config: config})
+	return body.value, err
+}
+
+func (c *HttpDaemonClient) WarmProfileCapabilities(ctx context.Context, config core.Config) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/profile-capabilities/warm",
+		WarmProfileCapabilitiesRequest{Config: config})
+	return err
+}
+
+func (c *HttpDaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/setup/profiles/rename", RenameProfileRequest{OldID: oldID, NewID: newID})
+	return err
+}
+
+func (c *HttpDaemonClient) RenameTarget(ctx context.Context, oldID, newID string) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/setup/targets/rename", RenameTargetRequest{OldID: oldID, NewID: newID})
+	return err
+}

@@ -1,5 +1,4 @@
-// Small, pure formatters shared by the conversation surfaces. Times are shown
-// in the browser's own locale; durations and sizes are language-neutral.
+// Small, pure formatters shared by the conversation surfaces.
 
 /** `850` → `0.9s`, `12_400` → `12s`, `63_000` → `1m 3s`. */
 export function formatDuration(ms: number): string {
@@ -9,16 +8,6 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
   return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
-/** A clock time such as `14:03`. */
-export function formatClock(ms: number | null | undefined): string | null {
-  if (ms === null || ms === undefined || !Number.isFinite(ms)) return null;
-  try {
-    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return null;
-  }
 }
 
 /** `1536` → `1.5 KB`. */

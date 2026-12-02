@@ -12,7 +12,7 @@ import { pendingLocalPrompts } from './conversationData';
 import type { ConversationScroll } from './useConversationScroll';
 import { ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
-import { formatClock } from './format';
+import { TranscriptDayProvider, TranscriptTimestamp } from './TranscriptTimestamp';
 
 /**
  * The single transcript scroller. Nothing here positions itself with inline
@@ -63,7 +63,6 @@ interface HistoryRowProps {
 function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
   const assistant = item.role === 'Agent' || item.role === 'agent';
   const message = item.role === 'Message' || item.role === 'message';
-  const clock = formatClock(item.recorded_at_ms);
   const [detailOpen, setDetailOpen] = useState(false);
   // History entries carry no update sequence; their detail does not change.
   const { detail, loading, error, retry } = useToolDetail(
@@ -88,7 +87,7 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
           <span className={`min-w-0 flex-1 font-medium text-fg ${detailOpen ? 'whitespace-normal break-words' : 'truncate'}`}>
             {historyRoleLabel(item)}
           </span>
-          {clock && <time className="shrink-0 tabular-nums">{clock}</time>}
+          <TranscriptTimestamp ms={item.recorded_at_ms} />
           <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${detailOpen ? 'rotate-180' : ''}`} />
         </button>
         {detailOpen && (
@@ -116,7 +115,7 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
             {detailOpen ? 'Hide detail' : 'Full detail'}
           </button>
         )}
-        {clock && <time className="ml-auto tabular-nums">{clock}</time>}
+        <TranscriptTimestamp ms={item.recorded_at_ms} className="ml-auto tabular-nums" />
       </header>
       {assistant ? (
         <MarkdownContent text={item.text} compact />
@@ -174,7 +173,11 @@ function EmptyFeed() {
   );
 }
 
-export function TranscriptFeed({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
+export function TranscriptFeed(props: TranscriptFeedProps) {
+  return <TranscriptDayProvider><TranscriptFeedContent {...props} /></TranscriptDayProvider>;
+}
+
+function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
   const entries = cached.orderedIds
     .map(id => cached.entriesById[id])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));

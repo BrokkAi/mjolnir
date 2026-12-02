@@ -159,8 +159,8 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	if version != "<--version>\n" {
 		t.Fatalf("condition failed: %q", version)
 	}
-	// Git setup and tool setup must replace the one owned shell hook, never
-	// source each other in a cycle when the worker is prepared again.
+	// Tool setup reuses the Git hook, which restores both tool paths and
+	// keeps sourcing the user hook exactly once after re-preparation.
 	userHook := filepath.Join(root, "user bash env")
 	toolCacheMust(t, os.WriteFile(userHook, []byte("if [ -n \"${USER_HOOK_SEEN:-}\" ]; then exit 99; fi\nexport USER_HOOK_SEEN=yes\n"), 0o666))
 	env["BASH_ENV"] = userHook
@@ -169,6 +169,9 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	toolCacheMust(t, toolCachePrepare(checkout, env))
 	toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
 	toolCacheMust(t, toolCachePrepare(checkout, env))
+	if env["MJ_SESSION_BASH_ENV"] != gitHook {
+		t.Fatalf("MJ_SESSION_BASH_ENV = %q, want %q", env["MJ_SESSION_BASH_ENV"], gitHook)
+	}
 	env["PATH"] = "/usr/bin:/bin"
 	output, err = toolCacheTestRun(checkout, env, "bash", "-c", "printf '%s\\n' \"$USER_HOOK_SEEN\"; bazel --version")
 	toolCacheMust(t, err)

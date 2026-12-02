@@ -11,27 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
-
-// fetchTransportError marks a failure reading the fetched body, which with
-// a failed send (a *url.Error) is what reqwest calls a connect, request,
-// body or decode error: the transport, not the daemon's answer, failed.
-type fetchTransportError struct{ err error }
-
-func (e fetchTransportError) Error() string { return e.err.Error() }
-func (e fetchTransportError) Unwrap() error { return e.err }
-
-// isFetchTransportFailure is whether err's chain holds a transport failure.
-func isFetchTransportFailure(err error) bool {
-	var sent *url.Error
-	var body fetchTransportError
-	return errors.As(err, &sent) || errors.As(err, &body)
-}
 
 // fetch copies a path from the session's target, following a daemon
 // replacement: after a handoff or a broken transport to a daemon that was
@@ -47,7 +32,7 @@ func (c *apiClient) fetch(ctx context.Context, session, path string, list bool) 
 		if err == nil {
 			return fetched, nil
 		}
-		transportFailed := isFetchTransportFailure(err)
+		transportFailed := client.IsTransportError(err)
 		explicitShutdown := isDaemonHandoff(err)
 		if !explicitShutdown && (!transportFailed || current.instance == nil) {
 			return nil, err
@@ -144,7 +129,7 @@ func spoolFetchedBody(file io.Writer, body io.Reader) (int64, error) {
 			return received, nil
 		}
 		if readErr != nil {
-			return received, fmt.Errorf("read the fetched path: %w", fetchTransportError{err: readErr})
+			return received, fmt.Errorf("read the fetched path: %w", client.TransportError{Err: readErr})
 		}
 	}
 }

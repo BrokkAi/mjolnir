@@ -9006,3 +9006,131 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 		t.Fatalf("drain = %#v", answer)
 	}
 }
+
+func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *testing.T) {
+	temp := t.TempDir()
+	relayRoot := filepath.Join(temp, "relay")
+	relay := runtimeRelayCell(t, relayRoot, "1.0.0")
+	server, client := runtimeRelayPair(t)
+	wakes := newDispatchWakeChannel()
+	fatal, _ := fatalReports()
+	serving := core.Spawn(func() error {
+		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
+	})
+	lines := bufio.NewReader(client)
+	exchange := func(protocolVersion uint32, request core.RelayRequest) core.RelayResponseBody {
+		t.Helper()
+		return runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
+			RequestID:       "file-test",
+			ProtocolVersion: protocolVersion,
+			Request:         request,
+		}).Body
+	}
+
+	data := bytes.Repeat(func() []byte {
+		pattern := make([]byte, 256)
+		for i := range pattern {
+			pattern[i] = byte(i)
+		}
+		return pattern
+	}(), 300)
+	reference, err := core.NewFileAttachmentRef(data, "input.bin", "application/octet-stream")
+	runtimeRelayMust(t, err)
+	// core's attachment module reads the unstable ACP schema; a relay prompt
+	// is the stable one. Both share the wire form, so the block crosses by
+	// its JSON.
+	var block acpschema.ContentBlock
+	encodedBlock, err := json.Marshal(reference.ContentBlock())
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, json.Unmarshal(encodedBlock, &block))
+	present := core.RelayRequestFileAttachmentPresent{Reference: reference}
+	install := core.RelayRequestInstallFileAttachment{Reference: reference, Data: base64.StdEncoding.EncodeToString(data)}
+	read := core.RelayRequestReadFileAttachment{Reference: reference}
+	submit := core.RelayRequestSubmit{
+		CommandID: "file-only",
+		Command:   core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{block}},
+	}
+	for _, request := range []core.RelayRequest{present, install, read, submit} {
+		if body, ok := exchange(core.RelayFileAttachmentProtocol-1, request).(core.RelayResponseBodyError); !ok {
+			t.Fatalf("protocol 89 accepted %T: %#v", request, body)
+		}
+	}
+	protocol := core.RelayFileAttachmentProtocol
+	if body := exchange(protocol, present); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentPresent{Present: false},
+	})) {
+		t.Fatalf("present before install: %#v", body)
+	}
+	if body := exchange(protocol, install); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentInstalled{},
+	})) {
+		t.Fatalf("install: %#v", body)
+	}
+	if body := exchange(protocol, present); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentPresent{Present: true},
+	})) {
+		t.Fatalf("present after install: %#v", body)
+	}
+	body := exchange(protocol, read)
+	ok, isOk := body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("expected downloaded file: %#v", body)
+	}
+	downloaded, isData := ok.Payload.(core.RelayResponsePayloadAttachmentData)
+	if !isData {
+		t.Fatalf("expected downloaded file: %#v", body)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(downloaded.Data)
+	runtimeRelayMust(t, err)
+	if !bytes.Equal(decoded, data) {
+		t.Fatal("the file did not round-trip")
+	}
+	locked := relay.Lock()
+	latest := locked.LatestOrdinal()
+	locked.Unlock()
+	if latest != 0 {
+		t.Fatalf("file traffic was journaled: latest ordinal %d", latest)
+	}
+	body = exchange(protocol, submit)
+	if ok, isOk := body.(core.RelayResponseBodyOk); !isOk {
+		t.Fatalf("submit: %#v", body)
+	} else if _, accepted := ok.Payload.(core.RelayResponsePayloadAccepted); !accepted {
+		t.Fatalf("submit: %#v", body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serving, "relay client")
+
+	events, eventRx := runtimeEventChannel()
+	commands := newCommandChannel(1)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	defer stop()
+	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	attachments, isAttachments := runtimeRelayCommandWithin(t, commands, ioTimeout).(CommandRequestPromptAttachments)
+	if !isAttachments {
+		t.Fatal("file-only prompt skipped attachment dispatch")
+	}
+	if attachments.RequestID != "file-only" {
+		t.Fatalf("request id %q", attachments.RequestID)
+	}
+	if attachments.Root != relayRoot {
+		t.Fatalf("root %q, want %q", attachments.Root, relayRoot)
+	}
+	prompt, err := resolveAttachments(attachments.Root, attachments.Prompt)
+	runtimeRelayMust(t, err)
+	path := filepath.Join(attachments.Root, "attachments/files", reference.Sha256[:16], "input.bin")
+	expected := fmt.Sprintf("Attached file: input.bin (application/octet-stream, 75.0 KiB) at %s", path)
+	got, err := json.Marshal(prompt)
+	runtimeRelayMust(t, err)
+	want, err := json.Marshal([]acpschema.ContentBlock{{Text: &acpschema.TextContent{Text: expected}}})
+	runtimeRelayMust(t, err)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("resolved prompt %s, want %s", got, want)
+	}
+	if written := runtimeRelayReadFile(t, path); !bytes.Equal(written, data) {
+		t.Fatal("the materialized file differs")
+	}
+
+	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
+	events.close()
+	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+}

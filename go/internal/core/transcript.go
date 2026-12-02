@@ -1672,6 +1672,13 @@ func ContentBlockText(content *acp.ContentBlock) (string, bool) {
 	case content.Audio != nil:
 		return "[audio]", true
 	case content.ResourceLink != nil:
+		reference, err := FileReference(content.ResourceLink)
+		switch {
+		case err != nil:
+			return "[invalid file attachment]", true
+		case reference != nil:
+			return fmt.Sprintf("[file: %s]", reference.Filename), true
+		}
 		return fmt.Sprintf("[%s](%s)", content.ResourceLink.Name, content.ResourceLink.URI), true
 	case content.Resource != nil:
 		switch resource := content.Resource.Resource; {

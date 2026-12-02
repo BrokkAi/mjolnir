@@ -405,7 +405,17 @@ func (s lifecycleSubmission) submit(
 	daemonClient *client.DaemonClient,
 	request client.SessionLifecycleRequest,
 ) (client.LifecycleReceipt, error) {
-	receipt, err := daemonClient.StartSessionLifecycle(ctx, request)
+	return s.submitReceipt(func() (client.LifecycleReceipt, error) {
+		return daemonClient.StartSessionLifecycle(ctx, request)
+	})
+}
+
+// submitReceipt runs request, which submits the lifecycle operation, and
+// releases the guard once the daemon has accepted it.
+func (s lifecycleSubmission) submitReceipt(
+	request func() (client.LifecycleReceipt, error),
+) (client.LifecycleReceipt, error) {
+	receipt, err := request()
 	if err != nil {
 		return client.LifecycleReceipt{}, err
 	}
@@ -702,7 +712,7 @@ func followCreateWait(
 	ctx context.Context,
 	sessionID string,
 	cancelled *atomic.Bool,
-	connect func(ctx context.Context) (*client.DaemonClient, error),
+	wait func(ctx context.Context) error,
 ) (daemon.LifecycleSuccess, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs follow_create_wait")
 }
@@ -799,6 +809,9 @@ func spawnDashboardRestoreSession(
 // machineRequest: each disposable read owns a connection. Superseding the
 // input closes that connection, allowing the daemon to stop its executor
 // and reap its children.
-func machineRequest(action client.DaemonAction, cancelled *atomic.Bool) (client.DaemonReply, error) {
+func machineRequest[T any](
+	cancelled *atomic.Bool,
+	send func(ctx context.Context, http *client.HttpDaemonClient) (T, error),
+) (T, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs machine_request")
 }

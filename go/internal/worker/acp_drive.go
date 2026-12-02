@@ -2004,7 +2004,7 @@ type PendingSteer struct {
 	drop context.CancelFunc
 }
 
-// resolveAttachments loads the attached images a prompt references. The
+// resolveAttachments loads the attachments a prompt references. The
 // attachment store reads prompts as the unstable ACP schema; the two schemas
 // share the wire form, so the prompt crosses by its JSON.
 func resolveAttachments(root string, prompt []schema.ContentBlock) ([]schema.ContentBlock, error) {

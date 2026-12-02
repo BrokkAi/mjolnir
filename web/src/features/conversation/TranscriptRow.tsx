@@ -11,7 +11,7 @@ import type { BrowserTranscriptEntry, TranscriptDisclosure } from '../../api/typ
 import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
 import { STREAM_MARKDOWN_INTERVAL_MS } from './useConversationScroll';
-import { formatClock } from './format';
+import { TranscriptTimestamp } from './TranscriptTimestamp';
 
 /**
  * One transcript row. The parent keys rows by the entry's durable identity and
@@ -57,16 +57,6 @@ function isErrorTone(tone: string): boolean {
 function StreamingMarkdown({ text }: { text: string }) {
   const throttled = useThrottledValue(text, STREAM_MARKDOWN_INTERVAL_MS);
   return <MarkdownContent text={throttled} />;
-}
-
-function Clock({ ms }: { ms: number | null }) {
-  const text = formatClock(ms);
-  if (!text) return null;
-  return (
-    <time className="shrink-0 tabular-nums" dateTime={new Date(ms as number).toISOString()}>
-      {text}
-    </time>
-  );
 }
 
 function Disclosure({ disclosure, onBeforeExpand }: { disclosure: TranscriptDisclosure; onBeforeExpand: () => void }) {
@@ -141,7 +131,7 @@ function AssistantRow({
           <LoaderCircle className="size-3 animate-spin text-accent" aria-label="Streaming" />
         )}
         <span className="ml-auto" />
-        <Clock ms={entry.recorded_at_ms} />
+        <TranscriptTimestamp ms={entry.recorded_at_ms} />
       </header>
       {isStreaming ? <StreamingMarkdown text={text} /> : <MarkdownContent text={text} />}
       <Disclosures disclosures={entry.disclosures ?? []} onBeforeExpand={onBeforeExpand} />
@@ -171,7 +161,7 @@ function MessageRow({ entry, onBeforeExpand, rowRef }: {
         <span className={`min-w-0 flex-1 font-medium text-fg ${open ? 'whitespace-normal break-words' : 'truncate'}`}>
           {roleLabel(entry)}
         </span>
-        <Clock ms={entry.recorded_at_ms} />
+        <TranscriptTimestamp ms={entry.recorded_at_ms} />
         <ChevronDown aria-hidden className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
@@ -190,7 +180,7 @@ function UserRow({ entry, rowRef }: { entry: BrowserTranscriptEntry; rowRef?: Re
       <article className="max-w-[85%] min-w-0 rounded-2xl rounded-br-sm border border-line border-r-2 border-r-accent/70 bg-raised px-3 py-2">
         <header className="mb-0.5 flex items-center justify-end gap-2 text-[10.5px] text-muted">
           <span className="font-medium">{entry.generated ? 'Mjolnir' : roleLabel(entry)}</span>
-          <Clock ms={entry.recorded_at_ms} />
+          <TranscriptTimestamp ms={entry.recorded_at_ms} />
         </header>
         <MarkdownContent text={entryText(entry)} compact />
       </article>
@@ -266,7 +256,7 @@ function SystemDisclosure({ disclosure, recordedAtMs, onBeforeExpand }: {
             </span>
           ))}
         </span>
-        <Clock ms={recordedAtMs} />
+        <TranscriptTimestamp ms={recordedAtMs} />
         <ChevronDown aria-hidden className={`mt-0.5 size-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && disclosure.body.length > 0 && (
@@ -302,7 +292,7 @@ function SystemRow({ entry, onBeforeExpand, rowRef }: {
         {entry.glyph || '—'}
       </span>
       <span className="whitespace-pre-wrap break-words">{entryText(entry)}</span>
-      <Clock ms={entry.recorded_at_ms} />
+      <TranscriptTimestamp ms={entry.recorded_at_ms} />
     </article>
   );
 }
@@ -321,7 +311,7 @@ function ErrorRow({
       <header className="mb-1 flex items-center gap-2 text-[11px] text-danger">
         <AlertTriangle className="size-3.5" aria-hidden />
         <span className="font-medium">{roleLabel(entry)}</span>
-        <Clock ms={entry.recorded_at_ms} />
+        <TranscriptTimestamp ms={entry.recorded_at_ms} />
       </header>
       <div className="whitespace-pre-wrap break-words text-[13px] text-fg">{entryText(entry)}</div>
       <Disclosures disclosures={entry.disclosures ?? []} onBeforeExpand={onBeforeExpand} />
@@ -343,7 +333,7 @@ function PlanRow({
       <header className="mb-1 flex items-center gap-2 text-[11px] text-accent">
         <ListChecks className="size-3.5" aria-hidden />
         <span className="font-medium">{roleLabel(entry)}</span>
-        <Clock ms={entry.recorded_at_ms} />
+        <TranscriptTimestamp ms={entry.recorded_at_ms} />
       </header>
       <MarkdownContent text={entryText(entry)} compact />
       <Disclosures disclosures={entry.disclosures ?? []} onBeforeExpand={onBeforeExpand} />

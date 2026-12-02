@@ -424,22 +424,9 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 			},
 		}
 		wait := runBeside(t, func() {
-			stream := serveContainerReadiness(t, ready, identity)
-			if stream == nil {
-				return
+			if stream := serveContainerReadiness(t, ready, identity); stream != nil {
+				stream.Close()
 			}
-			defer stream.Close()
-			request, ok := readRequest(t, stream)
-			if !ok {
-				return
-			}
-			if _, isAccess := request.Action.(client.DaemonActionWebViewerAccess); !isAccess {
-				t.Errorf("expected WebViewerAccess, got %#v", request.Action)
-				return
-			}
-			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyWebViewerAccess{
-				Access: client.WebViewerAccessUnavailable{Message: "viewer disabled"},
-			}))
 		})
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		opened, err := connectOrStartHolding(bounded, startup)
@@ -450,7 +437,7 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 			stale := identity
 			stale.InstanceID = "old"
 			_, staleErr := apiClientConnectTo(bounded, opened, &stale)
-			if staleErr == nil || !strings.Contains(staleErr.Error(), "viewer disabled") {
+			if staleErr == nil || !strings.Contains(staleErr.Error(), "restart the daemon") {
 				err = fmt.Errorf("a stale identity connected directly: %v", staleErr)
 			}
 		}

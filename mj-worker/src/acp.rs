@@ -916,6 +916,7 @@ async fn run_bridge(
                 )
             }
         })?;
+    let child_pid = child.id();
     let stdin = child.stdin.take().context("ACP bridge stdin unavailable")?;
     let stdout = child
         .stdout
@@ -966,6 +967,11 @@ async fn run_bridge(
     let opened_now = opened.lock().expect("opened session lock poisoned").clone();
     let planned_reload = matches!(&result, Ok(Some(SessionRestart::ReloadLaunchConfig { .. })));
     let mut retirement_error = None;
+    let mut retirement = if child_reaped {
+        "exited_before_shutdown".to_owned()
+    } else {
+        "not_restarted".to_owned()
+    };
     let restarting = matches!(&result, Ok(Some(_))) || (result.is_err() && opened_now.is_some());
     // Dropping the transport closes the supervisor's stdin. Give it time to
     // terminate and reap the complete bridge process group before killing the
@@ -976,6 +982,7 @@ async fn run_bridge(
         if restarting {
             let exited = match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
                 Ok(Ok(status)) => {
+                    retirement = format!("exited:{status}");
                     if planned_reload && !status.success() {
                         retirement_error = Some(anyhow!(
                             "ACP supervisor did not confirm bridge retirement: {status}"
@@ -984,6 +991,7 @@ async fn run_bridge(
                     true
                 }
                 Ok(Err(error)) => {
+                    retirement = format!("wait_error:{error};killed");
                     if planned_reload {
                         retirement_error =
                             Some(anyhow!("wait for retiring ACP supervisor: {error}"));
@@ -993,6 +1001,7 @@ async fn run_bridge(
                     false
                 }
                 Err(_) => {
+                    retirement = "killed_after_5s_timeout".to_owned();
                     if planned_reload {
                         retirement_error = Some(anyhow!(
                             "ACP supervisor timed out before confirming bridge retirement"
@@ -1075,6 +1084,21 @@ async fn run_bridge(
             String::new()
         }
     };
+    if matches!(&result, Ok(Some(SessionRestart::Resume(_))))
+        || (result.is_err() && opened_now.is_some())
+    {
+        tracing::warn!(
+            harness = ?spec.harness,
+            session_id = ?opened_now.as_ref().map(|opened| &opened.native_session_id),
+            child_pid = ?child_pid,
+            retirement = %retirement,
+            restart_reason = if result.is_err() { "bridge_error" } else { "forced_resume" },
+            error = ?result.as_ref().err().map(|error| format!("{error:#}")),
+            stderr_bytes = stderr_tail.len(),
+            stderr_tail = actionable_stderr_tail(&stderr_tail).as_deref().unwrap_or(""),
+            "ACP bridge retired before restart"
+        );
+    }
     if !restarting && let Some(stderr_tail) = actionable_stderr_tail(&stderr_tail) {
         result = result
             .map_err(|error| error.context(format!("{BRIDGE_STDERR_CONTEXT}\n{stderr_tail}")));

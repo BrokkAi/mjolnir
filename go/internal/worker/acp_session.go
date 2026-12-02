@@ -961,7 +961,7 @@ func (s *servedSession) serve() (SessionRestart, error) {
 			prompt, err := resolveAttachments(attachments.Root, attachments.Prompt)
 			if err != nil {
 				if err := s.reject(core.OutcomeReasonCommandFailed, attachments.RequestID,
-					"could not load attached images: "+err.Error()); err != nil {
+					"could not load prompt attachments: "+err.Error()); err != nil {
 					return nil, err
 				}
 				continue

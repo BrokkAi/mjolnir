@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -15,14 +17,14 @@ func (c *HttpDaemonClient) PreflightNewSession(ctx context.Context, request *New
 }
 
 func (c *HttpDaemonClient) CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (core.PathCompletion, error) {
-	// serde_json's json! object writes its keys sorted, as Go's map
-	// encoding does.
-	body := map[string]any{"prefix": prefix, "kind": kind}
+	// serde_json is built with preserve_order here, so Rust's json! object
+	// keeps its keys in insertion order; a Go map would sort them.
+	body := jsonvalue.Object{{Key: "prefix", Value: prefix}, {Key: "kind", Value: kind}}
 	switch host := host.(type) {
 	case core.CompletionHostTarget:
-		body["target_id"] = host.ID
+		body.Set("target_id", host.ID)
 	case core.CompletionHostMachine:
-		body["machine"] = host.Machine
+		body.Set("machine", host.Machine)
 	}
 	return HttpPostJSON[core.PathCompletion](ctx, c, "/api/v1/paths/complete", body)
 }
@@ -54,7 +56,7 @@ func (c *HttpDaemonClient) CreateProject(ctx context.Context, sources []string) 
 		sources = []string{}
 	}
 	created, err := HttpPostJSON[createdProject](ctx, c, "/api/v1/bundles",
-		map[string]any{"sources": sources, "include_project": true})
+		jsonvalue.Object{{Key: "sources", Value: sources}, {Key: "include_project", Value: true}})
 	if err != nil {
 		return core.SavedProject{}, err
 	}
@@ -77,7 +79,8 @@ func (c *HttpDaemonClient) GitIdentity(ctx context.Context) (GitIdentity, error)
 }
 
 func (c *HttpDaemonClient) SetGitIdentity(ctx context.Context, name, email string) (GitIdentity, error) {
-	return HttpPostJSON[GitIdentity](ctx, c, "/api/v1/git-identity", map[string]any{"name": name, "email": email})
+	return HttpPostJSON[GitIdentity](ctx, c, "/api/v1/git-identity",
+		jsonvalue.Object{{Key: "name", Value: name}, {Key: "email", Value: email}})
 }
 
 func (c *HttpDaemonClient) PrepareMoveSession(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
