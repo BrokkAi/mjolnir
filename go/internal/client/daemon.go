@@ -112,6 +112,56 @@ func MetadataPath() string {
 	return filepath.Join(core.DataDir(), "daemon.json")
 }
 
+// APIEndpointMetadata is the daemon's loopback HTTP API, published in
+// api-endpoint.json. Unknown fields are accepted, so a future daemon can add
+// some.
+type APIEndpointMetadata struct {
+	Address         netip.AddrPort `json:"address"`
+	Token           string         `json:"token"`
+	Pid             uint32         `json:"pid"`
+	InstanceID      string         `json:"instance_id"`
+	ProtocolVersion uint32         `json:"protocol_version"`
+}
+
+func (v APIEndpointMetadata) MarshalJSON() ([]byte, error) {
+	type plain APIEndpointMetadata
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *APIEndpointMetadata) UnmarshalJSON(data []byte) error {
+	type plain APIEndpointMetadata
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
+func APIEndpointPath() string {
+	return APIEndpointPathIn(core.DataDir())
+}
+
+func APIEndpointPathIn(dir string) string {
+	return filepath.Join(dir, "api-endpoint.json")
+}
+
+// ReadAPIEndpoint reads the loopback API endpoint; nil when the daemon has
+// published none.
+func ReadAPIEndpoint() (*APIEndpointMetadata, error) {
+	return ReadAPIEndpointFrom(APIEndpointPath())
+}
+
+func ReadAPIEndpointFrom(path string) (*APIEndpointMetadata, error) {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var endpoint APIEndpointMetadata
+	if err := json.Unmarshal(body, &endpoint); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &endpoint, nil
+}
+
 // DaemonContainerEnv is the environment variable naming the container a
 // daemon was launched in.
 const DaemonContainerEnv = core.DaemonContainerEnv
@@ -5514,6 +5564,8 @@ func (c *DaemonClient) replace(next *DaemonClient) {
 	c.Close()
 	*c = *next
 }
+
+func (c *DaemonClient) Pid() uint32 { return c.metadata.Pid }
 
 // Connector is the connector-owned SSH origin; never inferred from
 // daemon-host placement.

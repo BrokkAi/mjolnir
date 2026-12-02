@@ -225,7 +225,7 @@ func apiClientConnect(ctx context.Context) (*apiClient, error) {
 		}
 		instanceID := identity.InstanceID
 		daemonReady := time.Since(started)
-		connected, err := apiClientConnectTo(ctx, daemon)
+		connected, err := apiClientConnectTo(ctx, daemon, &identity)
 		daemon.Close()
 		if err == nil {
 			// A slow command after a handoff has to say whether it waited
@@ -282,10 +282,36 @@ func apiClientConnectRunning(ctx context.Context) (*apiClient, error) {
 		return nil, err
 	}
 	defer daemon.Close()
-	return apiClientConnectTo(ctx, daemon)
+	identity, err := daemon.Identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return apiClientConnectTo(ctx, daemon, &identity)
 }
 
-func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient) (*apiClient, error) {
+func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identity *client.DaemonIdentity) (*apiClient, error) {
+	if connector := daemon.Connector(); (connector == nil || !connector.IsSSH()) &&
+		identity.Placement.Kind == client.DaemonPlacementKindHost {
+		endpoint, err := client.ReadAPIEndpoint()
+		if err != nil {
+			return nil, err
+		}
+		if endpoint != nil && endpoint.Pid == daemon.Pid() && endpoint.InstanceID == identity.InstanceID {
+			baseURL := "http://" + endpoint.Address.String()
+			http, err := httpClient(nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			if err := probeAPI(ctx, http, baseURL); err != nil {
+				return nil, err
+			}
+			api := apiClientWithHTTP(baseURL, endpoint.Token, http)
+			api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
+			instance := identity.InstanceID
+			api.instance = &instance
+			return api, nil
+		}
+	}
 	access, err := WaitForWebAccess(ctx, daemon)
 	if err != nil {
 		return nil, err
@@ -321,11 +347,7 @@ func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient) (*apiC
 		return nil, err
 	}
 	api := apiClientWithHTTP(viewerURL, token, http)
-	identity, err := daemon.Identity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	api.onClientFilesystem = daemon.SharesClientFilesystem(identity)
+	api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
 	instance := identity.InstanceID
 	api.instance = &instance
 	return api, nil

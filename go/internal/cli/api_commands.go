@@ -3570,11 +3570,6 @@ func apiToken(ctx context.Context) error {
 		return err
 	}
 	defer daemon.Close()
-	// The daemon sets the credential before it publishes viewer readiness;
-	// a daemon this command just started may not have reached that point.
-	if _, err := WaitForWebAccess(ctx, daemon); err != nil {
-		return err
-	}
 	credential, err := daemon.APICredential(ctx)
 	if err != nil {
 		return err

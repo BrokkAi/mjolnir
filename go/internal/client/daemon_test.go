@@ -203,6 +203,25 @@ func TestContainerOwnerToleratesFutureFieldsWhileLegacyMetadataStaysStrict(t *te
 	}
 }
 
+func TestAPIEndpointDiscoveryToleratesFutureFields(t *testing.T) {
+	path := APIEndpointPathIn(t.TempDir())
+	body := fmt.Sprintf(`{"address": "127.0.0.1:8787", "token": "fixture-token", "pid": 42,
+		"instance_id": "current-start", "protocol_version": %d, "future_field": {"extra": true}}`, ProtocolVersion)
+	if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := ReadAPIEndpointFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoint == nil {
+		t.Fatal("no endpoint")
+	}
+	if endpoint.InstanceID != "current-start" {
+		t.Fatalf("instance %q", endpoint.InstanceID)
+	}
+}
+
 // Hard-won: 372572b0b7b6: stopped daemon endpoint removal broke status and session refresh
 func TestAMissingEndpointFileReadsAsAStoppedDaemon(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
