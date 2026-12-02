@@ -2403,19 +2403,22 @@ impl Controller {
             && let Some(project_directory) = previous_project_directory.as_deref()
         {
             let checkout = self.state.checkout(session_id)?;
+            let recorded = archive_manifest
+                .repositories
+                .first()
+                .map(|repository| &repository.metadata);
             match raw_checkout_position_with_checkout(
                 &previous,
                 &checkout,
                 &self.config,
                 project_directory,
+                // Origin-delta checkpoints store the full symbolic ref.
+                recorded.is_some_and(|metadata| metadata.origin_delta.is_some()),
                 executor,
             ) {
                 Ok(live) => resume_notices.extend(raw_checkout_divergence_notice(
                     project_directory,
-                    archive_manifest
-                        .repositories
-                        .first()
-                        .map(|repository| &repository.metadata),
+                    recorded,
                     &live,
                 )),
                 // Informational only: a resume must not fail because Mjolnir could
