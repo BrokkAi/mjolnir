@@ -469,10 +469,13 @@ func openWithPorts(
 			}
 			endpoint = *fresh
 		default:
-			if lease.localAPIAddr != nil && lease.endpoint.APIToken != nil {
-				token := *lease.endpoint.APIToken
-				lease.endpoint.APIToken = nil
-				proxy, err := startSshHTTPProxy(*lease.localAPIAddr, token)
+			// The lease never keeps the remote API token: it goes to the
+			// proxy or nowhere (Rust's `api_token.take()` runs whether or
+			// not there is a local API address).
+			token := lease.endpoint.APIToken
+			lease.endpoint.APIToken = nil
+			if lease.localAPIAddr != nil && token != nil {
+				proxy, err := startSshHTTPProxy(*lease.localAPIAddr, *token)
 				if err != nil {
 					lease.Close()
 					return nil, err

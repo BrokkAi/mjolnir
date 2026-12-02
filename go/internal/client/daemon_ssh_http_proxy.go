@@ -1,6 +1,12 @@
 // Port of mj-client/src/daemon/ssh_http_proxy.rs.
 //
 // Bind the remote bearer credential to a proven HTTP/1.1 connection.
+//
+// The client side is net/http's server where Rust has hyper's, and it takes
+// a few inputs differently: it answers an unknown `Expect` with 417 and a
+// request without Host with 400 instead of forwarding them, answers
+// `OPTIONS *` itself, and forwards a `//x` request target as `://x`
+// (URL.RequestURI). Mjolnir's own clients never send any of these.
 
 package client
 
@@ -286,8 +292,13 @@ func sshProxyForward(writer http.ResponseWriter, request *http.Request, target *
 		// Request.Write would otherwise add Go's own user agent.
 		outgoing.Header["User-Agent"] = nil
 	}
+	// A client that goes away abandons its request, as hyper drops the
+	// service future and with it the upstream exchange: closing the
+	// connection ends the wait for the answer or the copy of its body.
+	stopCancel := context.AfterFunc(request.Context(), connection.close)
 	response, err := connection.roundTrip(outgoing)
 	if err != nil {
+		stopCancel()
 		// The daemon may have received the request. Reconnect on the next
 		// request without replaying this one.
 		upstream.drop(connection)
@@ -311,8 +322,10 @@ func sshProxyForward(writer http.ResponseWriter, request *http.Request, target *
 	if closeErr := response.Body.Close(); copyErr == nil {
 		copyErr = closeErr
 	}
-	if copyErr != nil || response.Close {
-		// An unread body or a closing answer leaves the connection unusable.
+	clientGone := !stopCancel()
+	if copyErr != nil || response.Close || clientGone {
+		// An unread body, a closing answer or an abandoned request leaves
+		// the connection unusable.
 		upstream.drop(connection)
 	} else {
 		connection.watchIdle()
@@ -382,13 +395,25 @@ func sshConnectProven(ctx context.Context, target *sshUpstreamTarget) (*sshProve
 	return connection, nil
 }
 
-// roundTrip writes request and reads its response head; the caller reads
-// the body to its end before the next request.
+// roundTrip writes request and reads its final response head; the caller
+// reads the body to its end before the next request. Interim 1xx answers
+// other than 101 are skipped, as hyper's client skips them, so a client's
+// `Expect: 100-continue` never turns the 100 into the answer.
 func (c *sshProvenConnection) roundTrip(request *http.Request) (*http.Response, error) {
 	if err := request.Write(c.conn); err != nil {
 		return nil, err
 	}
-	return http.ReadResponse(c.reader, request)
+	for {
+		response, err := http.ReadResponse(c.reader, request)
+		if err != nil {
+			return nil, err
+		}
+		if response.StatusCode >= 100 && response.StatusCode < 200 &&
+			response.StatusCode != http.StatusSwitchingProtocols {
+			continue
+		}
+		return response, nil
+	}
 }
 
 // watchIdle starts the read that notices the upstream closing, or sending
