@@ -295,7 +295,7 @@ func wzDebug(action DashboardAction) string {
 			wzDebugOption(action.OracleChoice, wzDebugChoice),
 			wzDebugOption(action.Review, func(review core.SessionReview) string { return fmt.Sprintf("%+v", review) }),
 			wzDebugString(action.WorkspaceID), wzDebugString(action.ProfileID),
-			wzDebugOption(action.Provider, func(provider core.QuotaProvider) string { return fmt.Sprint(provider) }),
+			wzDebugOption(action.Provider, wzDebugProvider),
 			wzDebugString(action.BundleID), wzDebugOption(action.ProjectDirectory, wzDebugString),
 			wzDebugString(action.TargetTemplateID), wzDebugMounts(action.AdditionalMounts),
 			wzDebugAllocation(action.ResourceAllocation), action.Carried.NoProjectMemory,
@@ -313,6 +313,15 @@ func wzDebug(action DashboardAction) string {
 			wzDebugOption(action.Queue, func(queue core.ResumeQueueDisposition) string { return wzDebugQueue(queue) }))
 	}
 	return fmt.Sprintf("%T%+v", action, action)
+}
+
+// wzDebugProvider is Rust's derived `{:?}` for a QuotaProvider: the
+// variant name, and `Other("...")` for a named provider.
+func wzDebugProvider(provider core.QuotaProvider) string {
+	if other, ok := provider.(core.QuotaProviderOther); ok {
+		return "Other(" + wzDebugString(other.Value) + ")"
+	}
+	return strings.TrimPrefix(fmt.Sprintf("%T", provider), "core.QuotaProvider")
 }
 
 // wzDebugString is Rust's `{:?}` for a str.
@@ -898,7 +907,8 @@ func TestRefusalToRemoveUnavailableProjectIsVisibleInsidePicker(t *testing.T) {
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
 	state.Sessions.Insert(session.ID, session)
 	dashboard := wzNewDashboard(configuration, state)
-	openNewSessionWizard(dashboard)
+	dashboard.quotaProviders.settle()
+	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
 	readyKey(dashboard, key(tea.KeyEnter))
 	dashboard.ApplyProjectDirectoryCheck(missing, wzPtr(false))
@@ -1514,7 +1524,16 @@ func projectPickerMouseMultipleToggleAndURLAddKeepInputAboveActions(t *testing.T
 // binding, for wizard tests concerned with other behavior. No availability
 // answer is needed: until one arrives, everything configured is offered.
 func readyOpenNewWizard(dashboard *DashboardState) DashboardAction {
-	return openNewSessionWizard(dashboard)
+	action := openNewSessionWizard(dashboard)
+	// These scenarios exercise a concrete profile's later steps. Select it
+	// explicitly now that opening the picker leaves provider groups collapsed.
+	if mode, ok := dashboard.mode.(ModeNew); ok && mode.step == WizardStepProfile {
+		readyKey(dashboard, key(tea.KeyRight))
+		if newWizard(dashboard).focusedProvider != nil {
+			readyKey(dashboard, key(tea.KeyRight))
+		}
+	}
+	return action
 }
 
 func readyKey(dashboard *DashboardState, event tea.KeyPressMsg) DashboardAction {
@@ -1655,7 +1674,7 @@ func newSessionProfileStepAlignsItsColumns(t *testing.T) {
 	dashboard := wzNewDashboard(configuration, core.NewStateState())
 	dashboard.quotaProviders.settle()
 	readyOpenNewWizard(dashboard)
-	// ANTHROPIC starts expanded for the initially selected claude-1; expand
+	// The fixture selects claude-1 explicitly; expand
 	// MOONSHOT too so both providers' rows are visible for column alignment.
 	readyKey(dashboard, key(tea.KeyDown))
 	readyKey(dashboard, key(tea.KeyDown))
@@ -1872,10 +1891,46 @@ func TestNewSessionProfileStepReconcilesWhenProviderDiscoveryCompletes(t *testin
 		t.Fatal("the reconciled picker can advance")
 	}
 
+	// An expanded resolving group also stays open when a different
+	// provider's profile is selected; discovery must reconcile every
+	// expanded group.
+	originalProfile := newWizard(dashboard).profile
+	claude := -1
+	index := 0
+	for id := range dashboard.offeredProfiles() {
+		if id == "claude-1" {
+			claude = index
+			break
+		}
+		index++
+	}
+	if claude < 0 {
+		t.Fatal("claude-1 is not offered")
+	}
+	if mode, ok := dashboard.mode.(ModeNew); ok {
+		mode.SetProfile(claude)
+	}
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "▾ OPENAI")
+	if mode, ok := dashboard.mode.(ModeNew); ok {
+		mode.SetProfile(originalProfile)
+	}
+
 	// A stale focused "(resolving)" header clears back to the selected
 	// profile instead of leaving Next disabled or swallowing Enter.
 	if mode, ok := dashboard.mode.(ModeNew); ok {
 		mode.focusedProvider = resolving
+		clear(mode.expandedProviders)
+	}
+	terminal.draw(dashboard)
+	rendered = strings.Join(terminal.lines(), "\n")
+	wzContains(t, rendered, "▸ OPENAI")
+	if got := newWizard(dashboard).effectiveExpandedProviders(dashboard); len(got) != 0 {
+		t.Fatalf("effective expanded providers %v, want none", got)
+	}
+	if id, ok := newWizard(dashboard).selectedProfileID(dashboard); !ok || id != "codex-1" {
+		t.Fatalf("selected profile %q (%t), want codex-1", id, ok)
 	}
 	if !newWizard(dashboard).ProfileAdvanceEnabled(dashboard) {
 		t.Fatal("a stale provider header must not disable Next")
@@ -1913,9 +1968,8 @@ func newSessionProfileStepShowsWeeklyAndFiveHourPercentages(t *testing.T) {
 		},
 	}
 	dashboard.beginNew()
-	// runningSession opens on codex-1 under OPENAI; move up to ANTHROPIC
-	// and expand it so claude-1's quota columns are shown.
-	readyKey(dashboard, key(tea.KeyUp))
+	// runningSession opens on the collapsed OPENAI header; move up to
+	// ANTHROPIC and expand it so claude-1's quota columns are shown.
 	readyKey(dashboard, key(tea.KeyUp))
 	readyKey(dashboard, key(tea.KeyRight))
 	lines := capturedDrawn(dashboard, 120, 30)
@@ -5222,11 +5276,50 @@ func TestGoldenProjectPicker(t *testing.T) {
 
 func TestGoldenProfilePickerTable(t *testing.T) {
 	wzCaptureGolden(t, "profile-picker-table", []wzScenario{
+		{"new_session_remembers_provider_expansion", newSessionRemembersProviderExpansion},
 		{"new_session_profile_step_aligns_its_columns", newSessionProfileStepAlignsItsColumns},
 		{"new_session_profile_step_shows_weekly_and_five_hour_percentages", newSessionProfileStepShowsWeeklyAndFiveHourPercentages},
 		{"resume_profile_step_aligns_its_columns", resumeProfileStepAlignsItsColumns},
 		{"a_missing_profile_is_left_out_of_the_profile_step_and_named", aMissingProfileIsLeftOutOfTheProfileStepAndNamed},
 	})
+}
+
+func newSessionRemembersProviderExpansion(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	openNewSessionWizard(dashboard)
+	if expanded := newWizard(dashboard).expandedProviders; len(expanded) != 0 {
+		t.Fatalf("expanded providers %v, want none", expanded)
+	}
+	if id, ok := newWizard(dashboard).selectedProfileID(dashboard); !ok || id != "codex-1" {
+		t.Fatalf("selected profile %q (%t), want codex-1", id, ok)
+	}
+	capturedDrawn(dashboard, 120, 30)
+	// Expand a different provider from the recent launch's OPENAI selection.
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyRight))
+	expanded := maps.Clone(newWizard(dashboard).expandedProviders)
+	if len(expanded) == 0 {
+		t.Fatal("Right must expand the focused provider")
+	}
+	// Move onto a concrete profile, then reopen: its provider stays expanded.
+	readyKey(dashboard, key(tea.KeyRight))
+	readyKey(dashboard, key(tea.KeyEscape))
+	openNewSessionWizard(dashboard)
+	if got := newWizard(dashboard).expandedProviders; !maps.Equal(got, expanded) {
+		t.Fatalf("expanded providers %v, want %v", got, expanded)
+	}
+	capturedDrawn(dashboard, 120, 30)
+	readyKey(dashboard, key(tea.KeyUp))
+	readyKey(dashboard, key(tea.KeyLeft))
+	readyKey(dashboard, key(tea.KeyEscape))
+	openNewSessionWizard(dashboard)
+	if got := newWizard(dashboard).expandedProviders; len(got) != 0 {
+		t.Fatalf("expanded providers %v, want none", got)
+	}
+	if got := newWizard(dashboard).effectiveExpandedProviders(dashboard); len(got) != 0 {
+		t.Fatalf("effective expanded providers %v, want none", got)
+	}
+	capturedDrawn(dashboard, 120, 30)
 }
 
 func newSessionWizardKeepsItsFrameAcrossSteps(t *testing.T) {

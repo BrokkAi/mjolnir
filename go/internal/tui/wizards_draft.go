@@ -21,6 +21,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -221,10 +222,13 @@ func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	return !ok || !targetIsSized(target)
 }
 
-func (w *NewWizard) Step() WizardStep                   { return w.step }
-func (w *NewWizard) SetStep(step WizardStep)            { w.step = step }
-func (w *NewWizard) Profile() int                       { return w.profile }
-func (w *NewWizard) SetProfile(index int)               { w.profile = index }
+func (w *NewWizard) Step() WizardStep        { return w.step }
+func (w *NewWizard) SetStep(step WizardStep) { w.step = step }
+func (w *NewWizard) Profile() int            { return w.profile }
+func (w *NewWizard) SetProfile(index int) {
+	w.profile = index
+	w.focusedProvider = nil
+}
 func (w *NewWizard) Target() int                        { return w.target }
 func (w *NewWizard) SetTarget(index int)                { w.target = index }
 func (w *NewWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
@@ -443,7 +447,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 	case chat.InteractionToggle[WizardControl]:
 		switch interaction.ID {
 		case WizardControlProfileList:
-			if provider := w.focusedProvider; provider != nil {
+			if provider := w.focusedOrCollapsedProvider(dashboard); provider != nil {
 				w.toggleProvider(provider)
 				dashboard.recordEventHandled()
 			}
@@ -495,7 +499,7 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 	}
 	switch chat.KeyPressCode(press) {
 	case tea.KeyRight, 'l':
-		provider := w.focusedProvider
+		provider := w.focusedOrCollapsedProvider(dashboard)
 		if provider == nil {
 			return
 		}
@@ -525,6 +529,21 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 			w.focusedProvider = provider
 		}
 	}
+}
+
+// focusedOrCollapsedProvider is the focused provider header or, when none
+// has focus, the selected profile's provider while its group is collapsed:
+// Rust's `focused_provider.clone().or_else(..)` in the toggle and Right
+// handlers.
+func (w *NewWizard) focusedOrCollapsedProvider(dashboard *DashboardState) core.QuotaProvider {
+	if w.focusedProvider != nil {
+		return w.focusedProvider
+	}
+	provider := newWizardProviderForProfile(dashboard, w.profile)
+	if _, expanded := w.expandedProviders[provider]; expanded {
+		return nil
+	}
+	return provider
 }
 
 func (w *NewWizard) ProfileCount(dashboard *DashboardState) int {
@@ -567,6 +586,14 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 		return ok && profile.ProfileIndex == w.profile
 	}); position >= 0 {
 		return position
+	}
+	if provider := newWizardProviderForProfile(dashboard, w.profile); provider != nil {
+		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+			header, ok := item.(ProfilePickerItemProvider)
+			return ok && header.Provider == provider
+		}); position >= 0 {
+			return position
+		}
 	}
 	return 0
 }
@@ -946,5 +973,8 @@ func (w *ResumeWizard) destinationProfile(dashboard *DashboardState) string {
 // keep puts a wizard draft back on screen unchanged.
 func (d *DashboardState) keep(wizard WizardDraft) DashboardAction {
 	d.mode = wizard.IntoMode()
+	if mode, ok := d.mode.(ModeNew); ok {
+		d.newWizardExpandedProviders = maps.Clone(mode.expandedProviders)
+	}
 	return DashboardActionNone{}
 }
