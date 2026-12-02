@@ -3855,36 +3855,53 @@ ln -s '{dispatcher}' "$cli"
         );
         let mut builder = tar::Builder::new(encoder);
         let root = format!("node-v{NODE_VERSION}-{target}");
-        for (path, body) in [
-            (
-                format!("{root}/bin/node"),
-                format!("#!/bin/sh\necho v{NODE_VERSION}\n"),
-            ),
-            (
-                format!("{root}/lib/node_modules/npm/bin/npm-cli.js"),
-                "#!/bin/sh\necho 11.6.2\n".to_owned(),
-            ),
+        // The installer runs `node`, `npm` and `npx` as soon as it has
+        // unpacked them, and no test may exec a file its own process has just
+        // written: see `install_fake_command` on ETXTBSY. So every program in
+        // the archive is a link that ends at the checked-in dispatcher, and
+        // its behaviour is a `.script` beside the name the installer runs,
+        // which only `/bin/sh` reads.
+        for (name, body) in [
+            ("node", format!("#!/bin/sh\necho v{NODE_VERSION}\n")),
+            ("npm", "#!/bin/sh\necho 11.6.2\n".to_owned()),
+            ("npx", "#!/bin/sh\necho 11.6.2\n".to_owned()),
         ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
-            header.set_mode(0o755);
+            header.set_mode(0o644);
             header.set_cksum();
             builder
-                .append_data(&mut header, path, body.as_bytes())
+                .append_data(
+                    &mut header,
+                    format!("{root}/bin/{name}.script"),
+                    body.as_bytes(),
+                )
                 .unwrap();
         }
-        for name in ["npm", "npx"] {
+        let dispatcher = mj_core::test_hooks::script_only_fake_dispatcher();
+        // As in a real archive, `npm` and `npx` reach their program through a
+        // relative link into `lib`.
+        for (path, link) in [
+            (format!("{root}/bin/node"), dispatcher.clone()),
+            (
+                format!("{root}/lib/node_modules/npm/bin/npm-cli.js"),
+                dispatcher,
+            ),
+            (
+                format!("{root}/bin/npm"),
+                PathBuf::from("../lib/node_modules/npm/bin/npm-cli.js"),
+            ),
+            (
+                format!("{root}/bin/npx"),
+                PathBuf::from("../lib/node_modules/npm/bin/npm-cli.js"),
+            ),
+        ] {
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Symlink);
             header.set_mode(0o777);
             header.set_size(0);
-            header
-                .set_link_name("../lib/node_modules/npm/bin/npm-cli.js")
-                .unwrap();
-            header.set_cksum();
-            builder
-                .append_data(&mut header, format!("{root}/bin/{name}"), std::io::empty())
-                .unwrap();
+            // `append_link` also records a link target too long for the header.
+            builder.append_link(&mut header, path, link).unwrap();
         }
         for index in 0..filler {
             let mut header = tar::Header::new_gnu();

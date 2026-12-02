@@ -1024,7 +1024,8 @@ fn scan_home(
                 key,
                 SourceEntry {
                     kind: FileKind::Symlink {
-                        target: std::fs::read_link(absolute)?,
+                        target: std::fs::read_link(absolute)
+                            .with_context(|| format!("read link {}", absolute.display()))?,
                     },
                     origin: Origin::Nothing,
                 },
@@ -1039,11 +1040,11 @@ fn scan_home(
                     origin: Origin::Nothing,
                 },
             );
-            for child in std::fs::read_dir(absolute)? {
+            for child in read_directory(absolute)? {
                 let name = match child {
                     Ok(child) => child.file_name(),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(directory_error(absolute, error)),
                 };
                 visit(&absolute.join(&name), &relative.join(&name), out)?;
             }
@@ -1107,11 +1108,11 @@ fn scan_home(
                 origin: Origin::Nothing,
             },
         );
-        for child in std::fs::read_dir(source)? {
+        for child in read_directory(source)? {
             let name = match child {
                 Ok(child) => child.file_name(),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(directory_error(source, error)),
             };
             visit(&source.join(&name), &rel_path.join(&name), out)?;
         }
@@ -1119,6 +1120,16 @@ fn scan_home(
     } else {
         visit(source, rel_path, out)
     }
+}
+
+/// A scan failure names the directory: the person has to find and fix it,
+/// and a bare "Permission denied" does not say where.
+fn read_directory(path: &Path) -> Result<std::fs::ReadDir> {
+    std::fs::read_dir(path).map_err(|error| directory_error(path, error))
+}
+
+fn directory_error(path: &Path, error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("read directory {}", path.display()))
 }
 
 fn regular_kind(metadata: &std::fs::Metadata, mode: Option<u32>) -> FileKind {
@@ -1185,7 +1196,8 @@ fn scan_layout(
                 key,
                 SourceEntry {
                     kind: FileKind::Symlink {
-                        target: std::fs::read_link(&absolute)?,
+                        target: std::fs::read_link(&absolute)
+                            .with_context(|| format!("read link {}", absolute.display()))?,
                     },
                     origin: Origin::Nothing,
                 },
@@ -1201,11 +1213,11 @@ fn scan_layout(
                 },
             );
             let mut children = Vec::new();
-            for child in std::fs::read_dir(&absolute)? {
+            for child in read_directory(&absolute)? {
                 match child {
                     Ok(child) => children.push(child.file_name()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(directory_error(&absolute, error)),
                 }
             }
             for child in children {
@@ -1236,7 +1248,7 @@ fn scan_layout(
         Err(error) => return Err(error).with_context(|| format!("read {}", root.display())),
     };
     for entry in entries {
-        let entry = entry?;
+        let entry = entry.map_err(|error| directory_error(root, error))?;
         visit(
             root,
             Path::new(&entry.file_name()),

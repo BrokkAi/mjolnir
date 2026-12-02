@@ -160,6 +160,16 @@ impl World {
         ]);
         common::AgentIsolation::under(root).apply(&mut command);
         command
+            // `AgentIsolation` points the XDG directories at `root/data` and
+            // `root/config`, which here are the store itself. A daemon that
+            // outlives its image refresh delay runs rootless podman, whose
+            // storage under `$XDG_DATA_HOME/containers` holds directories this
+            // user cannot read, and the migration's walk of the store failed
+            // on them with "Permission denied" (seven master CI runs from
+            // 2026-11-27, last on 19fe6ee9b). As in a real install, other
+            // programs' XDG directories stay beside the store, not inside it.
+            .env("XDG_DATA_HOME", root.join("xdg/data"))
+            .env("XDG_CONFIG_HOME", root.join("xdg/config"))
             .env("MJ_DATA_DIR", root.join("data"))
             .env("MJ_CONFIG_DIR", root.join("config"))
             .env("SESSIONWIKI_DATA", self.wiki_dir(destination))

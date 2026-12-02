@@ -625,11 +625,17 @@ fn plan_extra_home_file(
     Ok(())
 }
 
+/// An inventory failure names the path: the person has to find and fix it,
+/// and a bare "Permission denied" does not say where.
+fn inventory_error(action: &str, path: &Path, error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("{action} {}", path.display()))
+}
+
 fn tree_size(path: &Path) -> Result<u64> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(inventory_error("inspect", path, error)),
     };
     if !metadata.is_dir() {
         return Ok(metadata.len());
@@ -638,13 +644,13 @@ fn tree_size(path: &Path) -> Result<u64> {
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(inventory_error("read directory", path, error)),
     };
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(inventory_error("read directory", path, error)),
         };
         total = total
             .checked_add(tree_size(&entry.path())?)
@@ -669,7 +675,7 @@ fn inventory_layout(root: &Path, data: bool) -> Result<Vec<ClassifiedEntry>> {
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(inventory_error("inspect", path, error)),
         };
         // These two mixed directories need their individual children classified.
         let depth = relative.components().count();
@@ -686,9 +692,10 @@ fn inventory_layout(root: &Path, data: bool) -> Result<Vec<ClassifiedEntry>> {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                         other => Some(other),
                     })
-                    .collect::<std::io::Result<Vec<_>>>()?,
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map_err(|error| inventory_error("read directory", path, error))?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(inventory_error("read directory", path, error)),
             };
             if entries.is_empty() {
                 output.push(ClassifiedEntry {
@@ -722,14 +729,14 @@ fn inventory_layout(root: &Path, data: bool) -> Result<Vec<ClassifiedEntry>> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => Some(entries),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(inventory_error("read directory", root, error)),
     };
     if let Some(entries) = entries {
         for entry in entries {
             match entry {
                 Ok(entry) => visit(root, &entry.path(), data, &mut result)?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(inventory_error("read directory", root, error)),
             }
         }
     }
