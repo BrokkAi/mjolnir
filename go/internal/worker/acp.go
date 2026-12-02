@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1117,13 +1116,6 @@ func startBridgeProcess(spec *LaunchSpec) (*bridgeChild, io.WriteCloser, io.Read
 // session on a fresh bridge: a cancel that never acked, or a dead ACP child.
 // ctx is the runtime's shutdown signal.
 func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, guardianEndpoint *GuardianEndpoint) (*BridgeRestart, error) {
-	// Before the process starts, not after: a selector the harness reads only
-	// at startup cannot be corrected once it has opened the session.
-	if runtime.GOOS != "windows" && spec.BridgeSpecPath != nil {
-		if err := repinBridgeSelectors(*spec.BridgeSpecPath, spec.Harness, spec.StartupModel()); err != nil {
-			return nil, fmt.Errorf("pin this session's model into the ACP bridge launch: %w", err)
-		}
-	}
 	launch := spec.Clone()
 	if launch.Harness.KeepsLoginsInDatabase() {
 		imported, err := importedLoginsPrepare(launch.Environment)
@@ -1132,9 +1124,12 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 		}
 		launch.ImportedLogins = &imported
 	}
-	// Before the process starts, like the pinned selectors: agy reads its
-	// grants at startup.
+	// Agy reads its grants at startup. Publish the accepted model and
+	// temporary-directory record before the session bridge starts as well.
 	if err := stageAntigravityGrants(&launch); err != nil {
+		return nil, err
+	}
+	if err := finalizeSessionBridge(&launch); err != nil {
 		return nil, err
 	}
 	child, stdin, stdout, stderr, err := startBridgeProcess(&launch)

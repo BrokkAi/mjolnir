@@ -414,35 +414,6 @@ func pinAcceptedBridgeSelectors(harness core.HarnessKind, environment map[string
 	return nil
 }
 
-// repinBridgeSelectors brings the bridge's supervisor spec up to date with
-// what this session has accepted, so the next bridge process starts on it.
-//
-// The spec is written once, before the worker's first bridge starts, and
-// every later bridge re-execs the supervisor against that same file. A
-// session accepts its model after that point far more often than before it:
-// a session created with an explicit model applies the selector once the
-// session exists, and a model set later never reaches the file at all. So a
-// pin taken only at worker start is missing exactly when it is needed, and
-// every in-worker resume reopens the harness on the profile default. Rewrite
-// it from the live accepted configuration at each launch instead.
-func repinBridgeSelectors(path string, harness core.HarnessKind, model *string) error {
-	spec, err := AcpSupervisorSpecRead(path)
-	if err != nil {
-		return err
-	}
-	environment := maps.Clone(spec.Environment)
-	if spec.Environment == nil {
-		spec.Environment = map[string]string{}
-	}
-	if err := pinAcceptedBridgeSelectors(harness, spec.Environment, model); err != nil {
-		return err
-	}
-	if maps.Equal(spec.Environment, environment) {
-		return nil
-	}
-	return spec.writeSpec(path)
-}
-
 // CredentialEndpoint is where this relay's harness keeps its home, resolved
 // solely from the launch config. Credential and skills requests carry no
 // path, so a caller cannot steer a read or write outside the session's

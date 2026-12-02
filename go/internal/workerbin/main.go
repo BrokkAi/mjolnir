@@ -954,46 +954,6 @@ func pushError(err checkpoint.PushBranchError) error {
 // session temporary directory.
 const sessionTempDirFile = "session-temp-dir"
 
-// sessionTemporaryDirectory is the temporary directory the session worker
-// will run with.
-//
-// This follows the same variable order as Rust's `std::env::temp_dir`, but
-// reads the login environment the session owner just resolved. It does not
-// read the process that happens to be serving a fetch.
-func sessionTemporaryDirectory(environment harnessinstall.LoginEnvironmentEnvironment) string {
-	named := func(name string) (string, bool) {
-		value, ok := environment[name]
-		return value, ok && value != ""
-	}
-	if runtime.GOOS == "windows" {
-		for _, name := range []string{"TMP", "TEMP", "USERPROFILE"} {
-			if directory, ok := named(name); ok {
-				return directory
-			}
-		}
-		return `C:\Windows\Temp`
-	}
-	if directory, ok := named("TMPDIR"); ok {
-		return directory
-	}
-	return "/tmp"
-}
-
-// recordSessionTempDir writes the session's temporary directory beside the
-// worker binary in root. Only the Unix login re-exec calls it.
-func recordSessionTempDir(root string, environment harnessinstall.LoginEnvironmentEnvironment) error {
-	directory := sessionTemporaryDirectory(environment)
-	if !utf8.ValidString(directory) {
-		return errors.New("session temporary directory is not UTF-8")
-	}
-	// The file holds the path exactly: no newline, so a reader never trims a
-	// directory name that legitimately starts or ends with whitespace.
-	if err := core.AtomicWrite(filepath.Join(root, sessionTempDirFile), []byte(directory)); err != nil {
-		return fmt.Errorf("record the session temporary directory: %w", err)
-	}
-	return nil
-}
-
 // recordedSessionTempDir is the session temporary directory recorded next to
 // this worker binary.
 //
