@@ -68,24 +68,25 @@ func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKe
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		current, err := loadMoveOperationWith(tx, sessionID)
+		current, err := loadMoveGrantedKeysWith(tx, sessionID)
 		if err != nil || current == nil {
 			return struct{}{}, err
 		}
-		before := len(current.GrantedKeys)
-		current.GrantedKeys = slices.DeleteFunc(slices.Clone(current.GrantedKeys), func(key core.GrantedMoveKey) bool {
+		before := len(current.Keys)
+		current.Keys = slices.DeleteFunc(slices.Clone(current.Keys), func(key core.GrantedMoveKey) bool {
 			return slices.ContainsFunc(revoked, func(candidate core.GrantedMoveKey) bool {
 				return reflect.DeepEqual(candidate, key)
 			})
 		})
-		if len(current.GrantedKeys) != before {
-			current.UpdatedAt = updatedAt
-			encoded, err := databaseMarshalJSON(current)
+		if len(current.Keys) != before {
+			encoded, err := databaseMarshalJSON(current.Keys)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if _, err := tx.Exec("UPDATE session_moves SET operation_json=?2 WHERE session_id=?1 AND operation_id=?3",
-				sessionID, string(encoded), current.OperationID); err != nil {
+			if _, err := tx.Exec(`UPDATE session_moves
+                 SET operation_json=json_set(operation_json, '$.granted_keys', json(?2), '$.updated_at', ?3)
+                 WHERE session_id=?1 AND operation_id=?4`,
+				sessionID, string(encoded), updatedAt, current.OperationID); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -269,21 +270,34 @@ func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {
 	return loadMoveOperationWith(connection, sessionID)
 }
 
-// LoadMoveGrantedKeys lets explicit destroy still remove local credentials
-// when an old Move's recovery snapshot names an unsupported harness. Legacy
-// rows without grants have no local credential files.
-func LoadMoveGrantedKeys(sessionID string) ([]core.GrantedMoveKey, error) {
+// MoveGrantedKeys is a Move's operation id and the credentials it granted
+// (Rust returns these as an (operation id, keys) pair).
+type MoveGrantedKeys struct {
+	OperationID string
+	Keys        []core.GrantedMoveKey
+}
+
+// LoadMoveGrantedKeys reads credential ownership even when a Move's recovery
+// snapshot names an unsupported harness. Legacy rows without grants have no
+// credentials here. Nil when the session has no Move.
+func LoadMoveGrantedKeys(sessionID string) (*MoveGrantedKeys, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
+	return loadMoveGrantedKeysWith(connection, sessionID)
+}
+
+func loadMoveGrantedKeysWith(connection Queryer, sessionID string) (*MoveGrantedKeys, error) {
+	var operationID string
 	var grants *string
-	err = connection.QueryRow(
-		"SELECT json_extract(operation_json, '$.granted_keys') FROM session_moves WHERE session_id=?1",
-		sessionID,
-	).Scan(&grants)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	err := connection.QueryRow(`SELECT operation_id, json_extract(operation_json, '$.granted_keys')
+             FROM session_moves WHERE session_id=?1`, sessionID).Scan(&operationID, &grants)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	keys := []core.GrantedMoveKey{}
@@ -292,7 +306,7 @@ func LoadMoveGrantedKeys(sessionID string) ([]core.GrantedMoveKey, error) {
 			return nil, err
 		}
 	}
-	return keys, nil
+	return &MoveGrantedKeys{OperationID: operationID, Keys: keys}, nil
 }
 
 // HasActiveInPlaceMove reports whether a durable in-place Move currently owns
