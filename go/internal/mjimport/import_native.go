@@ -233,6 +233,7 @@ func (c *NativeScanCache) codexMetadata(
 type LocatedNativeSession struct {
 	NativeSessionID string
 	SourcePath      string
+	ModifiedAt      time.Time
 }
 
 // NativeSessionListing is one native session as a picker lists it,
@@ -270,25 +271,25 @@ func LocateNativeSession(
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindClaude:
 		located, err := LocateClaudeSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.JSONLPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindKimi:
 		located, err := LocateKimiSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindGrok:
 		located, err := LocateGrokSession(home, selection)
 		if err != nil {
 			return LocatedNativeSession{}, err
 		}
-		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath}, nil
+		return LocatedNativeSession{NativeSessionID: located.NativeSessionID, SourcePath: located.SessionPath, ModifiedAt: located.ModifiedAt}, nil
 	case core.HarnessKindAntigravity, core.HarnessKindDsh, core.HarnessKindOpenCode:
 		candidates, err := metadataCandidates(harness, home, NativeScanCacheShared())
 		if err != nil {
@@ -311,6 +312,7 @@ func LocateNativeSession(
 			return LocatedNativeSession{
 				NativeSessionID: candidate.listing.NativeSessionID,
 				SourcePath:      candidate.sourcePath,
+				ModifiedAt:      candidate.listing.ModifiedAt,
 			}, nil
 		}
 		return LocatedNativeSession{}, fmt.Errorf("no matching %s session in %s", harness.DisplayName(), home)
@@ -371,23 +373,29 @@ func NativeSourceFile(harness core.HarnessKind, path string) string {
 	return path
 }
 
-// NativeSourceImportIssue is why the pinned harness cannot load the format
-// on disk at path after restore; nil when it can.
-func NativeSourceImportIssue(harness core.HarnessKind, path string) (*string, error) {
-	issue := func(reason string) (*string, error) { return &reason, nil }
+// NativeSourceImportIssue is an import limitation recognizable from the
+// indexed path alone; nil when there is none.
+func NativeSourceImportIssue(harness core.HarnessKind, path string) *string {
+	issue := func(reason string) *string { return &reason }
 	switch harness {
+	case core.HarnessKindCodex:
+		if strings.ContainsRune(path, '\x1f') {
+			return issue("Mjolnir can only import Codex sessions with a rollout log; this row is from the Codex history database")
+		}
 	case core.HarnessKindDsh:
 		if !dshIsACPRecord(path) {
 			return issue("the pinned DSH bridge loads flat ACP session records; this row is from the DSH CLI store")
 		}
 	case core.HarnessKindOpenCode:
-		return opencodeImportIssue(path)
+		if _, _, ok := checkpoint.OpencodeDatabaseKey(path); !ok {
+			return issue(opencodeLegacy)
+		}
 	case core.HarnessKindAntigravity:
 		if !antigravityIsCLILog(path) {
 			return issue("Mjolnir imports Antigravity CLI conversations; this row is from the Antigravity IDE")
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // ScanNativeSessions scans a harness home newest first, reporting after

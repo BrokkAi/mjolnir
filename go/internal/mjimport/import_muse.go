@@ -116,7 +116,11 @@ func museLocate(sessionsRoot string, selection ClaudeSessionSelection) (LocatedN
 		return LocatedNativeSession{}, fmt.Errorf("Muse session %s has an active or incomplete turn; wait for its native terminal event before importing",
 			core.RustDebugString(summary.nativeSessionID))
 	}
-	return LocatedNativeSession{NativeSessionID: candidate.nativeSessionID, SourcePath: candidate.sessionPath}, nil
+	return LocatedNativeSession{
+		NativeSessionID: candidate.nativeSessionID,
+		SourcePath:      candidate.sessionPath,
+		ModifiedAt:      candidate.modifiedAt,
+	}, nil
 }
 
 // museScan is Rust's `muse::scan`. It scans only

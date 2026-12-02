@@ -23,35 +23,6 @@ import (
 // store cannot be imported yet.
 const opencodeLegacy = "Open this session in OpenCode and let it finish migrating its session database before importing."
 
-// opencodeImportIssue is why the session a key names cannot be imported;
-// nil when it can.
-func opencodeImportIssue(path string) (*string, error) {
-	legacy := func() (*string, error) {
-		reason := opencodeLegacy
-		return &reason, nil
-	}
-	database, id, ok := checkpoint.OpencodeDatabaseKey(path)
-	if !ok {
-		return legacy()
-	}
-	conn, err := sql.Open("sqlite", importSQLiteReadOnlyURI(database))
-	if err != nil {
-		return nil, fmt.Errorf("open OpenCode session database %s: %w", database, err)
-	}
-	defer conn.Close()
-	if err := conn.Ping(); err != nil {
-		return nil, fmt.Errorf("open OpenCode session database %s: %w", database, err)
-	}
-	resumable, err := checkpoint.OpencodeHasResumableSession(conn, id)
-	if err != nil {
-		return nil, err
-	}
-	if !resumable {
-		return legacy()
-	}
-	return nil, nil
-}
-
 // opencodeCandidates lists the OpenCode sessions of home: the sessions of
 // its databases, or, when it has none, its legacy JSON records.
 func opencodeCandidates(home string, adapter sessionwikiAdapter, cache *NativeScanCache) ([]nativeCandidate, error) {

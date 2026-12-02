@@ -754,6 +754,73 @@ func TestMissingParentRestorePreservesCurrentComponentsAndRetriesPartialFailure(
 	}
 }
 
+func TestFullRestoreRelocatesLegacyOpencodeWalArchive(t *testing.T) {
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	original := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	session := original.Manifest.Session
+	session.HarnessKind = core.HarnessKindOpenCode
+	id := session.NativeSessionID
+	source := filepath.Join(temp, "legacy.db")
+	live := openTestDatabase(t, source)
+	execTestDatabase(t, live, "PRAGMA journal_mode=WAL")
+	execTestDatabase(t, live, "PRAGMA wal_autocheckpoint=0")
+	execTestDatabase(t, live, "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)")
+	execTestDatabase(t, live, "PRAGMA wal_checkpoint(TRUNCATE)")
+	main := checkpointReadFile(t, source)
+	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES (?1, '/old/app')", id)
+	if !bytes.Equal(checkpointReadFile(t, source), main) {
+		t.Fatal("the insert reached the database file instead of its log")
+	}
+	wal := checkpointReadFile(t, filepath.Join(temp, "legacy.db-wal"))
+	checkpointNoError(t, live.Close())
+
+	relative := ".data/opencode/opencode.db"
+	legacy := filepath.Join(temp, "legacy.hel.zip")
+	repositories := make([]RepositorySnapshot, 0, len(original.Manifest.Repositories))
+	for i := range original.Manifest.Repositories {
+		repositories = append(repositories, checkpointMust(archivedRepositorySnapshot(&original, &original.Manifest.Repositories[i]))(t))
+	}
+	checkpointMust(WriteArchiveHashed(legacy, &ArchiveInput{
+		Session:          session,
+		Target:           original.Manifest.Target,
+		Bundle:           original.Manifest.Bundle,
+		CanonicalSession: checkpointMust(original.CanonicalSession())(t),
+		Repositories:     repositories,
+		NativeArtifacts: []core.NativeArtifact{
+			{RelativePath: relative, Data: core.NativeArtifactDataBytes(main), Mode: 0o600},
+			{RelativePath: ".data/opencode/opencode.db-wal", Data: core.NativeArtifactDataBytes(wal), Mode: 0o600},
+		},
+	}))(t)
+
+	targetCwd := filepath.Join(temp, "relocated/app")
+	home := filepath.Join(temp, "restored-home")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ArchivePath:           legacy,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		ReportRoot:            nil,
+		RelayRoot:             filepath.Join(temp, "restored-relay"),
+		HarnessHome:           home,
+		RestoreRepositories:   false,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyDiscard,
+		PrimaryRepositoryRoot: &targetCwd,
+	}, SystemGit{}))
+	for _, sidecar := range []string{".data/opencode/opencode.db-wal", ".data/opencode/opencode.db-shm"} {
+		if checkpointExists(filepath.Join(home, sidecar)) {
+			t.Fatalf("%s was restored beside the database", sidecar)
+		}
+	}
+	database := openTestDatabase(t, filepath.Join(home, relative))
+	defer database.Close()
+	var directory string
+	checkpointNoError(t, database.QueryRow("SELECT directory FROM session_v2 WHERE id = ?1", id).Scan(&directory))
+	if directory != targetCwd {
+		t.Fatalf("directory = %s, want %s", directory, targetCwd)
+	}
+}
+
 // Hard-won: bd6363001 review: publishing a SQLite database before its WAL made retry silently lose conversation rows.
 func TestMissingSqliteRecoveryPublishesACompleteWalSnapshotBeforeOtherArtifactFailures(t *testing.T) {
 	if runtime.GOOS == "windows" {

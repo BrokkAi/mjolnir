@@ -43,10 +43,10 @@ type sqliteQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// OpencodeHasResumableSession: the pinned ACP loader only sees v2 rows. Its
+// opencodeHasResumableSession: the pinned ACP loader only sees v2 rows. Its
 // v1 migration runs in the background and can finish after the first
 // session/load.
-func OpencodeHasResumableSession(conn sqliteQuerier, id string) (bool, error) {
+func opencodeHasResumableSession(conn sqliteQuerier, id string) (bool, error) {
 	exists, err := opencodeTableExists(conn, "session_v2")
 	if err != nil || !exists {
 		return false, err
@@ -96,7 +96,7 @@ func opencodeRetainSession(copy *sql.Conn, id string) error {
 		return false
 	}
 
-	resumable, err := OpencodeHasResumableSession(tx, id)
+	resumable, err := opencodeHasResumableSession(tx, id)
 	if err != nil {
 		return err
 	}
