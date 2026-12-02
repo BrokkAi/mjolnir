@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -46,7 +47,13 @@ func httpTestReadRequest(listener net.Listener) (*httpTestRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	reader := textproto.NewReader(bufio.NewReader(conn))
+	return httpTestReadRequestOn(conn, bufio.NewReader(conn))
+}
+
+// httpTestReadRequestOn reads the next request of conn through buffered, so
+// a keep-alive connection can carry several.
+func httpTestReadRequestOn(conn net.Conn, buffered *bufio.Reader) (*httpTestRequest, error) {
+	reader := textproto.NewReader(buffered)
 	line, err := reader.ReadLine()
 	if err != nil {
 		conn.Close()
@@ -543,16 +550,60 @@ func TestAbandonedHandoffResumesAgainstTheSameDaemon(t *testing.T) {
 	}
 }
 
+// httpTestCountReplays answers every later request listener accepts with 204
+// No Content, so a replay returns at once instead of hanging, and counts
+// them. It ends when the test closes the listener.
+func httpTestCountReplays(listener net.Listener) *atomic.Int64 {
+	replays := &atomic.Int64{}
+	go func() {
+		for {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				continue
+			}
+			replays.Add(1)
+			httpTestRespond(request, "204 No Content", "")
+		}
+	}()
+	return replays
+}
+
+// httpTestAssertLostAcknowledgement checks that the mutation whose answer
+// was lost failed with a transport error, not by running out of time (a
+// replay to a silent server) and not by succeeding (a replay that was
+// answered), and that the server received it exactly once.
+func httpTestAssertLostAcknowledgement(t *testing.T, err error, replays *atomic.Int64, reconnects *atomic.Int64) {
+	t.Helper()
+	if count := replays.Load(); count != 0 {
+		t.Fatalf("the mutation arrived %d more times", count)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the mutation ran out of time: %v", err)
+	}
+	var transport *url.Error
+	if !errors.As(err, &transport) {
+		t.Fatalf("error %v is not a transport error", err)
+	}
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
 func TestLostAcknowledgementDoesNotReplayAMutation(t *testing.T) {
 	initial := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, initial, nil)
 	body := map[string]any{"name": "maybe saved"}
+	replays := make(chan *atomic.Int64, 1)
 	serverDone := httpTestServe(func() error {
 		request, err := httpTestReadRequest(initial)
 		if err != nil {
 			return err
 		}
 		defer request.conn.Close()
+		replays <- httpTestCountReplays(initial)
 		if request.line != "POST /create HTTP/1.1" {
 			return fmt.Errorf("request line %q", request.line)
 		}
@@ -565,13 +616,63 @@ func TestLostAcknowledgementDoesNotReplayAMutation(t *testing.T) {
 	defer cancel()
 	_, err := HttpPostJSON[any](ctx, client, "/create", body)
 	httpTestWaitServer(t, ctx, serverDone)
-	var transport *url.Error
-	if !errors.As(err, &transport) {
-		t.Fatalf("error %v is not a transport error", err)
+	httpTestAssertLostAcknowledgement(t, err, <-replays, reconnects)
+}
+
+// Go's Transport, unlike reqwest, may send a request again on its own when a
+// reused keep-alive connection fails; a mutation must still arrive once.
+func TestLostAcknowledgementOnAReusedConnectionDoesNotReplayAMutation(t *testing.T) {
+	initial := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, initial, nil)
+	// One connection per host makes the mutation wait for the idle
+	// keep-alive connection instead of racing it with a fresh dial.
+	client.http.Transport.(httpUserAgentTransport).inner.(*http.Transport).MaxConnsPerHost = 1
+	replays := make(chan *atomic.Int64, 1)
+	serverDone := httpTestServe(func() error {
+		conn, err := initial.Accept()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		buffered := bufio.NewReader(conn)
+		request, err := httpTestReadRequestOn(conn, buffered)
+		if err != nil {
+			return err
+		}
+		if request.line != "GET /health HTTP/1.1" {
+			return fmt.Errorf("request line %q", request.line)
+		}
+		if _, err := conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")); err != nil {
+			return err
+		}
+		request, err = httpTestReadRequestOn(conn, buffered)
+		if err != nil {
+			return err
+		}
+		replays <- httpTestCountReplays(initial)
+		if request.line != "POST /create HTTP/1.1" {
+			return fmt.Errorf("request line %q", request.line)
+		}
+		if string(request.body) != `{"name":"maybe saved"}` {
+			return fmt.Errorf("body %s", request.body)
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := HttpGetJSON[any](ctx, client, "/health"); err != nil {
+		t.Fatal(err)
 	}
-	if count := reconnects.Load(); count != 0 {
-		t.Fatalf("%d reconnect probes", count)
+	var reused []bool
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused = append(reused, info.Reused) },
+	})
+	_, err := HttpPostJSON[any](traced, client, "/create", map[string]any{"name": "maybe saved"})
+	httpTestWaitServer(t, ctx, serverDone)
+	if len(reused) == 0 || !reused[0] {
+		t.Fatalf("the mutation did not reuse the keep-alive connection: %v", reused)
 	}
+	httpTestAssertLostAcknowledgement(t, err, <-replays, reconnects)
 }
 
 func TestOrdinaryServiceFailuresAndConflictsDoNotReplayMutations(t *testing.T) {
