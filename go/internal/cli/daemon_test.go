@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -375,33 +376,51 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	}
 	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
 	defer listener.Close()
+	identity := testDaemonIdentity(metadata.BuildVersion)
+	metadata.InstanceID = identity.InstanceID
 	writeMetadata(t, &metadata)
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	check(t, client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         netip.MustParseAddrPort(api.Addr().String()),
+		Token:           "attachment-test",
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: client.ProtocolVersion,
+	}))
+	refusing := make(chan struct{})
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST /api/v1/terminal-clients/display-client/attach", func(response http.ResponseWriter, _ *http.Request) {
+		<-refusing
+		response.Header().Set("Content-Type", "application/json")
+		response.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = response.Write([]byte(`{"code":"daemon_handoff","error":"handoff in progress"}`))
+	})
+	server := &http.Server{Handler: routes}
+	go func() { _ = server.Serve(api) }()
+	control := core.Spawn(func() error {
+		// One identity check for the running build and one for the HTTP endpoint.
+		for range 2 {
+			stream, err := listener.Accept()
+			if err != nil {
+				return err
+			}
+			request, err := client.ReadFrame[client.RequestEnvelope](stream)
+			if err != nil {
+				stream.Close()
+				return err
+			}
+			if _, isIdentity := request.Action.(client.DaemonActionIdentity); !isIdentity {
+				stream.Close()
+				return fmt.Errorf("expected Identity, got %#v", request.Action)
+			}
+			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
+			stream.Close()
+		}
+		return nil
+	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	attachment := MaintainAttachment(cancellation, "display-client")
-	// The whole exchange has four seconds, as Rust's timeout around it.
-	deadline := time.Now().Add(4 * time.Second)
-	tcp := listener.(*net.TCPListener)
-	check(t, tcp.SetDeadline(deadline))
-	stream, err := listener.Accept()
-	check(t, err)
-	defer stream.Close()
-	check(t, stream.SetDeadline(deadline))
-	request, err := client.ReadFrame[client.RequestEnvelope](stream)
-	check(t, err)
-	if _, identity := request.Action.(client.DaemonActionIdentity); !identity {
-		t.Fatalf("expected Identity, got %#v", request.Action)
-	}
-	answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: testDaemonIdentity(metadata.BuildVersion)}))
-
-	attach, err := listener.Accept()
-	check(t, err)
-	defer attach.Close()
-	check(t, attach.SetDeadline(deadline))
-	request, err = client.ReadFrame[client.RequestEnvelope](attach)
-	check(t, err)
-	if action, ok := request.Action.(client.DaemonActionAttach); !ok || action.ClientID != "display-client" {
-		t.Fatalf("expected Attach for display-client, got %#v", request.Action)
-	}
 	changed := attachment.Presence.Changed()
 	select {
 	case <-changed:
@@ -411,15 +430,19 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	if presence := attachment.Presence.Borrow(); presence != (DaemonPresenceAttached{}) {
 		t.Fatalf("presence = %#v", presence)
 	}
-	answer(t, attach, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyUpgradePending{}))
+	close(refusing)
 	select {
 	case <-changed:
-	case <-time.After(time.Until(deadline)):
-		t.Fatal("the keep-alive did not report the refusal within 4s")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the keep-alive did not report the refusal within 2s")
 	}
 	if presence := attachment.Presence.Borrow(); presence != (DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}) {
 		t.Fatalf("presence = %#v", presence)
 	}
+	controlErr, err := control.Join(context.Background())
+	check(t, err)
+	check(t, controlErr)
+	server.Close()
 	cancel()
 	_, err = attachment.Task.Join(context.Background())
 	check(t, err)
