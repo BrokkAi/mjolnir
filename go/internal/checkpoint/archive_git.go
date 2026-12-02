@@ -3864,7 +3864,7 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
 	}
-	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", base, "--")
+	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", base, "--")
 	if paths != nil {
 		arguments = append(arguments, paths...)
 	} else {
@@ -3895,7 +3895,7 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, result *Se
 	// Textconv can write cached conversions into the object store.
 	diff := func(flags []string, action string) ([]byte, error) {
 		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
-			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--no-renames", result.Base, "--", ":/"})
+			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", result.Base, "--", ":/"})
 		return gitBytesOwned(runner, repository, arguments, action)
 	}
 	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")

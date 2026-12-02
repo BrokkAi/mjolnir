@@ -3027,18 +3027,47 @@ func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *
 	root := filepath.Join(temp, "parent")
 	initializeRepository(t, root)
 	git(root, "-c", "protocol.file.allow=always", "submodule", "add", "--", origin, "vendor")
-	git(filepath.Join(root, "vendor"), "checkout", "--detach", first)
+	vendor := filepath.Join(root, "vendor")
+	git(vendor, "checkout", "--detach", first)
 	git(root, "add", "--", "vendor")
 	git(root, "commit", "-qm", "record initial submodule")
 	base := gitLine(root, "rev-parse", "HEAD")
-	git(filepath.Join(root, "vendor"), "checkout", "--detach", second)
-	git(root, "add", "--", "vendor")
-	git(root, "commit", "-qm", "advance submodule")
 	before := objectFiles(t, root)
+	paths := []string{"vendor"}
 
 	for _, setting := range []string{"diff.ignoreSubmodules", "submodule.vendor.ignore"} {
 		git(root, "config", setting, "all")
+		git(vendor, "checkout", "--detach", "--force", first)
+		archiveWriteFile(t, filepath.Join(vendor, "source.txt"), []byte("modified\n"))
+		archiveWriteFile(t, filepath.Join(vendor, "untracked.txt"), []byte("untracked\n"))
 
+		unchanged, err := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unchanged.Diff != "" {
+			t.Fatalf("%s: %+v", setting, unchanged)
+		}
+		if len(unchanged.TrackedFiles) != 0 {
+			t.Fatalf("%s: %+v", setting, unchanged)
+		}
+		unchanged, err = SessionDiffDetails(SystemGit{}, root, &base, nil, paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unchanged.Diff != "" {
+			t.Fatalf("%s: %+v", setting, unchanged)
+		}
+		unchangedPatch, err := SessionDiffPatch(SystemGit{}, root, &base, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unchangedPatch != "" {
+			t.Fatalf("%s: %s", setting, unchangedPatch)
+		}
+
+		git(vendor, "checkout", "--detach", "--force", second)
+		archiveWriteFile(t, filepath.Join(vendor, "source.txt"), []byte("modified\n"))
 		summary, err := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{})
 		if err != nil {
 			t.Fatal(err)
@@ -3050,11 +3079,14 @@ func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *
 		if !reflect.DeepEqual(summary.TrackedFiles, want) {
 			t.Fatalf("%s: tracked files %+v", setting, summary.TrackedFiles)
 		}
-		selectedDetails, err := SessionDiffDetails(SystemGit{}, root, &base, nil, []string{"vendor"})
+		selectedDetails, err := SessionDiffDetails(SystemGit{}, root, &base, nil, paths)
 		if err != nil {
 			t.Fatal(err)
 		}
 		selected := selectedDetails.Diff
+		if strings.Contains(selected, "-dirty") {
+			t.Fatalf("%s: %s", setting, selected)
+		}
 		if !strings.Contains(selected, "-Subproject commit "+first) {
 			t.Fatalf("%s", selected)
 		}
