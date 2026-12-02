@@ -207,6 +207,8 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	case core.HarnessKindAntigravity:
 		entries = []profileConfigurationEntry{
 			{"antigravity-cli/antigravity-oauth-token", false},
+			{"antigravity-cli/settings.json", false},
+			{"config/projects/default-cli-project.json", false},
 		}
 	case core.HarnessKindDsh:
 		// dsh-acp keeps no configuration or login of its own; only the
