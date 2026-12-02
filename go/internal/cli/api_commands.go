@@ -3574,7 +3574,11 @@ func apiToken(ctx context.Context) error {
 		return err
 	}
 	defer daemon.Close()
-	credential, err := daemon.APICredential(ctx)
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	credential, err := api.APICredential(ctx)
 	if err != nil {
 		return err
 	}

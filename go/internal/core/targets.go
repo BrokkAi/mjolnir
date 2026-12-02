@@ -1940,6 +1940,11 @@ func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, 
 	return output, e.describeCancellation(command, err)
 }
 
+// CancellationFlag is the flag that cancels this executor.
+func (e CancellableProcessExecutor) CancellationFlag() *atomic.Bool {
+	return e.cancelled
+}
+
 // CancelOnDrop returns a guard that cancels this executor when cancelled.
 func (e CancellableProcessExecutor) CancelOnDrop() *ProcessCancellationGuard {
 	return &ProcessCancellationGuard{cancelled: e.cancelled}

@@ -200,6 +200,42 @@ func httpTestWaitServer(t *testing.T, ctx context.Context, done <-chan error) {
 	}
 }
 
+func TestInstallMbxExposesHandoffWithoutReplayingTheInstall(t *testing.T) {
+	initial := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, initial, nil)
+	serverDone := httpTestServe(func() error {
+		request, err := httpTestReadRequest(initial)
+		if err != nil {
+			return err
+		}
+		if request.line != "POST /api/v1/machines/build-cache/install HTTP/1.1" {
+			request.conn.Close()
+			return fmt.Errorf("request line %q", request.line)
+		}
+		var body any
+		if err := json.Unmarshal(request.body, &body); err != nil {
+			request.conn.Close()
+			return err
+		}
+		if want := map[string]any{"machine": map[string]any{"kind": "local"}}; !reflect.DeepEqual(body, want) {
+			request.conn.Close()
+			return fmt.Errorf("body %s", request.body)
+		}
+		return httpTestRespond(request, httpTestUnavailable, httpTestHandoff)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := client.InstallMbx(ctx, core.MachineLocal{})
+	httpTestWaitServer(t, ctx, serverDone)
+	var failure *HttpApiError
+	if !errors.As(err, &failure) || !failure.IsHandoff() {
+		t.Fatalf("error %v is not a handoff refusal", err)
+	}
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
 func TestImportRewindsAfterExplicitHandoffAndRefreshesTheEndpoint(t *testing.T) {
 	initial := httpTestListen(t)
 	replacement := httpTestListen(t)

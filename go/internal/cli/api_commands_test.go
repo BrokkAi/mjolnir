@@ -1950,13 +1950,17 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, ok := request.Action.(client.DaemonActionProbeQuotaProfiles); !ok {
+			if _, ok := request.Action.(client.DaemonActionIdentity); !ok {
 				return fmt.Errorf("the control connection asked %T", request.Action)
 			}
 			return client.WriteFrame(control, client.ResponseEnvelope{
 				ProtocolVersion: request.ProtocolVersion,
 				RequestID:       request.RequestID,
-				Result:          client.DaemonOk[client.DaemonReply](client.DaemonReplyDone{}),
+				Result: client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
+					InstanceID:   "test",
+					BuildVersion: "test",
+					Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+				}}),
 			})
 		}()
 	}()
@@ -1996,7 +2000,7 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 	if observed := (client.RuntimeMetadata{}); !reflect.DeepEqual(result.metadata, observed) {
 		t.Errorf("latest = %+v, want the metadata observed before", result.metadata)
 	}
-	if err := control.ProbeQuotaProfiles(ctx, []string{"disabled"}, false); err != nil {
+	if _, err := control.Identity(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-served; err != nil {

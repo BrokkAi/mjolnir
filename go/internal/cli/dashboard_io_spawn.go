@@ -809,6 +809,9 @@ func spawnDashboardRestoreSession(
 // machineRequest: each disposable read owns a connection. Superseding the
 // input closes that connection, allowing the daemon to stop its executor
 // and reap its children.
-func machineRequest(action client.DaemonAction, cancelled *atomic.Bool) (client.DaemonReply, error) {
+func machineRequest[T any](
+	cancelled *atomic.Bool,
+	send func(ctx context.Context, http *client.HttpDaemonClient) (T, error),
+) (T, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs machine_request")
 }

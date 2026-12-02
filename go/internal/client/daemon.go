@@ -1558,68 +1558,6 @@ type DaemonActionLoginTerminal struct {
 	Rows      uint16 `json:"rows"`
 }
 
-type DaemonActionPreviewBuildCache struct {
-	Machine core.Machine `json:"machine"`
-}
-
-type DaemonActionInstallMbx struct {
-	Machine core.Machine `json:"machine"`
-}
-
-type DaemonActionValidateProjectDirectory struct {
-	TargetID  string `json:"target_id"`
-	Directory string `json:"directory"`
-}
-
-type DaemonActionCheckpointArchiveSizes struct {
-	Paths map[string]string `json:"paths"`
-}
-
-type DaemonActionSaveSpinnerStyle struct {
-	Style core.SpinnerStyle `json:"style"`
-}
-
-type DaemonActionSetQuotaPreferences struct {
-	Prefer []string `json:"prefer"`
-}
-
-type DaemonActionTestTarget struct {
-	TargetID string `json:"target_id"`
-}
-
-type DaemonActionProfileLoginStatuses struct{}
-
-type DaemonActionCheckAvailability struct{}
-
-type DaemonActionDiscoverSetup struct {
-	Scope    DetectScope                        `json:"scope"`
-	Machines []DaemonPair[string, core.Machine] `json:"machines"`
-}
-
-type DaemonActionCheckProjectDirectories struct {
-	Paths []string `json:"paths"`
-}
-
-type DaemonActionResolveContainerPath struct {
-	TargetID string `json:"target_id"`
-	Source   string `json:"source"`
-}
-
-type DaemonActionResolveSetupPath struct {
-	Machine core.Machine `json:"machine"`
-	Source  string       `json:"source"`
-}
-
-type DaemonActionValidateMountSource struct {
-	TargetID string `json:"target_id"`
-	Source   string `json:"source"`
-}
-
-type DaemonActionValidateSessionMounts struct {
-	TargetID string                 `json:"target_id"`
-	Mounts   []core.AdditionalMount `json:"mounts"`
-}
-
 type DaemonActionPing struct{}
 
 // DaemonActionPrepareUpgrade is the frozen upgrade handshake, available from daemon protocol 33
@@ -1641,108 +1579,10 @@ type DaemonActionUpgradeBlockers struct{}
 // subset: a client asks only a daemon of its own protocol.
 type DaemonActionIdentity struct{}
 
-// DaemonActionConfiguration is the configuration the daemon serves. Clients read it here
-// instead of opening `config.toml`, which belongs to the daemon.
-type DaemonActionConfiguration struct{}
-
-// DaemonActionFirstRunSetupDue asks whether first-run setup has work to do: a new
-// installation, or one whose setup did not finish. A dashboard asks before it
-// shows the first-run welcome, which takes the keyboard.
-type DaemonActionFirstRunSetupDue struct{}
-
-// DaemonActionRunFirstRunSetup discovers and persists the first-run configuration in the
-// daemon's own environment. A client in another placement asks its daemon
-// instead of writing the client's `config.toml`.
-type DaemonActionRunFirstRunSetup struct{}
-
-// DaemonActionRunFirstRunSetupIn uses the client's directory when both processes can see the
-// same paths.
-type DaemonActionRunFirstRunSetupIn struct {
-	ProjectDirectory string `json:"project_directory"`
-}
-
-// DaemonActionRunDoctor runs the doctor in the daemon's own environment and returns the
-// actionable errors, which a client shows after first-run setup.
-type DaemonActionRunDoctor struct{}
-
-// DaemonActionNewSessionRemoteRepairs checks a project's Git remotes before a new session
-// starts, in the environment that owns the project paths.
-type DaemonActionNewSessionRemoteRepairs struct {
-	BundleID string `json:"bundle_id"`
-	TargetID string `json:"target_id"`
-}
-
-// DaemonActionRepairRepositoryRemotes applies the remote-tracking repairs a preflight
-// proposed, in the environment that owns the project checkout.
-type DaemonActionRepairRepositoryRemotes struct {
-	BundleID string                   `json:"bundle_id"`
-	Repairs  []core.LocalRemoteRepair `json:"repairs"`
-}
-
-// DaemonActionSessionProjectSource is the project source label for a session, read in the
-// environment that owns the checkout.
-type DaemonActionSessionProjectSource struct {
-	SessionID string `json:"session_id"`
-}
-
 type DaemonActionStatus struct{}
-
-type DaemonActionWebViewerAccess struct{}
-
-type DaemonActionApiCredential struct{}
-
-type DaemonActionRecoverWebViewer struct {
-	Recovery WebViewerRecovery
-}
-
-type DaemonActionInspectWebListener struct{}
-
-// DaemonActionCheckpointSession is a legacy wire tombstone: rejected with guidance to
-// suspend.
-type DaemonActionCheckpointSession struct {
-	SessionID string `json:"session_id"`
-}
-
-type DaemonActionScanRecovery struct {
-	AllInstances bool `json:"all_instances"`
-}
 
 type DaemonActionAdoptRecovery struct {
 	Request RecoveryAdoptionRequest
-}
-
-type DaemonActionDestroyRecovery struct {
-	SessionID    string `json:"session_id"`
-	TargetID     string `json:"target_id"`
-	Confirmation string `json:"confirmation"`
-	AllInstances bool   `json:"all_instances"`
-}
-
-// DaemonActionResumeRepositoryPreflight checks that a stopped session's checkpointed
-// repositories can be fetched again before it resumes on `target_id`.
-type DaemonActionResumeRepositoryPreflight struct {
-	SessionID string `json:"session_id"`
-	TargetID  string `json:"target_id"`
-}
-
-// DaemonActionReplaceResumeRepositoryOrigin points one of a stopped session's repositories
-// at a new origin, then checks the sources again.
-type DaemonActionReplaceResumeRepositoryOrigin struct {
-	SessionID    string `json:"session_id"`
-	RepositoryID string `json:"repository_id"`
-	Replacement  string `json:"replacement"`
-}
-
-// DaemonActionArchiveSpacePreview asks how much session storage an archive age would free.
-type DaemonActionArchiveSpacePreview struct {
-	OlderThanDays *uint32 `json:"older_than_days"`
-}
-
-// DaemonActionSaveSetup saves the terminal Setup editor's configuration, checked against
-// the stored sessions it would disturb. Both are configuration JSON.
-type DaemonActionSaveSetup struct {
-	Original string `json:"original"`
-	Updated  string `json:"updated"`
 }
 
 type DaemonActionRuntimeChanges struct {
@@ -1753,109 +1593,18 @@ type DaemonActionRuntimeChanges struct {
 	SubagentParents []string `json:"subagent_parents"`
 }
 
-// DaemonActionHostCapacity asks for every host and fleet with the capacity service's
-// latest CPU, RAM and filesystem readings. Added in protocol 101.
-type DaemonActionHostCapacity struct{}
-
-// DaemonActionRefreshCapacity re-reads the daemon probe definitions and
-// samples every host.
-type DaemonActionRefreshCapacity struct{}
-
-// DaemonActionRefreshQuota asks the daemon's quota poller to probe now. The daemon is the
-// only process that probes; the result arrives in the runtime feed. Added in
-// protocol 43.
-type DaemonActionRefreshQuota struct{}
-
-// DaemonActionProbeQuotaProfiles probes exactly these profiles once, even disabled
-// ones, and serves their reports in the runtime feed. Added in protocol 99;
-// `forced` (probe now, off the profile's schedule, even with a fresh report)
-// in protocol 100.
-type DaemonActionProbeQuotaProfiles struct {
-	ProfileIDs []string `json:"profile_ids"`
-	Forced     bool     `json:"forced"`
-}
-
-// DaemonActionSubagentOptions discovers eligible subagent models in the daemon, which owns
-// the cache.
-type DaemonActionSubagentOptions struct {
-	Profile string  `json:"profile"`
-	Model   *string `json:"model"`
-	// Config lets Setup probe an unsaved draft without changing live
-	// settings.
-	Config *core.Config `json:"config,omitempty" serde:"default"`
-}
-
-// DaemonActionWarmProfileCapabilities ensures valid unsaved profile definitions are
-// hydrating. Results arrive through runtime publications; this request does
-// no discovery itself.
-type DaemonActionWarmProfileCapabilities struct {
-	Config core.Config `json:"config"`
-}
-
-type DaemonActionRenameProfile struct {
-	OldID string `json:"old_id"`
-	NewID string `json:"new_id"`
-}
-
-type DaemonActionRenameTarget struct {
-	OldID string `json:"old_id"`
-	NewID string `json:"new_id"`
-}
-
 type DaemonActionStop struct{}
 
-func (DaemonActionProveIdentity) isDaemonAction()                 {}
-func (DaemonActionLoginTerminal) isDaemonAction()                 {}
-func (DaemonActionPreviewBuildCache) isDaemonAction()             {}
-func (DaemonActionInstallMbx) isDaemonAction()                    {}
-func (DaemonActionValidateProjectDirectory) isDaemonAction()      {}
-func (DaemonActionCheckpointArchiveSizes) isDaemonAction()        {}
-func (DaemonActionSaveSpinnerStyle) isDaemonAction()              {}
-func (DaemonActionSetQuotaPreferences) isDaemonAction()           {}
-func (DaemonActionTestTarget) isDaemonAction()                    {}
-func (DaemonActionProfileLoginStatuses) isDaemonAction()          {}
-func (DaemonActionCheckAvailability) isDaemonAction()             {}
-func (DaemonActionDiscoverSetup) isDaemonAction()                 {}
-func (DaemonActionCheckProjectDirectories) isDaemonAction()       {}
-func (DaemonActionResolveContainerPath) isDaemonAction()          {}
-func (DaemonActionResolveSetupPath) isDaemonAction()              {}
-func (DaemonActionValidateMountSource) isDaemonAction()           {}
-func (DaemonActionValidateSessionMounts) isDaemonAction()         {}
-func (DaemonActionPing) isDaemonAction()                          {}
-func (DaemonActionPrepareUpgrade) isDaemonAction()                {}
-func (DaemonActionUpgradeBlockers) isDaemonAction()               {}
-func (DaemonActionIdentity) isDaemonAction()                      {}
-func (DaemonActionConfiguration) isDaemonAction()                 {}
-func (DaemonActionFirstRunSetupDue) isDaemonAction()              {}
-func (DaemonActionRunFirstRunSetup) isDaemonAction()              {}
-func (DaemonActionRunFirstRunSetupIn) isDaemonAction()            {}
-func (DaemonActionRunDoctor) isDaemonAction()                     {}
-func (DaemonActionNewSessionRemoteRepairs) isDaemonAction()       {}
-func (DaemonActionRepairRepositoryRemotes) isDaemonAction()       {}
-func (DaemonActionSessionProjectSource) isDaemonAction()          {}
-func (DaemonActionStatus) isDaemonAction()                        {}
-func (DaemonActionWebViewerAccess) isDaemonAction()               {}
-func (DaemonActionApiCredential) isDaemonAction()                 {}
-func (DaemonActionRecoverWebViewer) isDaemonAction()              {}
-func (DaemonActionInspectWebListener) isDaemonAction()            {}
-func (DaemonActionCheckpointSession) isDaemonAction()             {}
-func (DaemonActionScanRecovery) isDaemonAction()                  {}
-func (DaemonActionAdoptRecovery) isDaemonAction()                 {}
-func (DaemonActionDestroyRecovery) isDaemonAction()               {}
-func (DaemonActionResumeRepositoryPreflight) isDaemonAction()     {}
-func (DaemonActionReplaceResumeRepositoryOrigin) isDaemonAction() {}
-func (DaemonActionArchiveSpacePreview) isDaemonAction()           {}
-func (DaemonActionSaveSetup) isDaemonAction()                     {}
-func (DaemonActionRuntimeChanges) isDaemonAction()                {}
-func (DaemonActionHostCapacity) isDaemonAction()                  {}
-func (DaemonActionRefreshCapacity) isDaemonAction()               {}
-func (DaemonActionRefreshQuota) isDaemonAction()                  {}
-func (DaemonActionProbeQuotaProfiles) isDaemonAction()            {}
-func (DaemonActionSubagentOptions) isDaemonAction()               {}
-func (DaemonActionWarmProfileCapabilities) isDaemonAction()       {}
-func (DaemonActionRenameProfile) isDaemonAction()                 {}
-func (DaemonActionRenameTarget) isDaemonAction()                  {}
-func (DaemonActionStop) isDaemonAction()                          {}
+func (DaemonActionProveIdentity) isDaemonAction()   {}
+func (DaemonActionLoginTerminal) isDaemonAction()   {}
+func (DaemonActionPing) isDaemonAction()            {}
+func (DaemonActionPrepareUpgrade) isDaemonAction()  {}
+func (DaemonActionUpgradeBlockers) isDaemonAction() {}
+func (DaemonActionIdentity) isDaemonAction()        {}
+func (DaemonActionStatus) isDaemonAction()          {}
+func (DaemonActionAdoptRecovery) isDaemonAction()   {}
+func (DaemonActionRuntimeChanges) isDaemonAction()  {}
+func (DaemonActionStop) isDaemonAction()            {}
 
 func (v DaemonActionProveIdentity) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionProveIdentity
@@ -1865,79 +1614,6 @@ func (v DaemonActionProveIdentity) MarshalJSON() ([]byte, error) {
 func (v DaemonActionLoginTerminal) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionLoginTerminal
 	return daemonAdjacentStruct("action", "arguments", "login_terminal", plain(v))
-}
-
-func (v DaemonActionPreviewBuildCache) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionPreviewBuildCache
-	return daemonAdjacentStruct("action", "arguments", "preview_build_cache", plain(v))
-}
-
-func (v DaemonActionInstallMbx) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionInstallMbx
-	return daemonAdjacentStruct("action", "arguments", "install_mbx", plain(v))
-}
-
-func (v DaemonActionValidateProjectDirectory) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionValidateProjectDirectory
-	return daemonAdjacentStruct("action", "arguments", "validate_project_directory", plain(v))
-}
-
-func (v DaemonActionCheckpointArchiveSizes) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCheckpointArchiveSizes
-	return daemonAdjacentStruct("action", "arguments", "checkpoint_archive_sizes", plain(v))
-}
-
-func (v DaemonActionSaveSpinnerStyle) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSaveSpinnerStyle
-	return daemonAdjacentStruct("action", "arguments", "save_spinner_style", plain(v))
-}
-
-func (v DaemonActionSetQuotaPreferences) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSetQuotaPreferences
-	return daemonAdjacentStruct("action", "arguments", "set_quota_preferences", plain(v))
-}
-
-func (v DaemonActionTestTarget) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionTestTarget
-	return daemonAdjacentStruct("action", "arguments", "test_target", plain(v))
-}
-
-func (DaemonActionProfileLoginStatuses) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "profile_login_statuses", nil)
-}
-
-func (DaemonActionCheckAvailability) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "check_availability", nil)
-}
-
-func (v DaemonActionDiscoverSetup) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionDiscoverSetup
-	return daemonAdjacentStruct("action", "arguments", "discover_setup", plain(v))
-}
-
-func (v DaemonActionCheckProjectDirectories) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCheckProjectDirectories
-	return daemonAdjacentStruct("action", "arguments", "check_project_directories", plain(v))
-}
-
-func (v DaemonActionResolveContainerPath) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionResolveContainerPath
-	return daemonAdjacentStruct("action", "arguments", "resolve_container_path", plain(v))
-}
-
-func (v DaemonActionResolveSetupPath) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionResolveSetupPath
-	return daemonAdjacentStruct("action", "arguments", "resolve_setup_path", plain(v))
-}
-
-func (v DaemonActionValidateMountSource) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionValidateMountSource
-	return daemonAdjacentStruct("action", "arguments", "validate_mount_source", plain(v))
-}
-
-func (v DaemonActionValidateSessionMounts) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionValidateSessionMounts
-	return daemonAdjacentStruct("action", "arguments", "validate_session_mounts", plain(v))
 }
 
 func (DaemonActionPing) MarshalJSON() ([]byte, error) {
@@ -1956,141 +1632,17 @@ func (DaemonActionIdentity) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "identity", nil)
 }
 
-func (DaemonActionConfiguration) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "configuration", nil)
-}
-
-func (DaemonActionFirstRunSetupDue) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "first_run_setup_due", nil)
-}
-
-func (DaemonActionRunFirstRunSetup) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "run_first_run_setup", nil)
-}
-
-func (v DaemonActionRunFirstRunSetupIn) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRunFirstRunSetupIn
-	return daemonAdjacentStruct("action", "arguments", "run_first_run_setup_in", plain(v))
-}
-
-func (DaemonActionRunDoctor) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "run_doctor", nil)
-}
-
-func (v DaemonActionNewSessionRemoteRepairs) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionNewSessionRemoteRepairs
-	return daemonAdjacentStruct("action", "arguments", "new_session_remote_repairs", plain(v))
-}
-
-func (v DaemonActionRepairRepositoryRemotes) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRepairRepositoryRemotes
-	return daemonAdjacentStruct("action", "arguments", "repair_repository_remotes", plain(v))
-}
-
-func (v DaemonActionSessionProjectSource) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSessionProjectSource
-	return daemonAdjacentStruct("action", "arguments", "session_project_source", plain(v))
-}
-
 func (DaemonActionStatus) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "status", nil)
-}
-
-func (DaemonActionWebViewerAccess) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "web_viewer_access", nil)
-}
-
-func (DaemonActionApiCredential) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "api_credential", nil)
-}
-
-func (v DaemonActionRecoverWebViewer) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("action", "arguments", "recover_web_viewer", v.Recovery)
-}
-
-func (DaemonActionInspectWebListener) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "inspect_web_listener", nil)
-}
-
-func (v DaemonActionCheckpointSession) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCheckpointSession
-	return daemonAdjacentStruct("action", "arguments", "checkpoint_session", plain(v))
-}
-
-func (v DaemonActionScanRecovery) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionScanRecovery
-	return daemonAdjacentStruct("action", "arguments", "scan_recovery", plain(v))
 }
 
 func (v DaemonActionAdoptRecovery) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("action", "arguments", "adopt_recovery", v.Request)
 }
 
-func (v DaemonActionDestroyRecovery) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionDestroyRecovery
-	return daemonAdjacentStruct("action", "arguments", "destroy_recovery", plain(v))
-}
-
-func (v DaemonActionResumeRepositoryPreflight) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionResumeRepositoryPreflight
-	return daemonAdjacentStruct("action", "arguments", "resume_repository_preflight", plain(v))
-}
-
-func (v DaemonActionReplaceResumeRepositoryOrigin) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionReplaceResumeRepositoryOrigin
-	return daemonAdjacentStruct("action", "arguments", "replace_resume_repository_origin", plain(v))
-}
-
-func (v DaemonActionArchiveSpacePreview) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionArchiveSpacePreview
-	return daemonAdjacentStruct("action", "arguments", "archive_space_preview", plain(v))
-}
-
-func (v DaemonActionSaveSetup) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSaveSetup
-	return daemonAdjacentStruct("action", "arguments", "save_setup", plain(v))
-}
-
 func (v DaemonActionRuntimeChanges) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionRuntimeChanges
 	return daemonAdjacentStruct("action", "arguments", "runtime_changes", plain(v))
-}
-
-func (DaemonActionHostCapacity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "host_capacity", nil)
-}
-
-func (DaemonActionRefreshCapacity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "refresh_capacity", nil)
-}
-
-func (DaemonActionRefreshQuota) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "refresh_quota", nil)
-}
-
-func (v DaemonActionProbeQuotaProfiles) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionProbeQuotaProfiles
-	return daemonAdjacentStruct("action", "arguments", "probe_quota_profiles", plain(v))
-}
-
-func (v DaemonActionSubagentOptions) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSubagentOptions
-	return daemonAdjacentStruct("action", "arguments", "subagent_options", plain(v))
-}
-
-func (v DaemonActionWarmProfileCapabilities) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionWarmProfileCapabilities
-	return daemonAdjacentStruct("action", "arguments", "warm_profile_capabilities", plain(v))
-}
-
-func (v DaemonActionRenameProfile) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRenameProfile
-	return daemonAdjacentStruct("action", "arguments", "rename_profile", plain(v))
-}
-
-func (v DaemonActionRenameTarget) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRenameTarget
-	return daemonAdjacentStruct("action", "arguments", "rename_target", plain(v))
 }
 
 func (DaemonActionStop) MarshalJSON() ([]byte, error) {
@@ -2102,55 +1654,13 @@ func (DaemonActionStop) MarshalJSON() ([]byte, error) {
 var daemonActionVariantNames = []string{
 	"prove_identity",
 	"login_terminal",
-	"preview_build_cache",
-	"install_mbx",
-	"validate_project_directory",
-	"checkpoint_archive_sizes",
-	"save_spinner_style",
-	"set_quota_preferences",
-	"test_target",
-	"profile_login_statuses",
-	"check_availability",
-	"discover_setup",
-	"check_project_directories",
-	"resolve_container_path",
-	"resolve_setup_path",
-	"validate_mount_source",
-	"validate_session_mounts",
 	"ping",
 	"prepare_upgrade",
 	"upgrade_blockers",
 	"identity",
-	"configuration",
-	"first_run_setup_due",
-	"run_first_run_setup",
-	"run_first_run_setup_in",
-	"run_doctor",
-	"new_session_remote_repairs",
-	"repair_repository_remotes",
-	"session_project_source",
 	"status",
-	"web_viewer_access",
-	"api_credential",
-	"recover_web_viewer",
-	"inspect_web_listener",
-	"checkpoint_session",
-	"scan_recovery",
 	"adopt_recovery",
-	"destroy_recovery",
-	"resume_repository_preflight",
-	"replace_resume_repository_origin",
-	"archive_space_preview",
-	"save_setup",
 	"runtime_changes",
-	"host_capacity",
-	"refresh_capacity",
-	"refresh_quota",
-	"probe_quota_profiles",
-	"subagent_options",
-	"warm_profile_capabilities",
-	"rename_profile",
-	"rename_target",
 	"stop",
 }
 
@@ -2166,36 +1676,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return daemonStructVariant[DaemonActionProveIdentity, DaemonAction](body, "arguments")
 	case "login_terminal":
 		return daemonStructVariant[DaemonActionLoginTerminal, DaemonAction](body, "arguments")
-	case "preview_build_cache":
-		return daemonStructVariant[DaemonActionPreviewBuildCache, DaemonAction](body, "arguments")
-	case "install_mbx":
-		return daemonStructVariant[DaemonActionInstallMbx, DaemonAction](body, "arguments")
-	case "validate_project_directory":
-		return daemonStructVariant[DaemonActionValidateProjectDirectory, DaemonAction](body, "arguments")
-	case "checkpoint_archive_sizes":
-		return daemonStructVariant[DaemonActionCheckpointArchiveSizes, DaemonAction](body, "arguments")
-	case "save_spinner_style":
-		return daemonStructVariant[DaemonActionSaveSpinnerStyle, DaemonAction](body, "arguments")
-	case "set_quota_preferences":
-		return daemonStructVariant[DaemonActionSetQuotaPreferences, DaemonAction](body, "arguments")
-	case "test_target":
-		return daemonStructVariant[DaemonActionTestTarget, DaemonAction](body, "arguments")
-	case "profile_login_statuses":
-		return DaemonActionProfileLoginStatuses{}, nil
-	case "check_availability":
-		return DaemonActionCheckAvailability{}, nil
-	case "discover_setup":
-		return daemonStructVariant[DaemonActionDiscoverSetup, DaemonAction](body, "arguments")
-	case "check_project_directories":
-		return daemonStructVariant[DaemonActionCheckProjectDirectories, DaemonAction](body, "arguments")
-	case "resolve_container_path":
-		return daemonStructVariant[DaemonActionResolveContainerPath, DaemonAction](body, "arguments")
-	case "resolve_setup_path":
-		return daemonStructVariant[DaemonActionResolveSetupPath, DaemonAction](body, "arguments")
-	case "validate_mount_source":
-		return daemonStructVariant[DaemonActionValidateMountSource, DaemonAction](body, "arguments")
-	case "validate_session_mounts":
-		return daemonStructVariant[DaemonActionValidateSessionMounts, DaemonAction](body, "arguments")
 	case "ping":
 		return DaemonActionPing{}, nil
 	case "prepare_upgrade":
@@ -2204,74 +1684,16 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return DaemonActionUpgradeBlockers{}, nil
 	case "identity":
 		return DaemonActionIdentity{}, nil
-	case "configuration":
-		return DaemonActionConfiguration{}, nil
-	case "first_run_setup_due":
-		return DaemonActionFirstRunSetupDue{}, nil
-	case "run_first_run_setup":
-		return DaemonActionRunFirstRunSetup{}, nil
-	case "run_first_run_setup_in":
-		return daemonStructVariant[DaemonActionRunFirstRunSetupIn, DaemonAction](body, "arguments")
-	case "run_doctor":
-		return DaemonActionRunDoctor{}, nil
-	case "new_session_remote_repairs":
-		return daemonStructVariant[DaemonActionNewSessionRemoteRepairs, DaemonAction](body, "arguments")
-	case "repair_repository_remotes":
-		return daemonStructVariant[DaemonActionRepairRepositoryRemotes, DaemonAction](body, "arguments")
-	case "session_project_source":
-		return daemonStructVariant[DaemonActionSessionProjectSource, DaemonAction](body, "arguments")
 	case "status":
 		return DaemonActionStatus{}, nil
-	case "web_viewer_access":
-		return DaemonActionWebViewerAccess{}, nil
-	case "api_credential":
-		return DaemonActionApiCredential{}, nil
-	case "recover_web_viewer":
-		var v DaemonActionRecoverWebViewer
-		if err := daemonDecodeRequired(body, "arguments", &v.Recovery); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "inspect_web_listener":
-		return DaemonActionInspectWebListener{}, nil
-	case "checkpoint_session":
-		return daemonStructVariant[DaemonActionCheckpointSession, DaemonAction](body, "arguments")
-	case "scan_recovery":
-		return daemonStructVariant[DaemonActionScanRecovery, DaemonAction](body, "arguments")
 	case "adopt_recovery":
 		var v DaemonActionAdoptRecovery
 		if err := daemonDecodeRequired(body, "arguments", &v.Request); err != nil {
 			return nil, err
 		}
 		return v, nil
-	case "destroy_recovery":
-		return daemonStructVariant[DaemonActionDestroyRecovery, DaemonAction](body, "arguments")
-	case "resume_repository_preflight":
-		return daemonStructVariant[DaemonActionResumeRepositoryPreflight, DaemonAction](body, "arguments")
-	case "replace_resume_repository_origin":
-		return daemonStructVariant[DaemonActionReplaceResumeRepositoryOrigin, DaemonAction](body, "arguments")
-	case "archive_space_preview":
-		return daemonStructVariant[DaemonActionArchiveSpacePreview, DaemonAction](body, "arguments")
-	case "save_setup":
-		return daemonStructVariant[DaemonActionSaveSetup, DaemonAction](body, "arguments")
 	case "runtime_changes":
 		return daemonStructVariant[DaemonActionRuntimeChanges, DaemonAction](body, "arguments")
-	case "host_capacity":
-		return DaemonActionHostCapacity{}, nil
-	case "refresh_capacity":
-		return DaemonActionRefreshCapacity{}, nil
-	case "refresh_quota":
-		return DaemonActionRefreshQuota{}, nil
-	case "probe_quota_profiles":
-		return daemonStructVariant[DaemonActionProbeQuotaProfiles, DaemonAction](body, "arguments")
-	case "subagent_options":
-		return daemonStructVariant[DaemonActionSubagentOptions, DaemonAction](body, "arguments")
-	case "warm_profile_capabilities":
-		return daemonStructVariant[DaemonActionWarmProfileCapabilities, DaemonAction](body, "arguments")
-	case "rename_profile":
-		return daemonStructVariant[DaemonActionRenameProfile, DaemonAction](body, "arguments")
-	case "rename_target":
-		return daemonStructVariant[DaemonActionRenameTarget, DaemonAction](body, "arguments")
 	case "stop":
 		return DaemonActionStop{}, nil
 	}
@@ -2389,50 +1811,6 @@ type DaemonReplyIdentityProof struct {
 
 type DaemonReplyLoginTerminalReady struct{}
 
-type DaemonReplyBuildCachePreview struct {
-	Preview   *core.BuildCachePreview
-	Available bool
-}
-
-type DaemonReplyMbxInstalled struct {
-	Message string
-}
-
-type DaemonReplyCheckpointArchiveSizes struct {
-	Sizes map[string]DaemonResult[*uint64]
-}
-
-type DaemonReplySetupDiscovery struct {
-	Detection SetupDetection
-}
-
-type DaemonReplyProfileLoginStatuses struct {
-	Statuses map[string]core.LoginStatus
-}
-
-type DaemonReplyNewSessionPreflight struct {
-	Preflight PreflightNew
-}
-
-type DaemonReplyProjectDirectories struct {
-	Directories []DaemonPair[string, bool]
-}
-
-type DaemonReplyResolvedPath struct {
-	Path string
-}
-
-type DaemonReplyMountValidation struct {
-	Path   string
-	Forced *string
-}
-
-// DaemonReplySessionMountValidation carries the first mount source that failed and why, or nil when
-// every mount is valid.
-type DaemonReplySessionMountValidation struct {
-	Failure *[2]string
-}
-
 type DaemonReplyPong struct{}
 
 type DaemonReplyUpgradePending struct{}
@@ -2447,64 +1825,8 @@ type DaemonReplyIdentity struct {
 	Identity DaemonIdentity
 }
 
-type DaemonReplyConfiguration struct {
-	Config core.Config
-}
-
-type DaemonReplyFirstRunSetupDue struct {
-	Due bool
-}
-
-type DaemonReplyFirstRunSetup struct {
-	Report *FirstRunSetupReport
-}
-
-type DaemonReplyDoctorErrors struct {
-	Errors []string
-}
-
-type DaemonReplyRemoteRepairs struct {
-	Repairs []core.LocalRemoteRepair
-}
-
-type DaemonReplyProjectSource struct {
-	Source core.ProjectSourceIdentity
-}
-
 type DaemonReplyStatus struct {
 	Status DaemonStatus
-}
-
-type DaemonReplyWebViewerAccess struct {
-	Access WebViewerAccess
-}
-
-type DaemonReplyApiCredential struct {
-	Token string
-}
-
-type DaemonReplyWebListeners struct {
-	Processes []WebListenerProcess
-}
-
-type DaemonReplySubagentOptions struct {
-	Options core.SubagentOptions
-}
-
-type DaemonReplyHostCapacity struct {
-	Rows []core.HostCapacityRow
-}
-
-type DaemonReplySavedSetup struct {
-	Config core.Config
-}
-
-type DaemonReplyArchiveSpacePreview struct {
-	Preview core.ArchiveSpacePreview
-}
-
-type DaemonReplyResumeRepositoryPreflight struct {
-	Preflight core.ResumeRepositorySourcePreflight
 }
 
 type DaemonReplyRuntimeChanges struct {
@@ -2519,49 +1841,20 @@ type DaemonReplyReplyChunk struct {
 	Finished bool   `json:"finished"`
 }
 
-type DaemonReplyRecoveryScan struct {
-	Scan core.RecoveryScan
-}
-
 type DaemonReplyDone struct{}
 
-func (DaemonReplyAdoptionInstalled) isDaemonReply()         {}
-func (DaemonReplyAdoptionWaiting) isDaemonReply()           {}
-func (DaemonReplyIdentityProof) isDaemonReply()             {}
-func (DaemonReplyLoginTerminalReady) isDaemonReply()        {}
-func (DaemonReplyBuildCachePreview) isDaemonReply()         {}
-func (DaemonReplyMbxInstalled) isDaemonReply()              {}
-func (DaemonReplyCheckpointArchiveSizes) isDaemonReply()    {}
-func (DaemonReplySetupDiscovery) isDaemonReply()            {}
-func (DaemonReplyProfileLoginStatuses) isDaemonReply()      {}
-func (DaemonReplyNewSessionPreflight) isDaemonReply()       {}
-func (DaemonReplyProjectDirectories) isDaemonReply()        {}
-func (DaemonReplyResolvedPath) isDaemonReply()              {}
-func (DaemonReplyMountValidation) isDaemonReply()           {}
-func (DaemonReplySessionMountValidation) isDaemonReply()    {}
-func (DaemonReplyPong) isDaemonReply()                      {}
-func (DaemonReplyUpgradePending) isDaemonReply()            {}
-func (DaemonReplyUpgradeBlockers) isDaemonReply()           {}
-func (DaemonReplyIdentity) isDaemonReply()                  {}
-func (DaemonReplyConfiguration) isDaemonReply()             {}
-func (DaemonReplyFirstRunSetupDue) isDaemonReply()          {}
-func (DaemonReplyFirstRunSetup) isDaemonReply()             {}
-func (DaemonReplyDoctorErrors) isDaemonReply()              {}
-func (DaemonReplyRemoteRepairs) isDaemonReply()             {}
-func (DaemonReplyProjectSource) isDaemonReply()             {}
-func (DaemonReplyStatus) isDaemonReply()                    {}
-func (DaemonReplyWebViewerAccess) isDaemonReply()           {}
-func (DaemonReplyApiCredential) isDaemonReply()             {}
-func (DaemonReplyWebListeners) isDaemonReply()              {}
-func (DaemonReplySubagentOptions) isDaemonReply()           {}
-func (DaemonReplyHostCapacity) isDaemonReply()              {}
-func (DaemonReplySavedSetup) isDaemonReply()                {}
-func (DaemonReplyArchiveSpacePreview) isDaemonReply()       {}
-func (DaemonReplyResumeRepositoryPreflight) isDaemonReply() {}
-func (DaemonReplyRuntimeChanges) isDaemonReply()            {}
-func (DaemonReplyReplyChunk) isDaemonReply()                {}
-func (DaemonReplyRecoveryScan) isDaemonReply()              {}
-func (DaemonReplyDone) isDaemonReply()                      {}
+func (DaemonReplyAdoptionInstalled) isDaemonReply()  {}
+func (DaemonReplyAdoptionWaiting) isDaemonReply()    {}
+func (DaemonReplyIdentityProof) isDaemonReply()      {}
+func (DaemonReplyLoginTerminalReady) isDaemonReply() {}
+func (DaemonReplyPong) isDaemonReply()               {}
+func (DaemonReplyUpgradePending) isDaemonReply()     {}
+func (DaemonReplyUpgradeBlockers) isDaemonReply()    {}
+func (DaemonReplyIdentity) isDaemonReply()           {}
+func (DaemonReplyStatus) isDaemonReply()             {}
+func (DaemonReplyRuntimeChanges) isDaemonReply()     {}
+func (DaemonReplyReplyChunk) isDaemonReply()         {}
+func (DaemonReplyDone) isDaemonReply()               {}
 
 func (v DaemonReplyAdoptionInstalled) MarshalJSON() ([]byte, error) {
 	type plain DaemonReplyAdoptionInstalled
@@ -2575,46 +1868,6 @@ func (v DaemonReplyAdoptionWaiting) MarshalJSON() ([]byte, error) {
 
 func (DaemonReplyLoginTerminalReady) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("reply", "value", "login_terminal_ready", nil)
-}
-
-func (v DaemonReplyBuildCachePreview) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentTuple("reply", "value", "build_cache_preview", v.Preview, v.Available)
-}
-
-func (v DaemonReplyMbxInstalled) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "mbx_installed", v.Message)
-}
-
-func (v DaemonReplyCheckpointArchiveSizes) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "checkpoint_archive_sizes", v.Sizes)
-}
-
-func (v DaemonReplySetupDiscovery) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "setup_discovery", v.Detection)
-}
-
-func (v DaemonReplyProfileLoginStatuses) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "profile_login_statuses", v.Statuses)
-}
-
-func (v DaemonReplyNewSessionPreflight) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "new_session_preflight", v.Preflight)
-}
-
-func (v DaemonReplyProjectDirectories) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "project_directories", v.Directories)
-}
-
-func (v DaemonReplyResolvedPath) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "resolved_path", v.Path)
-}
-
-func (v DaemonReplyMountValidation) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentTuple("reply", "value", "mount_validation", v.Path, v.Forced)
-}
-
-func (v DaemonReplySessionMountValidation) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "session_mount_validation", v.Failure)
 }
 
 func (DaemonReplyPong) MarshalJSON() ([]byte, error) {
@@ -2633,72 +1886,12 @@ func (v DaemonReplyIdentity) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "identity", v.Identity)
 }
 
-func (v DaemonReplyConfiguration) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "configuration", v.Config)
-}
-
-func (v DaemonReplyFirstRunSetupDue) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "first_run_setup_due", v.Due)
-}
-
-func (v DaemonReplyFirstRunSetup) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "first_run_setup", v.Report)
-}
-
-func (v DaemonReplyDoctorErrors) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "doctor_errors", v.Errors)
-}
-
-func (v DaemonReplyRemoteRepairs) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "remote_repairs", v.Repairs)
-}
-
-func (v DaemonReplyProjectSource) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "project_source", v.Source)
-}
-
 func (v DaemonReplyStatus) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "status", v.Status)
 }
 
-func (v DaemonReplyWebViewerAccess) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "web_viewer_access", v.Access)
-}
-
-func (v DaemonReplyApiCredential) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "api_credential", v.Token)
-}
-
-func (v DaemonReplyWebListeners) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "web_listeners", v.Processes)
-}
-
-func (v DaemonReplySubagentOptions) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "subagent_options", v.Options)
-}
-
-func (v DaemonReplyHostCapacity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "host_capacity", v.Rows)
-}
-
-func (v DaemonReplySavedSetup) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "saved_setup", v.Config)
-}
-
-func (v DaemonReplyArchiveSpacePreview) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "archive_space_preview", v.Preview)
-}
-
-func (v DaemonReplyResumeRepositoryPreflight) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "resume_repository_preflight", v.Preflight)
-}
-
 func (v DaemonReplyRuntimeChanges) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "runtime_changes", v.Frame)
-}
-
-func (v DaemonReplyRecoveryScan) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "recovery_scan", v.Scan)
 }
 
 func (DaemonReplyDone) MarshalJSON() ([]byte, error) {
@@ -2712,38 +1905,13 @@ var daemonReplyVariantNames = []string{
 	"adoption_waiting",
 	"identity_proof",
 	"login_terminal_ready",
-	"build_cache_preview",
-	"mbx_installed",
-	"checkpoint_archive_sizes",
-	"setup_discovery",
-	"profile_login_statuses",
-	"new_session_preflight",
-	"project_directories",
-	"resolved_path",
-	"mount_validation",
-	"session_mount_validation",
 	"pong",
 	"upgrade_pending",
 	"upgrade_blockers",
 	"identity",
-	"configuration",
-	"first_run_setup_due",
-	"first_run_setup",
-	"doctor_errors",
-	"remote_repairs",
-	"project_source",
 	"status",
-	"web_viewer_access",
-	"api_credential",
-	"web_listeners",
-	"subagent_options",
-	"host_capacity",
-	"saved_setup",
-	"archive_space_preview",
-	"resume_repository_preflight",
 	"runtime_changes",
 	"reply_chunk",
-	"recovery_scan",
 	"done",
 }
 
@@ -2763,66 +1931,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		return decodeDaemonReplyIdentityProof(body)
 	case "login_terminal_ready":
 		return DaemonReplyLoginTerminalReady{}, nil
-	case "build_cache_preview":
-		var v DaemonReplyBuildCachePreview
-		if err := daemonDecodeTuple(body, "value", &v.Preview, &v.Available); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "mbx_installed":
-		var v DaemonReplyMbxInstalled
-		if err := daemonDecodeRequired(body, "value", &v.Message); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "checkpoint_archive_sizes":
-		var v DaemonReplyCheckpointArchiveSizes
-		if err := daemonDecodeRequired(body, "value", &v.Sizes); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "setup_discovery":
-		var v DaemonReplySetupDiscovery
-		if err := daemonDecodeRequired(body, "value", &v.Detection); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "profile_login_statuses":
-		var v DaemonReplyProfileLoginStatuses
-		if err := daemonDecodeRequired(body, "value", &v.Statuses); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "new_session_preflight":
-		var v DaemonReplyNewSessionPreflight
-		if err := daemonDecodeRequired(body, "value", &v.Preflight); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "project_directories":
-		var v DaemonReplyProjectDirectories
-		if err := daemonDecodeRequired(body, "value", &v.Directories); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "resolved_path":
-		var v DaemonReplyResolvedPath
-		if err := daemonDecodeRequired(body, "value", &v.Path); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "mount_validation":
-		var v DaemonReplyMountValidation
-		if err := daemonDecodeTuple(body, "value", &v.Path, &v.Forced); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "session_mount_validation":
-		var v DaemonReplySessionMountValidation
-		if err := daemonDecodeValue(body, &v.Failure); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "pong":
 		return DaemonReplyPong{}, nil
 	case "upgrade_pending":
@@ -2839,93 +1947,9 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 			return nil, err
 		}
 		return v, nil
-	case "configuration":
-		var v DaemonReplyConfiguration
-		if err := daemonDecodeRequired(body, "value", &v.Config); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "first_run_setup_due":
-		var v DaemonReplyFirstRunSetupDue
-		if err := daemonDecodeRequired(body, "value", &v.Due); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "first_run_setup":
-		var v DaemonReplyFirstRunSetup
-		if err := daemonDecodeValue(body, &v.Report); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "doctor_errors":
-		var v DaemonReplyDoctorErrors
-		if err := daemonDecodeRequired(body, "value", &v.Errors); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "remote_repairs":
-		var v DaemonReplyRemoteRepairs
-		if err := daemonDecodeRequired(body, "value", &v.Repairs); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "project_source":
-		var v DaemonReplyProjectSource
-		if err := daemonDecodeRequired(body, "value", &v.Source); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "status":
 		var v DaemonReplyStatus
 		if err := daemonDecodeRequired(body, "value", &v.Status); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "web_viewer_access":
-		var v DaemonReplyWebViewerAccess
-		if err := daemonDecodeRequired(body, "value", &v.Access); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "api_credential":
-		var v DaemonReplyApiCredential
-		if err := daemonDecodeRequired(body, "value", &v.Token); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "web_listeners":
-		var v DaemonReplyWebListeners
-		if err := daemonDecodeRequired(body, "value", &v.Processes); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "subagent_options":
-		var v DaemonReplySubagentOptions
-		if err := daemonDecodeRequired(body, "value", &v.Options); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "host_capacity":
-		var v DaemonReplyHostCapacity
-		if err := daemonDecodeRequired(body, "value", &v.Rows); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "saved_setup":
-		var v DaemonReplySavedSetup
-		if err := daemonDecodeRequired(body, "value", &v.Config); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "archive_space_preview":
-		var v DaemonReplyArchiveSpacePreview
-		if err := daemonDecodeRequired(body, "value", &v.Preview); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "resume_repository_preflight":
-		var v DaemonReplyResumeRepositoryPreflight
-		if err := daemonDecodeRequired(body, "value", &v.Preflight); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -2937,12 +1961,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 		return v, nil
 	case "reply_chunk":
 		return decodeDaemonReplyReplyChunk(body)
-	case "recovery_scan":
-		var v DaemonReplyRecoveryScan
-		if err := daemonDecodeRequired(body, "value", &v.Scan); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "done":
 		return DaemonReplyDone{}, nil
 	}
@@ -3008,7 +2026,7 @@ func decodeDaemonReplyReplyChunk(body json.RawMessage) (DaemonReply, error) {
 // reassembles them.
 func DaemonReplyIsChunked(reply DaemonReply) bool {
 	switch reply.(type) {
-	case DaemonReplyConfiguration, DaemonReplyRuntimeChanges:
+	case DaemonReplyRuntimeChanges:
 		return true
 	}
 	return false
@@ -3742,9 +2760,11 @@ func (c *DaemonClient) Identity(ctx context.Context) (DaemonIdentity, error) {
 // Config is the configuration the daemon serves. Clients use this instead of
 // opening the daemon's `config.toml`.
 func (c *DaemonClient) Config(ctx context.Context) (core.Config, error) {
-	reply, err := c.Request(ctx, DaemonActionConfiguration{})
-	matched, err := daemonExpect[DaemonReplyConfiguration](reply, err, "unexpected daemon configuration reply")
-	return matched.Config, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.Config{}, err
+	}
+	return api.Config(ctx)
 }
 
 // SharesClientFilesystem reports whether the connected daemon can resolve
@@ -3759,42 +2779,51 @@ func (c *DaemonClient) SharesClientFilesystem(identity DaemonIdentity) bool {
 }
 
 func (c *DaemonClient) FirstRunSetupDue(ctx context.Context) (bool, error) {
-	reply, err := c.Request(ctx, DaemonActionFirstRunSetupDue{})
-	matched, err := daemonExpect[DaemonReplyFirstRunSetupDue](reply, err, "unexpected first-run setup reply")
-	return matched.Due, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return false, err
+	}
+	return api.FirstRunSetupDue(ctx)
 }
 
 func (c *DaemonClient) RunFirstRunSetup(ctx context.Context, projectDirectory *string) (*FirstRunSetupReport, error) {
-	var action DaemonAction = DaemonActionRunFirstRunSetup{}
-	if projectDirectory != nil {
-		action = DaemonActionRunFirstRunSetupIn{ProjectDirectory: *projectDirectory}
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
 	}
-	reply, err := c.Request(ctx, action)
-	matched, err := daemonExpect[DaemonReplyFirstRunSetup](reply, err, "unexpected first-run setup reply")
-	return matched.Report, err
+	return api.RunFirstRunSetup(ctx, projectDirectory)
 }
 
 func (c *DaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
-	reply, err := c.Request(ctx, DaemonActionRunDoctor{})
-	matched, err := daemonExpect[DaemonReplyDoctorErrors](reply, err, "unexpected doctor reply")
-	return matched.Errors, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.RunDoctor(ctx)
 }
 
 func (c *DaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string) ([]core.LocalRemoteRepair, error) {
-	reply, err := c.Request(ctx, DaemonActionNewSessionRemoteRepairs{BundleID: bundleID, TargetID: targetID})
-	matched, err := daemonExpect[DaemonReplyRemoteRepairs](reply, err, "unexpected new-session preflight reply")
-	return matched.Repairs, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.NewSessionRemoteRepairs(ctx, bundleID, targetID)
 }
 
 func (c *DaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair) error {
-	reply, err := c.Request(ctx, DaemonActionRepairRepositoryRemotes{BundleID: bundleID, Repairs: repairs})
-	return daemonExpectDone(reply, err, "unexpected remote-repair reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RepairRepositoryRemotes(ctx, bundleID, repairs)
 }
 
 func (c *DaemonClient) SessionProjectSource(ctx context.Context, sessionID string) (core.ProjectSourceIdentity, error) {
-	reply, err := c.Request(ctx, DaemonActionSessionProjectSource{SessionID: sessionID})
-	matched, err := daemonExpect[DaemonReplyProjectSource](reply, err, "unexpected project-source reply")
-	return matched.Source, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.ProjectSourceIdentity{}, err
+	}
+	return api.SessionProjectSource(ctx, sessionID)
 }
 
 func (c *DaemonClient) Status(ctx context.Context) (DaemonStatus, error) {
@@ -3805,60 +2834,82 @@ func (c *DaemonClient) Status(ctx context.Context) (DaemonStatus, error) {
 
 // APICredential obtains the HTTP bearer credential from its daemon owner.
 func (c *DaemonClient) APICredential(ctx context.Context) (string, error) {
-	reply, err := c.Request(ctx, DaemonActionApiCredential{})
-	matched, err := daemonExpect[DaemonReplyApiCredential](reply, err, "unexpected API credential reply:")
-	return matched.Token, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return "", err
+	}
+	return api.APICredential(ctx)
 }
 
 func (c *DaemonClient) WebAccess(ctx context.Context) (WebViewerAccess, error) {
-	reply, err := c.Request(ctx, DaemonActionWebViewerAccess{})
-	matched, err := daemonExpect[DaemonReplyWebViewerAccess](reply, err, "unexpected web viewer reply")
-	return matched.Access, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.WebAccess(ctx)
 }
 
 func (c *DaemonClient) SubagentOptions(ctx context.Context, profile string, model *string, config *core.Config) (core.SubagentOptions, error) {
-	reply, err := c.Request(ctx, DaemonActionSubagentOptions{Profile: profile, Model: model, Config: config})
-	matched, err := daemonExpect[DaemonReplySubagentOptions](reply, err, "unexpected subagent options reply")
-	return matched.Options, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.SubagentOptions{}, err
+	}
+	return api.SubagentOptions(ctx, profile, model, config)
 }
 
 func (c *DaemonClient) WarmProfileCapabilities(ctx context.Context, config core.Config) error {
-	reply, err := c.Request(ctx, DaemonActionWarmProfileCapabilities{Config: config})
-	return daemonExpectDone(reply, err, "unexpected capability hydration reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.WarmProfileCapabilities(ctx, config)
 }
 
 func (c *DaemonClient) RecoverWebViewer(ctx context.Context, action WebViewerRecovery) error {
-	reply, err := c.Request(ctx, DaemonActionRecoverWebViewer{Recovery: action})
-	return daemonExpectDone(reply, err, "unexpected web viewer recovery reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RecoverWebViewer(ctx, action)
 }
 
 func (c *DaemonClient) InspectWebListener(ctx context.Context) ([]WebListenerProcess, error) {
-	reply, err := c.Request(ctx, DaemonActionInspectWebListener{})
-	matched, err := daemonExpect[DaemonReplyWebListeners](reply, err, "unexpected listener inspection reply")
-	return matched.Processes, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.InspectWebListener(ctx)
 }
 
 // HostCapacity is the capacity service's latest reading of every host and
 // fleet. This reads what the daemon holds and never probes.
 func (c *DaemonClient) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
-	reply, err := c.Request(ctx, DaemonActionHostCapacity{})
-	matched, err := daemonExpect[DaemonReplyHostCapacity](reply, err, "unexpected host-capacity reply")
-	return matched.Rows, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.HostCapacity(ctx)
 }
 
 // RefreshCapacity asks the daemon to refresh host capacity. Readings arrive
 // on the feed.
 func (c *DaemonClient) RefreshCapacity(ctx context.Context) error {
-	reply, err := c.Request(ctx, DaemonActionRefreshCapacity{})
-	return daemonExpectDone(reply, err, "unexpected refresh-capacity reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RefreshCapacity(ctx)
 }
 
 // RefreshQuota asks the daemon to probe every profile that is not on hold.
 // It returns when the daemon has accepted the request, not when the probes
 // finish.
 func (c *DaemonClient) RefreshQuota(ctx context.Context) error {
-	reply, err := c.Request(ctx, DaemonActionRefreshQuota{})
-	return daemonExpectDone(reply, err, "unexpected refresh-quota reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RefreshQuota(ctx)
 }
 
 // ProbeQuotaProfiles asks the daemon to probe exactly these profiles once,
@@ -3866,18 +2917,27 @@ func (c *DaemonClient) RefreshQuota(ctx context.Context) error {
 // with a fresh report. It returns when the daemon has queued the probes, not
 // when they finish; the reports arrive in the runtime feed.
 func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool) error {
-	reply, err := c.Request(ctx, DaemonActionProbeQuotaProfiles{ProfileIDs: profileIDs, Forced: forced})
-	return daemonExpectDone(reply, err, "unexpected probe-quota reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.ProbeQuotaProfiles(ctx, profileIDs, forced)
 }
 
 func (c *DaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {
-	reply, err := c.Request(ctx, DaemonActionRenameProfile{OldID: oldID, NewID: newID})
-	return daemonExpectDone(reply, err, "unexpected rename-profile reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RenameProfile(ctx, oldID, newID)
 }
 
 func (c *DaemonClient) RenameTarget(ctx context.Context, oldID, newID string) error {
-	reply, err := c.Request(ctx, DaemonActionRenameTarget{OldID: oldID, NewID: newID})
-	return daemonExpectDone(reply, err, "unexpected rename-target reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.RenameTarget(ctx, oldID, newID)
 }
 
 // RecordAbandonedPrompt persists a prompt the user abandoned in the chat
@@ -3894,14 +2954,19 @@ func (c *DaemonClient) RecordAbandonedPrompt(ctx context.Context, sessionID, bun
 // SetQuotaPreferences writes the load-balancing preference order, most
 // preferred first.
 func (c *DaemonClient) SetQuotaPreferences(ctx context.Context, prefer []string) error {
-	reply, err := c.Request(ctx, DaemonActionSetQuotaPreferences{Prefer: prefer})
-	return daemonExpectDone(reply, err, "unexpected quota-preference save reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.SetQuotaPreferences(ctx, prefer)
 }
 
 func (c *DaemonClient) ScanRecovery(ctx context.Context, allInstances bool) (core.RecoveryScan, error) {
-	reply, err := c.Request(ctx, DaemonActionScanRecovery{AllInstances: allInstances})
-	matched, err := daemonExpect[DaemonReplyRecoveryScan](reply, err, "unexpected recovery-scan reply")
-	return matched.Scan, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.RecoveryScan{}, err
+	}
+	return api.ScanRecovery(ctx, allInstances)
 }
 
 // AdoptRecovery runs one adoption on this connection, reporting each wait and
@@ -3967,39 +3032,46 @@ func (c *DaemonClient) AdoptRecovery(
 }
 
 func (c *DaemonClient) DestroyRecovery(ctx context.Context, sessionID, targetID, confirmation string, allInstances bool) error {
-	reply, err := c.Request(ctx, DaemonActionDestroyRecovery{
-		SessionID: sessionID, TargetID: targetID, Confirmation: confirmation, AllInstances: allInstances,
-	})
-	return daemonExpectDone(reply, err, "unexpected recovery-destroy reply")
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.DestroyRecovery(ctx, sessionID, targetID, confirmation, allInstances)
 }
 
 func (c *DaemonClient) ResumeRepositoryPreflight(ctx context.Context, sessionID, targetID string) (core.ResumeRepositorySourcePreflight, error) {
-	reply, err := c.Request(ctx, DaemonActionResumeRepositoryPreflight{SessionID: sessionID, TargetID: targetID})
-	matched, err := daemonExpect[DaemonReplyResumeRepositoryPreflight](reply, err, "unexpected resume repository preflight reply")
-	return matched.Preflight, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.ResumeRepositoryPreflight(ctx, sessionID, targetID)
 }
 
 func (c *DaemonClient) ReplaceResumeRepositoryOrigin(
 	ctx context.Context,
 	sessionID, repositoryID, replacement string,
 ) (core.ResumeRepositorySourcePreflight, error) {
-	reply, err := c.Request(ctx, DaemonActionReplaceResumeRepositoryOrigin{
-		SessionID: sessionID, RepositoryID: repositoryID, Replacement: replacement,
-	})
-	matched, err := daemonExpect[DaemonReplyResumeRepositoryPreflight](reply, err, "unexpected repository origin replacement reply")
-	return matched.Preflight, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.ReplaceResumeRepositoryOrigin(ctx, sessionID, repositoryID, replacement)
 }
 
 func (c *DaemonClient) ArchiveSpacePreview(ctx context.Context, olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
-	reply, err := c.Request(ctx, DaemonActionArchiveSpacePreview{OlderThanDays: olderThanDays})
-	matched, err := daemonExpect[DaemonReplyArchiveSpacePreview](reply, err, "unexpected archive space preview reply")
-	return matched.Preview, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.ArchiveSpacePreview{}, err
+	}
+	return api.ArchiveSpacePreview(ctx, olderThanDays)
 }
 
 func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string) (core.Config, error) {
-	reply, err := c.Request(ctx, DaemonActionSaveSetup{Original: original, Updated: updated})
-	matched, err := daemonExpect[DaemonReplySavedSetup](reply, err, "unexpected setup save reply")
-	return matched.Config, err
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.Config{}, err
+	}
+	return api.SaveSetup(ctx, original, updated)
 }
 
 func (c *DaemonClient) RuntimeChanges(ctx context.Context, cursor *RuntimeCursor, wait bool) (RuntimeFrame, error) {
@@ -4475,13 +3547,9 @@ const (
 	// policy.
 	OrchestratorsProtocol         = SupervisorsProtocol + 1
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
-	// ProtocolVersion: dashboard reads, terminal presence, and session
-	// settings use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 4
-	// RemovedCheckpointMessage is the guidance for clients sending the
-	// removed checkpoint action.
-	RemovedCheckpointMessage = "The checkpoint action was removed; suspend saves the session."
-	MaxFrameBytes            = 8 * 1024 * 1024
+	// ProtocolVersion: terminal request-response operations use HTTP.
+	ProtocolVersion = preHTTPSessionActionsProtocol + 5
+	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
@@ -4499,23 +3567,6 @@ const (
 	StopDrainTimeout = 90 * time.Second
 	RetryDelay       = 40 * time.Millisecond
 )
-
-// DaemonActionIsCancellableMachineAction reports disposable machine work,
-// which uses dedicated connections. Closing one or handing off the daemon
-// cancels it; interrupted installs can be rerun.
-func DaemonActionIsCancellableMachineAction(action DaemonAction) bool {
-	switch action.(type) {
-	case DaemonActionInstallMbx, DaemonActionPreviewBuildCache, DaemonActionCheckpointArchiveSizes,
-		DaemonActionTestTarget, DaemonActionProfileLoginStatuses,
-		DaemonActionDiscoverSetup,
-		DaemonActionValidateProjectDirectory,
-		DaemonActionCheckProjectDirectories,
-		DaemonActionResolveContainerPath, DaemonActionResolveSetupPath, DaemonActionValidateMountSource,
-		DaemonActionValidateSessionMounts:
-		return true
-	}
-	return false
-}
 
 // PreflightRepository is one configured repository's network clone and
 // publication destinations. URLs have already been passed through the shared

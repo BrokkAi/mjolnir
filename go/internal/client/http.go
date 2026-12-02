@@ -558,6 +558,25 @@ func jsonBody(method, path string, body any) (*httpRequest, error) {
 	return &httpRequest{method: method, path: path, body: encoded, contentType: "application/json"}, nil
 }
 
+// httpUnit is Rust's `()` as a reply: serde_json reads it only from null.
+type httpUnit struct{}
+
+func (*httpUnit) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) != "null" {
+		return fmt.Errorf("invalid type: %s, expected unit", data)
+	}
+	return nil
+}
+
+// daemonBody decodes a reply as the daemon's TCP replies were decoded
+// (daemonDecodeValue), which fills sealed interfaces and collections of
+// them.
+type daemonBody[T any] struct{ value T }
+
+func (v *daemonBody[T]) UnmarshalJSON(data []byte) error {
+	return daemonDecodeValue(data, &v.value)
+}
+
 func HttpGetJSON[T any](ctx context.Context, c *HttpDaemonClient, path string) (T, error) {
 	return httpJSON[T](ctx, c, &httpRequest{method: http.MethodGet, path: path}, true)
 }
