@@ -108,6 +108,9 @@ func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
 	if status := hookTestPush(t, root, true, "HEAD:refs/heads/reviewed-docs").Status; status != 0 {
 		t.Fatal(status)
 	}
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/main").Status; status != 0 {
+		t.Fatal(status)
+	}
 	// Documentation exemptions must not manufacture review approval refs.
 	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
 	if strings.Contains(testsGit(root, "for-each-ref", "refs/mj/reviewed/"), tree) {
@@ -128,6 +131,50 @@ func TestHookExemptsDocumentationRootsButNotReplacingCodeWithThem(t *testing.T) 
 	// Another published branch is no license to delete the destination's code.
 	if hookTestPush(t, root, true, "+HEAD:refs/heads/main").Status == 0 {
 		t.Fatal("documentation replaced the destination's code without review")
+	}
+}
+
+func TestHookDocumentationExemptionCannotRevertPublishedCodeToAReviewedAncestor(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestReviewed(t, root)
+	reviewed := testsGit(root, "rev-parse", "HEAD")
+	pushTestCommit(t, root, "newer published code")
+	if status := hookTestPush(t, root, false, "HEAD:refs/heads/main").Status; status != 0 {
+		t.Fatal(status)
+	}
+	testsGit(root, "reset", "--hard", reviewed)
+	hookTestCommitFile(t, root, "README.md", []byte("Documentation after the older reviewed code\n"))
+	if hookTestPush(t, root, true, "+HEAD:refs/heads/main").Status == 0 {
+		t.Fatal("documentation reverted published code to a reviewed ancestor")
+	}
+}
+
+func TestHookDocumentationExemptionIncludesIgnoredSubmoduleUpdates(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	first := testsGit(root, "rev-parse", "HEAD")
+	hookTestCommitFile(t, root, ".gitmodules", []byte("[submodule \"vendor\"]\n\tpath = vendor\n\turl = /unused\n"))
+	testsGit(root, "update-index", "--add", "--cacheinfo", "160000", first, "vendor")
+	testsGit(root, "commit", "-qm", "add a submodule")
+	second := testsGit(root, "rev-parse", "HEAD")
+	if status := hookTestPush(t, root, false, "HEAD:refs/heads/main").Status; status != 0 {
+		t.Fatal(status)
+	}
+	testsGit(root, "update-index", "--cacheinfo", "160000", second, "vendor")
+	testsGit(root, "commit", "-qm", "update the dependency code")
+	hookTestCommitFile(t, root, "README.md", []byte("Documentation beside a submodule update\n"))
+	for _, setting := range []string{"diff.ignoreSubmodules", "submodule.vendor.ignore"} {
+		testsGit(root, "config", setting, "all")
+		if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+			t.Fatal(setting)
+		}
+		if hookTestPush(t, root, true, "HEAD:refs/heads/new").Status == 0 {
+			t.Fatal(setting)
+		}
+		testsGit(root, "config", "--unset", setting)
 	}
 }
 
