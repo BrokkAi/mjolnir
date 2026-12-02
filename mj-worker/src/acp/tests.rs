@@ -11152,8 +11152,14 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                     event,
                     RuntimeEvent::SteerApplied { .. } | RuntimeEvent::PromptFinished { .. }
                 ));
-                if matches!(event, RuntimeEvent::SteerReturned { request_id, .. } if request_id == id)
-                {
+                if matches!(
+                    event,
+                    RuntimeEvent::CommandInterrupted {
+                        request_id,
+                        reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+                        ..
+                    } if request_id == id
+                ) {
                     break;
                 }
             }
@@ -11173,7 +11179,7 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                     !matches!(event, RuntimeEvent::SteerApplied { .. }),
                     "premature application: {event:?}"
                 );
-                if matches!(&event, RuntimeEvent::SteerReturned { request_id, .. } if scenario == 3 && request_id == id)
+                if matches!(&event, RuntimeEvent::CommandInterrupted { request_id, reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation, .. } if scenario == 3 && request_id == id)
                     || matches!(&event, RuntimeEvent::CommandRejected { request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, .. } if scenario == 4 && request_id == id)
                 {
                     break;

@@ -70,9 +70,11 @@ async fn settle_prompt_steer_response(
                 .into(),
         }
     } else if response.stop_reason == StopReason::Cancelled {
-        RuntimeEvent::SteerReturned {
+        RuntimeEvent::CommandInterrupted {
             request_id,
-            queued_command_id,
+            reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+            message: "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review"
+                .into(),
         }
     } else {
         RuntimeEvent::SteerApplied {
