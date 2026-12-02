@@ -1766,16 +1766,6 @@ func resolveNewSessionProjectTarget(
 // the target, and the project directory, reading the daemon's launch options
 // and the current folder. It refuses, naming every missing flag at once,
 // when it cannot settle them.
-// newSessionProjectPathIsAbsolute judges a project path as the daemon will:
-// with target POSIX semantics for an SSH daemon, with this machine's
-// otherwise.
-func newSessionProjectPathIsAbsolute(path string, daemonIsSSH bool) bool {
-	if daemonIsSSH {
-		return core.IsAbsolute(path)
-	}
-	return filepath.IsAbs(path)
-}
-
 func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspace *string) (
 	api *apiClient,
 	workspaceID string,
@@ -1980,6 +1970,16 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		return nil, "", nil, nil, nil, errors.New("no workspace was selected")
 	}
 	return connected, *chosenWorkspace, pinnedTarget, chosenDirectory, launch, nil
+}
+
+// newSessionProjectPathIsAbsolute judges a project path as the daemon will:
+// with target POSIX semantics for an SSH daemon, with this machine's
+// otherwise.
+func newSessionProjectPathIsAbsolute(path string, daemonIsSSH bool) bool {
+	if daemonIsSSH {
+		return core.IsAbsolute(path)
+	}
+	return filepath.IsAbs(path)
 }
 
 // writeStartNotice writes a start notice the daemon sent, with terminal
