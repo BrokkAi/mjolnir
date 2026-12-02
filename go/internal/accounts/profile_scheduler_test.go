@@ -385,23 +385,51 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		(3.0*scale*benchmarks[0] + 141.0) / 103.0,
 		(3.0*scale*benchmarks[1] + 1600.0) / 103.0,
 	}
-	score := func(candidates []*ScheduledCandidate) []scoredPool[*ScheduledCandidate] {
+	score := func(candidates []*ScheduledCandidate, powerRanking *PowerRankingSnapshot) []scoredPool[*ScheduledCandidate] {
 		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
 			ExecutionPolicy: core.ExecutionPolicyUnconstrained,
 			Placement:       PlacementChild,
 			Category:        schedulerText("subtle"),
 			Prefer:          []string{},
 			Telemetry:       &telemetry,
-			PowerRanking:    ranking,
+			PowerRanking:    powerRanking,
 			NowSeconds:      now,
 		})
 	}
-	scores := score(candidates)
+	scores := score(candidates, ranking)
 	for index, candidate := range candidates {
 		weight := schedulerScore(t, scores, candidate.ProfileID).weight
 		want := schedulerValue(t, schedulerLookup(t, ranking, candidate).WeeklyBudgetUsd) / expected[index]
 		if !(math.Abs(weight-want) < 1e-6) {
 			t.Fatalf("%s: weight %v, want %v", candidate.ProfileID, weight, want)
+		}
+	}
+
+	// Exercise subscriptions with a ranked task count and no weekly USD
+	// budget. Both observed cells move away from their calibrated priors.
+	rankingWithoutBudgets := *ranking
+	rankingWithoutBudgets.Entries = slices.Clone(ranking.Entries)
+	for index := range rankingWithoutBudgets.Entries {
+		rankingWithoutBudgets.Entries[index].WeeklyBudgetUsd = nil
+	}
+	fallbackScores := score(candidates, &rankingWithoutBudgets)
+	fallbackLookups := make([]*PowerRankingLookup, len(candidates))
+	apiBenchmarks := make([]float64, len(candidates))
+	for index, candidate := range candidates {
+		fallbackLookups[index] = schedulerLookup(t, &rankingWithoutBudgets, candidate)
+		apiBenchmarks[index] = 200.0 / schedulerValue(t, fallbackLookups[index].TasksPer200API)
+	}
+	fallbackScale := (1.41 + 16.0) / (apiBenchmarks[0] + apiBenchmarks[1])
+	for index, observedMean := range []float64{1.41, 16.0} {
+		prior := fallbackScale * apiBenchmarks[index]
+		estimate := (3.0*prior + 100.0*observedMean) / 103.0
+		coldWeekly := schedulerValue(t, fallbackLookups[index].TasksPer200Sub) / (fallbackScale * weeksPerMonth)
+		weight := schedulerScore(t, fallbackScores, candidates[index].ProfileID).weight
+		if !(math.Abs(weight/coldWeekly-prior/estimate) < 1e-6) {
+			t.Fatalf("%s: weight / cold %v, prior / estimate %v", candidates[index].ProfileID, weight/coldWeekly, prior/estimate)
+		}
+		if (weight > coldWeekly) != (index == 0) {
+			t.Fatalf("%s: weight %v, cold weekly %v", candidates[index].ProfileID, weight, coldWeekly)
 		}
 	}
 
@@ -435,7 +463,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		} else {
 			telemetry.RecentPlacements["kimi"] = []RecentPlacement{}
 		}
-		if tier := schedulerScore(t, score(candidates), "kimi").tier; tier != c.expectedTier {
+		if tier := schedulerScore(t, score(candidates, ranking), "kimi").tier; tier != c.expectedTier {
 			t.Fatalf("headroom %v, placement %v: tier %d, want %d", c.headroomUsd, c.placement, tier, c.expectedTier)
 		}
 	}
@@ -457,7 +485,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 	} {
 		ratio := 0.10 * solBudget / c.headroomUsd
 		telemetry.Windows[windowKey(candidates[0])] = WindowTelemetry{FiveHourToWeeklyRatio: &ratio}
-		if tier := schedulerScore(t, score(candidates), "sol").tier; tier != c.expectedTier {
+		if tier := schedulerScore(t, score(candidates, ranking), "sol").tier; tier != c.expectedTier {
 			t.Fatalf("headroom %v: tier %d, want %d", c.headroomUsd, tier, c.expectedTier)
 		}
 	}

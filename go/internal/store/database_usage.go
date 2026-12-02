@@ -756,15 +756,16 @@ func cellCostObservations(connection Queryer, maxPerCell int) (map[CellCostKey]C
 	sessions, err := environmentTextRows(connection, 1, `WITH categorized AS MATERIALIZED (
             SELECT DISTINCT session_id FROM session_turn_selections WHERE category IS NOT NULL
          )
-         SELECT s.session_id FROM categorized c
-         JOIN sessions s ON s.session_id = c.session_id
+         SELECT c.session_id FROM categorized c
+         LEFT JOIN sessions s ON s.session_id = c.session_id
          JOIN session_contexts sc ON sc.session_id = c.session_id
-         WHERE s.state IN ('stopped', 'error', 'lost')
-         ORDER BY sc.created_at DESC, s.session_id DESC`)
+         WHERE s.session_id IS NULL OR s.state IN ('stopped', 'error', 'lost')
+         ORDER BY sc.created_at DESC, c.session_id DESC`)
 	if err != nil {
 		return nil, err
 	}
 	results := map[CellCostKey]CellCostObservation{}
+nextSession:
 	for _, session := range sessions {
 		sessionID := session[0]
 		categories := map[string]bool{}
@@ -831,12 +832,19 @@ func cellCostObservations(connection Queryer, maxPerCell int) (map[CellCostKey]C
 		var sessionTicks *uint64
 		for _, body := range bodies {
 			var outcome core.ApiTurnOutcome
-			if json.Unmarshal([]byte(body[0]), &outcome) != nil || outcome.Usage == nil {
+			if json.Unmarshal([]byte(body[0]), &outcome) != nil {
+				continue nextSession
+			}
+			if outcome.Usage == nil {
+				if outcome.Outcome.Kind == core.TurnResultKindCompleted {
+					continue nextSession
+				}
+				// A quota interruption can have no usage of its own.
 				continue
 			}
 			ticks, err := turnCostTicks(outcome.Usage, &model)
 			if err != nil || ticks == nil {
-				continue
+				continue nextSession
 			}
 			total := uint64(0)
 			if sessionTicks != nil {

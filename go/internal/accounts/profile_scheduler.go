@@ -703,14 +703,17 @@ func (p *subscriptionPricing) budgetPrice() float64 {
 	return 200.0
 }
 
-func (p *subscriptionPricing) pricedCapacity(estimateUsd, priorScale float64) *float64 {
+func (p *subscriptionPricing) pricedCapacity(estimateUsd, priorUsd, priorScale float64) *float64 {
 	if budget := EffectiveWeeklyBudgetUsd(p.weeklyBudget, p.budgetPrice(), p.planPrice); budget != nil && estimateUsd > 0 {
 		capacity := *budget / estimateUsd
 		return &capacity
 	}
 	if p.pEff != nil && p.tp200 != nil {
-		capacity := (*p.tp200 * (*p.pEff / 200.0)) / (priorScale * weeksPerMonth)
-		return &capacity
+		coldWeekly := (*p.tp200 * (*p.pEff / 200.0)) / (priorScale * weeksPerMonth)
+		if estimateUsd > 0 && priorUsd > 0 {
+			coldWeekly *= priorUsd / estimateUsd
+		}
+		return &coldWeekly
 	}
 	return nil
 }
@@ -851,11 +854,12 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	//    peers.
 	for index := range poolItems {
 		pool := &poolItems[index]
-		pool.estimateUsd = shrinkCellCostUsd(observations[index], cellPriorUsd(benches[index], priorScale, catStats.MeanAPIUsd))
+		priorUsd := cellPriorUsd(benches[index], priorScale, catStats.MeanAPIUsd)
+		pool.estimateUsd = shrinkCellCostUsd(observations[index], priorUsd)
 		if quota := &pool.item.AsScheduledCandidate().Quota; quota.Kind == CandidateQuotaSubscription {
 			pricing := newSubscriptionPricing(quota.MonthlyPriceUsd, pool.lookup)
 			pool.subscription = &pricing
-			pool.capacity = pricing.pricedCapacity(pool.estimateUsd, priorScale)
+			pool.capacity = pricing.pricedCapacity(pool.estimateUsd, priorUsd, priorScale)
 		}
 	}
 	logSum, pricedCount := 0.0, 0

@@ -5,7 +5,10 @@
 
 package core
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // OutcomeReason is why a turn or command ended as it did. The Rust default
 // is LegacyUnclassified.
@@ -59,6 +62,23 @@ type TurnResult struct {
 	Reason     *OutcomeReason `json:"reason,omitempty"`
 	Message    *string        `json:"message,omitempty"`
 	StopReason *string        `json:"stop_reason,omitempty"`
+}
+
+// UnmarshalJSON requires a known kind, as serde does.
+func (r *TurnResult) UnmarshalJSON(data []byte) error {
+	if err := goalRequireFields(data, "kind"); err != nil {
+		return err
+	}
+	type plain TurnResult
+	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+		return err
+	}
+	switch r.Kind {
+	case TurnResultKindCompleted, TurnResultKindInputRequired, TurnResultKindCancelled,
+		TurnResultKindRejected, TurnResultKindInterrupted, TurnResultKindFailed:
+		return nil
+	}
+	return fmt.Errorf("unknown variant `%s`, expected one of `completed`, `input_required`, `cancelled`, `rejected`, `interrupted`, `failed`", r.Kind)
 }
 
 // turnOutcomeKindResult is TurnOutcomeKind::result.
@@ -261,6 +281,15 @@ type ApiTurnOutcome struct {
 	Outcome           TurnResult      `json:"outcome"`
 	Diagnostic        *TurnDiagnostic `json:"diagnostic,omitempty"`
 	Usage             *TokenUsage     `json:"usage,omitempty"`
+}
+
+// UnmarshalJSON requires the fields serde requires.
+func (o *ApiTurnOutcome) UnmarshalJSON(data []byte) error {
+	if err := goalRequireFields(data, "command_id", "completed_ordinal", "completed_at_ms", "outcome"); err != nil {
+		return err
+	}
+	type plain ApiTurnOutcome
+	return json.Unmarshal(data, (*plain)(o))
 }
 
 // ApiTurnOutcomeFrom is From<&MaterializedTurnOutcome> for ApiTurnOutcome.

@@ -670,11 +670,15 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		partial             bool
 	}{
 		{"minority", "lost", "reviewer", nil, nil, 0, false},
+		{"destroyed", "stopped", "reviewer", nil, nil, 4, false},
 		{"older", "stopped", "subtle", &high, nil, 9, false},
 		{"partial", "error", "subtle", &high, nil, 9, true},
 		{"latest", "stopped", " Subtle ", nil, &followup{"openai/gpt-6.2-sol", " High "}, 2, false},
 		{"mixed-effort", "stopped", "subtle", &high, &followup{sol, "xhigh"}, 9, false},
 		{"mixed-model", "stopped", "subtle", &high, &followup{"gpt-6.2-astra", "high"}, 9, false},
+		{"last-request", "stopped", "subtle", &high, nil, 9, false},
+		{"missing-usage", "stopped", "subtle", &high, nil, 9, false},
+		{"invalid-outcome", "stopped", "subtle", &high, nil, 9, false},
 		{"running", "running", "subtle", &high, nil, 9, false},
 	}
 	for i, c := range cases {
@@ -693,34 +697,59 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
                      VALUES (?1, 'last', ?2, ?3)`, c.id, c.followup.model, c.followup.effort)
 			usageMust(t, err)
 		}
-		for _, turn := range []struct {
-			ordinal        int
-			command, scope string
-		}{{1, "turn", "turn"}, {2, "last", "last_request"}} {
-			cost := core.ProviderTurnCostFromUsdTicks(c.dollars*core.UsdTicksPerDollar, c.partial)
-			body, err := json.Marshal(map[string]any{
-				"command_id":        turn.command,
-				"completed_ordinal": turn.ordinal,
-				"completed_at_ms":   600_000,
-				"outcome":           map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
-				"usage": map[string]any{
-					"scope": turn.scope, "total_tokens": 500_000, "input_tokens": 500_000,
-					"output_tokens": 0, "provider_details": map[string]any{"cost": cost},
-				},
-			})
+		cost := core.ProviderTurnCostFromUsdTicks(c.dollars*core.UsdTicksPerDollar, c.partial)
+		usage := map[string]any{
+			"scope": "turn", "total_tokens": 500_000, "input_tokens": 500_000,
+			"output_tokens": 0, "provider_details": map[string]any{"cost": cost},
+		}
+		body := map[string]any{
+			"command_id":        "turn",
+			"completed_ordinal": 1,
+			"completed_at_ms":   600_000,
+			"outcome":           map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
+			"usage":             usage,
+		}
+		text, err := json.Marshal(body)
+		usageMust(t, err)
+		_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+                 VALUES (?1, 'turn', 1, 0, ?2)`, c.id, string(text))
+		usageMust(t, err)
+
+		var secondBody *string
+		switch c.id {
+		case "partial", "last-request", "missing-usage":
+			body["command_id"] = "last"
+			body["completed_ordinal"] = 2
+			if c.id == "last-request" {
+				usage["scope"] = "last_request"
+			} else {
+				body["usage"] = nil
+				if c.id == "partial" {
+					body["outcome"] = map[string]any{"kind": "failed", "reason": "quota_limit"}
+				}
+			}
+			text, err := json.Marshal(body)
 			usageMust(t, err)
+			second := string(text)
+			secondBody = &second
+		case "invalid-outcome":
+			second := "{}"
+			secondBody = &second
+		}
+		if secondBody != nil {
 			_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-                     VALUES (?1, ?2, ?3, 0, ?4)`, c.id, turn.command, turn.ordinal, string(body))
+                     VALUES (?1, 'last', 2, 0, ?2)`, c.id, *secondBody)
 			usageMust(t, err)
 		}
 	}
 	usageMust(t, connection.Close())
+	usageMust(t, deleteSessionFrom(path, "destroyed"))
 
 	observed, err := LoadCellCostObservationsFrom(path, 2)
 	usageMust(t, err)
 	expected := map[CellCostKey]CellCostObservation{
 		NewCellCostKey("subtle", sol, &high): {TotalAPIUsd: 3.0, SampleCount: 2},
-		NewCellCostKey("reviewer", sol, nil): {TotalAPIUsd: 0.0, SampleCount: 1},
+		NewCellCostKey("reviewer", sol, nil): {TotalAPIUsd: 4.0, SampleCount: 2},
 	}
 	if !reflect.DeepEqual(observed, expected) {
 		t.Fatalf("observations = %+v", observed)
