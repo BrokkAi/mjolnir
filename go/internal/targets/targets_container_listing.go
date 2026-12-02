@@ -126,8 +126,8 @@ const (
 )
 
 // AppleContainerAvailability checks the exact retained Apple container ID.
-// Resume may start it once presence is confirmed; read-only probes only list
-// retained containers.
+// Restart and Resume can start a confirmed retained container. Read-only
+// probes only list containers.
 func AppleContainerAvailability(endpoint core.ContainerEndpoint, executor core.CommandExecutor, start bool) (TargetAvailability, error) {
 	// execute returns the command's stdout; nil when SSH could not reach the
 	// host.
@@ -169,20 +169,20 @@ func AppleContainerAvailability(endpoint core.ContainerEndpoint, executor core.C
 		}
 		return TargetAvailabilityMissing, nil
 	}
-	retained, err := list([]string{"list", "--all", "--quiet"}, "check retained Apple container before Restart")
+	retained, err := list([]string{"list", "--all", "--quiet"}, "check retained Apple container")
 	if err != nil || !start || retained != TargetAvailabilityReachable {
 		return retained, err
 	}
 
 	// The default list includes only running containers.
 	running := func() (TargetAvailability, error) {
-		return list([]string{"list", "--quiet"}, "list running retained Apple containers for Resume")
+		return list([]string{"list", "--quiet"}, "list running Apple containers")
 	}
 	current, err := running()
 	if err != nil || current != TargetAvailabilityMissing {
 		return current, err
 	}
-	started, err := execute([]string{"start", endpoint.ContainerID}, "start retained Apple container for Resume")
+	started, err := execute([]string{"start", endpoint.ContainerID}, "start retained Apple container")
 	if err != nil {
 		return 0, err
 	}
