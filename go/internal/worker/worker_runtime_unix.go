@@ -190,13 +190,20 @@ type kimiHome struct {
 
 // preparationStepBudget is one preparation step's deadline.
 type preparationStepBudget struct {
-	step     string
-	deadline time.Time
-	timeout  time.Duration
+	step      string
+	startedAt time.Time
+	deadline  time.Time
+	timeout   time.Duration
 }
 
-func newPreparationStepBudget(step string, timeout time.Duration) preparationStepBudget {
-	return preparationStepBudget{step: step, deadline: time.Now().Add(timeout), timeout: timeout}
+// newPreparationStepBudget starts a step. Under a preparation writer (ctx
+// from preparationWriterTrack) it is also the step the gate names.
+func newPreparationStepBudget(ctx context.Context, step string, timeout time.Duration) preparationStepBudget {
+	startedAt := time.Now()
+	if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
+		gate.setStep(step, startedAt)
+	}
+	return preparationStepBudget{step: step, startedAt: startedAt, deadline: startedAt.Add(timeout), timeout: timeout}
 }
 
 func (b *preparationStepBudget) remaining() time.Duration {
@@ -549,6 +556,49 @@ type preparationHandoffKey struct{}
 // (Rust: track_blocking_work's task-local TaskTracker).
 type preparationThreadsKey struct{}
 
+// activePreparationKey carries the gate of the preparation writer a
+// preparation runs under (Rust: the ACTIVE_PREPARATION task-local).
+type activePreparationKey struct{}
+
+// preparationThreads counts a preparation's running work (Rust: a
+// TaskTracker): idle is closed whenever nothing runs.
+type preparationThreads struct {
+	mu      sync.Mutex
+	running int
+	idle    chan struct{}
+}
+
+func newPreparationThreads() *preparationThreads {
+	idle := make(chan struct{})
+	close(idle)
+	return &preparationThreads{idle: idle}
+}
+
+func (p *preparationThreads) add() {
+	p.mu.Lock()
+	if p.running == 0 {
+		p.idle = make(chan struct{})
+	}
+	p.running++
+	p.mu.Unlock()
+}
+
+func (p *preparationThreads) done() {
+	p.mu.Lock()
+	p.running--
+	if p.running == 0 {
+		close(p.idle)
+	}
+	p.mu.Unlock()
+}
+
+// idleNow is closed once nothing counted runs.
+func (p *preparationThreads) idleNow() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idle
+}
+
 // publishStarted hands relay-local lifecycle work from the request handler
 // to the coordinator about to start, or refuses because a Close sealed the
 // relay first. Returns the dispatch wakes the coordinator will own.
@@ -681,12 +731,12 @@ func (c cancelPreparationOnDrop) Close() { c() }
 // token. Without a status (an in-place restart of a running worker) it only
 // returns the step's budget.
 func preparationStep(ctx context.Context, root string, status *core.Watch[preparationSnapshot], step string, timeout time.Duration) (preparationStepBudget, error) {
-	budget := newPreparationStepBudget(step, timeout)
+	budget := newPreparationStepBudget(ctx, step, timeout)
 	if status == nil {
 		return budget, nil
 	}
 	snapshot := status.Borrow()
-	snapshot.state = core.HarnessPreparationPreparing{Step: step, SinceMs: time.Now().UnixMilli()}
+	snapshot.state = core.HarnessPreparationPreparing{Step: step, SinceMs: budget.startedAt.UnixMilli()}
 	snapshot.stepDeadline = budget.deadline
 	status.SendReplace(snapshot)
 	_, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
@@ -1637,9 +1687,9 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(stepCtx context.Context) (T, error)) (T, error) {
 	var zero T
 	stepCtx, stepCancel := context.WithCancel(ctx)
-	threads, _ := ctx.Value(preparationThreadsKey{}).(*sync.WaitGroup)
+	threads, _ := ctx.Value(preparationThreadsKey{}).(*preparationThreads)
 	if threads != nil {
-		threads.Add(1)
+		threads.add()
 	}
 	type result struct {
 		value T
@@ -1647,7 +1697,7 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 	}
 	task := core.SpawnBlocking(func() result {
 		if threads != nil {
-			defer threads.Done()
+			defer threads.done()
 		}
 		value, err := operation(stepCtx)
 		return result{value, err}
@@ -1680,44 +1730,60 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 
 // preparationWriter holds the relay's preparation gate
 // (RelayCell.preparationWriter) for one preparation and counts the work it
-// runs. A timeout can detach a blocking system call; release keeps the gate,
-// through that work, until it exits, so the next preparation never writes
-// beside it.
+// runs. A timeout can detach a blocking system call; release keeps the gate
+// occupied, through that work, until it exits, so a refusal never lets two
+// preparations write at once.
 type preparationWriter struct {
-	gate    chan struct{}
-	threads *sync.WaitGroup
+	gate    *preparationGate
+	threads *preparationThreads
 }
 
-// acquirePreparationWriter waits for the gate; ctx ends the wait.
-func acquirePreparationWriter(ctx context.Context, gate chan struct{}) (*preparationWriter, error) {
-	select {
-	case gate <- struct{}{}:
-		return &preparationWriter{gate: gate, threads: &sync.WaitGroup{}}, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// tryAcquirePreparationWriter atomically either admits attempt or refuses
+// it with which attempt and step still own the gate and when that step
+// began.
+func tryAcquirePreparationWriter(gate *preparationGate, attempt string) (*preparationWriter, *core.RelayProtocolError) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if activity := gate.activity; activity != nil {
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, fmt.Sprintf(
+			"%s is already in progress at %s (started %s). Retry after it finishes, or restart the worker or session if it is stalled.",
+			activity.attempt, activity.step, core.FormatChronoRFC3339(activity.startedAt),
+		), false, nil)
+		return nil, &refusal
 	}
+	gate.activity = &preparationActivity{attempt: attempt, step: "initialize launch", startedAt: time.Now()}
+	return &preparationWriter{gate: gate, threads: newPreparationThreads()}, nil
 }
 
 // preparationWriterTrack runs preparation under w: its commands are owned by
-// a child of ctx that ends when it returns, and it and its blocking steps are
-// counted until they exit.
+// a child of ctx that ends when it returns, its steps are the ones the gate
+// names, and it and its blocking steps are counted until they exit.
 func preparationWriterTrack[T any](ctx context.Context, w *preparationWriter, preparation func(ctx context.Context) T) T {
-	w.threads.Add(1)
-	defer w.threads.Done()
+	w.threads.add()
+	defer w.threads.done()
 	token, stop := context.WithCancel(ctx)
 	defer stop()
 	prepCtx := core.WithPreparationCancellation(token, token)
 	prepCtx = context.WithValue(prepCtx, preparationThreadsKey{}, w.threads)
+	prepCtx = context.WithValue(prepCtx, activePreparationKey{}, w.gate)
 	return preparation(prepCtx)
 }
 
-// release gives the gate back once everything w counted has exited (Rust:
-// PreparationWriter's Drop). It does not wait.
+// release frees the gate now when nothing w counted still runs, and
+// otherwise once it has exited (Rust: PreparationWriter's Drop).
 func (w *preparationWriter) release() {
-	go func() {
-		w.threads.Wait()
-		<-w.gate
-	}()
+	idle := w.threads.idleNow()
+	select {
+	case <-idle:
+		w.gate.release()
+	default:
+		// Keep the gate occupied until detached blocking writers exit,
+		// including when their request has stopped waiting for them.
+		go func() {
+			<-idle
+			w.gate.release()
+		}()
+	}
 }
 
 // superviseHarnessPreparation prepares and starts the harness, owning the
@@ -1753,11 +1819,11 @@ func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc,
 // stopping, or it keeps serving a sealed relay while the cancelled threads
 // finish under their step's bound, and the controller stops the worker
 // before it removes any of its files.
-func supervisePreparation[T any](ctx context.Context, root string, gate chan struct{}, status *core.Watch[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
+func supervisePreparation[T any](ctx context.Context, root string, gate *preparationGate, status *core.Watch[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
 	var zero T
-	writer, err := acquirePreparationWriter(ctx, gate)
-	if err != nil {
-		return zero, preparationStopCancelled{}
+	writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
+	if refusal != nil {
+		panic("worker startup is the first preparation on a new relay")
 	}
 	defer writer.release()
 	handoff := &preparationHandoff{}
@@ -1770,9 +1836,9 @@ func supervisePreparation[T any](ctx context.Context, root string, gate chan str
 	// The writer counts the preparation itself as well as its blocking
 	// steps, so an abandoned preparation still holds the gate until it
 	// returns.
-	writer.threads.Add(1)
+	writer.threads.add()
 	go func() {
-		defer writer.threads.Done()
+		defer writer.threads.done()
 		type prepared struct {
 			value T
 			err   error
@@ -1846,7 +1912,7 @@ func supervisePreparation[T any](ctx context.Context, root string, gate chan str
 	// out); the exit ends any thread that does not.
 	waited := make(chan struct{})
 	go func() {
-		writer.threads.Wait()
+		<-writer.threads.idleNow()
 		close(waited)
 	}()
 	threadTimer := time.NewTimer(time.Until(stepDeadline))
@@ -1907,6 +1973,9 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		config.Environment = maps.Clone(environment)
 		applied = true
 		if status == nil {
+			if gate, ok := ctx.Value(activePreparationKey{}).(*preparationGate); ok {
+				gate.setStep("project tools", time.Now())
+			}
 			// The running worker already owns any install in progress.
 			// Resolve the same mise runtime and PATH without starting
 			// another install.
@@ -3715,13 +3784,13 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	answer := func(body core.RelayResponseBody) core.RelayResponseEnvelope {
 		return core.RelayResponseEnvelope{RequestID: requestID, ProtocolVersion: protocolVersion, Body: body}
 	}
-	// A previous attempt may already have reported a timeout while its
-	// filesystem writer is still alive. Wait before admission and before any
-	// of this attempt's preparation deadlines start.
-	writer, err := acquirePreparationWriter(ctx, relay.preparationWriter)
-	if err != nil {
+	if commands == nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
-			fmt.Sprintf("in-place harness restart abandoned while waiting for an earlier preparation: %v", err)))
+			"session is closed; no ACP runtime can restart the harness in place"))
+	}
+	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart "+request.OperationID)
+	if busy != nil {
+		return answer(core.RelayResponseBodyError{Error: *busy})
 	}
 	defer writer.release()
 	guard := relay.Lock()
@@ -3739,10 +3808,6 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		expectedStoreID: request.ExpectedStoreID,
 	}
 	defer restartGuard.Close()
-	if commands == nil {
-		return answer(compactionError(core.RelayErrorCodeInvalidState,
-			"session is closed; no ACP runtime can restart the harness in place"))
-	}
 	launchConfig := request.LaunchConfig
 	persistedLaunchConfig := request.LaunchConfig
 	startupDirectory, getwdErr := os.Getwd()
@@ -3789,6 +3854,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 			updatedClaudeLoginPath = &path
 		}
 	}
+	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan error, 1)
 	reload := CommandRequestReloadLaunchConfig{
 		LaunchConfig:          &launchConfig,
@@ -3835,6 +3901,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	} else {
 		loginIdentity.observeFile(nil)
 	}
+	writer.gate.setStep("publish harness launch", time.Now())
 	accepted := candidateGitSetup
 	candidateGitSetup = nil
 	persistErr := preparationWriterTrack(ctx, writer, func(context.Context) error {

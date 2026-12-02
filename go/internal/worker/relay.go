@@ -185,9 +185,8 @@ type RelayCell struct {
 	relay    *DurableRelay
 	released *relayReleaseWatch
 	// preparationWriter is the gate a harness preparation holds while it
-	// writes the worker's harness files: a token in the one-slot channel is
-	// a held gate. Rust keeps it on Unix only.
-	preparationWriter chan struct{}
+	// writes the worker's harness files. Rust keeps it on Unix only.
+	preparationWriter *preparationGate
 	// guardian holds the worker's pending guardian reviews for the daemon,
 	// across relay connections. Rust keeps it on Unix only, where the live
 	// guardian relay is served.
@@ -214,7 +213,7 @@ func NewRelayCell(relay *DurableRelay) *RelayCell {
 	return &RelayCell{
 		relay:             relay,
 		released:          &relayReleaseWatch{changed: make(chan struct{})},
-		preparationWriter: make(chan struct{}, 1),
+		preparationWriter: &preparationGate{},
 		guardian:          &GuardianEndpoint{},
 	}
 }

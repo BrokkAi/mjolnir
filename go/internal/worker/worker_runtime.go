@@ -620,3 +620,35 @@ func workerRuntimeStripPrefix(path, base string) (string, bool) {
 func workerRuntimePathEqual(a, b string) bool {
 	return slices.Equal(workerRuntimePathComponents(a), workerRuntimePathComponents(b))
 }
+
+// preparationGate admits one harness preparation at a time and names the
+// one that holds it: its attempt, its current step and when that step began
+// (Rust: unix::PreparationGate, re-exported here; Rust keeps it on Unix
+// only). A held gate is a non-nil activity.
+type preparationGate struct {
+	mu       sync.Mutex
+	activity *preparationActivity
+}
+
+type preparationActivity struct {
+	attempt   string
+	step      string
+	startedAt time.Time
+}
+
+// setStep records the step the gate's holder is in.
+func (g *preparationGate) setStep(step string, startedAt time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.activity == nil {
+		panic("preparation writer owns the gate")
+	}
+	g.activity.step = step
+	g.activity.startedAt = startedAt
+}
+
+func (g *preparationGate) release() {
+	g.mu.Lock()
+	g.activity = nil
+	g.mu.Unlock()
+}

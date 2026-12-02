@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -507,7 +508,7 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	preparationStarted := make(chan struct{}, 1)
 	releasePreparation := make(chan struct{})
 	prep := core.Spawn(func() preparationStop {
-		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -616,7 +617,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, stop := supervisePreparation(cancellation, temp, make(chan struct{}, 1), status, func(context.Context) (struct{}, error) {
+	_, stop := supervisePreparation(cancellation, temp, &preparationGate{}, status, func(context.Context) (struct{}, error) {
 		return struct{}{}, panicFakePreparation()
 	})
 	failure := preparationStartupFailure(t, stop)
@@ -640,12 +641,12 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	blockingFinished := make(chan struct{}, 1)
 	type supervised struct{ stop preparationStop }
 	result := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			// Set the step snapshot and budget directly without running
 			// preparationStep's startup-breadcrumb disk write inside the
 			// 200ms budget, so heavy parallel load cannot expire the step
 			// before the blocked closure is spawned.
-			budget := newPreparationStepBudget("acp-setup", 200*time.Millisecond)
+			budget := newPreparationStepBudget(ctx, "acp-setup", 200*time.Millisecond)
 			snapshot := status.Borrow()
 			snapshot.state = core.HarnessPreparationPreparing{Step: "acp-setup", SinceMs: time.Now().UnixMilli()}
 			snapshot.stepDeadline = budget.deadline
@@ -824,7 +825,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	pidPath := filepath.Join(root, "fake-harness.pid")
 	type supervised struct{ stop preparationStop }
 	prep := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, make(chan struct{}, 1), status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -1360,21 +1361,22 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 }
 
-func TestRestartPreparationWaitsForTheTimedOutWriter(t *testing.T) {
+func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
 	profile := filepath.Join(root, "profile-setting")
 	release := make(chan struct{})
 	entered := make(chan string, 1)
 	ctx := context.Background()
-	first, err := acquirePreparationWriter(ctx, relay.preparationWriter)
-	if err != nil {
-		t.Fatal(err)
+	first, refusal := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart move-a")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
 	}
 	attempt := make(chan error, 1)
 	go func() {
 		attempt <- preparationWriterTrack(ctx, first, func(prepCtx context.Context) error {
-			budget := newPreparationStepBudget("profile", 200*time.Millisecond)
+			budget := newPreparationStepBudget(prepCtx, "profile", 200*time.Millisecond)
 			_, err := boundedBlockingPreparationStep(prepCtx, &budget, func(context.Context) (struct{}, error) {
 				setup, err := newGitSetup(filepath.Dir(profile))
 				if err != nil {
@@ -1402,42 +1404,112 @@ func TestRestartPreparationWaitsForTheTimedOutWriter(t *testing.T) {
 		t.Fatalf("first writer still owns its files: %v", err)
 	}
 
-	second := make(chan error, 1)
-	go func() {
-		second <- func() error {
-			writer, err := acquirePreparationWriter(ctx, relay.preparationWriter)
-			if err != nil {
-				return err
-			}
-			defer writer.release()
-			if body, err := os.ReadFile(profile); err != nil || string(body) != "first" {
-				return fmt.Errorf("profile = %q (%v), want the first writer's", body, err)
-			}
-			if _, err := os.Lstat(abandoned); !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("first writer must retire its generation: %v", err)
-			}
-			return os.WriteFile(profile, []byte("second"), 0o666)
-		}()
-	}()
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-bc", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	launch := launchConfig(root)
+	launch.Cwd = root
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	commands := newCommandChannel(1)
+	restart := func(requestID string) core.RelayResponseEnvelope {
+		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+			RequestID:       requestID,
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestRestartHarnessInPlace{
+				OperationID: "move-bc", ExpectedStoreID: storeID, LaunchConfig: launch,
+			},
+		}, commands, relay, credentials, root)
+	}
+	refused := make(chan core.RelayResponseEnvelope, 1)
+	go func() { refused <- restart("restart-b") }()
+	var response core.RelayResponseEnvelope
 	select {
-	case err := <-second:
-		t.Fatalf("the second writer did not wait for the first: %v", err)
+	case response = <-refused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart B must return while the first writer is still blocked")
+	}
+	failure, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected a refusal while restart A holds the gate: %#v", response.Body)
+	}
+	if failure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	if failure.Error.Retryable {
+		t.Fatal("the refusal is retryable")
+	}
+	message := failure.Error.Message
+	if !strings.Contains(message, "restart move-a is already in progress at profile") {
+		t.Fatalf("message = %q", message)
+	}
+	_, started, found := strings.Cut(message, "(started ")
+	timestamp, _, closed := strings.Cut(started, ")")
+	if !found || !closed {
+		t.Fatalf("message = %q", message)
+	}
+	if _, ok := core.ParseChronoRFC3339(timestamp); !ok {
+		t.Fatalf("started %q is not RFC 3339", timestamp)
+	}
+	if !strings.Contains(message, "Retry after it finishes, or restart the worker or session") {
+		t.Fatalf("message = %q", message)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("a refused restart sent %#v", command)
 	default:
 	}
-	if len(relay.preparationWriter) != 1 {
-		t.Fatal("the timed-out writer gave the gate back while its thread was still writing")
+	if _, err := os.Stat(abandoned); err != nil {
+		t.Fatalf("the first writer's generation is gone: %v", err)
 	}
+	if _, err := os.Lstat(profile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the profile was written before the first writer was released: %v", err)
+	}
+
 	close(release)
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatal(err)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		relay.preparationWriter.mu.Lock()
+		held := relay.preparationWriter.activity != nil
+		relay.preparationWriter.mu.Unlock()
+		if !held {
+			break
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the second writer never acquired the gate")
+		if time.Now().After(deadline) {
+			t.Fatal("finishing the first writer must release the gate")
+		}
+		runtime.Gosched()
 	}
-	if body, err := os.ReadFile(profile); err != nil || string(body) != "second" {
+	if body, err := os.ReadFile(profile); err != nil || string(body) != "first" {
 		t.Fatalf("profile = %q (%v)", body, err)
+	}
+	if _, err := os.Lstat(abandoned); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first writer must retire its generation: %v", err)
+	}
+
+	accepted := core.Spawn(func() struct{} {
+		command := <-commands.receiver()
+		reload, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
+		}
+		reload.Resolved <- nil
+		if reload.Leases != nil {
+			reload.Leases.Release()
+		}
+		return struct{}{}
+	})
+	response = restart("restart-c")
+	if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
+		t.Fatalf("response = %#v", response.Body)
+	}
+	if _, err := accepted.Join(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
