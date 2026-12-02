@@ -229,6 +229,12 @@ func WorkerPermitAcquire(ctx context.Context, sessionID string, holder core.Hold
 		admission.Release()
 		return nil, fmt.Errorf("worker admission belongs to another session: %s", sessionID)
 	}
+	// Work that shares the session (upgrade preparation) may not touch the
+	// worker; the gate owns which kinds those are.
+	if attempt, ok := admission.Background(); ok && !attempt.MayActOnWorker() {
+		admission.Release()
+		return nil, fmt.Errorf("work sharing the session cannot mutate the worker of %s", sessionID)
+	}
 	if owner := Current(ctx, sessionID); owner != nil {
 		admission.Release()
 		return owner.Clone(), nil

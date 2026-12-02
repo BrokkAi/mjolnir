@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -448,4 +449,145 @@ func TestTryEnterForegroundRefusesWithoutWaitingOrPreempting(t *testing.T) {
 	} else if refusal.Cause != RefusalCauseClosed {
 		t.Fatalf("cause = %v", refusal.Cause)
 	}
+}
+
+// recoverySwapClaimed waits until a newcomer on `session` is refused by a
+// pending swap claim.
+func recoverySwapClaimed(t *testing.T, gate *RecoveryGate) *RecoveryRefusal {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		attempt, refusal := gate.TryStart("session", BackgroundWorkQuotaScheduling)
+		if refusal != nil && slices.Contains(refusal.Holders, "worker upgrade") {
+			return refusal
+		}
+		attempt.Release()
+		if !time.Now().Before(deadline) {
+			t.Fatal("a pending widening claims the swap")
+		}
+		// Rust yields to the runtime here.
+		time.Sleep(time.Millisecond)
+	}
+}
+
+type recoveryWidened struct {
+	refusal *RecoveryRefusal
+	err     error
+}
+
+// recoveryWidenAsync widens a handle on upgrade for its swap on another
+// goroutine, as Rust's spawned task owning a clone does.
+func recoveryWidenAsync(upgrade *RecoveryAttempt) <-chan recoveryWidened {
+	widened := make(chan recoveryWidened, 1)
+	handle := upgrade.Clone()
+	go func() {
+		refusal, err := handle.WidenForSwap(context.Background())
+		handle.Release()
+		widened <- recoveryWidened{refusal, err}
+	}()
+	return widened
+}
+
+// Hard-won: #1601: a worker upgrade held the session's exclusive slot through minutes of preparation, refusing child reports and recovery.
+func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := NewRecoveryGate()
+		upgrade := recoveryStart(t, gate, "session", BackgroundWorkWorkerPreparation)
+		// A child report arrives while the upgrade downloads and stages.
+		delivery, refusal := gate.TryStart("session", BackgroundWorkDelegationDelivery)
+		if refusal != nil {
+			t.Fatalf("delivery runs beside upgrade preparation: refused by %q", refusal.Holders)
+		}
+		deliveryAdmission := delivery.Admission()
+		lease, err := deliveryAdmission.Lease(context.Background(), "session")
+		deliveryAdmission.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second, refusal := gate.TryStart("session", BackgroundWorkWorkerPreparation); refusal == nil {
+			second.Release()
+			t.Fatal("two upgrades never share a session")
+		}
+		if upgrade.MayActOnWorker() {
+			t.Fatal("upgrade preparation may act on the worker")
+		}
+		upgradeAdmission := upgrade.Admission()
+		upgradeLease, err := upgradeAdmission.Lease(context.Background(), "session")
+		upgradeAdmission.Release()
+		if err == nil {
+			upgradeLease.Release()
+			t.Fatal("preparation never takes the relay")
+		}
+
+		// The swap waits for the work beside it and cancels nothing. Once it
+		// waits, refusals name the swap it claims.
+		widening := recoveryWidenAsync(upgrade)
+		refusal = recoverySwapClaimed(t, gate)
+		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade", "delegation delivery"}) {
+			t.Fatalf("holders = %q", refusal.Holders)
+		}
+		if len(widening) != 0 {
+			t.Fatal("the swap did not wait for the work beside it")
+		}
+		if delivery.Cancellation().Load() {
+			t.Fatal("the swap cancelled the work beside it")
+		}
+		lease.Release()
+		delivery.Release()
+		// Before the widening wakes, the session is already closed to
+		// newcomers, so none can overtake the swap and the wait only shrinks.
+		newcomer, refusal := gate.TryStart("session", BackgroundWorkQuotaScheduling)
+		if refusal == nil {
+			newcomer.Release()
+			t.Fatal("a newcomer overtook the pending swap")
+		}
+		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade"}) {
+			t.Fatalf("holders = %q", refusal.Holders)
+		}
+		if widened := <-widening; widened.err != nil {
+			t.Fatal(widened.err)
+		} else if widened.refusal != nil {
+			t.Fatalf("the widening was refused by %q", widened.refusal.Holders)
+		}
+		if work := upgrade.Work(); work != BackgroundWorkWorkerReplacement {
+			t.Fatalf("work = %s", work.Label())
+		}
+		if !upgrade.MayActOnWorker() {
+			t.Fatal("a worker swap may not act on the worker")
+		}
+		beside, refusal := gate.TryStart("session", BackgroundWorkDelegationDelivery)
+		if refusal == nil {
+			beside.Release()
+			t.Fatal("work was admitted beside a worker swap")
+		}
+		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade"}) {
+			t.Fatalf("holders = %q", refusal.Holders)
+		}
+		if !refusal.WorkerOwned {
+			t.Fatal("a worker swap does not own the worker")
+		}
+		upgrade.Release()
+
+		// A lifecycle operation ends a pending widening and takes the session.
+		upgrade = recoveryStart(t, gate, "session", BackgroundWorkWorkerPreparation)
+		delivery = recoveryStart(t, gate, "session", BackgroundWorkDelegationDelivery)
+		widening = recoveryWidenAsync(upgrade)
+		recoverySwapClaimed(t, gate)
+		lifecycle := recoveryEnterAsync(gate, "suspend", new(atomic.Bool), ProcessExecutor{})
+		if widened := <-widening; widened.err != nil {
+			t.Fatal(widened.err)
+		} else if widened.refusal == nil {
+			t.Fatal("a lifecycle operation did not end the pending widening")
+		}
+		if work := upgrade.Work(); work != BackgroundWorkWorkerPreparation {
+			t.Fatalf("work = %s", work.Label())
+		}
+		upgrade.Release()
+		delivery.Release()
+		entered := <-lifecycle
+		if entered.err != nil {
+			t.Fatal(entered.err)
+		}
+		entered.admission.Release()
+	})
 }
