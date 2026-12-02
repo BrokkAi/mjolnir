@@ -333,26 +333,21 @@ func (c *HttpDaemonClient) refreshDaemonEndpoint(ctx context.Context, stale *end
 		return *endpoint, nil
 	}
 	for {
-		// The old control socket can still answer Identity while it
-		// drains. Replaying there leaves a second race with shutdown.
+		// Accept whichever endpoint is currently published, including the
+		// original daemon if an abandoned handoff reopens admission after
+		// its drain lapses. While it is still draining, the outer retry
+		// loop receives another explicit handoff refusal and backs off.
 		endpoint, err := c.localEndpoint(ctx)
 		if err != nil {
 			return endpointState{}, err
 		}
-		if endpoint != nil && !httpOptionalStringEqual(endpoint.instanceID, stale.instanceID) {
+		if endpoint != nil {
 			return *endpoint, nil
 		}
 		if err := daemonSleep(ctx, 250*time.Millisecond); err != nil {
 			return endpointState{}, err
 		}
 	}
-}
-
-func httpOptionalStringEqual(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
 }
 
 // connectLocalEndpoint is the endpoint the local daemon publishes now, nil

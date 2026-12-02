@@ -100,7 +100,6 @@ func httpTestReconnectingClient(t *testing.T, initial, replacement net.Listener)
 	client.allowReconnect = true
 	instance := "original-instance"
 	client.endpoint.instanceID = &instance
-	originalEndpoint := client.endpoint
 	reconnects := &atomic.Int64{}
 	var next *endpointState
 	if replacement != nil {
@@ -115,12 +114,12 @@ func httpTestReconnectingClient(t *testing.T, initial, replacement net.Listener)
 		if next == nil {
 			return nil, errors.New("unexpected reconnect")
 		}
-		// Identity can still answer on the old control connection after
-		// the mutation has already seen a handoff refusal.
-		endpoint := *next
+		// Simulate the handoff gap where the old daemon has exited and the
+		// replacement has not yet published its endpoint.
 		if probe == 0 {
-			endpoint = originalEndpoint
+			return nil, nil
 		}
+		endpoint := *next
 		return &endpoint, nil
 	}
 	return client, reconnects
@@ -259,6 +258,61 @@ func TestConcurrentHandoffRefusalsRefreshOnceAndReplayExactRequests(t *testing.T
 	}
 	if shares, err := client.SharesClientFilesystem(ctx); err != nil || !shares {
 		t.Fatalf("shares the client filesystem: %v %v", shares, err)
+	}
+}
+
+func TestAbandonedHandoffResumesAgainstTheSameDaemon(t *testing.T) {
+	daemon := httpTestListen(t)
+	client, err := NewHttpDaemonClient("http://"+daemon.Addr().String(), "endpoint-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.allowReconnect = true
+	instance := "original-instance"
+	client.endpoint.instanceID = &instance
+	sameEndpoint := client.endpoint
+	var reconnects atomic.Int64
+	client.localEndpoint = func(context.Context) (*endpointState, error) {
+		reconnects.Add(1)
+		endpoint := sameEndpoint
+		return &endpoint, nil
+	}
+	serverDone := httpTestServe(func() error {
+		// Drain refuses twice, then lapses and the original daemon accepts.
+		for _, status := range []string{httpTestUnavailable, httpTestUnavailable, "204 No Content"} {
+			request, err := httpTestReadRequest(daemon)
+			if err != nil {
+				return err
+			}
+			if request.line != "POST /api/v1/workspaces/sample/touch HTTP/1.1" {
+				request.conn.Close()
+				return fmt.Errorf("request line %q", request.line)
+			}
+			body := httpTestHandoff
+			if status != httpTestUnavailable {
+				body = ""
+			}
+			if err := httpTestRespond(request, status, body); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := client.TouchWorkspace(ctx, "sample"); err != nil {
+		t.Fatal(err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+	if count := reconnects.Load(); count != 2 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+	current, err := client.InstanceID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current == nil || *current != "original-instance" {
+		t.Fatalf("instance %v", current)
 	}
 }
 
