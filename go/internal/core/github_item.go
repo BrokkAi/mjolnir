@@ -39,14 +39,14 @@ var GithubItemQuestionsJSON string
 // Relevance evidence budgets; conversation limits are selected by replay.
 // Mirrored by the v2 proxy validator.
 const (
-	ItemBodyBytes     = 4096
-	SessionTurns      = 3
-	ConversationBytes = 8 * 1024
-	MessageBytes      = 2 * 1024
-	MaxFiles          = 32
-	FileBytes         = 256
-	MaxReferences     = 32
-	ReferenceBytes    = 128
+	ItemBodyBytes      = 4096
+	SessionTurns       = 3
+	ConversationBytes  = 8 * 1024
+	MessageBytes       = 2 * 1024
+	GithubItemMaxFiles = 32
+	FileBytes          = 256
+	MaxReferences      = 32
+	ReferenceBytes     = 128
 )
 
 // Design budgets sizing item-conditioned evidence, motivated by the 83-pair replay.
@@ -294,7 +294,7 @@ func (e *GithubItemEvidence) Validate() error {
 		}
 		return true
 	}
-	if !bounded(e.Session.Files, MaxFiles, FileBytes) {
+	if !bounded(e.Session.Files, GithubItemMaxFiles, FileBytes) {
 		return errors.New("invalid GitHub session files")
 	}
 	if !bounded(e.Session.References, MaxReferences, ReferenceBytes) {

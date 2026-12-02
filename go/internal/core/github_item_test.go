@@ -76,7 +76,7 @@ func TestBoundedRequestMarksTruncationWithoutSplittingUTF8(t *testing.T) {
 	maximal.Item.Body = strings.Repeat("x", ItemBodyBytes-1) + "🦀"
 	maximal.Session = SessionContext{
 		Conversation: strings.Repeat("x", ConversationBytes),
-		Files:        slices.Repeat([]string{strings.Repeat("x", FileBytes)}, MaxFiles),
+		Files:        slices.Repeat([]string{strings.Repeat("x", FileBytes)}, GithubItemMaxFiles),
 		References:   slices.Repeat([]string{strings.Repeat("x", ReferenceBytes)}, MaxReferences),
 	}
 	bounded, err := maximal.BoundedForRequest()
@@ -101,7 +101,7 @@ func TestBoundedRequestMarksTruncationWithoutSplittingUTF8(t *testing.T) {
 	escaped.Item.URL = strings.Repeat(`"`, 2048)
 	escaped.Item.Body = strings.Repeat(`"`, ItemBodyBytes) + bodyTruncationMarker
 	escaped.Session.Conversation = strings.Repeat(`"`, ConversationBytes)
-	escaped.Session.Files = slices.Repeat([]string{strings.Repeat(`"`, FileBytes)}, MaxFiles)
+	escaped.Session.Files = slices.Repeat([]string{strings.Repeat(`"`, FileBytes)}, GithubItemMaxFiles)
 	escaped.Session.References = slices.Repeat([]string{strings.Repeat(`"`, ReferenceBytes)}, MaxReferences)
 	if err := escaped.Validate(); err != nil {
 		t.Fatal(err)

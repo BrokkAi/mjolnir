@@ -368,5 +368,66 @@ func ValidateReferenceDraft(draft string) error {
 			return err
 		}
 	}
+	if files, present := envelope.fields.Get("files"); present {
+		list, ok := files.([]any)
+		if !ok {
+			return errors.New("composer draft has invalid files")
+		}
+		if len(list) > MaxFiles {
+			return errors.New("a message can contain at most 10 files")
+		}
+		for _, file := range list {
+			if err := validateDraftFile(file); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func validateDraftFile(file any) error {
+	entry, ok := file.(jsonvalue.Object)
+	if !ok {
+		return errors.New("composer draft has invalid file metadata")
+	}
+	reference, present := entry.Get("reference")
+	if present {
+		for _, key := range entry.Keys() {
+			value, _ := entry.Get(key)
+			valid := false
+			switch key {
+			case "reference":
+				valid = true
+			case "range":
+				if bounds, ok := value.(jsonvalue.Object); ok && len(bounds.Keys()) == 2 {
+					start, hasStart := bounds.Get("start")
+					end, hasEnd := bounds.Get("end")
+					_, startU64 := draftAsU64(start)
+					_, endU64 := draftAsU64(end)
+					valid = hasStart && hasEnd && startU64 && endU64
+				}
+			case "number", "size":
+				_, valid = draftAsU64(value)
+			case "filename":
+				name, ok := value.(string)
+				valid = ok && name == SanitizeFilename(name)
+			case "placeholder":
+				_, valid = value.(bool)
+			}
+			if !valid {
+				return errors.New("queued draft file has invalid or inline metadata")
+			}
+		}
+	} else {
+		reference = file
+	}
+	encoded, err := jsonvalue.Marshal(reference)
+	if err != nil {
+		return err
+	}
+	var decoded FileAttachmentRef
+	if err := decoded.UnmarshalJSON(encoded); err != nil {
+		return err
+	}
+	return decoded.Validate()
 }

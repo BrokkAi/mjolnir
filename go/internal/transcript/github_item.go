@@ -185,7 +185,7 @@ func SessionDigest(session *core.MaterializedSession) core.SessionContext {
 	slices.Reverse(selected)
 	digest.Conversation = strings.Join(selected, "")
 	slices.Reverse(files)
-	digest.Files = distinct(files, core.MaxFiles)
+	digest.Files = distinct(files, core.GithubItemMaxFiles)
 	slices.Reverse(refs)
 	digest.References = distinct(refs, core.MaxReferences)
 	return digest

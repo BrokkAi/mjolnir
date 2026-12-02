@@ -3086,7 +3086,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					return err
 				}
 				continue
-			case core.RelayRequestAttachmentPresent, core.RelayRequestInstallAttachment, core.RelayRequestReadAttachment:
+			case core.RelayRequestAttachmentPresent, core.RelayRequestInstallAttachment, core.RelayRequestReadAttachment,
+				core.RelayRequestFileAttachmentPresent, core.RelayRequestInstallFileAttachment, core.RelayRequestReadFileAttachment:
 				operation := core.RelayRequestMethodName(envelope.Request)
 				store := core.AttachmentStoreWorker(relayRoot)
 				type answered struct {
@@ -3116,13 +3117,34 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							return answered{err: err}
 						}
 						return answered{payload: core.RelayResponsePayloadAttachmentData{Data: base64.StdEncoding.EncodeToString(data)}}
+					case core.RelayRequestFileAttachmentPresent:
+						present, err := store.ContainsFile(&request.Reference)
+						return answered{core.RelayResponsePayloadAttachmentPresent{Present: present}, err}
+					case core.RelayRequestInstallFileAttachment:
+						if len(request.Data) > (core.MaxFileBytes+2)/3*4 {
+							return answered{err: errors.New("file upload exceeds 5 MiB")}
+						}
+						data, err := base64.StdEncoding.DecodeString(request.Data)
+						if err != nil {
+							return answered{err: err}
+						}
+						if err := store.InstallFile(&request.Reference, data); err != nil {
+							return answered{err: err}
+						}
+						return answered{payload: core.RelayResponsePayloadAttachmentInstalled{}}
+					case core.RelayRequestReadFileAttachment:
+						data, err := store.ReadFile(&request.Reference)
+						if err != nil {
+							return answered{err: err}
+						}
+						return answered{payload: core.RelayResponsePayloadAttachmentData{Data: base64.StdEncoding.EncodeToString(data)}}
 					}
 					panic("unreachable")
 				}).Join(context.Background())
 				var body core.RelayResponseBody
 				switch {
 				case joinErr != nil:
-					body = compactionError(core.RelayErrorCodeInternal, "image attachment task failed: "+joinErr.Error())
+					body = compactionError(core.RelayErrorCodeInternal, "attachment task failed: "+joinErr.Error())
 				case result.err != nil:
 					body = compactionError(core.RelayErrorCodeInvalidRequest, result.err.Error())
 				default:

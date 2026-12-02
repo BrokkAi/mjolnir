@@ -160,29 +160,33 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	case RelayCommandCancelTurn:
 		return 7
 	case RelayCommandPrompt:
+		unstable, converted := relayPromptAsUnstable(command.Prompt)
+		if converted && HasFileReferences(unstable) {
+			return RelayFileAttachmentProtocol
+		}
 		if kind, _, ok := ContextCommandOf(command.Prompt); ok && kind == ContextCommandClear {
 			return 15
 		}
-		if relayPromptHasAttachmentReferences(command.Prompt) {
+		if converted && HasReferences(unstable) {
 			return 8
 		}
 	}
 	return RelayMinProtocolVersion
 }
 
-// relayPromptHasAttachmentReferences asks the attachment module, which reads
-// prompts as the unstable ACP schema, about a stable-schema prompt. The two
-// schemas share the wire form, so the prompt crosses by its JSON.
-func relayPromptHasAttachmentReferences(prompt []acpschema.ContentBlock) bool {
+// relayPromptAsUnstable reads a stable-schema prompt as the unstable ACP
+// schema the attachment module reads prompts in. The two schemas share the
+// wire form, so the prompt crosses by its JSON.
+func relayPromptAsUnstable(prompt []acpschema.ContentBlock) ([]acpunstable.ContentBlock, bool) {
 	encoded, err := relayMarshalJSON(prompt)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	var unstable []acpunstable.ContentBlock
 	if json.Unmarshal(encoded, &unstable) != nil {
-		return false
+		return nil, false
 	}
-	return HasReferences(unstable)
+	return unstable, true
 }
 
 // RelayCommandIsQueueEntry reports whether this command waits its turn in the
