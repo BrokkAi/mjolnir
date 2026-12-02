@@ -497,7 +497,7 @@ func goalRecover(
 	}
 	if !recovery.State.Synchronized() {
 		if err := emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{
-			Message: "The adapter did not synchronize goal execution state; automatic goal recovery and worker replacement are deferred",
+			Message: "The adapter did not synchronize goal execution state; goal recovery and worker replacement are deferred",
 		}); err != nil {
 			return nil, err
 		}
@@ -521,6 +521,9 @@ func goalRecover(
 			return nil, err
 		}
 	}
+	if !recovery.Asking() && !modelQuestion {
+		return nil, nil
+	}
 	snapshot := recovery.State.Snapshot
 	if snapshot == nil || (snapshot.Status != "active" && snapshot.Status != "paused") {
 		if id, ok := recovery.RequestID(); recovery.Asking() && ok {
@@ -536,26 +539,8 @@ func goalRecover(
 			return nil, err
 		}
 	}
-	var explanation *string
-	if !recovery.Asking() && !modelQuestion {
-		if !goal.Active() || recovery.State.Running() {
-			return nil, nil
-		}
-		err := control(ctx, spec, events, connection, session, &goal, true)
-		if err == nil {
-			return nil, nil
-		}
-		message := fmt.Sprintf("Goal recovery needs attention: %s", err)
-		if err := emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: message}); err != nil {
-			return nil, err
-		}
-		explanation = &message
-	}
 	title := "Resume this goal?"
 	description := "Resume the existing goal with its remaining budget, or keep it paused."
-	if explanation != nil {
-		description = *explanation
-	}
 	preselected := "resume"
 	request := pendingElicitations.registerCommandLoop(core.ElicitationRequest{
 		ID:          core.RecoveryID,

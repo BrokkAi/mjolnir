@@ -353,13 +353,18 @@ func projectHistoryMCP(spec *LaunchSpec) []schema.McpServer {
 	}))}
 }
 
-func sessionRequestMeta(spec *LaunchSpec, includeHistoryTools bool) schema.Meta {
+func sessionRequestMeta(spec *LaunchSpec, includeHistoryTools bool, reopening bool) schema.Meta {
 	if spec.Harness == core.HarnessKindCodex {
-		goal, unlock := spec.GoalRecovery.Lock()
-		asking := goal.Asking()
-		unlock()
+		// Codex can start an active stored goal during native open, before
+		// Mjolnir can deliver its queued prompts.
+		pauseGoal := reopening
+		if !pauseGoal {
+			goal, unlock := spec.GoalRecovery.Lock()
+			pauseGoal = goal.Asking()
+			unlock()
+		}
 		resumePolicy := "preserve"
-		if asking {
+		if pauseGoal {
 			resumePolicy = "pause"
 		}
 		meta := schema.Meta{{Key: "jetbrains", Value: jsonvalue.Object{{Key: "air", Value: jsonvalue.Object{
@@ -894,7 +899,7 @@ func systemPromptParameters(meta schema.Meta, prompt SystemPromptAppend) (schema
 }
 
 func newSessionRequest(spec *LaunchSpec, directories []string, includeHistoryTools bool, systemPrompt SystemPromptAppend) schema.NewSessionRequest {
-	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, includeHistoryTools), systemPrompt)
+	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, includeHistoryTools, false), systemPrompt)
 	return schema.NewSessionRequest{
 		Cwd:                   spec.Cwd,
 		AdditionalDirectories: slices.Clone(directories),
@@ -905,7 +910,7 @@ func newSessionRequest(spec *LaunchSpec, directories []string, includeHistoryToo
 }
 
 func loadSessionRequest(spec *LaunchSpec, directories []string, sessionID schema.SessionId, systemPrompt SystemPromptAppend) schema.LoadSessionRequest {
-	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, true), systemPrompt)
+	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, true, true), systemPrompt)
 	return schema.LoadSessionRequest{
 		SessionID:             sessionID,
 		Cwd:                   spec.Cwd,
@@ -923,7 +928,7 @@ func loadSessionRequest(spec *LaunchSpec, directories []string, sessionID schema
 }
 
 func resumeSessionRequest(spec *LaunchSpec, directories []string, sessionID schema.SessionId, systemPrompt SystemPromptAppend) schema.ResumeSessionRequest {
-	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, true), systemPrompt)
+	meta, prompt := systemPromptParameters(sessionRequestMeta(spec, true, true), systemPrompt)
 	return schema.ResumeSessionRequest{
 		SessionID:             sessionID,
 		Cwd:                   spec.Cwd,

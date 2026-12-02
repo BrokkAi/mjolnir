@@ -171,7 +171,7 @@ for line in sys.stdin:
     if method == 'initialize':
         result = {'protocolVersion':1, 'agentCapabilities':{'loadSession':True, 'sessionCapabilities':{'resume':{}}},
             '_meta':{'jetbrains':{'air':{'version':1,'capabilities':['nativeSubagentSessions'],
-                'goal':{'version':1,'controlMethod':'_session/goal','actions':['pause','resume','clear']}}}}}
+                'goal':{'version':1,'controlMethod':'_session/goal','actions':['pause','resume','clear'],'resumePolicies':['pause','preserve']}}}}}
     elif method in ('session/new', 'session/resume', 'session/load'):
         assert method == 'session/load', request
         update({'sessionUpdate':'agent_message_chunk', 'content':{'type':'text','text':'old history ' * 12000}})

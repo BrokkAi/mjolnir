@@ -1511,7 +1511,7 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 		if _, err := r.RecordCommandInterrupted(
 			commandID,
 			core.OutcomeReasonWorkerRestarted,
-			"relay restarted while the ACP command was in flight; it was not replayed",
+			"worker restarted while the ACP command was in flight; it was not replayed",
 		); err != nil {
 			return err
 		}

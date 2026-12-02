@@ -413,17 +413,23 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			capability = &decoded
 		}
 	}
-	goalRecoverySupported := capability != nil &&
-		capability.Supports(core.GoalControlActionPause) && capability.Supports(core.GoalControlActionResume) &&
+	goalPauseSupported := capability != nil &&
+		capability.Supports(core.GoalControlActionPause) &&
 		jsonArrayContains(jsonPath(airGoal, "resumePolicies"), "pause")
-	if capability != nil && capability.Supports(core.GoalControlActionResume) {
+	goalResumeSupported := capability != nil && capability.Supports(core.GoalControlActionResume)
+	reopeningCodex := spec.Harness == core.HarnessKindCodex &&
+		spec.ResumeSession != nil &&
+		!sessionOpen.replaceUnusedCodexThread
+	needsGoalPause := reopeningCodex && capability != nil
+	if !needsGoalPause && goalResumeSupported {
 		goal, unlock := spec.GoalRecovery.Lock()
-		asking := goal.Asking()
+		needsGoalPause = goal.Asking()
 		unlock()
-		if asking && !goalRecoverySupported {
-			return nil, errors.New("the installed adapter cannot pause a goal before explicit resume; update the adapter")
-		}
 	}
+	if needsGoalPause && !goalPauseSupported {
+		return nil, errors.New("the installed adapter cannot pause a stored goal before reopening; update the adapter")
+	}
+	goalRecoverySupported := goalPauseSupported && goalResumeSupported
 	var capabilityValue any
 	if capability != nil {
 		encoded, err := json.Marshal(capability)

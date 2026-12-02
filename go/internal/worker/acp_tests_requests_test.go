@@ -114,10 +114,28 @@ func acpTestsOpenRequests(t *testing.T, spec *LaunchSpec, includeHistoryTools bo
 func TestEveryLaunchRequestRegistersOnlyAcpDeliveredMcpServers(t *testing.T) {
 	spec := acpTestsSpec(core.HarnessKindCodex, "codex-acp", "/workspace/app")
 	newSession, resume, load := acpTestsOpenRequests(t, &spec, true)
+	const resumePolicy = "/_meta/jetbrains/air/goal/resumePolicy"
+	resumePolicyOf := func(request any) *string {
+		value, ok := acpTestsPointer(request, resumePolicy)
+		if !ok {
+			return nil
+		}
+		text, ok := acpTestsString(value)
+		if !ok {
+			return nil
+		}
+		return &text
+	}
+	if policy := resumePolicyOf(newSession); policy == nil || *policy != "preserve" {
+		t.Fatalf("a new session preserves the goal: %v", newSession)
+	}
 	if !acpTestsHas(newSession, "mcpServers") || !acpTestsJSONEqual(t, acpTestsGet(newSession, "mcpServers"), []any{}) {
 		t.Fatalf("a new session always states its MCP set, even when it is empty: %v", newSession)
 	}
 	for _, opened := range []any{resume, load} {
+		if policy := resumePolicyOf(opened); policy == nil || *policy != "pause" {
+			t.Fatalf("a reopened session pauses its stored goal: %v", opened)
+		}
 		if acpTestsHas(opened, "mcpServers") && !acpTestsJSONEqual(t, acpTestsGet(opened, "mcpServers"), []any{}) {
 			t.Fatalf("a session with no Mjolnir servers asks for none: %v", opened)
 		}
@@ -716,7 +734,7 @@ func TestNativeDelegationFollowsPolicyIndependentlyOfTheMcpSocket(t *testing.T) 
 
 		spec.SubagentPolicy = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 		spec.SubagentMCPSocket = nil
-		meta := acpTestsPlain(t, sessionRequestMeta(&spec, true))
+		meta := acpTestsPlain(t, sessionRequestMeta(&spec, true, false))
 		if _, present := acpTestsPointer(meta, "/claudeCode/options/disallowedTools"); present {
 			t.Fatalf("%v without a socket must keep its native tools: %v", harness, meta)
 		}
@@ -727,7 +745,7 @@ func TestNativeDelegationFollowsPolicyIndependentlyOfTheMcpSocket(t *testing.T) 
 		spec.SubagentPolicy = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 		socket := workerSocket(core.SubagentMcpRoleParent)
 		spec.SubagentMCPSocket = &socket
-		meta = acpTestsPlain(t, sessionRequestMeta(&spec, true))
+		meta = acpTestsPlain(t, sessionRequestMeta(&spec, true, false))
 		path := "/codex/options/disallowedTools"
 		expected := []any{"spawn_agent"}
 		if harness == core.HarnessKindClaude {
@@ -743,7 +761,7 @@ func TestNativeDelegationFollowsPolicyIndependentlyOfTheMcpSocket(t *testing.T) 
 		} {
 			spec.SubagentPolicy = policy
 			spec.SubagentMCPSocket = nil
-			meta := acpTestsPlain(t, sessionRequestMeta(&spec, true))
+			meta := acpTestsPlain(t, sessionRequestMeta(&spec, true, false))
 			if hidden, present := acpTestsPointer(meta, path); !present || !acpTestsJSONEqual(t, hidden, expected) {
 				t.Fatalf("%v under %v: %v", harness, policy.Mode, meta)
 			}
@@ -829,7 +847,7 @@ func TestAChildSocketServesHandbackAndHidesNativeTools(t *testing.T) {
 	spec.Verdict = nil
 	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex} {
 		spec.Harness = harness
-		meta := acpTestsPlain(t, sessionRequestMeta(&spec, true))
+		meta := acpTestsPlain(t, sessionRequestMeta(&spec, true, false))
 		pointer, expected := "/codex/options/disallowedTools", []any{"spawn_agent"}
 		if harness == core.HarnessKindClaude {
 			pointer = "/claudeCode/options/disallowedTools"

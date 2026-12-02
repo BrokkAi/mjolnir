@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,8 @@ const goalRecoveryScript = `
 import json, os, sys, time
 asking = os.environ['ASKING'] == 'true'
 running = os.environ['RUNNING'] == 'true'
+open_method = 'session/' + os.environ['OPEN_METHOD']
+pause_supported = os.environ['PAUSE_SUPPORTED'] == 'true'
 def emit(x): print(json.dumps(x), flush=True)
 def update(meta): emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'session_info_update','_meta':meta}}})
 goal = {'objective':'finish campaign','status':'active','createdAt':123,'tokenBudget':900,'tokensUsed':100,'controlMethod':'_session/goal'}
@@ -34,14 +37,22 @@ for line in sys.stdin:
     r = json.loads(line); method=r.get('method'); ident=r.get('id'); p=r.get('params',{})
     if ident is None: continue
     if method == 'initialize':
-        result={'protocolVersion':1,'agentCapabilities':{'sessionCapabilities':{'resume':{}}},'_meta':{'jetbrains':{'air':{'goal':{'version':1,'controlMethod':'_session/goal','actions':['resume','pause'],'resumePolicies':['pause','preserve']}}},'execution':{'version':1}}}
-    elif method == 'session/resume':
-        assert p['_meta']['jetbrains']['air']['goal']['resumePolicy'] == ('pause' if asking else 'preserve')
+        result={'protocolVersion':1,'agentCapabilities':{'loadSession':True,'sessionCapabilities':{'resume':{}} if open_method == 'session/resume' else {}},'_meta':{'jetbrains':{'air':{'goal':{'version':1,'controlMethod':'_session/goal','actions':['resume','pause'],'resumePolicies':['pause','preserve'] if pause_supported else ['preserve']}}},'execution':{'version':1}}}
+    elif method in ('session/load', 'session/resume'):
+        assert method == open_method and pause_supported
+        assert p['_meta']['jetbrains']['air']['goal']['resumePolicy'] == 'pause'
+        # For ordinary reopen, deliberately report the pre-pause status. Even
+        # with an active snapshot Mjolnir must not issue a second resume.
         goal['status']='paused' if asking and os.environ['GOAL_STATUS']=='active' else os.environ['GOAL_STATUS']
         result={'modes':{'currentModeId':'agent','availableModes':[{'id':'agent','name':'Guardian'},{'id':'auto','name':'Auto'}]},'_meta':{'jetbrains':{'air':{'goal':goal}},'execution':{'version':1,'status':'running' if running else 'idle','turnId':'native-turn' if running else None}}}
         # Live output is legal before the resume response and exceeds a pipe buffer.
         if running:
             emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'x'*80000}}}})
+    elif method == 'session/prompt':
+        assert p['prompt'][0]['text'] == 'queued work'
+        assert not os.path.exists('resumes'), 'queued prompt was overtaken by a resume'
+        emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'queued work done'}}}})
+        result={'stopReason':'end_turn'}
     elif method == '_session/goal':
         if p['action']=='resume':
             assert p['expectedGoal']=={'objective':'finish campaign','createdAt':123}
@@ -165,50 +176,95 @@ func goalAwaitStopped(t *testing.T, requests chan<- CommandRequest, events <-cha
 }
 
 // Hard-won: 5c9e20e: guarded Codex identity rejection uses invalidRequest.
-func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
+func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
-	type goalCase struct {
-		asking, running bool
-		answer          *bool
-		expectedResumes int
-		status          string
-		decision        bool
-		timedOut        bool
-		rejectCode      *int
+	type reopenKind int
+	const (
+		reopenQueuedWork reopenKind = iota
+		reopenRunning
+		reopenForm
+		reopenSavedAnswer
+		reopenResumeTimedOut
+		reopenResumeRejected
+		reopenPauseUnsupported
+	)
+	// reopen is Rust's Reopen enum: QueuedWork(method, status), Running,
+	// Form(answer, status), SavedAnswer, ResumeTimedOut,
+	// ResumeRejected(code) and PauseUnsupported.
+	type reopen struct {
+		kind   reopenKind
+		method string
+		status string
+		answer *bool
+		code   int
 	}
 	yes, no := true, false
-	code := func(value int) *int { return &value }
-	for _, tc := range []goalCase{
-		{false, false, nil, 1, "active", false, false, nil},
-		{false, true, nil, 0, "active", false, false, nil},
-		{true, false, &yes, 1, "active", false, false, nil},
-		{true, false, &no, 0, "active", false, false, nil},
+	queuedWork := func(method, status string) reopen {
+		return reopen{kind: reopenQueuedWork, method: method, status: status}
+	}
+	form := func(answer *bool, status string) reopen {
+		return reopen{kind: reopenForm, answer: answer, status: status}
+	}
+	rejected := func(code int) reopen { return reopen{kind: reopenResumeRejected, code: code} }
+	for _, tc := range []reopen{
+		queuedWork("resume", "active"),
+		queuedWork("load", "active"),
+		{kind: reopenRunning},
+		form(&yes, "active"),
+		form(&no, "active"),
 		// Hard-won: ba25f84: an unanswered command-loop goal form must survive adoption until bridge exit.
-		{true, false, nil, 0, "active", false, false, nil},
-		{false, false, nil, 0, "paused", false, false, nil},
-		{false, false, nil, 0, "blocked", false, false, nil},
-		{false, false, nil, 0, "limited", false, false, nil},
-		{false, false, nil, 0, "complete", false, false, nil},
-		{true, false, nil, 0, "complete", false, false, nil},
-		{false, false, nil, 1, "paused", true, false, nil},
-		{false, false, nil, 1, "active", false, true, nil},
+		form(nil, "active"),
+		queuedWork("resume", "paused"),
+		queuedWork("resume", "blocked"),
+		queuedWork("resume", "limited"),
+		queuedWork("resume", "complete"),
+		form(nil, "complete"),
+		{kind: reopenSavedAnswer},
+		{kind: reopenResumeTimedOut},
 		// Hard-won: 655be2b: only proven peer rejection releases its own resume.
-		{false, false, nil, 1, "active", false, false, code(-32600)},
-		{false, false, nil, 1, "active", false, false, code(-32602)},
-		{false, false, nil, 1, "active", false, false, code(-32601)},
-		{false, false, nil, 1, "active", false, false, code(-32603)},
+		rejected(-32600),
+		rejected(-32602),
+		rejected(-32601),
+		rejected(-32603),
+		{kind: reopenPauseUnsupported},
 	} {
+		method, status := "resume", "active"
+		switch tc.kind {
+		case reopenQueuedWork:
+			method, status = tc.method, tc.status
+		case reopenForm:
+			status = tc.status
+		case reopenSavedAnswer:
+			status = "paused"
+		}
+		timedOut := tc.kind == reopenResumeTimedOut
+		var rejectCode *int
+		if tc.kind == reopenResumeRejected {
+			rejectCode = &tc.code
+		}
+		var answer *bool
+		switch tc.kind {
+		case reopenForm:
+			answer = tc.answer
+		case reopenResumeTimedOut, reopenResumeRejected:
+			answer = &yes
+		}
+		asking := tc.kind == reopenForm || tc.kind == reopenResumeTimedOut || tc.kind == reopenResumeRejected
+		running := tc.kind == reopenRunning
+		decision := tc.kind == reopenSavedAnswer
+		queuedPrompt := tc.kind == reopenQueuedWork
+		pauseSupported := tc.kind != reopenPauseUnsupported
 		root := t.TempDir()
 		script := filepath.Join(root, "goal.py")
 		if err := os.WriteFile(script, []byte(goalRecoveryScript), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		recovery := core.GoalRecoveryContext{}
-		if tc.asking {
+		if asking {
 			request := "explicit-1"
 			recovery.Request = &request
 		}
-		if tc.decision {
+		if decision {
 			var goal core.GoalSnapshot
 			if err := json.Unmarshal([]byte(`{"objective":"finish campaign","status":"paused","createdAt":123,"controlMethod":"_session/goal"}`), &goal); err != nil {
 				t.Fatal(err)
@@ -216,7 +272,7 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 			recovery.State.Decision = &core.GoalDecision{Goal: goal, Resume: true}
 		}
 		context := NewShared(recovery)
-		trackCut := !tc.asking && !tc.running && tc.status == "active"
+		trackCut := answer != nil && *answer
 		durable, err := DurableRelayOpen(filepath.Join(root, "relay"), session, "test")
 		if err != nil {
 			t.Fatal(err)
@@ -226,17 +282,19 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 		observed := relay.Observe()
 		operatorAway := observed.operatorAway
 		observed.Unlock()
-		rejectCode := ""
-		if tc.rejectCode != nil {
-			rejectCode = strconv.Itoa(*tc.rejectCode)
+		rejectCodeText := ""
+		if rejectCode != nil {
+			rejectCodeText = strconv.Itoa(*rejectCode)
 		}
 		resume := "native"
 		spec := acpFeaturesSpec("python3", []string{script}, map[string]string{
-			"ASKING":       strconv.FormatBool(tc.asking),
-			"WAIT_FOR_CUT": strconv.FormatBool(trackCut),
-			"REJECT_CODE":  rejectCode,
-			"RUNNING":      strconv.FormatBool(tc.running),
-			"GOAL_STATUS":  tc.status,
+			"ASKING":          strconv.FormatBool(asking),
+			"OPEN_METHOD":     method,
+			"PAUSE_SUPPORTED": strconv.FormatBool(pauseSupported),
+			"WAIT_FOR_CUT":    strconv.FormatBool(trackCut),
+			"REJECT_CODE":     rejectCodeText,
+			"RUNNING":         strconv.FormatBool(running),
+			"GOAL_STATUS":     status,
 		}, root)
 		spec.OperatorAway = operatorAway
 		spec.GoalRecovery = context
@@ -249,151 +307,100 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 		}
 		requests := make(chan CommandRequest, 8)
 		events := make(chan core.RuntimeEvent, 8)
+		if queuedPrompt {
+			requests <- CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}}
+		}
 		runtime := make(chan error, 1)
 		go func() { runtime <- Run(spec, requests, events) }()
-		if trackCut {
-			inFlight := map[string]core.RelayCommand{}
-			// Reopen's automatic resume is not a relay command. Apply every
-			// preceding runtime event in FIFO order until the reservation
-			// marker arrives, then prove `_session/goal` cannot be sent before
-			// the relay records and acknowledges that reservation.
-			var reservation core.RuntimeEvent
+		if !pauseSupported {
+			// Rust reads events until the runtime drops its sender; Run never
+			// closes events, so read until it returns and then drain what it
+			// left buffered.
+			refused := false
+			observe := func(event core.RuntimeEvent) {
+				if _, ok := event.(core.RuntimeEventSessionStarted); ok {
+					t.Fatal("a session that cannot pause its goal must not start")
+				}
+				if fault, ok := event.(core.RuntimeEventSessionFault); ok {
+					if !strings.Contains(fault.Message, "cannot pause a stored goal") {
+						t.Fatal(fault.Message)
+					}
+					refused = true
+				}
+			}
+			deadline := time.After(10 * time.Second)
+		refusing:
+			for {
+				select {
+				case event := <-events:
+					observe(event)
+				case err := <-runtime:
+					for drained := false; !drained; {
+						select {
+						case event := <-events:
+							observe(event)
+						default:
+							drained = true
+						}
+					}
+					if err == nil {
+						t.Fatal("the runtime must fail when the adapter cannot pause a stored goal")
+					}
+					break refusing
+				case <-deadline:
+					t.Fatal("the runtime must refuse the reopen")
+				}
+			}
+			if !refused {
+				t.Fatal("the refusal must be reported as a session fault")
+			}
+			continue
+		}
+		inFlight := map[string]core.RelayCommand{}
+		bytes := 0
+		if asking && status == "active" {
+			var request core.ElicitationRequest
 			deadline := time.Now().Add(10 * time.Second)
-			for reservation == nil {
+			for {
 				event, _ := goalNext(t, events, time.Until(deadline))
-				if _, ok := event.(core.RuntimeEventNativeGoalResumeSent); ok {
-					reservation = event
+				if requested, ok := event.(core.RuntimeEventElicitationRequested); ok {
+					request = requested.Request
 					break
 				}
 				goalRecord(t, relay, inFlight, event)
 			}
-			time.Sleep(50 * time.Millisecond)
+			if request.ID != core.RecoveryID {
+				t.Fatalf("question %s", request.ID)
+			}
 			if goalFileExists(filepath.Join(root, "resumes")) {
-				t.Fatal("_session/goal must not be sent before the FIFO reservation is recorded on the relay")
+				t.Fatal("a resume was sent before the person answered")
 			}
-			goalRecord(t, relay, inFlight, reservation)
-			guard := relay.Lock()
-			cut := guard.ReserveLiveBaseline()
-			guard.Unlock()
-			if _, ok := cut.TryRecv(); ok {
-				t.Fatal("quiescent adoption cut must be blocked as soon as the reservation applies")
-			}
-			observed := relay.Observe()
-			blockers := observed.adoptionBlockers()
-			observed.Unlock()
-			if !slices.ContainsFunc(blockers, func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
-				t.Fatal("relay must report the goal resume blocker before _session/goal reaches the peer")
-			}
-			deadline = time.Now().Add(10 * time.Second)
-			for !goalFileExists(filepath.Join(root, "resumes")) {
-				if time.Now().After(deadline) {
-					t.Fatal("the resume must reach the peer")
+			{
+				state := relay.Lock()
+				state.operatorAway.set(core.OperatorPresence{Away: true, Revision: 1})
+				if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
+					state.Unlock()
+					t.Fatal(err)
 				}
-				select {
-				case event := <-events:
-					goalRecord(t, relay, inFlight, event)
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-			awaitQuestion := func(limit time.Duration) {
-				deadline := time.Now().Add(limit)
-				for {
-					event, _ := goalNext(t, events, time.Until(deadline))
-					_, question := event.(core.RuntimeEventElicitationRequested)
-					goalRecord(t, relay, inFlight, event)
-					if question {
-						return
-					}
-				}
-			}
-			if tc.timedOut {
-				// Rust advances a paused clock past the 30-second
-				// acknowledgement timeout; Go waits it out.
-				awaitQuestion(45 * time.Second)
-				if _, ok := cut.TryRecv(); ok {
-					t.Fatal("an ambiguous timeout must not withdraw the resume reservation")
-				}
-			}
-			if err := os.WriteFile(filepath.Join(root, "release-resume"), nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if tc.rejectCode != nil {
-				awaitQuestion(10 * time.Second)
-				if *tc.rejectCode == -32603 {
-					if _, ok := cut.TryRecv(); ok {
-						t.Fatal("an internal error remains ambiguous")
-					}
-				} else if result, ok := cut.TryRecv(); !ok || result.Err != nil {
-					t.Fatal("peer rejected resume without a turn update")
-				}
-			} else {
-				deadline := time.Now().Add(10 * time.Second)
-				for {
-					observed := relay.Observe()
-					inProgress := observed.turnInProgress()
-					observed.Unlock()
-					if inProgress {
-						break
-					}
-					event, _ := goalNext(t, events, time.Until(deadline))
-					goalRecord(t, relay, inFlight, event)
-				}
-				if _, ok := cut.TryRecv(); ok {
-					t.Fatal("the cut was taken while the resumed turn ran")
-				}
-				guard := relay.Lock()
-				_, err := guard.RecordObservation(core.RelayObservationHarnessTurnSettled{})
-				guard.Unlock()
+				cut, err := state.LiveSessionBaseline()
+				state.Unlock()
 				if err != nil {
 					t.Fatal(err)
 				}
-				if result, ok := cut.TryRecv(); !ok || result.Err != nil {
-					t.Fatal("the cut was not taken after the turn settled")
+				if !reflect.DeepEqual(cut.Questions, []core.ElicitationRequest{request}) {
+					t.Fatalf("questions %+v", cut.Questions)
+				}
+				adopted, err := transcript.MaterializedSessionFromLiveBaseline(&cut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(adopted.PendingElicitations, []core.ElicitationRequest{request}) {
+					t.Fatalf("pending %+v", adopted.PendingElicitations)
 				}
 			}
-		}
-		bytes := 0
-		if tc.answer != nil || (tc.asking && tc.status == "active") {
-			for {
-				event, _ := goalNext(t, events, 10*time.Second)
-				requested, ok := event.(core.RuntimeEventElicitationRequested)
-				if !ok {
-					continue
-				}
-				request := requested.Request
-				if request.ID != core.RecoveryID {
-					t.Fatalf("question %s", request.ID)
-				}
-				if goalFileExists(filepath.Join(root, "resumes")) {
-					t.Fatal("a resume was sent before the person answered")
-				}
-				{
-					state := relay.Lock()
-					state.operatorAway.set(core.OperatorPresence{Away: true, Revision: 1})
-					if _, err := state.RecordObservation(core.RelayObservationElicitationRequested{Request: request}); err != nil {
-						t.Fatal(err)
-					}
-					cut, err := state.LiveSessionBaseline()
-					state.Unlock()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(cut.Questions) != 1 || cut.Questions[0].ID != request.ID {
-						t.Fatalf("questions %+v", cut.Questions)
-					}
-					adopted, err := transcript.MaterializedSessionFromLiveBaseline(&cut)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(adopted.PendingElicitations) != 1 || adopted.PendingElicitations[0].ID != request.ID {
-						t.Fatalf("pending %+v", adopted.PendingElicitations)
-					}
-				}
-				if tc.answer == nil {
-					break
-				}
+			if answer != nil {
 				response := core.ElicitationResponse{Action: core.ElicitationResponseDecline}
-				if *tc.answer {
+				if *answer {
 					response = core.ElicitationResponse{
 						Action:  core.ElicitationResponseAccept,
 						Content: map[string]core.ElicitationValue{"action": core.ElicitationValueString("resume")},
@@ -401,27 +408,140 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 				}
 				resolved := make(chan error, 1)
 				requests <- CommandRequestResolveElicitation{ElicitationID: core.RecoveryID, Response: response, Resolved: resolved}
-				// Continue draining while the control response is in flight.
-				// Rust's ack and event receivers both fail once the runtime
-				// drops them; Run never closes events, so watch it return.
-			drain:
+
+				var cut *LiveBaselineReceiver
+				if trackCut {
+					// Even an explicit form answer cannot reach ACP until the
+					// relay has applied its reservation in FIFO order.
+					var reservation core.RuntimeEvent
+					deadline := time.Now().Add(10 * time.Second)
+					for reservation == nil {
+						event, _ := goalNext(t, events, time.Until(deadline))
+						if _, ok := event.(core.RuntimeEventNativeGoalResumeSent); ok {
+							reservation = event
+							break
+						}
+						goalRecord(t, relay, inFlight, event)
+					}
+					time.Sleep(50 * time.Millisecond)
+					if goalFileExists(filepath.Join(root, "resumes")) {
+						t.Fatal("_session/goal must wait for the relay reservation")
+					}
+					goalRecord(t, relay, inFlight, reservation)
+					guard := relay.Lock()
+					cut = guard.ReserveLiveBaseline()
+					guard.Unlock()
+					if _, ok := cut.TryRecv(); ok {
+						t.Fatal("the reservation must block the adoption cut")
+					}
+					observed := relay.Observe()
+					blockers := observed.adoptionBlockers()
+					observed.Unlock()
+					if !slices.ContainsFunc(blockers, func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
+						t.Fatalf("blockers %v", blockers)
+					}
+					deadline = time.Now().Add(10 * time.Second)
+					for !goalFileExists(filepath.Join(root, "resumes")) {
+						if time.Now().After(deadline) {
+							t.Fatal("the resume must reach the peer")
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					if !timedOut {
+						if err := os.WriteFile(filepath.Join(root, "release-resume"), nil, 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+
+				// Rust advances a paused clock past the 30-second
+				// acknowledgement timeout; Go waits it out.
+				limit := 10 * time.Second
+				if timedOut {
+					limit = 45 * time.Second
+				}
+				var result error
+				deadline := time.After(limit)
+			acknowledging:
 				for {
 					select {
-					case err := <-resolved:
+					case result = <-resolved:
+						break acknowledging
+					case event := <-events:
+						goalRecord(t, relay, inFlight, event)
+					case err := <-runtime:
+						t.Fatalf("the runtime stopped before answering: %v", err)
+					case <-deadline:
+						t.Fatal("the answer must be acknowledged")
+					}
+				}
+				if cut != nil {
+					switch {
+					case timedOut || (rejectCode != nil && *rejectCode == -32603):
+						expected := "recorded rejection"
+						if timedOut {
+							expected = "acknowledgement timed out"
+						}
+						if result == nil || !strings.Contains(result.Error(), expected) {
+							t.Fatalf("answer result %v, want %q", result, expected)
+						}
+						if _, ok := cut.TryRecv(); ok {
+							t.Fatal("an ambiguous resume failure must retain its reservation")
+						}
+						if timedOut {
+							if err := os.WriteFile(filepath.Join(root, "release-resume"), nil, 0o644); err != nil {
+								t.Fatal(err)
+							}
+						}
+					case rejectCode != nil:
+						if result == nil || !strings.Contains(result.Error(), "recorded rejection") {
+							t.Fatalf("answer result %v", result)
+						}
+						deadline := time.After(10 * time.Second)
+					releasing:
+						for {
+							select {
+							case baseline := <-cut.C():
+								if baseline.Err != nil {
+									t.Fatal(baseline.Err)
+								}
+								break releasing
+							case event := <-events:
+								goalRecord(t, relay, inFlight, event)
+							case <-deadline:
+								t.Fatal("a proven rejection must release its reservation")
+							}
+						}
+					default:
+						if result != nil {
+							t.Fatal(result)
+						}
+						deadline := time.Now().Add(10 * time.Second)
+						for {
+							observed := relay.Observe()
+							inProgress := observed.turnInProgress()
+							observed.Unlock()
+							if inProgress {
+								break
+							}
+							event, _ := goalNext(t, events, time.Until(deadline))
+							goalRecord(t, relay, inFlight, event)
+						}
+						if _, ok := cut.TryRecv(); ok {
+							t.Fatal("the cut was taken while the resumed turn ran")
+						}
+						guard := relay.Lock()
+						_, err := guard.RecordObservation(core.RelayObservationHarnessTurnSettled{})
+						guard.Unlock()
 						if err != nil {
 							t.Fatal(err)
 						}
-						break drain
-					case <-events:
-					case err := <-runtime:
-						t.Fatalf("the runtime stopped before answering: %v", err)
+						if baseline, ok := cut.TryRecv(); !ok || baseline.Err != nil {
+							t.Fatal("the cut was not taken after the turn settled")
+						}
 					}
-				}
-				observed := relay.Observe()
-				live := observed.operatorAway.liveQuestions()
-				observed.Unlock()
-				if len(live) != 0 {
-					t.Fatalf("live questions %v", live)
+				} else if result != nil {
+					t.Fatal(result)
 				}
 				recovery, unlock := context.Lock()
 				answered := recovery.State.AnsweredResume
@@ -429,7 +549,25 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 				if answered == nil || *answered != "explicit-1" {
 					t.Fatalf("answered resume %v", answered)
 				}
-				break
+			}
+		}
+		if queuedPrompt {
+			deadline := time.Now().Add(10 * time.Second)
+		prompting:
+			for {
+				event, _ := goalNext(t, events, time.Until(deadline))
+				switch event := event.(type) {
+				case core.RuntimeEventPromptFinished:
+					if event.RequestID != "queued-work" {
+						t.Fatalf("finished %s", event.RequestID)
+					}
+					if completion := core.ClassifyPromptCompletion(event.StopReason); completion != core.PromptCompletionFinished {
+						t.Fatalf("completion %v", completion)
+					}
+					break prompting
+				case core.RuntimeEventElicitationRequested:
+					t.Fatal("ordinary reopen must not ask to resume the goal")
+				}
 			}
 		}
 		requests <- CommandRequestClose{RequestID: "close"}
@@ -456,10 +594,14 @@ func TestGoalRecoveryResumesOnlyWhenNeededAndExplicitOpenAsks(t *testing.T) {
 			t.Fatalf("live questions %v", live)
 		}
 		resumes, _ := os.ReadFile(filepath.Join(root, "resumes"))
-		if count := strings.Count(string(resumes), "\n"); count != tc.expectedResumes {
-			t.Fatalf("%+v: %d resumes, want %d", tc, count, tc.expectedResumes)
+		expected := 0
+		if decision || (answer != nil && *answer) {
+			expected = 1
 		}
-		if tc.running && bytes != 80000 {
+		if count := strings.Count(string(resumes), "\n"); count != expected {
+			t.Fatalf("%+v: %d resumes, want %d", tc, count, expected)
+		}
+		if running && bytes != 80000 {
 			t.Fatalf("%d bytes", bytes)
 		}
 	}
