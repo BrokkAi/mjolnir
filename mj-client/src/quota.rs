@@ -227,21 +227,34 @@ impl ProfileQuota {
         None
     }
 
-    /// True when the primary weekly allowance is at or below
+    /// True when the profile's weekly allowance is at or below
     /// [`RESERVE_FLOOR_PCT`] with its reset still ahead (or unknown).
+    ///
+    /// Uses the unscoped weekly window when present; for Antigravity (which
+    /// reports model-scoped pools, already filtered to the profile's
+    /// configured pools when surfaced), checks that at least one weekly window
+    /// is present and every weekly window is at or below the floor.
     pub fn primary_weekly_at_floor(&self, now_seconds: i64) -> bool {
-        let Some(window) = self.primary_weekly_window() else {
-            return false;
+        let window_at_floor = |window: &QuotaWindow| {
+            !window
+                .resets_at_epoch_seconds
+                .is_some_and(|reset| reset <= now_seconds)
+                && window
+                    .remaining_pct()
+                    .is_some_and(|rem| rem <= RESERVE_FLOOR_PCT)
         };
-        if window
-            .resets_at_epoch_seconds
-            .is_some_and(|reset| reset <= now_seconds)
-        {
-            return false;
+        if let Some(window) = self.windows.iter().find(|window| window.is_weekly_period()) {
+            return window_at_floor(window);
         }
-        window
-            .remaining_pct()
-            .is_some_and(|rem| rem <= RESERVE_FLOOR_PCT)
+        if self.harness == HarnessKind::Antigravity {
+            let mut weekly = self
+                .windows
+                .iter()
+                .filter(|window| window.has_weekly_period_duration())
+                .peekable();
+            return weekly.peek().is_some() && weekly.all(window_at_floor);
+        }
+        false
     }
 
     /// What people see of an Antigravity report: only the windows of `pools`,

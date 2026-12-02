@@ -1419,7 +1419,9 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
         })
         .collect();
 
-    // 1. Prefer a pinned account, choosing its key deterministically.
+    // 1. Prefer a pinned account only when it shares the best available tier
+    //    in this group so an unknown-quota (tier 1) or 5h-limited (tier 3) pin
+    //    never displaces a healthy tier-0 Google subscription.
     // 2. Follow the in-memory store-latched active Google account while it
     //    remains in this group (resolving through the current reserve plan so
     //    refreshes never drift keys).
@@ -1427,9 +1429,14 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
     //    reconstruct the active account from the most recent durable placement
     //    in `telemetry.recent_placements` (rebuilt from SQLite on startup).
     // 4. Otherwise fall back to the most-drained account.
+    let best_tier = keyed
+        .iter()
+        .map(|(_, pool)| pool.tier)
+        .min()
+        .unwrap_or(u8::MAX);
     let active_account = keyed
         .iter()
-        .filter(|(_, pool)| pool.is_preferred)
+        .filter(|(_, pool)| pool.is_preferred && pool.tier == best_tier)
         .map(|(acct, _)| acct.clone())
         .min()
         .or_else(|| {
@@ -1470,7 +1477,13 @@ fn collapse_google_group<T: AsRef<ScheduledCandidate>>(
     let active_profile = keyed
         .iter()
         .filter(|(acct, _)| *acct == active_account)
-        .min_by_key(|(_, pool)| (!pool.is_preferred, pool.item.as_ref().profile_id.as_str()))
+        .min_by_key(|(_, pool)| {
+            (
+                pool.tier,
+                !pool.is_preferred,
+                pool.item.as_ref().profile_id.as_str(),
+            )
+        })
         .map(|(_, pool)| pool.item.as_ref().profile_id.as_str())
         .expect("active_account is present in group")
         .to_owned();
@@ -2044,6 +2057,66 @@ mod tests {
         let mut drawn = candidates.to_vec();
         order_scheduled_candidates_by_draw(&mut drawn, &[0.5; 3], &context);
         assert_eq!(drawn[0].profile_id, "pin");
+
+        // A tier-1 (unknown quota) or tier-3 (5h-unsafe) preferred Google
+        // account must not displace a healthy tier-0 Google account.
+        let healthy = scheduled_sub(
+            "healthy",
+            HarnessKind::Antigravity,
+            "gemini-4-neon",
+            None,
+            Some(200),
+            vec![scoped_week_window(
+                80,
+                now + 6 * 86_400,
+                Some("gemini,!argon"),
+            )],
+            None,
+            false,
+        );
+        let mut unknown_pin = healthy.clone();
+        unknown_pin.profile_id = "pin".into();
+        unknown_pin.quota = CandidateQuota::Unknown;
+        let mut drawn = vec![healthy.clone(), unknown_pin];
+        order_scheduled_candidates_by_draw(&mut drawn, &[0.5; 2], &context);
+        assert_eq!(drawn[0].profile_id, "healthy");
+
+        let five_h_unsafe_pin = scheduled_sub(
+            "pin",
+            HarnessKind::Antigravity,
+            "gemini-4-neon",
+            None,
+            Some(200),
+            vec![
+                scoped_week_window(80, now + 6 * 86_400, Some("gemini,!argon")),
+                short_window(5, now + 3_600),
+            ],
+            None,
+            false,
+        );
+        let mut velocity_telemetry = telemetry.clone();
+        velocity_telemetry.active_google_profile = Some("healthy".into());
+        velocity_telemetry.windows.insert(
+            crate::quota_telemetry::WindowKey {
+                profile_id: "pin".into(),
+                cache_identity: "id-pin".into(),
+                window_kind: crate::quota_telemetry::WindowKind::Short5h,
+                model_scope: None,
+            },
+            crate::quota_telemetry::WindowTelemetry {
+                trailing_60m_pct_per_hour: 10.0,
+                has_trailing_interval: true,
+                second_to_last_clean_ts: Some(now - 600),
+                five_hour_to_weekly_ratio: None,
+            },
+        );
+        let velocity_ctx = SchedulingContext {
+            telemetry: &velocity_telemetry,
+            ..context
+        };
+        let mut drawn = vec![healthy, five_h_unsafe_pin];
+        order_scheduled_candidates_by_draw(&mut drawn, &[0.5; 2], &velocity_ctx);
+        assert_eq!(drawn[0].profile_id, "healthy");
     }
 
     #[test]
@@ -2062,12 +2135,20 @@ mod tests {
             assert_eq!(primary_weekly_at_floor(&report, now), expected);
         }
         report.harness = mj_core::config::HarnessKind::Antigravity;
+        // Multi-pool Antigravity report stays above floor while another
+        // configured weekly pool still has quota.
         report.windows = vec![
             scoped_week_window(90, now + 1, Some("claude,gpt")),
             scoped_week_window(1, now + 1, Some("gemini,!argon")),
         ];
+        assert!(!primary_weekly_at_floor(&report, now));
+        // Expires once every configured weekly pool is at the floor.
+        report.windows[0].remaining_percent = Some(1);
         assert!(primary_weekly_at_floor(&report, now));
+        // A Claude/GPT-only surfaced report expires on its own pool alone.
         report.windows.pop();
+        assert!(primary_weekly_at_floor(&report, now));
+        report.windows[0].remaining_percent = Some(2);
         assert!(!primary_weekly_at_floor(&report, now));
     }
 

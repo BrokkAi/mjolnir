@@ -230,6 +230,50 @@ impl RuntimeState {
         .await
     }
 
+    pub(crate) fn surfaced_weekly_at_floor(&self, profile_id: &str) -> bool {
+        let now_seconds = i64::try_from(mj_core::clock::epoch_seconds()).unwrap_or(i64::MAX);
+        let quota = self.quota.lock().unwrap_or_else(PoisonError::into_inner);
+        quota
+            .snapshot
+            .reports
+            .get(profile_id)
+            .is_some_and(|report| {
+                report.error.is_none()
+                    && mj_controller::profile_scheduler::primary_weekly_at_floor(
+                        report,
+                        now_seconds,
+                    )
+            })
+    }
+
+    /// Expire `profile_id`'s preference only if it is still preferred and its
+    /// currently published surfaced report is still clean and at or below the
+    /// weekly reserve floor. Serialized with manual toggles under
+    /// `preferred_profile_lock` so a delayed expiry never clears a pin restored
+    /// after a weekly reset.
+    pub(crate) fn expire_preferred_profile_sync(&self, profile_id: &str) -> Result<bool> {
+        let changed = {
+            let _guard = self
+                .preferred_profile_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !self.quota_telemetry.is_preferred(profile_id)
+                || !self.surfaced_weekly_at_floor(profile_id)
+            {
+                return Ok(false);
+            }
+            if mj_controller::database::database_writer_installed() {
+                mj_controller::database::set_preferred_profile(profile_id, false)?;
+            }
+            self.quota_telemetry
+                .set_preferred_profile(profile_id, false)
+        };
+        if changed {
+            self.publish_quota_projections();
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn reload_preferred_profiles_from_store(&self) {
         {
             let _guard = self
