@@ -1,0 +1,158 @@
+# Brief: replaying Rust commits into the Go build
+
+Read `.agents/plans/go-port.md` first, sections "How to work" and "Test
+fidelity rules", then `.agents/docs/go-port/core-brief.md` for the translation
+rules (which Go package replaces which Rust library, naming, serde, tests).
+This brief adds the rules for one job: bringing `go/` forward by replaying the
+Rust commits it has not seen yet.
+
+## What a replay is
+
+`go/RUST_TARGET` names the Rust commit the Go build is meant to match
+(`target`) and the Rust commit whose changes are all in `go/`
+(`replayed-through`). `go/scripts/rust-replay.py` lists what lies between them
+as steps. A step ends at one Rust commit, its tip; after the step, `go/` must
+match the Rust tree at that tip. A step holds one Rust commit, or, when its
+tip is a merge, the commits the merge brought in. The script lists only
+commits that touch something `go/` has, and for each one the files that
+matter and the Go files that port them.
+
+Each listed Rust commit becomes exactly one Go commit, in the listed order.
+Order matters: never skip ahead. If you cannot finish a commit, stop there and
+report.
+
+## Where the Rust source is
+
+The working tree's Rust files are at the target, newer than the commit you are
+replaying. Never read Rust from the working tree. Read it from the commit:
+
+    git show <sha>                     the commit, for its message and whole diff
+    git show <sha> -- <path>...        the diff of the files that matter
+    git show <sha>:<path>              a file as of that commit
+    git diff <previous>..<tip> -- <path>...   a step's net change
+
+For searching, the coordinator keeps a detached checkout at
+`/tmp/goport/rust-ref`. Move it to the commit you are on with
+`git -C /tmp/goport/rust-ref checkout -q --detach <sha>` and search there. Only
+the one writing agent may move it.
+
+## Replaying one Rust commit
+
+1. Read the whole commit to understand what it does and why. Then take the
+   files the worklist names. Find further Go files of a Rust file with
+   `grep -rln "<rust path>" go --include=*.go`.
+
+2. Make the same change in Go. The worklist marks why each file matters:
+
+   - `ported`: Go files name this Rust file. Translate the diff into them,
+     code and tests, keeping doc comments in step with the Rust ones.
+   - `copy`: the Go tree holds a copy of this fixture, golden file or asset.
+     Write the file's bytes as of the commit over the copy
+     (`git show <sha>:<path> > <copy>`); delete the copy when the commit
+     deletes the file. Copies stay byte-identical to Rust: never edit one to
+     fit Go output. Do not run `go/scripts/sync-assets.sh` during the replay;
+     it copies from the working tree, which is at the target.
+   - `new-file`: a new fixture or asset in a ported crate. Copy it into the
+     package's `testdata/` (test-only) or `data/` (read at run time), laid out
+     as that package's existing copies are.
+   - `unnamed`: a Rust file no Go file names. A new module becomes a new Go
+     file named by the core-brief rules, starting with
+     `// Port of <rust path>.` A change to `lib.rs`, `mod.rs`, `main.rs` or
+     `build.rs` is usually only module wiring; port what has a Go
+     counterpart. A change to a Rust test module that was never ported is not
+     ported now: list it under "Not ported".
+   - `version`: the workspace version. Set `PackageVersion` in
+     `go/internal/core/worker_build.go`.
+   - `read-in-place`: a Go test reads this file from the repository, where it
+     is already at the target. Nothing to copy. If such a test fails only
+     because the file is ahead of the code, say so in your report and leave
+     the test alone.
+
+3. Rules that decide the hard cases:
+
+   - Tests: port every test the commit adds, changes or removes, with the
+     same inputs and the same assertions. The plan's "Test fidelity rules"
+     list what a reviewer rejects. Keep `Hard-won:` markers.
+   - Declarations only: where the Go body is `panic("unported: ...")`, keep it
+     unported. Keep the declarations in step with Rust: add, rename and remove
+     functions, types and constants, and change signatures, giving new
+     functions the same unported panic. Do not port the tests of unported
+     code.
+   - Unported crates: skip the parts of a commit that land in Rust files no
+     Go file names in `mj-daemon`, `mj-controller`, `mj-server`,
+     `mj-session-runtime`, `mj-review-host` and `mj-setup`. When a commit
+     moves code between crates, the Go code moves to the matching package and
+     keeps its Go names.
+   - Shared formats: relay protocol numbers and frames, store schema and
+     migrations, archive and checkpoint formats, config keys and JSON shapes
+     must come out byte for byte as Rust writes them. Port them exactly.
+   - A new Rust dependency: use the Go equivalent from the plan's table. Add a
+     Go module only when the commit needs one, and name it in your report.
+   - Already there: an earlier Go commit may have carried part of this change.
+     Check it is complete, add what is missing, and say so in the commit body.
+   - Merges: a commit that came in through a merge was written against an
+     older parent. Where `go/` already has the other side's changes, apply
+     what the commit intends so the result matches the Rust tree at the
+     step's tip.
+   - A defect you find in existing Go code that the commit does not touch:
+     report it, do not fix it in the replay commit.
+
+4. Check before committing, from the repository root, with
+   `LC_ALL=C.UTF-8 LANGUAGE=en` set:
+
+       gofmt -l go/internal go/cmd            must print nothing for your files
+       go -C go build ./...
+       go -C go vet ./internal/<package>/...  each package you changed
+       go -C go test ./internal/<package>/... each package you changed, and
+                                              each package that uses an exported
+                                              name you changed
+
+   Run the tests you touched first with `-run`, then the package. A test must
+   pass because the code is right. Never weaken, skip or delete a test to get
+   there. The coordinator's prompt lists tests that already failed before your
+   batch; do not count those, and do not add to them.
+
+5. At the last commit of a step, check the step as a whole: read
+   `git diff <previous>..<tip>` for the files that matter and confirm the Go
+   files now say the same thing, including anything the merge itself
+   resolved. Put any correction in that last commit. Then set
+   `replayed-through` in `go/RUST_TARGET` to the step's tip, in that same
+   commit.
+
+6. Commit only the files you changed (`git add <paths>`, never `git add -A`):
+
+       go port: <Rust subject> (rust <first 9 digits of the sha>)
+
+       <What changed in Go, in one to five lines.>
+       <Not ported: what, and why. Omit when there is nothing.>
+
+       Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+   Every listed Rust commit gets its Go commit, so `git log --grep` finds it.
+   When a commit needs no Go change (a Rust-only refactor, a comment in
+   unported code), commit with `--allow-empty` and say why in the body.
+
+## Limits
+
+Edit only files under `go/`. Do not edit Rust, the plan, or this brief. Do not
+push, create or change branches, rebase, stash, or amend commits that are not
+yours from this batch. Do not start `mj`, a daemon or a worker, and make no
+model calls. Follow the subprocess, path and test rules in `AGENTS.md`.
+
+## Report
+
+End with, for each Rust commit in order: the Go commit, the packages tested
+and the result, anything not ported and why, and anything surprising (a Go
+defect, a place where `go/` did not match Rust before the commit, a
+dependency added). Say plainly where you stopped if you did not finish.
+
+## Reviewing a batch
+
+A reviewer did not write the batch and changes nothing. For each Go commit of
+the batch, compare the Go change with the Rust commit it names
+(`git show <go sha>` against `git show <rust sha>`): is every part of the Rust
+change that lands in ported code present and translated correctly, and is
+each added or changed Go test as strong as its Rust original by the plan's
+"Test fidelity rules"? Report findings by severity with file and line, the
+Rust lines they differ from, and what the fix is. Report nothing you have not
+checked against the Rust source.
