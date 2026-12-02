@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -1368,4 +1370,64 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	var exists bool
 	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", legacy).Scan(&exists))
 	dtTrue(t, !exists)
+}
+
+func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	const sessionID = "tool-settlement"
+	record := session(sessionID, "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	empty := core.MaterializedSessionEmpty(sessionID)
+	dtOK(t, SaveMaterializedSessionTo(path, &empty))
+
+	apply := func(observation core.RelayObservation) {
+		t.Helper()
+		current, _, err := loadMaterializedActorProjectionFrom(path, sessionID)
+		dtOK(t, err)
+		if current == nil {
+			t.Fatal("the session has no materialized projection")
+		}
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV2,
+			Ordinal:        current.AppliedEventOrdinal + 1,
+			PreviousDigest: "",
+			Digest:         "",
+			RecordedAtMs:   100 + int64(current.AppliedEventOrdinal),
+			CommandID:      nil,
+			Observation:    observation,
+		}
+		event.Digest = dtMust(core.RelayEventDigest(&event))
+		projected := dtMust(transcript.ProjectRelayEvent(current, &event))
+		mutation := projected.Mutation
+		_, err = applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+			return page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation)
+		})
+		dtOK(t, err)
+	}
+	apply(core.RelayObservationHarnessTurnStarted{StartedAtMs: 99})
+	inProgress := acpschema.ToolCallStatusInProgress
+	active := acpschema.ToolCall{ToolCallID: "active", Title: "Build", Status: &inProgress}
+	apply(core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &active}})
+	detached := core.FallbackTerminalToolCall("detached", "Build")
+	apply(core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &detached}})
+	type row struct {
+		settled bool
+		status  string
+	}
+	stored := func(stableID string) row {
+		t.Helper()
+		connection := dtRaw(t, path)
+		var stored row
+		dtOK(t, connection.QueryRow(
+			`SELECT settled, json_extract(body_json, '$.call.status')
+                 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`,
+			sessionID, stableID,
+		).Scan(&stored.settled, &stored.status))
+		return stored
+	}
+	dtEqual(t, stored("tool:active"), row{false, "in_progress"})
+	apply(core.RelayObservationSessionRestarted{})
+	dtEqual(t, stored("tool:active"), row{true, "failed"})
+	dtEqual(t, stored("tool:hel-terminal:detached"), row{false, "in_progress"})
 }

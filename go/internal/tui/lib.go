@@ -1494,8 +1494,11 @@ type DashboardState struct {
 	capacityDisksAreas []*uv.Rectangle
 	quotaSelection     QuotaRow
 	// quotaExpanded is a sorted set of expanded pools.
-	quotaExpanded  []PoolKey
-	quotaProviders ProviderDiscovery
+	quotaExpanded []PoolKey
+	// newWizardExpandedProviders are the provider groups retained across
+	// openings of the new-session picker.
+	newWizardExpandedProviders map[core.QuotaProvider]struct{}
+	quotaProviders             ProviderDiscovery
 	// quotaRowAreas are the last rendered Quota row bounds, by profile id,
 	// for the row's right-click menu.
 	quotaRowAreas  []client.DaemonPair[string, uv.Rectangle]

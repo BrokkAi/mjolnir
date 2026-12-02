@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -48,7 +50,15 @@ func TestATurnBlockedInALongToolCallIsNotFailed(t *testing.T) {
 		update, ok := acpTestsUpdateValue(t, event)
 		return ok && acpTestsGet(update, "sessionUpdate") == "tool_call"
 	})
-	tools.Open("long-build", core.EpochMillis())
+	inProgress := acpschema.ToolCallStatusInProgress
+	tools.ObserveForOwner(
+		&acpschema.SessionUpdate{
+			Kind:     acpschema.SessionUpdateKindToolCall,
+			ToolCall: &acpschema.ToolCall{ToolCallID: "long-build", Title: "Long build", Status: &inProgress},
+		},
+		core.EpochMillis(),
+		core.ForegroundOwnerPrompt{Value: "prompt-1"},
+	)
 
 	// Well past the silence bound, and nothing has arrived since the tool call.
 	time.Sleep(1_500 * time.Millisecond)
@@ -86,7 +96,15 @@ func TestAToolCallThatOutlivesItsBoundEndsTheTurn(t *testing.T) {
 	requests <- acpTestsPromptRequest("prompt-1", "build it")
 	var methods []string
 	waitForBridgePrompt(t, observed, &methods)
-	tools.Open("long-build", core.EpochMillis())
+	inProgress := acpschema.ToolCallStatusInProgress
+	tools.ObserveForOwner(
+		&acpschema.SessionUpdate{
+			Kind:     acpschema.SessionUpdateKindToolCall,
+			ToolCall: &acpschema.ToolCall{ToolCallID: "long-build", Title: "Long build", Status: &inProgress},
+		},
+		core.EpochMillis(),
+		core.ForegroundOwnerPrompt{Value: "prompt-1"},
+	)
 
 	warning := waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventWarning)

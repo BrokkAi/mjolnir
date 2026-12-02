@@ -117,3 +117,27 @@ func TestOldBridgeRetirementPreservesReplacementTerminalAdmission(t *testing.T) 
 		rtCut(t, cut)
 	}
 }
+
+func TestHostedToolRemainsVisibleToTheWatchdogUntilTerminalExit(t *testing.T) {
+	temp := t.TempDir()
+	relay := relayTestsClaudeRelay(t, temp)
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	rtNoErr(relay.admitAgentTerminal(core.ActiveAgentTerminal{
+		TerminalID:  "running-terminal",
+		Command:     "cargo test",
+		StartedAtMs: 1_234,
+	}))
+
+	watchdog := relay.ToolsInFlight()
+	rtEqual(t, len(watchdog.Snapshot()), 2)
+	result := cycleResult(t, "task-notification")
+	rtNoErr(relay.ClaudeTurnResult(&result))
+	state := relay.OperationalState()
+	rtEqual(t, len(state.BackgroundCommands), 1)
+	rtEqual(t, watchdog.Snapshot()[0].ToolCallID, "hel-terminal:running-terminal")
+	rtEqual(t, len(watchdog.Snapshot()), 1)
+	rtNoErr(relay.AgentTerminalClosed("running-terminal"))
+	if !watchdog.IsEmpty() {
+		t.Fatal("the terminal's exit retires its tool")
+	}
+}

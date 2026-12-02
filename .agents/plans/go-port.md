@@ -138,7 +138,9 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: in the container the replay runs in, three Go tests fail for reasons outside the code. `TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability` (checkpoint): git 2.43 cannot `git stash` in a SHA-256 repository, which plain git reproduces. `TestStoredProfileContentThatCannotBeCopiedFailsTheUpload` (workerstaging): the container runs as root, which reads the file the test makes unreadable. The `worker` and `tui` packages take about 10 and 17 minutes whole, longer than Go's default test timeout, so they need `-timeout`.
 
-- Observation: Rust 7adf3754c moves agent-client-protocol to 5.5.1. The Go build stays on `github.com/BrokkAi/acp-go` v0.14.0; no replayed code has needed a newer schema yet, and nobody has checked whether acp-go carries what 5.5.1 added.
+- Observation: Rust 7adf3754c moves agent-client-protocol to 5.5.1. acp-go v0.15.0 (released 2026-12-02, BrokkAi/acp-go#114) tracks it, and the Go build moved to it in 18b654d25.
+
+- Observation: acp-go writes a permission answer after the handler returns and drops the write error, so the Go worker cannot do what Rust does when `answered.is_ok()` is false (record nothing, journal nothing, count no denial). A session whose harness connection drops in that window ends up with a previous-review entry the harness never got and an extra denial on the breaker. Needs an acp-go API that reports the write result to the handler, as Rust's responder does; then the worker records only after a successful write. Follow-up for acp-go and the worker (review of batch 8).
 
 - Observation: tests red in Go because Rust itself is red at the replayed commit, each until the Rust commit that corrects it is replayed: `TestAppleAdditionalMountsUseReadOnlyBindFallback` (targets; red from 67f8ea68e until ea7678cbe, which fixes the test's command index) and `TestWorkerGitUsesTheRequestedRepositoryDespiteAPollutedLauncher` (cmd/mj-worker; red from e11c3ac72 until 30f3c65c8, which adds `--patch`). Remove an entry when it turns green. Earlier entries already green: `TestGoldenSupportPaneTitleMenu` (green at 3e462036c).
 
@@ -257,4 +259,4 @@ Everything is additive under `go/`, `tests/e2e/go_port_scenarios.py` and this pl
 
 ## Interfaces and Dependencies
 
-Go 1.27.1 or newer, cgo with a C compiler (tree-sitter-bash). Modules include cobra, BurntSushi/toml, go-toml/v2, acp-go v0.14.0, bubbletea/v2, lipgloss/v2, ultraviolet, modernc.org/sqlite, klauspost/compress, yaml v3, hujson. Host prerequisites on Fedora for some tests: `perl-Digest-SHA perl-File-Copy perl-JSON-PP` (provides `shasum`); run tests with `LC_ALL=C.UTF-8 LANGUAGE=en`.
+Go 1.27.1 or newer, cgo with a C compiler (tree-sitter-bash). Modules include cobra, BurntSushi/toml, go-toml/v2, acp-go v0.15.0 (tracks Rust agent-client-protocol 5.5.1; moved 2026-12-02 in 18b654d25), bubbletea/v2, lipgloss/v2, ultraviolet, modernc.org/sqlite, klauspost/compress, yaml v3, hujson. Host prerequisites on Fedora for some tests: `perl-Digest-SHA perl-File-Copy perl-JSON-PP` (provides `shasum`); run tests with `LC_ALL=C.UTF-8 LANGUAGE=en`.

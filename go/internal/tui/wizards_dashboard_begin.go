@@ -161,10 +161,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	}
 	delegation := SubagentDraft{}
 	delegation.refreshCreate(profileID, config, remembered, state.LastOracleChoiceFor(profileID))
-	expandedProviders := map[core.QuotaProvider]struct{}{}
-	if provider := newWizardProviderForProfile(d, profile); provider != nil {
-		expandedProviders[provider] = struct{}{}
-	}
+	expandedProviders := maps.Clone(d.newWizardExpandedProviders)
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active
@@ -469,7 +466,7 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		}
 		d.mode = ModeDashboard{}
 		mode.SetProfileStepSkipped(true)
-		mode.profile = 0
+		mode.SetProfile(0)
 		return d.advanceNewWizard(mode.NewWizard)
 	case ModeResume:
 		if mode.ProfileCount(d) != 1 {

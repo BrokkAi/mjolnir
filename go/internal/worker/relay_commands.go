@@ -2119,7 +2119,7 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 		return 0, err
 	}
 	if finishesTurn && !r.snapshot.Goal.Running() {
-		if err := r.finishTurnActivity(); err != nil {
+		if err := r.persistActivityTransition(); err != nil {
 			return 0, err
 		}
 	}
@@ -2162,7 +2162,7 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 		return 0, err
 	}
 	if command == core.RelayCommandKindPrompt {
-		if err := r.finishTurnActivity(); err != nil {
+		if err := r.persistActivityTransition(); err != nil {
 			return 0, err
 		}
 		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
@@ -2230,7 +2230,7 @@ func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.Ou
 		return 0, err
 	}
 	if command == core.RelayCommandKindPrompt {
-		if err := r.finishTurnActivity(); err != nil {
+		if err := r.persistActivityTransition(); err != nil {
 			return 0, err
 		}
 		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {

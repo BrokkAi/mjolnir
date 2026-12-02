@@ -15,7 +15,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -39,6 +41,13 @@ type ProjectionIndex struct {
 	// BTreeSet<(u64, String)>: read them in projectionStream order.
 	openAgentStreams   map[projectionStream]struct{}
 	openThoughtStreams map[projectionStream]struct{}
+	// turnBoundaries is Rust's BTreeMap<u64, String>: the stable ID of the
+	// turn boundary item at each position.
+	turnBoundaries map[uint64]string
+	// openForegroundTools is a BTreeSet<(u64, String)> like the streams.
+	// Position keys let a boundary name its owning turn interval. The actor
+	// window reloads unsettled items together with their owning turn ranges.
+	openForegroundTools map[projectionStream]struct{}
 	// terminalReferrerIDs is Rust's HashMap<String, BTreeSet<String>>: the
 	// stable IDs of the tool items referring to each terminal, read in
 	// sorted order.
@@ -171,6 +180,8 @@ func NewProjectionIndex(current *core.MaterializedSession) *ProjectionIndex {
 		transcriptPositions: make(map[string]int, len(current.Transcript)),
 		openAgentStreams:    map[projectionStream]struct{}{},
 		openThoughtStreams:  map[projectionStream]struct{}{},
+		turnBoundaries:      map[uint64]string{},
+		openForegroundTools: map[projectionStream]struct{}{},
 		terminalReferrerIDs: map[string]map[string]struct{}{},
 	}
 	for position, item := range current.Transcript {
@@ -198,6 +209,11 @@ func (x *ProjectionIndex) insert(item *core.TranscriptItem) {
 
 func (x *ProjectionIndex) insertAt(item *core.TranscriptItem, position int) {
 	stream := projectionStream{position: item.Position, stableID: item.StableID}
+	if item.IsTurnStart() ||
+		strings.HasPrefix(item.StableID, core.SessionRestartItemPrefix) ||
+		strings.HasPrefix(item.StableID, core.ContextBoundaryPrefix) {
+		x.turnBoundaries[item.Position] = item.StableID
+	}
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyAgent:
 		if body.Streaming {
@@ -208,6 +224,13 @@ func (x *ProjectionIndex) insertAt(item *core.TranscriptItem, position int) {
 			x.openThoughtStreams[stream] = struct{}{}
 		}
 	case core.TranscriptBodyTool:
+		status, ok := body.Call.RawStatus()
+		if !ok {
+			status = "pending"
+		}
+		if !body.Call.IsFallback() && (status == "pending" || status == "in_progress") {
+			x.openForegroundTools[stream] = struct{}{}
+		}
 		for _, terminalID := range toolTerminalIDs(&body) {
 			referrers := x.terminalReferrerIDs[terminalID]
 			if referrers == nil {
@@ -232,6 +255,10 @@ func (x *ProjectionIndex) remove(stableID string) (int, bool) {
 	stream := projectionStream{position: item.Position, stableID: item.StableID}
 	delete(x.openAgentStreams, stream)
 	delete(x.openThoughtStreams, stream)
+	delete(x.openForegroundTools, stream)
+	if id, found := x.turnBoundaries[item.Position]; found && id == stableID {
+		delete(x.turnBoundaries, item.Position)
+	}
 	if body, isTool := item.Body.(core.TranscriptBodyTool); isTool {
 		for _, terminalID := range toolTerminalIDs(&body) {
 			if referrers, found := x.terminalReferrerIDs[terminalID]; found {
@@ -284,6 +311,109 @@ func (x *ProjectionIndex) openStreams(agent bool) []*core.TranscriptItem {
 	return items
 }
 
+// openToolsInTurn is every open foreground tool positioned in [start, end).
+func (x *ProjectionIndex) openToolsInTurn(start, end uint64) []*core.TranscriptItem {
+	var items []*core.TranscriptItem
+	for _, stream := range sortedProjectionStreams(x.openForegroundTools) {
+		if stream.position < start || stream.position >= end {
+			continue
+		}
+		if item := x.get(stream.stableID); item != nil {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func (x *ProjectionIndex) promptStart(turn *core.MaterializedTurn) uint64 {
+	if turn.SteeredInto != nil {
+		if item := x.get("user:" + *turn.SteeredInto); item != nil {
+			return item.Position
+		}
+	}
+	return turn.TurnStartPosition
+}
+
+func (x *ProjectionIndex) runningTurnStart(current *core.MaterializedSession) *uint64 {
+	if current.ActiveTurn != nil {
+		start := x.promptStart(current.ActiveTurn)
+		return &start
+	}
+	running, ok := current.Execution.(core.MaterializedExecutionStateRunning)
+	if !ok || len(x.turnBoundaries) == 0 {
+		return nil
+	}
+	start := slices.Max(slices.Collect(maps.Keys(x.turnBoundaries)))
+	id := x.turnBoundaries[start]
+	// A native goal can continue after its prompt outcome. The original
+	// running clock still identifies that prompt's start.
+	if outcome := current.LastTurnOutcome; outcome != nil &&
+		outcome.TurnStartPosition != nil && *outcome.TurnStartPosition == start {
+		item := x.get("user:" + outcome.CommandID)
+		if item == nil {
+			item = x.get(core.HarnessTurnItemPrefix + outcome.CommandID)
+		}
+		if item == nil || item.CreatedAtMs != running.StartedAtMs {
+			return nil
+		}
+		position := item.Position
+		return &position
+	}
+	if !isOpenAutonomousTurn(current, start, id) {
+		return nil
+	}
+	adopted := x.adoptedAutonomousStart(current, start)
+	return &adopted
+}
+
+// turnBoundariesBefore is the boundary positions below end, newest first:
+// Rust's turn_boundaries.range(..end).rev().
+func (x *ProjectionIndex) turnBoundariesBefore(end uint64) []uint64 {
+	var positions []uint64
+	for position := range x.turnBoundaries {
+		if position < end {
+			positions = append(positions, position)
+		}
+	}
+	slices.Sort(positions)
+	slices.Reverse(positions)
+	return positions
+}
+
+func (x *ProjectionIndex) openAutonomousTurnBefore(current *core.MaterializedSession, end uint64) *uint64 {
+	for _, start := range x.turnBoundariesBefore(end) {
+		id := x.turnBoundaries[start]
+		if item := x.get(id); item == nil || !item.IsTurnStart() {
+			return nil
+		}
+		if isOpenAutonomousTurn(current, start, id) {
+			return &start
+		}
+	}
+	return nil
+}
+
+func (x *ProjectionIndex) adoptedAutonomousStart(current *core.MaterializedSession, turnStart uint64) uint64 {
+	before := x.turnBoundariesBefore(turnStart)
+	if len(before) == 0 {
+		return 0
+	}
+	previous := before[0]
+	if item := x.get(x.turnBoundaries[previous]); item != nil && !item.IsTurnStart() {
+		return previous
+	}
+	// A native tool can be announced before its harness turn marker.
+	// A previous turn's completion bounds which earlier calls it adopted.
+	if outcome := current.LastTurnOutcome; outcome != nil &&
+		previous <= outcome.CompletedOrdinal && outcome.CompletedOrdinal < turnStart {
+		if outcome.CompletedOrdinal == math.MaxUint64 {
+			return outcome.CompletedOrdinal
+		}
+		return outcome.CompletedOrdinal + 1
+	}
+	return turnStart
+}
+
 func (x *ProjectionIndex) TerminalReferrers(terminalID string) []*core.TranscriptItem {
 	var items []*core.TranscriptItem
 	for _, stableID := range slices.Sorted(maps.Keys(x.terminalReferrerIDs[terminalID])) {
@@ -292,6 +422,20 @@ func (x *ProjectionIndex) TerminalReferrers(terminalID string) []*core.Transcrip
 		}
 	}
 	return items
+}
+
+func isOpenAutonomousTurn(current *core.MaterializedSession, start uint64, id string) bool {
+	ordinal, isHarnessTurn := strings.CutPrefix(id, core.HarnessTurnItemPrefix)
+	parsed, err := strconv.ParseUint(ordinal, 10, 64)
+	if !isHarnessTurn || err != nil || parsed != start {
+		return false
+	}
+	outcome := current.LastTurnOutcome
+	return outcome == nil || outcome.TurnStartPosition == nil || outcome.CompletedOrdinal <= start
+}
+
+func toolStatusIsOpen(status schema.ToolCallStatus) bool {
+	return status == schema.ToolCallStatusPending || status == schema.ToolCallStatusInProgress
 }
 
 // cloneTranscriptItem is Rust's TranscriptItem::clone: a copy whose body

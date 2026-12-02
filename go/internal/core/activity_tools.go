@@ -35,7 +35,22 @@ type InFlightToolCall struct {
 	StartedAtMs int64                 `json:"started_at_ms"`
 }
 
+// ForegroundOwner is process-local ownership. This never forms part of a
+// relay snapshot.
+type ForegroundOwner interface{ isForegroundOwner() }
+
+type ForegroundOwnerPrompt struct{ Value string }
+type ForegroundOwnerHarnessTurn struct{ Value uint64 }
+type ForegroundOwnerHostedTerminal struct{ Value string }
+type ForegroundOwnerUnowned struct{}
+
+func (ForegroundOwnerPrompt) isForegroundOwner()         {}
+func (ForegroundOwnerHarnessTurn) isForegroundOwner()    {}
+func (ForegroundOwnerHostedTerminal) isForegroundOwner() {}
+func (ForegroundOwnerUnowned) isForegroundOwner()        {}
+
 type toolsInFlightEntry struct {
+	owner       ForegroundOwner
 	title       *string
 	status      schema.ToolCallStatus
 	startedAtMs int64
@@ -44,43 +59,99 @@ type toolsInFlightEntry struct {
 // ToolsInFlight is a shared handle on the open tool calls. Share it by
 // pointer; the zero value is ready to use.
 type ToolsInFlight struct {
-	mu      sync.Mutex
-	entries map[string]toolsInFlightEntry
+	mu sync.Mutex
+	// entries and retiredIDs are Rust's CallGeneration.
+	entries    map[string]toolsInFlightEntry
+	retiredIDs map[string]struct{}
 }
 
-// Observe folds one session update in.
-//
-// Pending and in-progress have portable ACP meanings across every harness,
-// so they are the two statuses that prove foreground work. Prose and plan
-// updates carry no corresponding end, so they cannot safely open a call of
-// their own.
-func (t *ToolsInFlight) Observe(update *schema.SessionUpdate) {
-	t.observeAt(update, EpochMillis())
-}
-
-// ObserveWithStart folds one session update in, dating a call the update
-// opens from the step it belongs to rather than from the moment it was read.
-// The step clock is the better start: it is when the agent began this piece
-// of work, not when the relay got round to recording it.
-func (t *ToolsInFlight) ObserveWithStart(update *schema.SessionUpdate, startedAtMs int64) {
-	t.observeAt(update, startedAtMs)
-}
-
-// Open opens a call that the harness never reported as a tool call, such as
-// a terminal Mjolnir runs on the agent's behalf.
-func (t *ToolsInFlight) Open(toolCallID string, startedAtMs int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.entries == nil {
-		t.entries = map[string]toolsInFlightEntry{}
+func (t *ToolsInFlight) ObserveForOwner(update *schema.SessionUpdate, startedAtMs int64, owner ForegroundOwner) {
+	var id string
+	var status *schema.ToolCallStatus
+	var title *string
+	var announced bool
+	switch {
+	case update.ToolCall != nil:
+		id = string(update.ToolCall.ToolCallID)
+		// An absent status is `pending`, ACP's default.
+		pending := schema.ToolCallStatusPending
+		status = &pending
+		if update.ToolCall.Status != nil {
+			status = update.ToolCall.Status
+		}
+		copied := update.ToolCall.Title
+		title = &copied
+		announced = true
+	case update.ToolCallUpdate != nil:
+		id = string(update.ToolCallUpdate.ToolCallID)
+		status = update.ToolCallUpdate.Status
+		if update.ToolCallUpdate.Title != nil {
+			copied := *update.ToolCallUpdate.Title
+			title = &copied
+		}
+	default:
+		return
 	}
-	t.entries[toolCallID] = toolsInFlightEntry{status: schema.ToolCallStatusInProgress, startedAtMs: startedAtMs}
-}
-
-func (t *ToolsInFlight) Close(toolCallID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.entries, toolCallID)
+	if status != nil && *status != schema.ToolCallStatusPending && *status != schema.ToolCallStatusInProgress {
+		_, live := t.entries[id]
+		delete(t.entries, id)
+		if live || announced {
+			if t.retiredIDs == nil {
+				t.retiredIDs = map[string]struct{}{}
+			}
+			t.retiredIDs[id] = struct{}{}
+		}
+		return
+	}
+	if entry, ok := t.entries[id]; ok {
+		if title != nil {
+			entry.title = title
+		}
+		// The transition from pending to running is a new step.
+		if status != nil && *status != entry.status {
+			entry.status = *status
+			entry.startedAtMs = startedAtMs
+		}
+		t.entries[id] = entry
+		return
+	}
+	if _, retired := t.retiredIDs[id]; announced && !retired {
+		if t.entries == nil {
+			t.entries = map[string]toolsInFlightEntry{}
+		}
+		t.entries[id] = toolsInFlightEntry{owner: owner, title: title, status: *status, startedAtMs: startedAtMs}
+	}
+}
+
+func (t *ToolsInFlight) TransferOwner(from ForegroundOwner, to ForegroundOwner) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, entry := range t.entries {
+		if entry.owner == from {
+			entry.owner = to
+			t.entries[id] = entry
+		}
+	}
+}
+
+func (t *ToolsInFlight) RetireOwner(owner ForegroundOwner) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for id, entry := range t.entries {
+		if entry.owner == owner {
+			if t.retiredIDs == nil {
+				t.retiredIDs = map[string]struct{}{}
+			}
+			t.retiredIDs[id] = struct{}{}
+			delete(t.entries, id)
+		}
+	}
+}
+
+func (t *ToolsInFlight) RetireTerminal(terminalID string) {
+	t.RetireOwner(ForegroundOwnerHostedTerminal{Value: terminalID})
 }
 
 // Snapshot returns every open call, oldest first, so the first is the one
@@ -117,75 +188,17 @@ func (t *ToolsInFlight) IsEmpty() bool {
 	return len(t.entries) == 0
 }
 
-// NewestStartedAtMs is the newest open call's start, which is what the
-// operational state has always published as `foreground_tool_started_at_ms`.
-func (t *ToolsInFlight) NewestStartedAtMs() *int64 {
+func (t *ToolsInFlight) IsRetired(toolCallID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var newest *int64
-	for _, entry := range t.entries {
-		if newest == nil || entry.startedAtMs > *newest {
-			started := entry.startedAtMs
-			newest = &started
-		}
-	}
-	return newest
+	_, retired := t.retiredIDs[toolCallID]
+	return retired
 }
 
-// Clear: the harness that owned these calls is gone, and so are they.
+// Clear starts an empty generation when the harness connection is retired.
 func (t *ToolsInFlight) Clear() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	clear(t.entries)
-}
-
-func (t *ToolsInFlight) observeAt(update *schema.SessionUpdate, nowMs int64) {
-	var toolCallID string
-	var status *schema.ToolCallStatus
-	var title *string
-	switch {
-	case update.ToolCall != nil:
-		toolCallID = string(update.ToolCall.ToolCallID)
-		// An absent status is `pending`, ACP's default.
-		pending := schema.ToolCallStatusPending
-		status = &pending
-		if update.ToolCall.Status != nil {
-			status = update.ToolCall.Status
-		}
-		copied := update.ToolCall.Title
-		title = &copied
-	case update.ToolCallUpdate != nil:
-		toolCallID = string(update.ToolCallUpdate.ToolCallID)
-		status = update.ToolCallUpdate.Status
-	default:
-		return
-	}
-	if status == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if *status != schema.ToolCallStatusPending && *status != schema.ToolCallStatusInProgress {
-		delete(t.entries, toolCallID)
-		return
-	}
-	if t.entries == nil {
-		t.entries = map[string]toolsInFlightEntry{}
-	}
-	entry, ok := t.entries[toolCallID]
-	if !ok {
-		t.entries[toolCallID] = toolsInFlightEntry{title: title, status: *status, startedAtMs: nowMs}
-		return
-	}
-	if title != nil {
-		entry.title = title
-	}
-	// A call that moves from pending to in-progress has begun a new step, so
-	// its clock restarts; repeated updates under an unchanged status are the
-	// same work going on.
-	if entry.status != *status {
-		entry.status = *status
-		entry.startedAtMs = nowMs
-	}
-	t.entries[toolCallID] = entry
+	t.entries = nil
+	t.retiredIDs = nil
 }
