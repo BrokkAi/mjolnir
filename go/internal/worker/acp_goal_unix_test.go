@@ -30,6 +30,7 @@ asking = os.environ['ASKING'] == 'true'
 running = os.environ['RUNNING'] == 'true'
 open_method = 'session/' + os.environ['OPEN_METHOD']
 pause_supported = os.environ['PAUSE_SUPPORTED'] == 'true'
+goal_free = os.environ['GOAL_FREE'] == 'true'
 def emit(x): print(json.dumps(x), flush=True)
 def update(meta): emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'session_info_update','_meta':meta}}})
 goal = {'objective':'finish campaign','status':'active','createdAt':123,'tokenBudget':900,'tokensUsed':100,'controlMethod':'_session/goal'}
@@ -39,12 +40,12 @@ for line in sys.stdin:
     if method == 'initialize':
         result={'protocolVersion':1,'agentCapabilities':{'loadSession':True,'sessionCapabilities':{'resume':{}} if open_method == 'session/resume' else {}},'_meta':{'jetbrains':{'air':{'goal':{'version':1,'controlMethod':'_session/goal','actions':['resume','pause'],'resumePolicies':['pause','preserve'] if pause_supported else ['preserve']}}},'execution':{'version':1}}}
     elif method in ('session/load', 'session/resume'):
-        assert method == open_method and pause_supported
+        assert method == open_method and (pause_supported or goal_free)
         assert p['_meta']['jetbrains']['air']['goal']['resumePolicy'] == 'pause'
         # For ordinary reopen, deliberately report the pre-pause status. Even
         # with an active snapshot Mjolnir must not issue a second resume.
         goal['status']='paused' if asking and os.environ['GOAL_STATUS']=='active' else os.environ['GOAL_STATUS']
-        result={'modes':{'currentModeId':'agent','availableModes':[{'id':'agent','name':'Guardian'},{'id':'auto','name':'Auto'}]},'_meta':{'jetbrains':{'air':{'goal':goal}},'execution':{'version':1,'status':'running' if running else 'idle','turnId':'native-turn' if running else None}}}
+        result={'modes':{'currentModeId':'agent','availableModes':[{'id':'agent','name':'Guardian'},{'id':'auto','name':'Auto'}]},'_meta':{'jetbrains':{'air':{} if goal_free else {'goal':goal}},'execution':{'version':1,'status':'running' if running else 'idle','turnId':'native-turn' if running else None}}}
         # Live output is legal before the resume response and exceeds a pipe buffer.
         if running:
             emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'x'*80000}}}})
@@ -187,10 +188,11 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		reopenResumeTimedOut
 		reopenResumeRejected
 		reopenPauseUnsupported
+		reopenGoalFreePauseUnsupported
 	)
 	// reopen is Rust's Reopen enum: QueuedWork(method, status), Running,
 	// Form(answer, status), SavedAnswer, ResumeTimedOut,
-	// ResumeRejected(code) and PauseUnsupported.
+	// ResumeRejected(code), PauseUnsupported and GoalFreePauseUnsupported.
 	type reopen struct {
 		kind   reopenKind
 		method string
@@ -227,6 +229,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		rejected(-32601),
 		rejected(-32603),
 		{kind: reopenPauseUnsupported},
+		{kind: reopenGoalFreePauseUnsupported},
 	} {
 		method, status := "resume", "active"
 		switch tc.kind {
@@ -252,8 +255,10 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		asking := tc.kind == reopenForm || tc.kind == reopenResumeTimedOut || tc.kind == reopenResumeRejected
 		running := tc.kind == reopenRunning
 		decision := tc.kind == reopenSavedAnswer
-		queuedPrompt := tc.kind == reopenQueuedWork
-		pauseSupported := tc.kind != reopenPauseUnsupported
+		goalFree := tc.kind == reopenGoalFreePauseUnsupported
+		refuseOpen := tc.kind == reopenPauseUnsupported
+		queuedPrompt := tc.kind == reopenQueuedWork || goalFree
+		pauseSupported := !refuseOpen && !goalFree
 		root := t.TempDir()
 		script := filepath.Join(root, "goal.py")
 		if err := os.WriteFile(script, []byte(goalRecoveryScript), 0o644); err != nil {
@@ -263,6 +268,13 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		if asking {
 			request := "explicit-1"
 			recovery.Request = &request
+		}
+		if refuseOpen {
+			var goal core.GoalSnapshot
+			if err := json.Unmarshal([]byte(`{"objective":"finish campaign","status":"active","createdAt":123,"controlMethod":"_session/goal"}`), &goal); err != nil {
+				t.Fatal(err)
+			}
+			recovery.State.Snapshot = &goal
 		}
 		if decision {
 			var goal core.GoalSnapshot
@@ -291,6 +303,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			"ASKING":          strconv.FormatBool(asking),
 			"OPEN_METHOD":     method,
 			"PAUSE_SUPPORTED": strconv.FormatBool(pauseSupported),
+			"GOAL_FREE":       strconv.FormatBool(goalFree),
 			"WAIT_FOR_CUT":    strconv.FormatBool(trackCut),
 			"REJECT_CODE":     rejectCodeText,
 			"RUNNING":         strconv.FormatBool(running),
@@ -312,7 +325,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		}
 		runtime := make(chan error, 1)
 		go func() { runtime <- Run(spec, requests, events) }()
-		if !pauseSupported {
+		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
 			// left buffered.

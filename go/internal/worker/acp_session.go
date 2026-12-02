@@ -420,12 +420,12 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	reopeningCodex := spec.Harness == core.HarnessKindCodex &&
 		spec.ResumeSession != nil &&
 		!sessionOpen.replaceUnusedCodexThread
-	needsGoalPause := reopeningCodex && capability != nil
-	if !needsGoalPause && goalResumeSupported {
-		goal, unlock := spec.GoalRecovery.Lock()
-		needsGoalPause = goal.Asking()
-		unlock()
-	}
+	recovery, unlock := spec.GoalRecovery.Lock()
+	askingGoalRecovery := recovery.Asking()
+	hasActiveGoal := recovery.State.Snapshot != nil && recovery.State.Snapshot.Active()
+	unlock()
+	needsGoalPause := (reopeningCodex && capability != nil && hasActiveGoal) ||
+		(goalResumeSupported && askingGoalRecovery)
 	if needsGoalPause && !goalPauseSupported {
 		return nil, errors.New("the installed adapter cannot pause a stored goal before reopening; update the adapter")
 	}
