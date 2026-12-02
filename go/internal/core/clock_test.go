@@ -22,6 +22,12 @@ func TestParseChronoDateTimeAcceptsWhatChronoFromStrAccepts(t *testing.T) {
 			t.Errorf("ParseChronoDateTime(%q) = %v, %v; want %v", text, got, ok, want)
 		}
 	}
+	// chrono range-checks a leap second before counting it, so the last
+	// second of its last year is accepted; the instant counts the second.
+	leap := "+262142-12-31T23:59:60Z"
+	if got, ok := ParseChronoDateTime(leap); !ok || !got.Equal(time.Date(262143, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("ParseChronoDateTime(%q) = %v, %v; want %v", leap, got, ok, time.Date(262143, time.January, 1, 0, 0, 0, 0, time.UTC))
+	}
 	for _, text := range []string{
 		"2026-11-20T08:30:15+00",
 		"2026-11-20T08:30:15 +0060",
