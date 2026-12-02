@@ -36,6 +36,8 @@ const (
 const fakePodmanScript = `
 printf '%s\n' "$*" >> "$MJ_DATA_DIR/engine.calls"
 state=$(cat "$MJ_DATA_DIR/engine.state")
+id=test-container-id
+[ ! -e "$MJ_DATA_DIR/engine.recreated" ] || id=recreated-container-id
 case "$1" in
   image) printf 'test-image|%s\n' "$MJ_TEST_IMAGE_REVISION" ;;
   ps)
@@ -46,43 +48,65 @@ case "$1" in
     case "$*" in
       *--format={{.Names}}*) if [ "$state" = "inspect-error" ]; then echo predecessor; fi ;;
       *id=old-container-id*) ;;
-      *id=test-container-id*) echo test-container-id ;;
+      *id="$id"*) echo "$id" ;;
       *'name=^/?'*)
         # Podman matches names without a leading slash; require ` + "`^/?`" + ` so a
         # Docker-only ` + "`^/`" + ` filter fails the suite.
         filter=$(printf '%s\n' "$*" | sed -n 's/.*name=\^\/?\([^$]*\)\$.*/\1/p' | sed 's/\[\.\]/./g')
         [ -n "$filter" ] || exit 64
-        printf 'test-container-id\t%s\n' "$filter" ;;
+        if [ "$state" != removed ]; then printf '%s\t%s\n' "$id" "$filter"; fi ;;
       *) exit 64 ;;
     esac ;;
   inspect)
-    [ "$2 $3" = "--format={{.State.Running}} test-container-id" ] || exit 64
+    [ "$2 $3" = "--format={{.State.Running}} $id" ] || exit 64
     case "$state" in
       inspect-error) echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
       stopped) echo false ;;
       *) echo true ;;
     esac ;;
   top)
-    [ "$2 $3" = 'test-container-id args' ] || exit 64
-    printf 'COMMAND\nsleep infinity\n'
-    case "$state" in
-      daemon) echo '/opt/mjolnir/mj daemon-run' ;;
-      *) printf 'hel worker\ncodex app-server\n' ;;
+    [ "$2" = "$id" ] || exit 64
+    case "$3" in
+      args)
+        printf 'COMMAND\nsleep infinity\n'
+        case "$state" in
+          daemon) echo '/opt/mjolnir/mj daemon-run' ;;
+          legacy-idle) ;;
+          *) printf 'hel worker\ncodex app-server\n' ;;
+        esac ;;
+      pid)
+        printf 'PID\n1\n'
+        [ "$state" = legacy-idle ] || printf '2\n3\n' ;;
+      *) exit 64 ;;
     esac ;;
   start)
     [ "$2" = 'test-container-id' ] || exit 64
     echo worker > "$MJ_DATA_DIR/engine.state" ;;
   port)
-    case "$3" in
-      8787/tcp) cat "$MJ_DATA_DIR/engine.endpoint" ;;
-      8788/tcp)
+    [ -z "$3" ] || exit 64
+    printf '8787/tcp -> %s\n' "$(cat "$MJ_DATA_DIR/engine.endpoint")"
+    case "$state" in
+      legacy-idle|legacy-workers) ;;
+      *)
+        api=127.0.0.1:8788
         if [ -e "$MJ_DATA_DIR/engine.api-endpoint" ]; then
-          cat "$MJ_DATA_DIR/engine.api-endpoint"
-        else
-          echo 127.0.0.1:8788
-        fi ;;
-      *) exit 64 ;;
+          api=$(cat "$MJ_DATA_DIR/engine.api-endpoint")
+        fi
+        printf '8788/tcp -> %s\n' "$api" ;;
     esac ;;
+  rm)
+    [ "$2 $3 $state" = '--force test-container-id legacy-idle' ] || exit 64
+    echo removed > "$MJ_DATA_DIR/engine.state" ;;
+  volume)
+    [ "$2 $state" = 'create removed' ] || exit 64 ;;
+  run)
+    [ "$state" = removed ] || exit 64
+    case "$*" in
+      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*) ;;
+      *) exit 64 ;;
+    esac
+    touch "$MJ_DATA_DIR/engine.recreated"
+    echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
     [ "$2" = '--detach' ] || exit 64
     [ -s "$MJ_DATA_DIR/daemon-container.json" ] || exit 65
@@ -233,6 +257,108 @@ func countLines(calls, prefix string) int {
 		}
 	}
 	return count
+}
+
+func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_SINGLE_PORT_CONTAINER") {
+		return
+	}
+	ctx := context.Background()
+	for _, step := range []struct {
+		state string
+		idle  bool
+	}{
+		{"legacy-workers", false},
+		{"legacy-idle", true},
+	} {
+		engineState(t, step.state)
+		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
+		spec := configureContainer(t)
+		listener, _ := fakeDaemon(t, 0)
+		setEndpoint(t, listener)
+		runtime := testContainerRuntime
+		identity := client.DaemonIdentity{
+			InstanceID:   step.state,
+			BuildVersion: client.ThisBuild().Published(),
+			Placement: client.DaemonPlacement{
+				Kind:    client.DaemonPlacementKindContainer,
+				Name:    spec.name,
+				Runtime: &runtime,
+			},
+		}
+		startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+		check(t, err)
+		var stream net.Conn
+		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity) })
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		opened, err := connectOrStartHolding(bounded, startup)
+		cancel()
+		wait(10 * time.Second)
+		check(t, err)
+		opened.Close()
+		if stream != nil {
+			stream.Close()
+		}
+		metadata, err := client.ReadMetadataAny()
+		check(t, err)
+		owner, err := client.ReadContainerOwner()
+		check(t, err)
+		if owner == nil || !owner.Matches(&metadata) {
+			t.Fatalf("%s: owner = %+v", step.state, owner)
+		}
+		calls := engineCalls()
+		if !strings.Contains(calls, "top test-container-id pid") {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "rm --force test-container-id") != step.idle {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "stop test-container-id") {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		wantID := testContainerID
+		if step.idle {
+			wantID = "recreated-container-id"
+		}
+		if owner.ContainerID != wantID {
+			t.Fatalf("%s: container id %q, want %q", step.state, owner.ContainerID, wantID)
+		}
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_LISTEN=0.0.0.0:8788") != step.idle {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		if strings.Contains(calls, "--env=MJ_DAEMON_API_TOKEN") != step.idle {
+			t.Fatalf("%s: %s", step.state, calls)
+		}
+		endpoint, err := client.ReadAPIEndpoint()
+		check(t, err)
+		if step.idle {
+			if endpoint == nil || endpoint.InstanceID != step.state {
+				t.Fatalf("%s: api endpoint = %+v", step.state, endpoint)
+			}
+			if owner.APIAddress == nil || *owner.APIAddress != endpoint.Address {
+				t.Fatalf("%s: owner api address %v, endpoint %s", step.state, owner.APIAddress, endpoint.Address)
+			}
+			if owner.APIToken == nil || *owner.APIToken != endpoint.Token {
+				t.Fatalf("%s: owner api token %v, endpoint %q", step.state, owner.APIToken, endpoint.Token)
+			}
+			if !strings.Contains(calls, "recreated-container-id sh -c") {
+				t.Fatalf("%s: %s", step.state, calls)
+			}
+		} else {
+			if owner.APIAddress != nil || owner.APIToken != nil {
+				t.Fatalf("%s: owner = %+v", step.state, owner)
+			}
+			if endpoint != nil {
+				t.Fatalf("%s: api endpoint = %+v", step.state, endpoint)
+			}
+			if !strings.Contains(calls, "test-container-id sh -c") {
+				t.Fatalf("%s: %s", step.state, calls)
+			}
+		}
+		check(t, clearExitedDaemon(&metadata))
+		startup.release()
+		listener.Close()
+	}
 }
 
 // Hard-won: #1458: stale container metadata prevented relaunch after the daemon exited.
@@ -566,8 +692,8 @@ func TestSuccessorAdoptsAContainerAfterTheLauncherLosesItsLock(t *testing.T) {
 	}
 	endpoint, err := client.ReadAPIEndpoint()
 	check(t, err)
-	if endpoint == nil || endpoint.InstanceID != "adopted" || endpoint.Address != launch.apiAddress ||
-		endpoint.Token != launch.apiToken {
+	if endpoint == nil || endpoint.InstanceID != "adopted" || launch.apiAddress == nil ||
+		endpoint.Address != *launch.apiAddress || launch.apiToken == nil || endpoint.Token != *launch.apiToken {
 		t.Fatalf("api endpoint = %+v", endpoint)
 	}
 	if count := countLines(engineCalls(), "exec --detach"); count != 1 {

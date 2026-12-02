@@ -305,11 +305,21 @@ func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identi
 		if err := probeAPI(ctx, http, baseURL); err != nil {
 			return nil, err
 		}
+		lease := daemon.SSHLease()
+		if lease != nil {
+			proven, err := client.ProveHTTPEndpoint(ctx, http, baseURL, token)
+			if err != nil {
+				return nil, err
+			}
+			if !proven {
+				return nil, errors.New("The SSH HTTP forward could not prove the daemon's identity")
+			}
+		}
 		api := apiClientWithHTTP(baseURL, token, http)
 		api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
 		instance := identity.InstanceID
 		api.instance = &instance
-		api.sshLease = daemon.SSHLease()
+		api.sshLease = lease
 		return api, nil
 	}
 	access, err := WaitForWebAccess(ctx, daemon)

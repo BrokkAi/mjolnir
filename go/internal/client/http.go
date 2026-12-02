@@ -7,9 +7,14 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -18,6 +23,115 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// maxProofResponseBytes bounds the answer to an identity proof request.
+const maxProofResponseBytes = 8 * 1024
+
+// HttpProof is the daemon's answer to `GET /api/v1/prove`.
+type HttpProof struct {
+	Mac string `json:"mac"`
+}
+
+// decodeHTTPProof decodes a proof as serde does: `mac` is a required string.
+func decodeHTTPProof(body []byte) (HttpProof, bool) {
+	var decoded struct {
+		Mac *string `json:"mac"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil || decoded.Mac == nil {
+		return HttpProof{}, false
+	}
+	return HttpProof{Mac: *decoded.Mac}, true
+}
+
+// IsValidProofNonce reports whether nonce is 32 to 128 hexadecimal digits.
+func IsValidProofNonce(nonce string) bool {
+	if len(nonce) < 32 || len(nonce) > 128 {
+		return false
+	}
+	for i := range len(nonce) {
+		if !isASCIIHexDigit(nonce[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func proofNonce() (string, error) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate HTTP proof nonce: %w", err)
+	}
+	return core.LowerHex(random), nil
+}
+
+func proofMAC(token, nonce string) hash.Hash {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("mjolnir-http-api-identity-v1\x00"))
+	mac.Write([]byte(nonce))
+	return mac
+}
+
+// HTTPAPIProofHex is the daemon's proof that it holds token, over nonce.
+func HTTPAPIProofHex(token, nonce string) string {
+	return core.LowerHex(proofMAC(token, nonce).Sum(nil))
+}
+
+// VerifyHTTPAPIProof checks macHex, 64 hexadecimal digits, against the proof
+// of token over nonce, in constant time.
+func VerifyHTTPAPIProof(token, nonce, macHex string) bool {
+	if len(macHex) != 64 {
+		return false
+	}
+	for i := range len(macHex) {
+		if !isASCIIHexDigit(macHex[i]) {
+			return false
+		}
+	}
+	decoded, err := hex.DecodeString(macHex)
+	if err != nil {
+		return false
+	}
+	return hmac.Equal(proofMAC(token, nonce).Sum(nil), decoded)
+}
+
+// ProveHTTPEndpoint challenges a forward using a client without default
+// authorization headers.
+func ProveHTTPEndpoint(ctx context.Context, client *http.Client, baseURL, token string) (bool, error) {
+	nonce, err := proofNonce()
+	if err != nil {
+		return false, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(baseURL, "/")+"/api/v1/prove?nonce="+nonce, nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxProofResponseBytes+1))
+	if err != nil {
+		return false, err
+	}
+	if len(body) > maxProofResponseBytes {
+		return false, nil
+	}
+	proof, ok := decodeHTTPProof(body)
+	return ok && VerifyHTTPAPIProof(token, nonce, proof.Mac), nil
+}
+
+// errHTTPForwardUnproven is the refusal of an SSH HTTP forward that could
+// not prove it reaches the daemon.
+var errHTTPForwardUnproven = errors.New("The SSH HTTP forward could not prove the daemon's identity")
 
 // HttpDaemonClient is an authenticated client of the daemon's direct HTTP
 // API.
@@ -96,7 +210,7 @@ func NewHttpDaemonClient(baseURL, token string) (*HttpDaemonClient, error) {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
 		http: &http.Client{
-			Transport: transport,
+			Transport: httpUserAgentTransport{inner: transport},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -125,7 +239,17 @@ func HttpDaemonClientFromDaemonClient(ctx context.Context, client *DaemonClient)
 	api.sharesClientFilesystem = client.SharesClientFilesystem(identity)
 	instance := identity.InstanceID
 	api.instanceID = &instance
-	api.sshLease = client.SSHLease()
+	lease := client.SSHLease()
+	if lease != nil {
+		proven, err := ProveHTTPEndpoint(ctx, api.http, api.baseURL, api.token)
+		if err != nil {
+			return nil, err
+		}
+		if !proven {
+			return nil, errHTTPForwardUnproven
+		}
+	}
+	api.sshLease = lease
 	return api, nil
 }
 
@@ -144,8 +268,21 @@ func (c *HttpDaemonClient) request(ctx context.Context, method, path string, bod
 		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
-	request.Header.Set("User-Agent", "mj/"+core.PackageVersion)
 	return request, nil
+}
+
+// httpUserAgentTransport names this client on every request, as reqwest's
+// `user_agent` does.
+type httpUserAgentTransport struct {
+	inner http.RoundTripper
+}
+
+func (t httpUserAgentTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Header.Get("User-Agent") == "" {
+		request = request.Clone(request.Context())
+		request.Header.Set("User-Agent", "mj/"+core.PackageVersion)
+	}
+	return t.inner.RoundTrip(request)
 }
 
 func (c *HttpDaemonClient) send(request *http.Request) (*http.Response, error) {
