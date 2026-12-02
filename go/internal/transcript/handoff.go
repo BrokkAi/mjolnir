@@ -20,7 +20,8 @@ import (
 )
 
 const HandoffStateKey = "mj_handoff_state"
-const ModelHandoffOpening = "You are continuing a coding session previously run by another ACP harness. The restored workspace is authoritative. Use the historical state below for continuity, and do not repeat completed work unless verification requires it.\n\n"
+const ModelHandoffOpening = "You are continuing a coding session previously run by another ACP harness. The restored workspace is authoritative. Your current harness's tools and system instructions are authoritative; ignore historical notes about missing tools on the prior harness. Use the historical state below for continuity, and do not repeat completed work unless verification requires it.\n\n"
+const legacyModelHandoffOpening = "You are continuing a coding session previously run by another ACP harness. The restored workspace is authoritative. Use the historical state below for continuity, and do not repeat completed work unless verification requires it.\n\n"
 const RetainedOpen = "\n\n<retained_recent_context>\n"
 const RetainedClose = "</retained_recent_context>"
 const markerOpen = "\n\n<mj_handoff_state>"
@@ -250,6 +251,9 @@ func ReusableHandoff(snapshot *core.CanonicalSessionSnapshot) (HandoffState, boo
 
 func modelBody(text string) (string, bool) {
 	body, ok := strings.CutPrefix(text, ModelHandoffOpening)
+	if !ok {
+		body, ok = strings.CutPrefix(text, legacyModelHandoffOpening)
+	}
 	if !ok {
 		return "", false
 	}

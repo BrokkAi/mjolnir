@@ -373,6 +373,32 @@ var generatedPromptPrefixes = [...]string{
 
 func (p GeneratedPrompt) Prefix() string { return generatedPromptPrefixes[p] }
 
+// IsHarnessPrompt reports whether this producer submits Mjolnir control text
+// rather than a message.
+func (p GeneratedPrompt) IsHarnessPrompt() bool {
+	switch p {
+	case GeneratedPromptAutoContinue,
+		GeneratedPromptQuotaRetry,
+		GeneratedPromptAuthenticationRetry,
+		GeneratedPromptArchive,
+		GeneratedPromptSubagent,
+		GeneratedPromptMailboxWake,
+		GeneratedPromptHandbackReminder,
+		GeneratedPromptHoldWake,
+		GeneratedPromptHoldGiveUp,
+		GeneratedPromptServerRetry,
+		GeneratedPromptCapacityRetry:
+		return true
+	case GeneratedPromptReviewForward,
+		GeneratedPromptSubagentSpawn,
+		GeneratedPromptSubagentInput,
+		GeneratedPromptSessionMessageTurn:
+		return false
+	}
+	// Rust's match is exhaustive: a new producer must be classified here.
+	panic(fmt.Sprintf("unclassified generated prompt producer %d", p))
+}
+
 // CommandID is the command id this producer gives a prompt: its prefix and
 // suffix (formatted with %v, as Display).
 func (p GeneratedPrompt) CommandID(suffix any) string {
@@ -447,6 +473,16 @@ func GeneratedPromptSubagentSpawnID(requestKey string) string {
 func IsGeneratedPrompt(commandID string) bool {
 	_, ok := GeneratedPromptOf(commandID)
 	return ok
+}
+
+// IsHarnessPromptItem reports whether a user-role transcript item carries
+// Mjolnir's harness instructions.
+func IsHarnessPromptItem(stableID string, text string) bool {
+	if IsGeneratedPromptText(text) {
+		return true
+	}
+	producer, ok := GeneratedPromptOf(strings.TrimPrefix(stableID, "user:"))
+	return ok && producer.IsHarnessPrompt()
 }
 
 // IsUserAuthoredMessage reports whether a user-role transcript item is a
