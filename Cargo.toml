@@ -98,7 +98,7 @@ rayon = "1"
 # pulling aws-lc-rs, which needs a C toolchain and complicates
 # cross-compilation. Every executable installs the ring provider at startup
 # through `mj_server::server::install_rustls_crypto_provider`.
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json", "query", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json", "query", "stream", "gzip", "brotli"] }
 ring = "0.17"
 rusqlite = { version = "0.43", features = ["backup", "bundled", "fallible_uint", "functions"] }
 ruzstd = "0.9"
