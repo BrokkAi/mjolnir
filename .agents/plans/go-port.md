@@ -150,6 +150,8 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: `TestAFreshRelayAnswersAsTheRustWorkerDid` replays frames recorded from a Rust worker at relay protocol 85. From protocol 86 (759349b71) both Rust and Go refuse them, so the test now rewrites `protocol_version` to the current version and still compares the answers byte for byte (340740385). Re-record the frames from a Rust worker built at the replayed commit when the scenario suite next runs, and drop the rewrite.
 
+- Observation: the worker's bounded channels (`boundedChannel[T]`, `go/internal/worker/worker_runtime_channels.go`, since 701b3784d; the ACP command channel and the runtime event channel) emulate Rust's `reserve()` with a reservation count under a mutex, which makes the record-then-send of form answers and guardian reviews ordered by construction. Two weaker points remain: a sender waiting for room rechecks every 10 ms (`boundedChannelRecheck`) because the coordinator reads the Go channel without signalling senders, where Rust wakes the waiter when room frees; and there is no "receiver gone" signal in production, so a sender learns that the coordinator stopped only when its own context ends, where Rust's reserve fails at once. Neither affects order or what is recorded. Fix both by having the receive side signal (a condition or a closed channel) when it takes an item or stops.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
