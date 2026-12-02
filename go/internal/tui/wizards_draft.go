@@ -21,6 +21,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -221,10 +222,13 @@ func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	return !ok || !targetIsSized(target)
 }
 
-func (w *NewWizard) Step() WizardStep                   { return w.step }
-func (w *NewWizard) SetStep(step WizardStep)            { w.step = step }
-func (w *NewWizard) Profile() int                       { return w.profile }
-func (w *NewWizard) SetProfile(index int)               { w.profile = index }
+func (w *NewWizard) Step() WizardStep        { return w.step }
+func (w *NewWizard) SetStep(step WizardStep) { w.step = step }
+func (w *NewWizard) Profile() int            { return w.profile }
+func (w *NewWizard) SetProfile(index int) {
+	w.profile = index
+	w.focusedProvider = nil
+}
 func (w *NewWizard) Target() int                        { return w.target }
 func (w *NewWizard) SetTarget(index int)                { w.target = index }
 func (w *NewWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
@@ -946,5 +950,8 @@ func (w *ResumeWizard) destinationProfile(dashboard *DashboardState) string {
 // keep puts a wizard draft back on screen unchanged.
 func (d *DashboardState) keep(wizard WizardDraft) DashboardAction {
 	d.mode = wizard.IntoMode()
+	if mode, ok := d.mode.(ModeNew); ok {
+		d.newWizardExpandedProviders = maps.Clone(mode.expandedProviders)
+	}
 	return DashboardActionNone{}
 }
