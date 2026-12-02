@@ -51,6 +51,10 @@ import (
 )
 
 // HeldWrite is one write that waits for the checkpoint barrier to end.
+//
+// The schema `SessionUpdate` is several hundred bytes. Rust boxes both
+// payloads to keep the queue node small, so a hold does not copy that payload
+// on every push; a Go interface value already holds its variant by reference.
 type HeldWrite interface {
 	isHeldWrite()
 }
