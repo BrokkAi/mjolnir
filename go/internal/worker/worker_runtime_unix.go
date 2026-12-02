@@ -1651,15 +1651,25 @@ func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socket
 }
 
 // boundedPreparationStep runs operation within the step's remaining budget.
+// The preparation's thread tracker counts operation's goroutine until it
+// exits, so a step that outlives its budget keeps the preparation gate held
+// while it may still write (Rust tracks the blocking work inside the step).
 func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(ctx context.Context) (T, error)) (T, error) {
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	threads, _ := ctx.Value(preparationThreadsKey{}).(*preparationThreads)
 	type result struct {
 		value T
 		err   error
 	}
 	results := make(chan result, 1)
+	if threads != nil {
+		threads.add()
+	}
 	go func() {
+		if threads != nil {
+			defer threads.done()
+		}
 		value, err := operation(stepCtx)
 		results <- result{value, err}
 	}()
@@ -2104,10 +2114,12 @@ func prepareHarnessEnvironment(
 	recordLaunchBaseline bool,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
-	// it; a failure removes it (Rust: the TempDir dropped with the error).
+	// it. Every exit but the successful return, which hands it to the
+	// prepared launch and clears it, removes it, a panic included (Rust: the
+	// TempDir dropped with the error or on unwind).
 	var setup *gitSetup
 	defer func() {
-		if err != nil && setup != nil {
+		if setup != nil {
 			setup.remove()
 		}
 	}()

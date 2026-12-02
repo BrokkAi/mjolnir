@@ -1362,6 +1362,26 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 }
 
 func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
+	// Rust tracks the blocking work of every step, whether the step itself
+	// is a blocking one or an async one that spawns blocking work. Go runs
+	// both kinds on goroutines, so the stalled writer is each kind in turn.
+	for _, step := range []struct {
+		name string
+		run  func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error)
+	}{
+		{"blocking step", boundedBlockingPreparationStep[struct{}]},
+		{"bounded step", boundedPreparationStep[struct{}]},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			exerciseTimedOutPreparationWriterRefusal(t, step.run)
+		})
+	}
+}
+
+func exerciseTimedOutPreparationWriterRefusal(
+	t *testing.T,
+	runStep func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error),
+) {
 	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
@@ -1377,7 +1397,7 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 	go func() {
 		attempt <- preparationWriterTrack(ctx, first, func(prepCtx context.Context) error {
 			budget := newPreparationStepBudget(prepCtx, "profile", 200*time.Millisecond)
-			_, err := boundedBlockingPreparationStep(prepCtx, &budget, func(context.Context) (struct{}, error) {
+			_, err := runStep(prepCtx, &budget, func(context.Context) (struct{}, error) {
 				setup, err := newGitSetup(filepath.Dir(profile))
 				if err != nil {
 					return struct{}{}, err

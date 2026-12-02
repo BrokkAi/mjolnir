@@ -247,7 +247,9 @@ func (e TransportError) Unwrap() error { return e.Err }
 
 // IsTransportError reports whether err's chain holds a transport failure,
 // as Rust's `error.is::<reqwest::Error>()` does: a failed send or a failed
-// body read. It is the one test of that question for every caller.
+// read of an error body. A failed read or decode of a success body in
+// httpJSON is not marked, where Rust's is a reqwest::Error; no caller asks
+// this question of such a result.
 func IsTransportError(err error) bool {
 	var sent *url.Error
 	var body TransportError
