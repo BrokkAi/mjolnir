@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
@@ -39,7 +40,7 @@ func ObservationChangesState(observation RelayObservation) bool {
 		// A restart ends any turn the harness started on its own, so it now
 		// moves durable state instead of only the frontier.
 		RelayObservationSessionRestarted, RelayObservationHarnessTurnStarted, RelayObservationHarnessTurnSettled,
-		RelayObservationElicitationRequested, RelayObservationElicitationResolved,
+		RelayObservationGuardianReviewed, RelayObservationElicitationRequested, RelayObservationElicitationResolved,
 		RelayObservationElicitationsCleared, RelayObservationClosing, RelayObservationClosed:
 		return true
 	case RelayObservationSessionUpdate:
@@ -568,6 +569,16 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 		}
 	case RelayObservationNativeAgent:
 		applyNativeAgentEvent(snapshot, observation.Event)
+	case RelayObservationGuardianReviewed:
+		review := observation.Review
+		known := review.ReviewID != nil && slices.ContainsFunc(snapshot.PriorGuardianReviews, func(entry PriorGuardianReview) bool {
+			return entry.ReviewID != nil && *entry.ReviewID == *review.ReviewID
+		})
+		if !known {
+			reviews := append(snapshot.PriorGuardianReviews, DeepClone(review))
+			excess := max(len(reviews)-MaxPriorGuardianReviews, 0)
+			snapshot.PriorGuardianReviews = slices.Clone(reviews[excess:])
+		}
 	case RelayObservationPermissionAutoApproved, RelayObservationElicitationRequested,
 		RelayObservationElicitationResolved, RelayObservationElicitationsCleared, RelayObservationSessionFault,
 		RelayObservationWarning, RelayObservationUserShellOutput, RelayObservationTerminalOutput,
@@ -2159,10 +2170,15 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		}
 		pendingRequest := snapshot.PendingElicitations[observation.ElicitationID]
 		delete(snapshot.PendingElicitations, observation.ElicitationID)
-		if observation.Reply != nil && observation.Action != "cancel" {
+		var replyText *string
+		if observation.Reply != nil {
 			if reply := strings.TrimSpace(*observation.Reply); reply != "" {
-				recordTrustedUserInput(snapshot, event.Ordinal, observation.ElicitationID, pendingRequest, reply)
+				replyText = &reply
 			}
+		}
+		if (observation.Action == "accept" || observation.Action == "decline") &&
+			(observation.Answers != nil || replyText != nil) {
+			recordTrustedUserInput(snapshot, event.Ordinal, &observation, pendingRequest, replyText)
 		}
 		if observation.Reply != nil {
 			clearNotifications(snapshot, event.Ordinal)
@@ -2218,6 +2234,7 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			context := DefaultContextHistory()
 			snapshot.AssessmentContext = &context
 			snapshot.TrustedUserInputs = nil
+			snapshot.PriorGuardianReviews = nil
 			snapshot.Assessment = nil
 			// The conversation that held any open request is gone, so fence
 			// it like person input; a fresh conversation inherits no
@@ -2285,8 +2302,10 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 }
 
 // recordTrustedUserInput keeps the person's answer to a form for the
-// guardian, within the user message budget.
-func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, elicitationID string, pendingRequest *ElicitationRequest, reply string) {
+// guardian, within the user message budget. replyText is the trimmed reply,
+// nil when there is none.
+func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, resolved *RelayObservationElicitationResolved, pendingRequest *ElicitationRequest, replyText *string) {
+	elicitationID := resolved.ElicitationID
 	kind := TrustedUserInputKindUserAnswer
 	if (pendingRequest != nil && pendingRequest.ToolPermission != nil) ||
 		strings.HasPrefix(elicitationID, ToolPermissionIDPrefix) {
@@ -2296,26 +2315,75 @@ func recordTrustedUserInput(snapshot *RelaySnapshot, ordinal uint64, elicitation
 	if pendingRequest != nil {
 		prompt = strings.TrimSpace(pendingRequest.Message)
 	}
-	// Journal replies can repeat the form's message above the answer.
-	if prompt != "" {
-		if rest, ok := strings.CutPrefix(reply, prompt); ok {
-			if rest = strings.TrimSpace(rest); rest != "" {
-				reply = rest
+	var title *string
+	if pendingRequest != nil && pendingRequest.Title != nil {
+		if trimmed := strings.TrimSpace(*pendingRequest.Title); trimmed != "" && trimmed != prompt {
+			kept := TrimMiddle(trimmed)
+			title = &kept
+		}
+	}
+	var legacyReply *string
+	if resolved.Answers == nil && replyText != nil {
+		reply := *replyText
+		header := ""
+		if pendingRequest != nil {
+			header = pendingRequest.Message
+			if pendingRequest.Title != nil {
+				header = *pendingRequest.Title
 			}
+		}
+		tail := reply
+		if rest, ok := strings.CutPrefix(reply, strings.TrimLeftFunc(header, unicode.IsSpace)); ok {
+			if rest, ok := strings.CutPrefix(rest, "\n\n"); ok {
+				tail = strings.TrimSpace(rest)
+			}
+		}
+		if tail != "" && tail != strings.TrimSpace(header) {
+			kept := TrimMiddle(tail)
+			legacyReply = &kept
+		}
+	}
+	var answers []TrustedUserAnswerField
+	if resolved.Answers != nil {
+		for _, field := range *resolved.Answers {
+			answer := TrustedUserAnswerField{
+				FieldLabel: TrimMiddle(field.FieldLabel),
+				Value:      TrimMiddle(field.Value),
+			}
+			if field.OptionLabel != nil {
+				label := TrimMiddle(*field.OptionLabel)
+				answer.OptionLabel = &label
+			}
+			answers = append(answers, answer)
 		}
 	}
 	inputs := append(snapshot.TrustedUserInputs, TrustedUserInput{
 		// Older bridges could reuse a form ID after reload.
 		// Each durable resolution has a unique, replay-stable ordinal.
-		ID:     fmt.Sprintf("elicitation:%d:%s", ordinal, elicitationID),
-		Kind:   kind,
-		Prompt: TrimMiddle(prompt),
-		Reply:  TrimMiddle(reply),
+		ID:          fmt.Sprintf("elicitation:%d:%s", ordinal, elicitationID),
+		Kind:        kind,
+		Title:       title,
+		Prompt:      TrimMiddle(prompt),
+		Action:      resolved.Action,
+		Answers:     answers,
+		LegacyReply: legacyReply,
 	})
 	bytes, retained := 0, 0
 	for index := len(inputs) - 1; index >= 0 && retained < MaxMessages; index-- {
 		input := inputs[index]
-		bytes += len(input.ID) + len(input.Prompt) + len(input.Reply)
+		bytes += len(input.ID) + len(input.Prompt) + len(input.Action)
+		if input.Title != nil {
+			bytes += len(*input.Title)
+		}
+		if input.LegacyReply != nil {
+			bytes += len(*input.LegacyReply)
+		}
+		for _, field := range input.Answers {
+			bytes += len(field.FieldLabel) + len(field.Value)
+			if field.OptionLabel != nil {
+				bytes += len(*field.OptionLabel)
+			}
+		}
 		if bytes > UserBytes {
 			break
 		}

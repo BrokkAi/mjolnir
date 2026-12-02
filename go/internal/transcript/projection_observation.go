@@ -245,6 +245,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		if mutation.Configuration != nil {
 			keepHandoffState(current, mutation.Configuration)
 		}
+	case core.RelayObservationGuardianReviewed:
 	case core.RelayObservationPermissionAutoApproved:
 		pushSystem(mutation, event, fmt.Sprintf("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:

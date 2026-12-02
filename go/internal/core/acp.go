@@ -897,10 +897,17 @@ type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
 }
 
+type RuntimeEventGuardianReviewed struct {
+	Review PriorGuardianReview `json:"review"`
+}
+
 type RuntimeEventElicitationResolved struct {
 	ElicitationID string  `json:"elicitation_id"`
 	Action        string  `json:"action"`
 	Reply         *string `json:"reply,omitempty"`
+	// Answers is the person's submitted values; nil is none, as Rust's
+	// Option.
+	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
 }
 
 type RuntimeEventPromptFinished struct {
@@ -1049,6 +1056,7 @@ func (RuntimeEventClaudeAsyncTaskControlChanged) isRuntimeEvent() {}
 func (RuntimeEventAirTaskChanged) isRuntimeEvent()                {}
 func (RuntimeEventClaudeTurnResult) isRuntimeEvent()              {}
 func (RuntimeEventElicitationRequested) isRuntimeEvent()          {}
+func (RuntimeEventGuardianReviewed) isRuntimeEvent()              {}
 func (RuntimeEventElicitationResolved) isRuntimeEvent()           {}
 func (RuntimeEventPromptFinished) isRuntimeEvent()                {}
 func (RuntimeEventNotice) isRuntimeEvent()                        {}
@@ -1154,6 +1162,11 @@ func (v RuntimeEventClaudeTurnResult) MarshalJSON() ([]byte, error) {
 func (v RuntimeEventElicitationRequested) MarshalJSON() ([]byte, error) {
 	type body RuntimeEventElicitationRequested
 	return agentTaggedJSON("type", "elicitation_requested", body(v))
+}
+
+func (v RuntimeEventGuardianReviewed) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventGuardianReviewed
+	return agentTaggedJSON("type", "guardian_reviewed", body(v))
 }
 
 func (v RuntimeEventElicitationResolved) MarshalJSON() ([]byte, error) {
@@ -1326,6 +1339,8 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventClaudeTurnResult, RuntimeEvent](data)
 	case "elicitation_requested":
 		return agentDecodeInto[RuntimeEventElicitationRequested, RuntimeEvent](data)
+	case "guardian_reviewed":
+		return agentDecodeInto[RuntimeEventGuardianReviewed, RuntimeEvent](data)
 	case "elicitation_resolved":
 		return agentDecodeInto[RuntimeEventElicitationResolved, RuntimeEvent](data)
 	case "prompt_finished":

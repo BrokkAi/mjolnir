@@ -40,6 +40,8 @@ type turnContextState struct {
 	guardianReviews      guardianReviews
 	trustedUserInputs    []core.TrustedUserInput
 	priorGuardianReviews []core.PriorGuardianReview
+	// These verdicts have settled but their journal events have not arrived.
+	pendingPriorGuardianReviews []core.PriorGuardianReview
 }
 
 // guardianReviews is Codex's per-turn guardian denial circuit breaker
@@ -169,19 +171,20 @@ func (c *TurnContext) resetRequest(commandID *string, prompt *string) bool {
 		return false
 	}
 	*state = turnContextState{
-		generation:           generation,
-		parentActivity:       &now,
-		decisionLog:          state.decisionLog,
-		authorization:        state.authorization,
-		userPromptTail:       userPromptTail,
-		backgroundCommands:   state.backgroundCommands,
-		queuedCommands:       state.queuedCommands,
-		backgroundInventory:  state.backgroundInventory,
-		nativeAgentIDs:       state.nativeAgentIDs,
-		sessionID:            state.sessionID,
-		summary:              state.summary,
-		trustedUserInputs:    state.trustedUserInputs,
-		priorGuardianReviews: state.priorGuardianReviews,
+		generation:                  generation,
+		parentActivity:              &now,
+		decisionLog:                 state.decisionLog,
+		authorization:               state.authorization,
+		userPromptTail:              userPromptTail,
+		backgroundCommands:          state.backgroundCommands,
+		queuedCommands:              state.queuedCommands,
+		backgroundInventory:         state.backgroundInventory,
+		nativeAgentIDs:              state.nativeAgentIDs,
+		sessionID:                   state.sessionID,
+		summary:                     state.summary,
+		trustedUserInputs:           state.trustedUserInputs,
+		priorGuardianReviews:        state.priorGuardianReviews,
+		pendingPriorGuardianReviews: state.pendingPriorGuardianReviews,
 	}
 	return true
 }
@@ -468,27 +471,43 @@ func (c *TurnContext) TrustedUserInputs() []core.TrustedUserInput {
 func (c *TurnContext) RecordPriorGuardianReview(review core.PriorGuardianReview) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	reviews := c.state.priorGuardianReviews
-	if len(reviews) == guardianDenialWindow {
+	reviews := c.state.pendingPriorGuardianReviews
+	if len(reviews) == core.MaxPriorGuardianReviews {
 		reviews = slices.Delete(reviews, 0, 1)
 	}
-	c.state.priorGuardianReviews = append(reviews, review)
+	c.state.pendingPriorGuardianReviews = append(reviews, review)
 }
 
 func (c *TurnContext) PriorGuardianReviews() []core.PriorGuardianReview {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	reviews := make([]core.PriorGuardianReview, len(c.state.priorGuardianReviews))
-	for index, review := range c.state.priorGuardianReviews {
-		reviews[index] = core.DeepClone(review)
-	}
-	return reviews
+	reviews := slices.Concat(c.state.priorGuardianReviews, c.state.pendingPriorGuardianReviews)
+	excess := max(len(reviews)-core.MaxPriorGuardianReviews, 0)
+	return core.DeepClone(reviews[excess:])
+}
+
+func (c *TurnContext) SetPriorGuardianReviews(durable []core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.priorGuardianReviews = durable
+	c.state.pendingPriorGuardianReviews = nil
+}
+
+func (c *TurnContext) SyncPriorGuardianReviews(durable []core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Keep only unsettled journal deliveries. Merging the old durable
+	// history too would resurrect entries evicted by the snapshot's bound.
+	c.state.pendingPriorGuardianReviews = slices.DeleteFunc(c.state.pendingPriorGuardianReviews, func(pending core.PriorGuardianReview) bool {
+		return pending.ReviewID != nil && slices.ContainsFunc(durable, func(review core.PriorGuardianReview) bool {
+			return review.ReviewID != nil && *review.ReviewID == *pending.ReviewID
+		})
+	})
+	c.state.priorGuardianReviews = durable
 }
 
 func (c *TurnContext) ClearPriorGuardianReviews() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.state.priorGuardianReviews = nil
+	c.SetPriorGuardianReviews(nil)
 }
 
 // GuardianTripped reports whether the guardian's denials tripped the breaker

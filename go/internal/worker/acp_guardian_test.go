@@ -546,7 +546,8 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 		t.Fatalf("expected one human permission answer: %+v", fresh.TrustedUserInputs)
 	}
 	answer := fresh.TrustedUserInputs[0]
-	if answer.Kind != core.TrustedUserInputKindManualPermission || answer.Prompt != "Deploy to staging?" || answer.Reply != "Only to staging." {
+	if answer.Kind != core.TrustedUserInputKindManualPermission || answer.Prompt != "Deploy to staging?" ||
+		answer.LegacyReply == nil || *answer.LegacyReply != "Only to staging." {
 		t.Fatalf("answer %+v", answer)
 	}
 	if fresh.RetryReason == nil || *fresh.RetryReason != "New user authorization arrived while the previous review was in flight." {

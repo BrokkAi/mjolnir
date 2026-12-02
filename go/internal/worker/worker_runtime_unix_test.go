@@ -953,6 +953,7 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 	// Exercise a real reply larger than a pipe buffer, and all four
 	// decisions the daemon can make.
 	retryReason := "New reply"
+	legacyReply := "Yes"
 	request := core.GuardianReviewRequest{
 		Harness:          core.HarnessKindClaude,
 		SessionID:        "guardian-test",
@@ -960,10 +961,11 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 		Action:           jsonvalue.Object{{Key: "input", Value: strings.Repeat("x", 70_000)}},
 		UserInstructions: []string{},
 		TrustedUserInputs: []core.TrustedUserInput{{
-			ID:     "ask",
-			Kind:   core.TrustedUserInputKindUserAnswer,
-			Prompt: "Proceed?",
-			Reply:  "Yes",
+			ID:          "ask",
+			Kind:        core.TrustedUserInputKindUserAnswer,
+			Prompt:      "Proceed?",
+			Action:      "accept",
+			LegacyReply: &legacyReply,
 		}},
 		PriorReviews: []core.PriorGuardianReview{{
 			Tool:          "shell",

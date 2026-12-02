@@ -1254,11 +1254,14 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		return relay.ClaudeTurnResult(&event.ClaudeTurnResult)
 	case core.RuntimeEventElicitationRequested:
 		return observe(core.RelayObservationElicitationRequested{Request: event.Request})
+	case core.RuntimeEventGuardianReviewed:
+		return observe(core.RelayObservationGuardianReviewed{Review: event.Review})
 	case core.RuntimeEventElicitationResolved:
 		return observe(core.RelayObservationElicitationResolved{
 			ElicitationID: event.ElicitationID,
 			Action:        event.Action,
 			Reply:         event.Reply,
+			Answers:       event.Answers,
 		})
 	case core.RuntimeEventPromptFinished:
 		delete(inFlight, event.RequestID)

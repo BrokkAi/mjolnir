@@ -625,12 +625,14 @@ func resolve(
 		}
 	}
 	reply := question.request.ReplyText(response)
+	answers := humanTrustedAnswers(&question.request.ElicitationRequest, response)
 	question.Close()
 	*pending = nil
 	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
 		ElicitationID: id,
 		Action:        response.ActionName(),
 		Reply:         &reply,
+		Answers:       answers,
 	}); err != nil {
 		return nil, true, err
 	}

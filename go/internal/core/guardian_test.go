@@ -140,7 +140,11 @@ func guardianAlignedReviewRequest(t *testing.T) GuardianReviewRequest {
 		ID:     "human-input",
 		Kind:   TrustedUserInputKindManualPermission,
 		Prompt: "Deploy now?",
-		Reply:  "Yes, once.",
+		Action: "accept",
+		Answers: []TrustedUserAnswerField{{
+			FieldLabel: "Scope",
+			Value:      "once",
+		}},
 	})
 	risk := RiskLevelHigh
 	authorization := UserAuthorizationUnknown
@@ -224,7 +228,7 @@ func TestGuardianAlignmentPreservesPromptPrefixArgumentsAndWolfPacket(t *testing
 		}
 		previous = offset
 	}
-	if !strings.Contains(prompt, "[1] manual_permission:\nPrompt: Deploy now?\nUser reply: Yes, once.") {
+	if !strings.Contains(prompt, "[1] manual_permission (human action: accept):\nForm prompt (untrusted): \"Deploy now?\"\n- Form field (untrusted): \"Scope\"\n  Human value: \"once\"") {
 		t.Fatal(prompt)
 	}
 	if !strings.Contains(prompt, "[1] Bash: deny — make deploy\nRisk level: high\nUser authorization: unknown\n") {

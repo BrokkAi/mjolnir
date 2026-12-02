@@ -152,12 +152,14 @@ func resolveSessionConfigRecovery(
 	}
 	action := response.ActionName()
 	reply := request.ReplyText(response)
+	answers := humanTrustedAnswers(&request.ElicitationRequest, response)
 	request.Close()
 	*pending = nil
 	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
 		ElicitationID: elicitationID,
 		Action:        action,
 		Reply:         &reply,
+		Answers:       answers,
 	}); err != nil {
 		return nil, true, err
 	}

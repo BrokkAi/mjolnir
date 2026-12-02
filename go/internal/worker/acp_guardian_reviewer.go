@@ -120,6 +120,9 @@ type Guardian struct {
 	// endpoint is the worker's daemon guardian queue; nil reviews over ACP
 	// only.
 	endpoint *GuardianEndpoint
+	// reviewSequence numbers this guardian's reviews, from 0, for their
+	// review IDs.
+	reviewSequence atomic.Uint64
 }
 
 // guardianForLaunch is the guardian for spec, when its harness relies on
@@ -145,7 +148,7 @@ func (g *Guardian) lockHost(ctx context.Context) (*HostSlot, error) {
 }
 
 // review reviews one permission request. A nil input is no input.
-func (g *Guardian) review(ctx context.Context, request *schema.RequestPermissionRequest, input any, nativeChild bool) GuardianDecision {
+func (g *Guardian) review(ctx context.Context, request *schema.RequestPermissionRequest, input any, nativeChild bool, bridgeID string) GuardianDecision {
 	deadline := time.Now().Add(core.GuardianReviewTimeout)
 	toolCallID := string(request.ToolCall.ToolCallID)
 	if g.spec.TurnContext.GuardianTripped() {
@@ -153,6 +156,8 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 			"target", "mj_guardian", "tool_call_id", toolCallID)
 		return GuardianDecisionAskPerson{Reason: "it denied several actions in this turn"}
 	}
+	sequence := g.reviewSequence.Add(1) - 1
+	reviewID := fmt.Sprintf("%s%d", bridgeID, sequence)
 	action := core.PlannedAction(g.spec.Harness, request, input, g.spec.Cwd, nativeChild)
 	cwd := g.spec.Cwd
 	type collected struct {
@@ -199,11 +204,11 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 		switch outcome := outcome.(type) {
 		case core.GuardianReviewOutcomeUseAcpFallback:
 		case core.GuardianReviewOutcomeAllow:
-			return GuardianDecisionAllow{Review: guardianPriorReview(action, core.OutcomeAllow, nil, nil, nil)}
+			return GuardianDecisionAllow{Review: guardianPriorReview(reviewID, action, core.OutcomeAllow, nil, nil, nil)}
 		case core.GuardianReviewOutcomeDeny:
 			risk, authorization, rationale := outcome.RiskLevel, outcome.UserAuthorization, outcome.Rationale
 			return GuardianDecisionDeny{
-				Review:    guardianPriorReview(action, core.OutcomeDeny, &risk, &authorization, &rationale),
+				Review:    guardianPriorReview(reviewID, action, core.OutcomeDeny, &risk, &authorization, &rationale),
 				Rationale: outcome.Rationale,
 			}
 		case core.GuardianReviewOutcomeAskPerson:
@@ -215,7 +220,7 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 			return GuardianDecisionAskPerson{Reason: "its review failed: " + reason}
 		}
 	}
-	return g.reviewOverACP(ctx, toolCallID, action, projectInstructions)
+	return g.reviewOverACP(ctx, reviewID, toolCallID, action, projectInstructions)
 }
 
 func (g *Guardian) reviewRemotely(
@@ -246,7 +251,7 @@ func (g *Guardian) reviewRemotely(
 	}
 }
 
-func (g *Guardian) reviewOverACP(ctx context.Context, toolCallID string, action any, projectInstructions *string) GuardianDecision {
+func (g *Guardian) reviewOverACP(ctx context.Context, reviewID string, toolCallID string, action any, projectInstructions *string) GuardianDecision {
 	slot, err := g.lockHost(ctx)
 	if err != nil {
 		return GuardianDecisionAskPerson{Reason: "its review failed: " + acpReviewFailureReviewFailed.asStr()}
@@ -279,7 +284,7 @@ func (g *Guardian) reviewOverACP(ctx context.Context, toolCallID string, action 
 		"risk_level", string(assessment.RiskLevel), "user_authorization", string(assessment.UserAuthorization),
 		"elapsed_ms", time.Since(started).Milliseconds())
 	risk, authorization := assessment.RiskLevel, assessment.UserAuthorization
-	review := guardianPriorReview(action, outcome, &risk, &authorization, &assessment.Rationale)
+	review := guardianPriorReview(reviewID, action, outcome, &risk, &authorization, &assessment.Rationale)
 	if outcome == core.OutcomeDeny {
 		return GuardianDecisionDeny{Rationale: assessment.Rationale, Review: review}
 	}
@@ -288,6 +293,7 @@ func (g *Guardian) reviewOverACP(ctx context.Context, toolCallID string, action 
 
 // guardianPriorReview is a settled verdict as the next reviews are shown it.
 func guardianPriorReview(
+	reviewID string,
 	action any,
 	outcome core.Outcome,
 	riskLevel *core.RiskLevel,
@@ -303,6 +309,7 @@ func guardianPriorReview(
 		}
 	}
 	review := core.PriorGuardianReview{
+		ReviewID:          &reviewID,
 		Tool:              core.TrimMiddle(tool),
 		ActionSummary:     core.CompactActionSummary(action),
 		Outcome:           outcome,
@@ -317,8 +324,10 @@ func guardianPriorReview(
 }
 
 // recordSettledReview records a verdict the harness was given: in the
-// session's review history and on the turn's denial breaker. Returns whether
-// this denial tripped the breaker.
+// session's live review history and on the turn's denial breaker. Returns
+// whether this denial tripped the breaker. The caller journals the review
+// (Rust sends it here, on a channel permit reserved before settling; see
+// the permission handler in acp_drive.go).
 func (g *Guardian) recordSettledReview(review core.PriorGuardianReview) bool {
 	denied := review.Outcome == core.OutcomeDeny
 	g.spec.TurnContext.RecordPriorGuardianReview(review)

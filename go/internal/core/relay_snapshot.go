@@ -1635,9 +1635,10 @@ type RelaySnapshot struct {
 	// Acknowledged completions stay pruned even if their assessments arrive later.
 	NotificationsReadThrough uint64 `json:"notifications_read_through"`
 	// Journal ordinal of the latest person input; only snapshot apply advances it.
-	PersonInputThrough uint64             `json:"person_input_through"`
-	AssessmentContext  *ContextHistory    `json:"assessment_context,omitempty"`
-	TrustedUserInputs  []TrustedUserInput `json:"trusted_user_inputs,omitempty"`
+	PersonInputThrough   uint64                `json:"person_input_through"`
+	AssessmentContext    *ContextHistory       `json:"assessment_context,omitempty"`
+	TrustedUserInputs    []TrustedUserInput    `json:"trusted_user_inputs,omitempty"`
+	PriorGuardianReviews []PriorGuardianReview `json:"prior_guardian_reviews,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
 	Continuation       ContinuationState      `json:"continuation"`
@@ -1850,6 +1851,12 @@ func (s *RelaySnapshot) AuthorizationContext() *ContextHistory {
 // person's direct answers to permission prompts and questions.
 func (s *RelaySnapshot) TrustedUserInputsClone() []TrustedUserInput {
 	return slices.Clone(s.TrustedUserInputs)
+}
+
+// PriorGuardianReviewsClone is Rust's `prior_guardian_reviews()`: a copy of
+// the session's settled guardian reviews.
+func (s *RelaySnapshot) PriorGuardianReviewsClone() []PriorGuardianReview {
+	return DeepClone(s.PriorGuardianReviews)
 }
 
 // AutonomousHarnessTurn is the open turn that began without a prompt.
@@ -2961,11 +2968,26 @@ func (v RelayObservationElicitationRequested) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "elicitation_requested", plain(v))
 }
 
+type RelayObservationGuardianReviewed struct {
+	Review PriorGuardianReview `json:"review"`
+}
+
+func (RelayObservationGuardianReviewed) isRelayObservation() {}
+
+// MarshalJSON writes the serde-tagged form of RelayObservationGuardianReviewed.
+func (v RelayObservationGuardianReviewed) MarshalJSON() ([]byte, error) {
+	type plain RelayObservationGuardianReviewed
+	return relayAdjacentJSON("type", "data", "guardian_reviewed", plain(v))
+}
+
 type RelayObservationElicitationResolved struct {
 	ElicitationID string `json:"elicitation_id"`
 	Action        string `json:"action"`
 	// Rendered user reply, with secret fields masked before recording.
 	Reply *string `json:"reply,omitempty"`
+	// Answers is the person's submitted values; nil is none, as Rust's
+	// Option.
+	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
 }
 
 func (RelayObservationElicitationResolved) isRelayObservation() {}
@@ -3365,6 +3387,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"session_update":              relayVariant[RelayObservationSessionUpdate, RelayObservation](false),
 	"permission_auto_approved":    relayVariant[RelayObservationPermissionAutoApproved, RelayObservation](false),
 	"elicitation_requested":       relayVariant[RelayObservationElicitationRequested, RelayObservation](false),
+	"guardian_reviewed":           relayVariant[RelayObservationGuardianReviewed, RelayObservation](false),
 	"elicitation_resolved":        relayVariant[RelayObservationElicitationResolved, RelayObservation](false),
 	"elicitations_cleared":        relayVariant[RelayObservationElicitationsCleared, RelayObservation](false),
 	"command_queued":              relayVariant[RelayObservationCommandQueued, RelayObservation](false),

@@ -1117,6 +1117,7 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		ElicitationID: resolution.ElicitationID,
 		Action:        resolution.Action,
 		Reply:         resolution.Reply,
+		Answers:       resolution.Answers,
 	}); err != nil {
 		t.Fatal(err)
 	}

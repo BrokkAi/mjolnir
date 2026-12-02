@@ -276,6 +276,65 @@ func journalTestPromptBlocks(t *testing.T, command core.RelayCommand) []acpschem
 
 // --- tests ---
 
+func TestGuardianReviewsSurviveJournalReplayWithoutDuplicatingPendingVerdicts(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestRecord(t, relay, core.RelayObservationSessionOpened{NativeSessionID: "original"})
+	review := func(id string) core.PriorGuardianReview {
+		return core.PriorGuardianReview{
+			ReviewID:      &id,
+			Tool:          "Bash",
+			ActionSummary: id,
+			Outcome:       core.OutcomeDeny,
+		}
+	}
+	first := review("one")
+	second := review("two")
+	expected := []core.PriorGuardianReview{first, second}
+	context := relay.TurnContext()
+	for _, review := range expected {
+		context.RecordPriorGuardianReview(core.DeepClone(review))
+	}
+	// Echo the first settled verdict while the second is still in flight.
+	for _, review := range []core.PriorGuardianReview{first, second, second} {
+		journalTestRecord(t, relay, core.RelayObservationGuardianReviewed{Review: core.DeepClone(review)})
+		if got := context.PriorGuardianReviews(); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("live reviews %#v, want %#v", got, expected)
+		}
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("durable reviews %#v, want %#v", got, expected)
+	}
+
+	relay.Shutdown()
+	if err := os.Remove(filepath.Join(temp, core.RelayStateFile)); err != nil {
+		t.Fatal(err)
+	}
+	relay = journalTestOpen(t, temp, session, "test")
+	if got := relay.TurnContext().PriorGuardianReviews(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("replayed live reviews %#v, want %#v", got, expected)
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("replayed durable reviews %#v, want %#v", got, expected)
+	}
+
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	submitRelay(relay, "clear-context", core.RelayCommandClearContext{})
+	journalTestClaim(t, relay)
+	journalTestComplete(t, relay, "clear-context", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new-native-session"})
+	if got := relay.TurnContext().PriorGuardianReviews(); len(got) != 0 {
+		t.Fatalf("live reviews after a clear %#v", got)
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); len(got) != 0 {
+		t.Fatalf("durable reviews after a clear %#v", got)
+	}
+	relay.Shutdown()
+	relay = journalTestOpen(t, temp, session, "test")
+	if got := relay.TurnContext().PriorGuardianReviews(); len(got) != 0 {
+		t.Fatalf("reopened live reviews after a clear %#v", got)
+	}
+}
+
 // Hard-won: b62fe3b: later notices evicted the turn facts still read by the process watcher.
 func TestCurrentTurnWorkReceiptSurvivesAcknowledgedControlFloodAndRestart(t *testing.T) {
 	temp := t.TempDir()

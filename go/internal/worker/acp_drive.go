@@ -571,19 +571,31 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	}
 	action := "closed"
 	var reply *string
+	var trustedAnswers *[]core.TrustedUserAnswerField
 	if response != nil {
 		action = response.actionName()
 		if human := response.human(); human != nil && human.Action != core.ElicitationResponseCancel {
 			text := form.ReplyText(human)
 			reply = &text
 		}
+		trustedAnswers = humanTrustedAnswers(&form, response.human())
 	}
 	if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id, Action: action, Reply: reply,
+		ElicitationID: id, Action: action, Reply: reply, Answers: trustedAnswers,
 	}); err != nil {
 		slog.Debug("harness permission result receiver closed", "error", err)
 	}
 	return harnessAnswer, nil
+}
+
+// humanTrustedAnswers is the person's submitted values on form, for the
+// guardian: nil without a human answer or for a cancellation.
+func humanTrustedAnswers(form *core.ElicitationRequest, human *core.ElicitationResponse) *[]core.TrustedUserAnswerField {
+	if human == nil || human.Action == core.ElicitationResponseCancel {
+		return nil
+	}
+	answers := form.TrustedAnswers(human)
+	return &answers
 }
 
 // acpInternalErrorWithoutData is agent_client_protocol::Error::internal_error().
@@ -620,7 +632,7 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	defer stopReview()
 	decided := make(chan GuardianDecision, 1)
 	go func() {
-		decided <- d.guardian.review(reviewCtx, request, input, nativeChild)
+		decided <- d.guardian.review(reviewCtx, request, input, nativeChild, d.permissionIDPrefix)
 	}()
 	var decision GuardianDecision
 	select {
@@ -643,63 +655,68 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		title = "a tool call"
 	}
 	subject := permissionTitleWithCommand(title, input)
+	var review core.PriorGuardianReview
+	var response schema.RequestPermissionResponse
+	var rationale *string
 	switch decision := decision.(type) {
 	case nil:
 		return cancelledPermissionResponse(), "", true, nil
 	case GuardianDecisionAllow:
-		// Once only: an allow the harness remembers would let later calls
-		// skip review.
-		response := allowOnceResponse(request)
-		if response == nil {
+		// An allow the harness remembers would let later calls skip review.
+		allow := allowOnceResponse(request)
+		if allow == nil {
 			return nil, askPersonPreface("the guardian allowed it, but the harness offered no way to allow it once"), false, nil
 		}
-		// Settled under the withdrawal lock: a verdict never follows a cancel
-		// the agent was told of. acp-go writes the answer after this handler
-		// returns, so unlike Rust a failed write is not seen here: the review
-		// is recorded once its answer is decided.
-		var result schema.RequestPermissionResponse
-		settled = true
-		ticket.settle(func(withdrawn bool) {
-			withdrawn = withdrawn || ctx.Err() != nil
-			if withdrawn {
-				result = cancelledPermissionResponse()
-			} else {
-				result = *response
-				d.guardian.recordSettledReview(decision.Review)
-			}
-		})
-		return result, "", true, nil
+		review, response = decision.Review, *allow
 	case GuardianDecisionDeny:
-		var result schema.RequestPermissionResponse
-		denied, tripped := false, false
-		settled = true
-		ticket.settle(func(withdrawn bool) {
-			withdrawn = withdrawn || ctx.Err() != nil
-			if withdrawn {
-				result = cancelledPermissionResponse()
-			} else {
-				result = rejectionResponse(request)
-				denied = true
-				tripped = d.guardian.recordSettledReview(decision.Review)
-			}
-		})
-		if denied {
-			rationale := decision.Rationale
-			if tripped {
-				rationale += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
-			}
-			notice := core.RuntimeEventNotice{Message: denialNotice(subject, rationale)}
-			if emitRuntimeEvent(d.taskCtx, d.events, notice) != nil {
-				return nil, "", true, relayEventChannelError()
-			}
-		}
-		return result, "", true, nil
+		denial := decision.Rationale
+		review, response, rationale = decision.Review, rejectionResponse(request), &denial
 	case GuardianDecisionAskPerson:
 		// A turn withdrawn from here on still reaches the form: registering
 		// it answers `cancelled`.
 		return nil, askPersonPreface(decision.Reason), false, nil
+	default:
+		panic(fmt.Sprintf("unknown guardian decision %T", decision))
 	}
-	panic(fmt.Sprintf("unknown guardian decision %T", decision))
+	// Settled under the withdrawal lock: a verdict never follows a cancel the
+	// agent was told of, and the live history records exactly the verdicts
+	// the harness is given. Rust reserves room in the relay's event queue
+	// before settling and journals the review under the same lock; a Go
+	// channel has no permit, so the review is journaled right after. That
+	// send fails only once the relay coordinator has stopped, when the live
+	// history no longer matters. acp-go writes the answer after this handler
+	// returns, so unlike Rust a failed write is not seen here: the review is
+	// recorded once its answer is decided.
+	var result schema.RequestPermissionResponse
+	recorded, tripped := false, false
+	settled = true
+	ticket.settle(func(withdrawn bool) {
+		withdrawn = withdrawn || ctx.Err() != nil
+		if withdrawn {
+			result = cancelledPermissionResponse()
+			return
+		}
+		result = response
+		recorded = true
+		tripped = d.guardian.recordSettledReview(review)
+	})
+	if !recorded {
+		return result, "", true, nil
+	}
+	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventGuardianReviewed{Review: review}) != nil {
+		return nil, "", true, relayEventChannelError()
+	}
+	if rationale != nil {
+		text := *rationale
+		if tripped {
+			text += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
+		}
+		notice := core.RuntimeEventNotice{Message: denialNotice(subject, text)}
+		if emitRuntimeEvent(d.taskCtx, d.events, notice) != nil {
+			return nil, "", true, relayEventChannelError()
+		}
+	}
+	return result, "", true, nil
 }
 
 // planReview shows a plan permission request as a plan review and answers
@@ -720,15 +737,17 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 	response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 	action := "cancel"
 	var reply *string
+	var answers *[]core.TrustedUserAnswerField
 	if response != nil {
 		action = response.actionName()
 		if human := response.human(); human != nil {
 			text := review.ReplyText(human)
 			reply = &text
 		}
+		answers = humanTrustedAnswers(&review, response.human())
 	}
 	if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id, Action: action, Reply: reply,
+		ElicitationID: id, Action: action, Reply: reply, Answers: answers,
 	}); err != nil {
 		slog.Debug("could not report permission response to relay coordinator",
 			"id", id, "operation", "elicitation_resolved", "error", err)
@@ -922,15 +941,17 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 		action := "cancel"
 		var reply *string
+		var answers *[]core.TrustedUserAnswerField
 		if response != nil {
 			action = response.actionName()
 			if human := response.human(); human != nil {
 				text := request.ReplyText(human)
 				reply = &text
 			}
+			answers = humanTrustedAnswers(&request, response.human())
 		}
 		if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-			ElicitationID: id, Action: action, Reply: reply,
+			ElicitationID: id, Action: action, Reply: reply, Answers: answers,
 		}); err != nil {
 			slog.Debug("could not report elicitation response to relay coordinator",
 				"id", id, "operation", "elicitation_resolved", "error", err)
@@ -960,15 +981,17 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 		action := "cancel"
 		var reply *string
+		var answers *[]core.TrustedUserAnswerField
 		if response != nil {
 			action = response.actionName()
 			if human := response.human(); human != nil {
 				text := review.ReplyText(human)
 				reply = &text
 			}
+			answers = humanTrustedAnswers(&review, response.human())
 		}
 		if err := emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationResolved{
-			ElicitationID: id, Action: action, Reply: reply,
+			ElicitationID: id, Action: action, Reply: reply, Answers: answers,
 		}); err != nil {
 			slog.Debug("could not report plan review response to relay coordinator",
 				"id", id, "operation", "plan_review_resolved", "error", err)

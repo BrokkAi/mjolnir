@@ -206,7 +206,7 @@ func (e *NativeHistoryEvidence) observe(event core.RelayEvent, dispatches map[st
 			e.used = true
 		}
 	case core.RelayObservationHarnessTurnStarted, core.RelayObservationPermissionAutoApproved,
-		core.RelayObservationElicitationRequested:
+		core.RelayObservationGuardianReviewed, core.RelayObservationElicitationRequested:
 		e.used = true
 	}
 }
