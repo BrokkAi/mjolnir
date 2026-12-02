@@ -40,15 +40,6 @@ worker's `gh` wrapper. A file is used because some harnesses drop
 credential-shaped variable names from the processes they start, which would
 deliver only part of an equivalent environment setting.
 
-## SlopCop
-
-Mjolnir syncs the SlopCop login of the machine running it into the session,
-and the session's `slopcop` command passes that login to whichever `slopcop`
-the image has on `PATH`. The default session image carries a pinned release.
-Mjolnir does not install one into a custom image: bake `slopcop` into the
-image if agents should run SlopCop checks there. Without it, the command
-exits 127 and says that slopcop is not installed where the session runs.
-
 ## ACP bridges
 
 For each harness, Mjolnir first looks for an image-baked bridge binary on

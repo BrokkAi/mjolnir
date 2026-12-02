@@ -89,9 +89,8 @@ a native `mj-worker` for local bare sessions.
 
 The default session image is `ghcr.io/brokkai/mjolnir/session-base:latest`,
 Mjolnir's Ubuntu 24.04-based default session image with pinned Node.js and
-agent harnesses preinstalled. It also carries a pinned `slopcop`, which runs
-with the SlopCop login Mjolnir syncs into the session. Mjolnir installs its
-matching worker in the session.
+agent harnesses preinstalled. Mjolnir installs its matching worker in the
+session.
 After cloning, **Install project tools** asks mise what the repository's
 recipe and version files, such as `mise.toml`, `rust-toolchain.toml` and
 `.nvmrc`, declare that the image lacks. The harness starts at once and the
