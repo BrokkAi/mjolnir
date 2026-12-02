@@ -579,16 +579,27 @@ fn wheel_scrolls_settings_body_without_moving_focus() {
 }
 
 #[test]
-fn disabling_a_selected_models_profile_warns_and_refuses_save_until_selection_is_removed() {
+fn disabling_a_selected_models_profile_warns_and_defers_refusal_to_merged_save() {
     use mj_core::profile_capabilities::{
         CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
     };
     use mj_core::worker_launch::ProfileConfig;
     let mut dashboard = dashboard_with_session(stopped_session());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    dashboard.config.profiles.clear();
+    dashboard.config.profiles.insert(
+        "grok1".into(),
+        mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Grok,
+            directory.path().join("grok1"),
+        ),
+    );
     dashboard.config.subagents.straightforward = vec![mj_core::config::SubagentChoice {
         model: "grok-4.7".into(),
         effort: None,
     }];
+    dashboard.config.save_to(&path).unwrap();
     let profiles = dashboard
         .config
         .enabled_profiles()
@@ -598,7 +609,7 @@ fn disabling_a_selected_models_profile_warns_and_refuses_save_until_selection_is
                 ProfileCapabilities {
                     choices: CapabilityState::Ready(ProfileConfig {
                         model: None,
-                        models: if id == "codex-1" {
+                        models: if id == "grok1" {
                             vec![mj_core::acp::SessionConfigChoice {
                                 value: "grok-4.7".into(),
                                 name: "Grok".into(),
@@ -622,26 +633,49 @@ fn disabling_a_selected_models_profile_warns_and_refuses_save_until_selection_is
         panic!("settings");
     };
     dialog.toggle_path(
-        &["profiles", "codex-1", "enabled"].map(str::to_owned),
+        &["profiles", "grok1", "enabled"].map(str::to_owned),
         &capabilities,
     );
     assert_eq!(
         dialog.notice.as_deref(),
         Some(
-            "Disabled profile \"codex-1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving."
+            "Disabled profile \"grok1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving."
         )
     );
-    assert_eq!(dialog.save(&capabilities), DashboardAction::None);
+    let DashboardAction::SaveSetup {
+        generation,
+        original,
+        updated,
+    } = dialog.save(&capabilities)
+    else {
+        panic!("saving dispatches the draft for the merged settings save");
+    };
+    let save = || {
+        mj_client::settings::save::save_at_with_capabilities(
+            &path,
+            &original,
+            &updated,
+            &mj_core::state::State::default(),
+            Some(&capabilities),
+        )
+    };
+    let error = save().unwrap_err().to_string();
     assert!(
-        dialog
-            .notice
-            .as_ref()
-            .unwrap()
-            .contains("Cannot disable profile \"codex-1\"")
+        error.contains("Cannot disable profile \"grok1\""),
+        "{error}"
     );
-    dialog.draft["subagents"]["straightforward"] = serde_json::json!([]);
-    assert!(matches!(
-        dialog.save(&capabilities),
-        DashboardAction::SaveSetup { .. }
-    ));
+    assert!(mj_core::config::Config::load_from(&path).unwrap().profiles["grok1"].enabled);
+    dashboard.setup_saved(generation, Err(error.clone()));
+    let dialog = setup_dialog_mut(&mut dashboard.mode).unwrap();
+    assert_eq!(dialog.notice, Some(format!("Could not save: {error}")));
+
+    let mut concurrent = mj_core::config::Config::load_from(&path).unwrap();
+    concurrent.subagents.straightforward.clear();
+    concurrent.save_to(&path).unwrap();
+    let saved = save().unwrap();
+    assert!(!saved.profiles["grok1"].enabled);
+    assert!(saved.subagents.straightforward.is_empty());
+    let disk = mj_core::config::Config::load_from(&path).unwrap();
+    assert!(!disk.profiles["grok1"].enabled);
+    assert!(disk.subagents.straightforward.is_empty());
 }

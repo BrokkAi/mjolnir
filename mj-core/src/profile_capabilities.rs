@@ -112,6 +112,19 @@ pub fn format_orphaned_model_uses_notice(orphaned: &[OrphanedModelUse]) -> Optio
     Some(format!("Remove {uses} before saving."))
 }
 
+fn offer_broadened(before: &crate::config::ModelOffer, after: &crate::config::ModelOffer) -> bool {
+    (!before.models.is_empty()
+        && (after.models.is_empty()
+            || after
+                .models
+                .iter()
+                .any(|model| !before.models.contains(model))))
+        || before
+            .excluded_scopes
+            .iter()
+            .any(|scope| !after.excluded_scopes.contains(scope))
+}
+
 impl ProfileCapabilitiesSnapshot {
     /// Prove that a profile edit withdraws a configured selection. Unknown
     /// discovery never proves absence, and unrelated edits never run this check.
@@ -139,12 +152,18 @@ impl ProfileCapabilitiesSnapshot {
         let remaining = after
             .enabled_profiles()
             .map(|(id, profile)| {
+                if let Some(previous) = before.enabled_profile(id)
+                    && offer_broadened(&previous.model_offer(), &profile.model_offer())
+                {
+                    // Cached discovery was filtered by the previous offer.
+                    return None;
+                }
                 let mut entry = self
                     .profiles
                     .get(&profile.capabilities_key(id))
                     .cloned()
                     .or_else(|| {
-                        let previous = before.profiles.get(id)?;
+                        let previous = before.enabled_profile(id)?;
                         (previous.models != profile.models)
                             .then(|| self.profiles.get(&previous.capabilities_key(id)).cloned())
                             .flatten()
@@ -175,7 +194,7 @@ impl ProfileCapabilitiesSnapshot {
                 }
             })
             .collect::<Vec<_>>();
-        let mut all_models = before
+        let before_models = before
             .enabled_profiles()
             .filter_map(|(id, profile)| {
                 match &self.profiles.get(&profile.capabilities_key(id))?.choices {
@@ -191,9 +210,10 @@ impl ProfileCapabilitiesSnapshot {
             })
             .flatten()
             .collect::<Vec<_>>();
-        for (choices, _) in &ready {
-            all_models.extend(choices.models.iter().cloned());
-        }
+        let after_models = ready
+            .iter()
+            .flat_map(|(choices, _)| choices.models.iter().cloned())
+            .collect::<Vec<_>>();
         let mut uses = Vec::new();
         for (section, choices) in [
             ("Sub-agents › Primary", &after.subagents.primary),
@@ -220,11 +240,11 @@ impl ProfileCapabilitiesSnapshot {
             if choice.model.trim().is_empty() {
                 continue;
             }
-            let identity = model_catalog::model_id(&all_models, &choice.model);
+            let after_identity = model_catalog::model_id(&after_models, &choice.model);
             let matching = ready
                 .iter()
                 .filter_map(|(choices, efforts)| {
-                    model_catalog::offer(&choices.models, &identity, &choice.model)
+                    model_catalog::offer(&choices.models, &after_identity, &choice.model)
                         .map(|offer| (offer, efforts))
                 })
                 .collect::<Vec<_>>();
@@ -248,11 +268,12 @@ impl ProfileCapabilitiesSnapshot {
             if pending {
                 continue;
             }
+            let before_identity = model_catalog::model_id(&before_models, &choice.model);
             let profiles = changed.iter().filter_map(|(id, profile, kind)| {
                 let entry = self.profiles.get(&profile.capabilities_key(id))?;
                 let CapabilityState::Ready(choices) = &entry.choices else { return None; };
                 let before_choices = choices.clone().restricted_to(&profile.model_offer());
-                let offer = model_catalog::offer(&before_choices.models, &identity, &choice.model)?;
+                let offer = model_catalog::offer(&before_choices.models, &before_identity, &choice.model)?;
                 if let Some(req) = &effort
                     && !matches!(entry.efforts.get(&offer.value), Some(CapabilityState::Ready(values)) if values.iter().any(|value| &value.value == req)) {
                     return None;
@@ -260,7 +281,7 @@ impl ProfileCapabilitiesSnapshot {
                 if *kind == ProfileChangeKind::Restricted {
                     let restricted = choices.clone().restricted_to(&after.profiles[*id].model_offer());
                     // Allow-lists remove models, not individual efforts.
-                    if model_catalog::offer(&restricted.models, &identity, &choice.model).is_some() {
+                    if model_catalog::offer(&restricted.models, &after_identity, &choice.model).is_some() {
                         return None;
                     }
                 }
@@ -587,6 +608,111 @@ mod tests {
         after.profiles.get_mut("grok1").unwrap().models = vec!["grok-4.7".into()];
         after.subagents.straightforward[0].effort = Some("xhigh".into());
         assert!(snapshot.orphaned_model_uses(&before, &after).is_empty());
+    }
+
+    #[test]
+    fn broadening_another_profiles_allow_list_in_same_edit_is_not_refused() {
+        let (mut before, mut snapshot) = orphan_fixture();
+        let mut other = HarnessProfile::new(HarnessKind::Grok, "/profiles/grok2");
+        other.models = vec!["other".into()];
+        snapshot.profiles.insert(
+            other.capabilities_key("grok2"),
+            ProfileCapabilities {
+                choices: CapabilityState::Ready(ProfileConfig {
+                    model: None,
+                    models: vec![model_choice("other")],
+                    efforts: vec![],
+                    observed_at: 0,
+                }),
+                ..Default::default()
+            },
+        );
+        before.profiles.insert("grok2".into(), other);
+        for models in [vec!["other".into(), "grok-4.7".into()], vec![]] {
+            let mut after = before.clone();
+            after.profiles.get_mut("grok1").unwrap().enabled = false;
+            after.profiles.get_mut("grok2").unwrap().models = models;
+            assert!(snapshot.orphaned_model_uses(&before, &after).is_empty());
+        }
+
+        let mut antigravity =
+            HarnessProfile::new(HarnessKind::Antigravity, "/profiles/antigravity");
+        antigravity.third_party_models = false;
+        snapshot.profiles.insert(
+            antigravity.capabilities_key("antigravity"),
+            ProfileCapabilities {
+                choices: CapabilityState::Ready(ProfileConfig {
+                    model: None,
+                    models: vec![model_choice("gemini-4-carbon")],
+                    efforts: vec![],
+                    observed_at: 0,
+                }),
+                ..Default::default()
+            },
+        );
+        before.profiles.remove("grok2");
+        before.profiles.insert("antigravity".into(), antigravity);
+        before.subagents.straightforward[0].model = "claude-sonnet-5-5".into();
+        let key = before.profiles["grok1"].capabilities_key("grok1");
+        if let CapabilityState::Ready(choices) =
+            &mut snapshot.profiles.get_mut(&key).unwrap().choices
+        {
+            choices.models = vec![model_choice("claude-sonnet-5-5")];
+        }
+        let mut after = before.clone();
+        after.profiles.get_mut("grok1").unwrap().enabled = false;
+        // Without broadening, complete discovery proves the model was lost.
+        assert_eq!(snapshot.orphaned_model_uses(&before, &after).len(), 1);
+        after
+            .profiles
+            .get_mut("antigravity")
+            .unwrap()
+            .third_party_models = true;
+        assert!(snapshot.orphaned_model_uses(&before, &after).is_empty());
+    }
+
+    #[test]
+    fn disabled_newer_alias_provider_allows_moving_alias_but_refuses_explicit_version_pin() {
+        let mut before = Config::default();
+        before.profiles.clear();
+        let mut snapshot = ProfileCapabilitiesSnapshot::default();
+        for (id, name) in [("claude-new", "Sonnet 5.5"), ("claude-old", "Sonnet 5")] {
+            let profile = HarnessProfile::new(HarnessKind::Claude, format!("/profiles/{id}"));
+            snapshot.profiles.insert(
+                profile.capabilities_key(id),
+                ProfileCapabilities {
+                    choices: CapabilityState::Ready(ProfileConfig {
+                        model: None,
+                        models: vec![SessionConfigChoice {
+                            value: "sonnet".into(),
+                            name: name.into(),
+                            description: None,
+                        }],
+                        efforts: vec![],
+                        observed_at: 0,
+                    }),
+                    ..Default::default()
+                },
+            );
+            before.profiles.insert(id.into(), profile);
+        }
+        for (model, orphaned) in [("sonnet", false), ("claude-sonnet-5-5", true)] {
+            before.subagents.straightforward = vec![crate::config::SubagentChoice {
+                model: model.into(),
+                effort: None,
+            }];
+            let mut after = before.clone();
+            after.profiles.get_mut("claude-new").unwrap().enabled = false;
+            let lost = snapshot.orphaned_model_uses(&before, &after);
+            assert_eq!(!lost.is_empty(), orphaned, "{model}");
+            if orphaned {
+                assert_eq!(lost[0].model, model);
+                assert_eq!(
+                    lost[0].profiles,
+                    [("claude-new".into(), ProfileChangeKind::Disabled)]
+                );
+            }
+        }
     }
 
     #[test]

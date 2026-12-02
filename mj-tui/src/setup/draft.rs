@@ -442,7 +442,7 @@ impl SetupDialog {
 
     pub(super) fn save(
         &mut self,
-        capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
+        _capabilities: &mj_core::profile_capabilities::ProfileCapabilitiesSnapshot,
     ) -> DashboardAction {
         if self.saving || matches!(self.pending_save, PendingSave::Resolving { .. }) {
             return DashboardAction::None;
@@ -504,16 +504,6 @@ impl SetupDialog {
         let result = config_from_draft(self.draft.clone())
             .map_err(|error| error.to_string())
             .and_then(|config| {
-                if let Ok(original) = serde_json::from_str::<Config>(&self.original) {
-                    let orphaned = capabilities.orphaned_model_uses(&original, &config);
-                    if !orphaned.is_empty() {
-                        return Err(
-                            mj_core::profile_capabilities::format_orphaned_model_uses_refusal(
-                                &orphaned,
-                            ),
-                        );
-                    }
-                }
                 if let Some(snapshot) = &self.review_validation
                     && let Some(error) =
                         ReviewSettingsDialog::validation_error(snapshot, &config.review)
