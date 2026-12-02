@@ -712,10 +712,14 @@ func turnCostUSD(ticks uint64) string {
 // usageTreeLines is what `mj usage --parent` prints without `--json`.
 func usageTreeLines(tree *core.UsageTree) []string {
 	coverage := tree.Summary.Coverage
+	prefix := "totals"
+	if coverage.IsPartial() {
+		prefix = "lower bound: totals"
+	}
 	lines := []string{
 		fmt.Sprintf("usage tree %s: %d sessions", tree.ParentSessionID, len(tree.Sessions)),
-		fmt.Sprintf("totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report",
-			coverage.FullTurnReports, coverage.RecordedTurns, coverage.UnfinishedTurns),
+		fmt.Sprintf("%s from the %d of %d turns that reported a whole turn; %d started turns without a completion report",
+			prefix, coverage.FullTurnReports, coverage.RecordedTurns, coverage.UnfinishedTurns),
 	}
 	lines = append(lines, modelUsageLines(tree.Summary.ByModel)...)
 	lines = append(lines,
@@ -754,7 +758,20 @@ func usageTreeLines(tree *core.UsageTree) []string {
 // partial count read as the whole session's.
 func usageLines(page *core.UsagePage) []string {
 	coverage := page.Coverage
-	lines := []string{fmt.Sprintf("totals from the %d of %d turns that reported a whole turn:", coverage.FullTurnReports, coverage.RecordedTurns)}
+	prefix := "totals"
+	if coverage.IsPartial() {
+		prefix = "lower bound: totals"
+	}
+	var unfinished string
+	switch coverage.UnfinishedTurns {
+	case 0:
+	case 1:
+		unfinished = " (1 started turn without a completion report)"
+	default:
+		unfinished = fmt.Sprintf(" (%d started turns without a completion report)", coverage.UnfinishedTurns)
+	}
+	lines := []string{fmt.Sprintf("%s from the %d of %d turns that reported a whole turn%s:",
+		prefix, coverage.FullTurnReports, coverage.RecordedTurns, unfinished)}
 	if len(page.Totals) == 0 {
 		lines = append(lines, "  no counters")
 	}

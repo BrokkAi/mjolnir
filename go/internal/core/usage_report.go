@@ -187,7 +187,7 @@ func (e *SessionUsageEstimate) UnmarshalJSON(data []byte) error {
 // IsPartial: some turns in the period are still running or reported no
 // full usage, so a known cost is a lower bound.
 func (e *SessionUsageEstimate) IsPartial() bool {
-	return e.Coverage.FullTurnReports < e.Coverage.RecordedTurns || e.Coverage.UnfinishedTurns > 0
+	return e.Coverage.IsPartial()
 }
 
 type UsageAgentRole string

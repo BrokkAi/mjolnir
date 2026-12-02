@@ -614,6 +614,12 @@ type UsageCoverage struct {
 	MissingCostTurns   uint64 `json:"missing_cost_turns"`
 }
 
+// IsPartial: whole-turn totals omit turns with incomplete or missing
+// reports.
+func (c *UsageCoverage) IsPartial() bool {
+	return c.FullTurnReports < c.RecordedTurns || c.UnfinishedTurns > 0
+}
+
 type UsageCounterTotal struct {
 	Tokens uint64 `json:"tokens"`
 	// ReportedTurns is the number of full-turn reports supplying this

@@ -1695,12 +1695,33 @@ func TestUsageTextKeepsTheCoverageBesideTheTotals(t *testing.T) {
 	}
 	lines := usageLines(&page)
 	want := []string{
-		"totals from the 2 of 3 turns that reported a whole turn:",
+		"lower bound: totals from the 2 of 3 turns that reported a whole turn:",
 		"  input_tokens  1200  (2 turns)",
 		"not in the totals: 1 reported only their last request (turns)",
 	}
 	if len(lines) < 3 || !slices.Equal(lines[:3], want) {
 		t.Errorf("lines = %q", lines)
+	}
+
+	page.Coverage.FullTurnReports = 3
+	page.Coverage.LastRequestReports = 0
+	inputTokens, ok := page.Totals["input_tokens"]
+	if !ok {
+		t.Fatal("no input_tokens total")
+	}
+	inputTokens.ReportedTurns = 3
+	page.Totals["input_tokens"] = inputTokens
+	if got := usageLines(&page)[0]; got != "totals from the 3 of 3 turns that reported a whole turn:" {
+		t.Errorf("first line = %q", got)
+	}
+
+	page.Coverage.UnfinishedTurns = 1
+	lines = usageLines(&page)
+	if got := lines[0]; got != "lower bound: totals from the 3 of 3 turns that reported a whole turn (1 started turn without a completion report):" {
+		t.Errorf("first line = %q", got)
+	}
+	if got := lines[len(lines)-2]; got != "1 started turns without a completion report" {
+		t.Errorf("second-to-last line = %q", got)
 	}
 }
 

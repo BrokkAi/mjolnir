@@ -266,6 +266,91 @@ func TestClaudePromptUsageIncludesNativeAgentsWithoutRecountingTheParent(t *test
 	probe.close()
 }
 
+// Hard-won: #1106: Claude session-limit turns lost usage before AIR sessionFailure preserved response usage
+func TestClaudeSessionFailurePreservesWholeTurnUsage(t *testing.T) {
+	probe := newClaudeProbe(t)
+	prompt := probe.prompt("quota-limited", "Run the delegated work")
+	title := "The Claude account has no available quota."
+	probe.result(prompt, map[string]any{
+		"stopReason": "end_turn",
+		"usage": map[string]any{"totalTokens": 1117, "inputTokens": 100, "outputTokens": 7,
+			"cachedReadTokens": 1000, "cachedWriteTokens": 10},
+		"_meta": map[string]any{
+			"jetbrains": map[string]any{"air": map[string]any{"version": 1, "sessionFailure": map[string]any{
+				"id": "turn-1:error", "revision": 1, "category": "limit",
+				"severity": "error", "actions": []any{}, "title": title,
+			}}},
+			"quota": map[string]any{
+				"token_count": map[string]any{"totalTokens": 1117, "inputTokens": 100, "outputTokens": 7,
+					"cachedInputTokens": 1000, "cachedWriteTokens": 10, "reasoningOutputTokens": 0},
+				"model_usage": []any{
+					map[string]any{"model": "claude-opus-5-5", "token_count": map[string]any{"totalTokens": 1117,
+						"inputTokens": 100, "outputTokens": 7, "cachedInputTokens": 1000,
+						"cachedWriteTokens": 10, "reasoningOutputTokens": 0}},
+					map[string]any{"model": "claude-sonnet-5-5", "token_count": map[string]any{"totalTokens": 2234,
+						"inputTokens": 200, "outputTokens": 14, "cachedInputTokens": 2000,
+						"cachedWriteTokens": 20, "reasoningOutputTokens": 0}},
+				},
+			},
+		},
+	})
+
+	var finished core.RuntimeEventPromptFinished
+	for {
+		if event, ok := probe.event().(core.RuntimeEventPromptFinished); ok {
+			finished = event
+			break
+		}
+	}
+	if finished.RequestID != "quota-limited" {
+		t.Fatalf("request = %q", finished.RequestID)
+	}
+	if finished.StopReason != core.QuotaStopReason {
+		t.Fatalf("stop reason = %q", finished.StopReason)
+	}
+	diagnostic := finished.Diagnostic
+	if diagnostic == nil {
+		t.Fatal("quota failure carries a diagnostic")
+	}
+	if diagnostic.Message != title {
+		t.Fatalf("message = %q", diagnostic.Message)
+	}
+	if diagnostic.Code == nil || *diagnostic.Code != "usageLimitExceeded" {
+		t.Fatalf("code = %v", diagnostic.Code)
+	}
+
+	usage := finished.Usage
+	if usage == nil {
+		t.Fatal("the failed prompt still reported usage")
+	}
+	if usage.Scope != core.UsageScopeTurn {
+		t.Fatalf("scope = %v", usage.Scope)
+	}
+	if usage.TotalTokens != 3351 || usage.InputTokens != 300 || usage.OutputTokens != 21 {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.CachedReadTokens == nil || *usage.CachedReadTokens != 3000 ||
+		usage.CachedWriteTokens == nil || *usage.CachedWriteTokens != 30 {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.ProviderDetails == nil {
+		t.Fatal("no provider details")
+	}
+	models := usage.ProviderDetails.ModelUsage
+	if len(models) != 2 {
+		t.Fatalf("models = %+v", models)
+	}
+	opus, ok := models["claude-opus-5-5"]
+	if !ok || opus.TotalTokens != 1117 {
+		t.Fatalf("models = %+v", models)
+	}
+	sonnet, ok := models["claude-sonnet-5-5"]
+	if !ok || sonnet.TotalTokens != 2234 {
+		t.Fatalf("models = %+v", models)
+	}
+	probe.close()
+}
+
 func TestMalformedClaudeModelAccountingReportsIncompleteUsage(t *testing.T) {
 	probe := newClaudeProbe(t)
 	// Missing counters, inconsistent totals, duplicate rows and overflow must
