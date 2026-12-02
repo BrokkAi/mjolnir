@@ -249,6 +249,10 @@ func spawnWorkspaceDraftRecovery(
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_workspace_draft_recovery")
 }
 
+func spawnWorkspaceDraftsReload(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_workspace_drafts_reload")
+}
+
 func spawnWorkspaceDraftDiscard(
 	generation uint64,
 	workspaceID string,

@@ -455,7 +455,7 @@ func TestDetachingRetiresInheritedInputEvenAfterTheComposerIsCleared(t *testing.
 			dtEqual(t, drafts[0].Source, "tui-client-a")
 			dtEqual(t, drafts[0].OwnerPid, dtPtr(uint32(1234)))
 			// Explicit recovery is still supported after retiring the seed.
-			recovered := dtMust(recoverDetachedDraftAt(database, drafts[0].ID))
+			recovered := dtMust(readDetachedDraftAt(database, drafts[0].ID))
 			dtEqual(t, recovered.SessionID, record.ID)
 			dtEqual(t, recovered.Text, current)
 			dtTrue(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput == "")
@@ -598,36 +598,41 @@ func TestTerminalDraftRevisionsKeepOneRowAndIgnoreLateClearedWrites(t *testing.T
 	dtEqual(t, len(visible), 2)
 }
 
-func TestTerminalDraftRecoverySurvivesIdenticalSaveButNewTextReopensIt(t *testing.T) {
+func TestTerminalDraftRecoveryMakesAnIdenticalSelfTransferVisible(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
 	workspace := dtMust(CreateWorkspaceAt(database, "Drafts"))
 	record := session("session-1", "project-1")
 	record.WorkspaceID = workspace.ID
 	record.DraftInput = "seed"
 	dtOK(t, SaveSessionTo(database, &record))
-	save := func(revision int64, text string) error {
+	save := func(revision int64, text string, retiredDraftIDs []string) error {
 		return dtSaveTerminalDraft(database, record.ID, "terminal-a", 1234, revision, core.DetachedSessionDraft{
-			Text:           text,
-			InheritedInput: dtPtr("seed"),
+			Text:            text,
+			InheritedInput:  dtPtr("seed"),
+			RetiredDraftIDs: retiredDraftIDs,
 		})
 	}
-	dtOK(t, save(1, "seed"))
+	dtOK(t, save(1, "seed", nil))
 	draftID := dtMust(listDetachedDraftsAt(database, workspace.ID))[0].ID
-	recovered := dtMust(recoverDetachedDraftAt(database, draftID))
+	recovered := dtMust(readDetachedDraftAt(database, draftID))
 	dtEqual(t, recovered.SessionID, record.ID)
 	dtEqual(t, recovered.Text, "seed")
 
+	dtEqual(t, dtMust(readDetachedDraftAt(database, draftID)), recovered)
+	dtMust(discardDetachedDraftsAt(database, workspace.ID, &draftID))
+
 	// A retry or identical newer save must leave the recovered source hidden.
-	dtOK(t, save(1, "seed"))
-	dtOK(t, save(2, "seed"))
+	dtOK(t, save(1, "seed", nil))
+	dtOK(t, save(2, "seed", nil))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput, "")
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(database, workspace.ID))), 0)
-	dtOK(t, save(3, "new unsent edit"))
+	// An explicit transfer back into this same terminal makes the row visible.
+	dtOK(t, save(3, "seed", []string{draftID}))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).DraftInput, "")
 	visible := dtMust(listDetachedDraftsAt(database, workspace.ID))
 	dtEqual(t, len(visible), 1)
 	dtEqual(t, visible[0].ID, draftID)
-	dtEqual(t, visible[0].Text, "new unsent edit")
+	dtEqual(t, visible[0].Text, "seed")
 }
 
 func TestDetachedDraftsKeepSourcePidAndWorkspaceWithoutOverwritingEachOther(t *testing.T) {

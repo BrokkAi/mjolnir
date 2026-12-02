@@ -1649,7 +1649,7 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 	}
 }
 
-func TestRevision154RetiresOnlyObsoleteAndDuplicateLegacyDrafts(t *testing.T) {
+func TestRevision154OnlyRetiresExactDuplicateLegacyDrafts(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	for _, id := range []string{"untouched", "cleared", "saved", "deleted"} {
@@ -1666,6 +1666,9 @@ func TestRevision154RetiresOnlyObsoleteAndDuplicateLegacyDrafts(t *testing.T) {
                 ('cleared-marker', 'default', 'cleared', 'terminal', '02', '', 3, NULL),
                 ('saved-legacy', 'default', 'saved', 'terminal', '01', 'old', NULL, NULL),
                 ('saved-draft', 'default', 'saved', 'terminal', '02', 'current', 2, NULL),
+                ('saved-copy', 'default', 'saved', 'other terminal', '03', 'current', NULL, NULL),
+                ('hidden-draft', 'default', 'saved', 'hidden terminal', '02', 'hidden', 1, '03'),
+                ('hidden-legacy', 'default', 'saved', 'legacy terminal', '01', 'hidden', NULL, NULL),
                 ('untouched', 'default', 'untouched', 'terminal', '02', 'unique', NULL, NULL),
                 ('dup-by-time', 'default', NULL, 'terminal', '01', 'dup', NULL, NULL),
                 ('dup-a', 'default', NULL, 'terminal', '02', 'dup', NULL, NULL),
@@ -1686,7 +1689,18 @@ func TestRevision154RetiresOnlyObsoleteAndDuplicateLegacyDrafts(t *testing.T) {
 		remaining = append(remaining, id)
 	}
 	schemaTestMust(t, rows.Err())
-	want := []string{"cleared-marker", "dup-z", "recovered", "saved-draft", "untouched"}
+	want := []string{
+		"cleared-legacy",
+		"cleared-marker",
+		"dup-z",
+		"hidden-draft",
+		"hidden-legacy",
+		"orphan",
+		"recovered",
+		"saved-draft",
+		"saved-legacy",
+		"untouched",
+	}
 	if !slices.Equal(remaining, want) {
 		t.Fatalf("remaining drafts %q, want %q", remaining, want)
 	}

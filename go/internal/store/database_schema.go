@@ -3567,8 +3567,8 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
-	// Compatible: deletes only obsolete or duplicate legacy drafts. The schema
-	// and revisioned terminal draft contract remain unchanged.
+	// Compatible: deduplicates identical legacy drafts while preserving user
+	// text, the schema and the revisioned terminal draft contract.
 	if version < 154 {
 		if err := func() error {
 			transaction, err := connection.BeginWith(TransactionImmediate)
@@ -3577,10 +3577,13 @@ func migrateSchema(connection *Connection) error {
 			}
 			defer transaction.Rollback()
 			if _, err := transaction.Exec(`DELETE FROM detached_drafts AS legacy
-              WHERE revision IS NULL AND recovered_at IS NULL AND session_id IS NOT NULL
-                AND (NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = legacy.session_id)
-                     OR EXISTS (SELECT 1 FROM detached_drafts
-                                 WHERE session_id = legacy.session_id AND revision IS NOT NULL));
+              WHERE legacy.revision IS NULL AND legacy.recovered_at IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM detached_drafts AS current
+                    WHERE current.revision IS NOT NULL AND current.recovered_at IS NULL
+                      AND current.text <> '' AND current.workspace_id = legacy.workspace_id
+                      AND current.session_id IS legacy.session_id AND current.text = legacy.text
+                );
              DELETE FROM detached_drafts WHERE draft_id IN (
                  SELECT draft_id FROM (
                      SELECT draft_id, row_number() OVER (

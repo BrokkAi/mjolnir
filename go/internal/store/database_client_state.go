@@ -324,18 +324,20 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 			return err
 		}
 	}
+	var targetDraftID string
 	if existing {
 		if _, err := transaction.Exec(`UPDATE detached_drafts
                 SET workspace_id = ?2, owner_pid = ?3, saved_at = ?4,
                     text = ?5, revision = ?6,
                     recovered_at = CASE
-                        WHEN text = ?5 THEN recovered_at
-                        WHEN ?5 <> '' THEN NULL
+                        WHEN ?5 <> '' AND (?7 OR text <> ?5) THEN NULL
                         ELSE recovered_at
                     END
-              WHERE draft_id = ?1`, existingID, canonicalWorkspace, int64(ownerPid), savedAt, draft.Text, revision); err != nil {
+              WHERE draft_id = ?1`, existingID, canonicalWorkspace, int64(ownerPid), savedAt, draft.Text, revision,
+			len(draft.RetiredDraftIDs) > 0); err != nil {
 			return err
 		}
+		targetDraftID = existingID
 	} else {
 		id, err := core.NewWorkspaceID()
 		if err != nil {
@@ -345,6 +347,24 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
                  draft_id, workspace_id, session_id, source, owner_pid, saved_at, text, revision
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
 			id, canonicalWorkspace, sessionID, source, int64(ownerPid), savedAt, draft.Text, revision); err != nil {
+			return err
+		}
+		targetDraftID = id
+	}
+	// The destination and all source retirements commit together. A
+	// revisioned source keeps its watermark so late saves cannot resurrect it.
+	for _, retiredID := range draft.RetiredDraftIDs {
+		if retiredID == targetDraftID {
+			continue
+		}
+		if _, err := transaction.Exec(`UPDATE detached_drafts SET recovered_at = ?2
+              WHERE draft_id = ?1 AND session_id = ?3
+                AND recovered_at IS NULL AND revision IS NOT NULL`, retiredID, savedAt, sessionID); err != nil {
+			return err
+		}
+		if _, err := transaction.Exec(`DELETE FROM detached_drafts
+              WHERE draft_id = ?1 AND session_id = ?2
+                AND recovered_at IS NULL AND revision IS NULL`, retiredID, sessionID); err != nil {
 			return err
 		}
 	}
@@ -411,46 +431,33 @@ type RecoveredDraft struct {
 	Text      string
 }
 
-// RecoverDetachedDraft claims a detached draft for the requesting composer's
-// local owner.
-func RecoverDetachedDraft(draftID string) (RecoveredDraft, error) {
-	return submitDatabaseWrite("recover_detached_draft", func(*Connection) (RecoveredDraft, error) {
-		return recoverDetachedDraftAt(DatabasePath(), draftID)
-	})
+// ReadDetachedDraft reads the recoverable draft. Its source stays visible
+// until a terminal commits its destination draft and retires the source in
+// the same save.
+func ReadDetachedDraft(draftID string) (RecoveredDraft, error) {
+	return readDetachedDraftAt(DatabasePath(), draftID)
 }
 
-func recoverDetachedDraftAt(path, draftID string) (RecoveredDraft, error) {
-	connection, err := open(path)
+func readDetachedDraftAt(path, draftID string) (RecoveredDraft, error) {
+	connection, err := openReader(path)
 	if err != nil {
 		return RecoveredDraft{}, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
-	if err != nil {
-		return RecoveredDraft{}, err
-	}
-	defer tx.Rollback()
 	var sessionID *string
 	var text string
-	if err := tx.QueryRow(`SELECT session_id, text FROM detached_drafts
-              WHERE draft_id = ?1 AND recovered_at IS NULL AND text <> ''`, draftID).Scan(&sessionID, &text); err != nil {
+	var sessionExists bool
+	if err := connection.QueryRow(`SELECT draft.session_id, draft.text,
+                    EXISTS(SELECT 1 FROM sessions WHERE session_id = draft.session_id)
+               FROM detached_drafts AS draft
+              WHERE draft.draft_id = ?1 AND recovered_at IS NULL AND text <> ''`, draftID).Scan(&sessionID, &text, &sessionExists); err != nil {
 		return RecoveredDraft{}, fmt.Errorf("find recoverable draft %s: %w", core.RustDebugString(draftID), err)
 	}
 	if sessionID == nil {
 		return RecoveredDraft{}, errors.New("draft is not associated with a session")
 	}
-	var sessionExists bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)", *sessionID).Scan(&sessionExists); err != nil {
-		return RecoveredDraft{}, err
-	}
 	if !sessionExists {
 		return RecoveredDraft{}, errors.New("draft session no longer exists")
-	}
-	if _, err := tx.Exec("UPDATE detached_drafts SET recovered_at = ?2 WHERE draft_id = ?1", draftID, workspacesNow()); err != nil {
-		return RecoveredDraft{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return RecoveredDraft{}, err
 	}
 	return RecoveredDraft{SessionID: *sessionID, Text: text}, nil
 }

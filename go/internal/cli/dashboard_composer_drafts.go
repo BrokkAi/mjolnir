@@ -26,10 +26,33 @@ type composerDraftCache struct {
 type draftPersistence struct {
 	desired uint64
 	saved   uint64
+	// pendingRetirements are the recovered source drafts each revision
+	// retires when it saves, with the revision that first carried them.
+	pendingRetirements []pendingRetirement
 	// inFlight and failed are serde(skip): a resumed handoff starts with
 	// nothing in flight and nothing failed.
 	inFlight *uint64
 	failed   bool
+}
+
+// pendingRetirement is Rust's `(u64, String)`: the revision that added the
+// retirement and the source draft it retires.
+type pendingRetirement struct {
+	revision uint64
+	draftID  string
+}
+
+// MarshalJSON writes serde's tuple form, `[revision, "draft id"]`.
+func (r pendingRetirement) MarshalJSON() ([]byte, error) {
+	return json.Marshal([]any{r.revision, r.draftID})
+}
+
+func (s *draftPersistence) scheduleSave() {
+	if s.desired == math.MaxUint64 {
+		panic("terminal draft revision exhausted")
+	}
+	s.desired++
+	s.failed = false
 }
 
 // composerDraftCacheJSON and draftPersistenceJSON are the serde shapes.
@@ -39,8 +62,9 @@ type composerDraftCacheJSON struct {
 }
 
 type draftPersistenceJSON struct {
-	Desired uint64 `json:"desired"`
-	Saved   uint64 `json:"saved"`
+	Desired            uint64              `json:"desired"`
+	Saved              uint64              `json:"saved"`
+	PendingRetirements []pendingRetirement `json:"pending_retirements,omitempty"`
 }
 
 func (c composerDraftCache) MarshalJSON() ([]byte, error) {
@@ -50,7 +74,11 @@ func (c composerDraftCache) MarshalJSON() ([]byte, error) {
 	}
 	maps.Copy(wire.Drafts, c.drafts)
 	for id, state := range c.persistence {
-		wire.Persistence[id] = draftPersistenceJSON{Desired: state.desired, Saved: state.saved}
+		wire.Persistence[id] = draftPersistenceJSON{
+			Desired:            state.desired,
+			Saved:              state.saved,
+			PendingRetirements: state.pendingRetirements,
+		}
 	}
 	return json.Marshal(wire)
 }
@@ -96,14 +124,21 @@ func (c *composerDraftCache) capture(sessionID string, text string, inheritedInp
 	if entry.Text != text {
 		entry.Text = text
 		c.drafts[sessionID] = entry
-		state := c.persistence[sessionID]
-		if state.desired == math.MaxUint64 {
-			panic("terminal draft revision exhausted")
-		}
-		state.desired++
-		state.failed = false
+		c.persistence[sessionID].scheduleSave()
 	}
 	return entry
+}
+
+// retireDraft schedules a save that retires the recovered source draft
+// with it, and returns that save's revision.
+func (c *composerDraftCache) retireDraft(sessionID string, draftID string) uint64 {
+	state, ok := c.persistence[sessionID]
+	if !ok {
+		panic("capture the recovered draft first")
+	}
+	state.scheduleSave()
+	state.pendingRetirements = append(state.pendingRetirements, pendingRetirement{revision: state.desired, draftID: draftID})
+	return state.desired
 }
 
 // discard: removed sessions retain their empty local composer but have no
@@ -118,6 +153,7 @@ func (c *composerDraftCache) discard(sessionID string) {
 	// cannot lose a request whose tracker guard has just been released.
 	if state, ok := c.persistence[sessionID]; ok {
 		state.saved = state.desired
+		state.pendingRetirements = nil
 		state.failed = false
 	}
 }
@@ -144,7 +180,14 @@ func (c *composerDraftCache) start(sessionID string, retry bool) (uint64, core.D
 	state.failed = false
 	revision := state.desired
 	state.inFlight = &revision
-	return revision, c.drafts[sessionID], true
+	draft := c.drafts[sessionID]
+	draft.RetiredDraftIDs = nil
+	for _, pending := range state.pendingRetirements {
+		if pending.revision <= state.desired {
+			draft.RetiredDraftIDs = append(draft.RetiredDraftIDs, pending.draftID)
+		}
+	}
+	return revision, draft, true
 }
 
 func (c *composerDraftCache) complete(sessionID string, revision uint64, succeeded bool) {
@@ -158,6 +201,9 @@ func (c *composerDraftCache) complete(sessionID string, revision uint64, succeed
 	state.inFlight = nil
 	if succeeded {
 		state.saved = max(state.saved, revision)
+		state.pendingRetirements = slices.DeleteFunc(state.pendingRetirements, func(pending pendingRetirement) bool {
+			return pending.revision <= revision
+		})
 		draft, ok := c.drafts[sessionID]
 		if !ok {
 			panic("composer draft persistence without a draft for " + sessionID)

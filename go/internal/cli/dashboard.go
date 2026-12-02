@@ -357,7 +357,8 @@ type dashboardContext struct {
 	composerDaemonRequests map[string]chat.ChatDaemonSender
 	// draftSaveFailures are retained so quitting cannot erase their notice
 	// before it is read.
-	draftSaveFailures map[string]string
+	draftSaveFailures      map[string]string
+	pendingDraftRecoveries map[string][]pendingDraftRecovery
 	// openingChatSessions: session-manager attachment is asynchronous; an
 	// actor may need to answer from a worker or relay before a chat can be
 	// built. Each pane runs its own attach, so opening one conversation
@@ -879,6 +880,12 @@ func nextTerminalEvent(ctx context.Context, events terminalEvents) (terminalEven
 // abandoned standby text again.
 func discardSessionComposer(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, drafts *composerDraftCache, sessionID string) {
 	panic("unported: mj-cli/src/dashboard.rs discard_session_composer")
+}
+
+// discardComposer discards the session's composer and fails the draft
+// recoveries still waiting for its save.
+func (c *dashboardContext) discardComposer(sessionID string) {
+	panic("unported: mj-cli/src/dashboard.rs DashboardContext::discard_composer")
 }
 
 // openingCancelEvent reports whether event is the Escape that cancels the

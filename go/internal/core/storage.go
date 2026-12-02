@@ -158,8 +158,9 @@ type ClientSessionState struct {
 // it originally inherited. The inherited value is retired on detach, never
 // replaced by client-local text.
 type DetachedSessionDraft struct {
-	Text           string  `json:"text"`
-	InheritedInput *string `json:"inherited_input"`
+	Text            string   `json:"text"`
+	InheritedInput  *string  `json:"inherited_input"`
+	RetiredDraftIDs []string `json:"retired_draft_ids,omitempty"`
 }
 
 // TurnSummary is what one turn produced, without loading the transcript

@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -83,6 +85,36 @@ func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID stri
 	panic("unported: mj-cli/src/dashboard/drafts.rs chat_daemon_requests")
 }
 
+// pendingDraftRecovery is a recovered draft waiting for the composer save
+// that retires its source.
+type pendingDraftRecovery struct {
+	revision   uint64
+	generation uint64
+	name       string
+}
+
+// finish reports the recovery's end. A refresh keeps the current manager
+// busy until its final snapshot arrives: the answer is the generation to
+// reload, if any.
+func (r pendingDraftRecovery) finish(dashboard *tui.DashboardState, err error) *uint64 {
+	if err != nil {
+		reportRecoveryError(dashboard, r.generation, fmt.Sprintf("Could not save recovered draft for %s: %s", r.name, err))
+		return nil
+	}
+	dashboard.WorkspaceDraftNotice(r.generation, fmt.Sprintf("Recovered draft into %s.", r.name))
+	if dashboard.WorkspaceManagementIsCurrent(r.generation) {
+		generation := r.generation
+		return &generation
+	}
+	return nil
+}
+
+func reportRecoveryError(dashboard *tui.DashboardState, generation uint64, message string) {
+	if !dashboard.FinishWorkspaceManagement(generation, nil, errors.New(message), false).Foreground {
+		dashboard.SetNotice(message)
+	}
+}
+
 // workspaceDraftRecoveryError refuses a recovery into a session whose
 // composer already holds unsent text, before the draft is consumed.
 func (c *dashboardContext) workspaceDraftRecoveryError(sessionID string) *string {
@@ -90,9 +122,16 @@ func (c *dashboardContext) workspaceDraftRecoveryError(sessionID string) *string
 }
 
 // applyWorkspaceDraftRecovery installs a recovered draft into the session's
-// composers, or keeps an unmergeable one as a draft of its own.
+// composers and schedules the save that retires its source; a draft that
+// cannot merge leaves both the composer and the source as they are.
 func (c *dashboardContext) applyWorkspaceDraftRecovery(generation uint64, draftID string, sessionID string, text string) {
 	panic("unported: mj-cli/src/dashboard/drafts.rs DashboardContext::apply_workspace_draft_recovery")
+}
+
+// finishWorkspaceDraftSaves ends the recoveries the save of revision
+// covered, and refreshes the manager that asked for them.
+func (c *dashboardContext) finishWorkspaceDraftSaves(sessionID string, revision uint64, err error) {
+	panic("unported: mj-cli/src/dashboard/drafts.rs DashboardContext::finish_workspace_draft_saves")
 }
 
 func (c *dashboardContext) chatDaemonRequests(sessionID string) chat.ChatDaemonSender {

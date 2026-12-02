@@ -6692,7 +6692,8 @@ func (c *DaemonClient) CancelContainerUpgrade(ctx context.Context, sessionID str
 	return daemonExpectDone(reply, err, "unexpected container-upgrade cancellation reply")
 }
 
-// RecoverDraft claims a detached draft and returns its session and text.
+// RecoverDraft fetches a detached draft: its session and text. The
+// destination terminal save retires the source.
 func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) (string, string, error) {
 	reply, err := c.Request(ctx, DaemonActionRecoverDraft{DraftID: draftID})
 	matched, err := daemonExpect[DaemonReplyRecoveredDraft](reply, err, "unexpected recover-draft reply")
