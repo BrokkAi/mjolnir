@@ -1453,7 +1453,7 @@ func relayDispatchSettled(state core.RelayDispatchState) bool {
 
 func (r *DurableRelay) recoverNonterminalCommands() error {
 	relayLocal := r.acceptedCommandIDs(func(commandID string, dispatch core.RelayDispatchRecord) bool {
-		return (core.RelayCommandIsRelayLocal(dispatch.Command) || r.isQueuedRecoveryCancel(commandID)) &&
+		return (core.RelayCommandIsRelayLocal(dispatch.Command) || r.isRelayLocalInterrupt(commandID)) &&
 			!relayDispatchSettled(dispatch.State)
 	})
 	for _, commandID := range relayLocal {

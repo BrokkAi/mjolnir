@@ -1439,7 +1439,7 @@ func TestTheASCIISymbolSetReachesTheComposersOwnFooterHints(t *testing.T) {
 
 // TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt: a phase alone is
 // not evidence of an interruptible turn.
-func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
+func TestLegacyEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 	for _, harnessStarted := range []bool{false, true} {
 		fixture := client.NewReplacementSessionTestFixture("goal-interrupt", 12)
 		chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
@@ -1453,6 +1453,8 @@ func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 		view := managedView(materialized)
 		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
 			operational.Goal = goal
+			legacy := uint32(85)
+			operational.RelayProtocolVersion = &legacy
 			operational.Execution = core.RelayExecutionStateRunning
 			if harnessStarted {
 				operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
@@ -1489,6 +1491,56 @@ func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 		}
 		if promptBottomQueueControl(chat.ChatState) != nil {
 			t.Fatal("no turn control is offered")
+		}
+	}
+}
+
+func TestEscapeUsesTheWorkerTargetWithoutAnActivePrompt(t *testing.T) {
+	for _, target := range []core.TurnInterruptTarget{
+		core.TurnInterruptTargetQueuedRestart{CommandID: "auto-continue-restart-1-prompt-1"},
+		core.TurnInterruptTargetAutonomous{StartOrdinal: 1},
+	} {
+		fixture := client.NewReplacementSessionTestFixture("exact-interrupt", 12)
+		chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
+		view := managedView(core.MaterializedSessionEmpty("exact-interrupt"))
+		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: target}
+		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+			protocol := uint32(86)
+			operational.RelayProtocolVersion = &protocol
+			operational.TurnControls = &core.TurnControls{
+				Status:    core.TurnControlStatusReady,
+				Primary:   &core.TurnControlAction{Kind: core.TurnControlKindInterrupt, Command: command},
+				Interrupt: command,
+			}
+		})
+		applySessionView(chat.ChatState, view, nil)
+		if chat.promptInFlight {
+			t.Fatal("no prompt of ours is in flight")
+		}
+		control := promptBottomQueueControl(chat.ChatState)
+		if control == nil || !strings.Contains(control.String(), "Esc interrupts") {
+			t.Fatalf("queue control = %#v", control)
+		}
+		chat.HandleEvent(tea.KeyPressMsg{Code: tea.KeyEscape})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		submitted, ok := fixture.Submitted.Recv(ctx)
+		cancel()
+		if !ok {
+			t.Fatal("Esc must submit the worker-published interrupt")
+		}
+		if !reflect.DeepEqual(submitted, command) {
+			t.Fatalf("submitted %#v", submitted)
+		}
+		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+			operational.TurnControls = nil
+			operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
+		})
+		applySessionView(chat.ChatState, view, nil)
+		if control := promptBottomQueueControl(chat.ChatState); control != nil {
+			t.Fatalf("queue control = %#v", control)
+		}
+		if command := chat.escapeCommand(); command != nil {
+			t.Fatalf("escape command %#v", command)
 		}
 	}
 }

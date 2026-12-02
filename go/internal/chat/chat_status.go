@@ -188,12 +188,18 @@ func (c *ChatState) harnessTurnStoppable() bool {
 // command) has a turn to interrupt, including autonomous harness and native
 // goal turns.
 func (c *ChatState) turnInterruptible() bool {
+	return c.agentTurnInterruptible() || len(c.activeUserShells) > 0
+}
+
+func (c *ChatState) agentTurnInterruptible() bool {
+	if c.publishesInterruptTargets {
+		return c.turnControls != nil && (c.turnControls.Primary != nil || c.turnControls.Interrupt != nil)
+	}
 	state := c.sessionActivity.State()
 	return c.promptInFlight ||
 		c.harnessTurnStoppable() ||
 		state.LastKnownState().Kind == core.ActivityStateCheckingQuota ||
-		(c.sessionActivity.CapacityRetry != nil || c.sessionActivity.QuotaRecovery != nil) ||
-		len(c.activeUserShells) > 0
+		(c.sessionActivity.CapacityRetry != nil || c.sessionActivity.QuotaRecovery != nil)
 }
 
 // turnControlPending reports whether a turn-control request is already on

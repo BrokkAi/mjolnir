@@ -165,7 +165,10 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 	// below finds the same glyph the ASCII symbol set draws.
 	sep := FooterSeparator()
 	queuedKeys := "Up/Ctrl-P edit last queued" + sep + "Enter send/queue" + sep + "Ctrl-R history" + sep +
-		"Shift-Enter newline" + sep + chat.turnControlIntent().escapeHint()
+		"Shift-Enter newline"
+	if !chat.publishesInterruptTargets || chat.agentTurnInterruptible() {
+		queuedKeys += sep + chat.turnControlIntent().escapeHint()
+	}
 	var composerKeys string
 	switch {
 	case !promptFocused:
@@ -549,10 +552,7 @@ func promptBottomQueueControl(chat *ChatState) *Line {
 	if len(chat.queuedPrompts) > 0 {
 		labels = append(labels, fmt.Sprintf("%d queued", len(chat.queuedPrompts)))
 	}
-	if chat.promptInFlight ||
-		chat.harnessTurnStoppable() ||
-		chat.sessionActivity.CapacityRetry != nil ||
-		chat.sessionActivity.QuotaRecovery != nil {
+	if chat.agentTurnInterruptible() {
 		labels = append(labels, chat.turnControlIntent().escapeHint())
 	}
 	if len(labels) == 0 {

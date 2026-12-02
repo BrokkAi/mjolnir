@@ -165,34 +165,103 @@ func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) er
 	return err
 }
 
+func (r *DurableRelay) cancellableAutonomousTurn() (uint64, bool) {
+	if r.snapshot.ActivePrompt != nil ||
+		(r.harnessTurns != HarnessTurnPolicyClaudeAdapter && r.harnessTurns != HarnessTurnPolicyAntigravity) {
+		return 0, false
+	}
+	turn := r.snapshot.AutonomousHarnessTurn()
+	if turn == nil {
+		return 0, false
+	}
+	return turn.FirstOrdinal, true
+}
+
+func goalResumeInFlight(dispatch core.RelayDispatchRecord) bool {
+	control, ok := dispatch.Command.(core.RelayCommandGoalControl)
+	return dispatch.State == core.RelayDispatchStateInFlight && ok && control.Action == core.GoalControlActionResume
+}
+
+// OwnsUnpromptedInterrupt reports whether target still names the unprompted
+// turn (an autonomous harness turn whose stop is pending, or an in-flight
+// goal resume) this relay is running, with no prompt of ours active.
+func (r *DurableRelay) OwnsUnpromptedInterrupt(target core.TurnInterruptTarget) bool {
+	if r.snapshot.ActivePrompt != nil {
+		return false
+	}
+	switch target := target.(type) {
+	case core.TurnInterruptTargetAutonomous:
+		ordinal, ok := r.cancellableAutonomousTurn()
+		stop := r.snapshot.CancellingHarnessTurn
+		return ok && ordinal == target.StartOrdinal &&
+			stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied
+	case core.TurnInterruptTargetGoalResume:
+		dispatch, ok := r.snapshot.Dispatches[target.CommandID]
+		return ok && goalResumeInFlight(dispatch)
+	}
+	return false
+}
+
+// resolveTurnInterruptTarget is the one turn an interrupt published now
+// would stop, if any: the active prompt, a queued restart continuation, the
+// autonomous harness turn, an in-flight goal resume, an armed capacity
+// retry, or a waiting quota recovery, in that order.
+func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
+	if r.checkpointOnly ||
+		r.snapshot.CheckpointBarrier != nil ||
+		r.snapshot.InPlaceMoveHold != nil ||
+		r.closeRequested() ||
+		r.snapshot.Execution == core.RelayExecutionStateClosing ||
+		r.snapshot.Execution == core.RelayExecutionStateClosed ||
+		r.turnCancellationPending() ||
+		r.snapshot.CancellingHarnessTurn != nil {
+		return nil
+	}
+	if active := r.snapshot.ActivePrompt; active != nil {
+		return core.TurnInterruptTargetActivePrompt{CommandID: active.CommandID}
+	}
+	for _, queued := range r.snapshot.QueuedPrompts {
+		if core.IsRestartContinuation(queued.CommandID) {
+			return core.TurnInterruptTargetQueuedRestart{CommandID: queued.CommandID}
+		}
+	}
+	if ordinal, ok := r.cancellableAutonomousTurn(); ok {
+		return core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal}
+	}
+	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
+		if goalResumeInFlight(r.snapshot.Dispatches[commandID]) {
+			return core.TurnInterruptTargetGoalResume{CommandID: commandID}
+		}
+	}
+	if retry := r.snapshot.CapacityRetry; retry != nil && !retry.Submitted {
+		return core.TurnInterruptTargetCapacityRetry{CommandID: retry.CommandID}
+	}
+	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+		return core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: recovery.CompletedCommandID}
+	}
+	return nil
+}
+
 // turnControls: one serialized owner chooses the actions we publish and
 // admit.
 func (r *DurableRelay) turnControls() core.TurnControls {
 	message := func(text string) *string { return &text }
 	controls := core.TurnControls{Status: core.TurnControlStatusUnavailable}
-	active := r.snapshot.ActivePrompt
-	if active == nil {
-		if r.snapshot.Steering != nil && r.snapshot.Steering.Status == core.SteeringStatusUnconfirmed {
+	target := r.resolveTurnInterruptTarget()
+	if target == nil {
+		switch {
+		case r.checkpointOnly || r.snapshot.CheckpointBarrier != nil:
+			controls.Message = message("A checkpoint is in progress.")
+		case r.turnCancellationPending() || r.snapshot.CancellingHarnessTurn != nil:
+			controls.Status = core.TurnControlStatusPending
+			controls.Message = message("Interrupting…")
+		case r.snapshot.Steering != nil && r.snapshot.Steering.Status == core.SteeringStatusUnconfirmed:
 			controls.Status = core.TurnControlStatusUnconfirmed
 			controls.Message = message("Delivery unconfirmed")
 		}
 		return controls
 	}
-	if r.checkpointOnly || r.snapshot.CheckpointBarrier != nil {
-		controls.Message = message("A checkpoint is in progress.")
-		return controls
-	}
-	if r.turnCancellationPending() {
-		controls.Status = core.TurnControlStatusPending
-		controls.Message = message("Interrupting…")
-		return controls
-	}
-	var interrupt core.RelayCommand
-	if r.hasHeldClaudeTurn() {
-		interrupt = core.RelayCommandCancelTurn{}
-	} else {
-		interrupt = core.RelayCommandCancelTurnFor{ActivePromptID: active.CommandID}
-	}
+	var interrupt core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: target}
 	controls.Interrupt = interrupt
 	if steering := r.snapshot.Steering; steering != nil && steering.HoldsQueue() {
 		if steering.Status == core.SteeringStatusUnconfirmed {
@@ -202,6 +271,12 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 			controls.Status = core.TurnControlStatusPending
 			controls.Message = message("Steering…")
 		}
+		return controls
+	}
+	active := r.snapshot.ActivePrompt
+	if active == nil {
+		controls.Status = core.TurnControlStatusReady
+		controls.Primary = &core.TurnControlAction{Kind: core.TurnControlKindInterrupt, Command: interrupt}
 		return controls
 	}
 	controls.Status = core.TurnControlStatusReady
@@ -284,7 +359,25 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 		if holdsQueue {
 			return errors.New("Resolve uncertain steering delivery before checkpointing or moving this session")
 		}
-	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurnFor:
+	case core.RelayCommandCancelTurnTarget:
+		current := r.resolveTurnInterruptTarget()
+		active, currentActive := current.(core.TurnInterruptTargetActivePrompt)
+		promoted := false
+		switch target := command.Target.(type) {
+		case core.TurnInterruptTargetQueuedRestart:
+			promoted = currentActive && target.CommandID == active.CommandID && core.IsRestartContinuation(target.CommandID)
+		case core.TurnInterruptTargetCapacityRetry:
+			promoted = currentActive && target.CommandID == active.CommandID && core.IsCapacityRetryCommand(target.CommandID)
+		}
+		if !reflect.DeepEqual(current, command.Target) && !promoted {
+			return errors.New("Turn or queue changed; refresh the available controls")
+		}
+	case core.RelayCommandCancelTurnFor:
+		active, ok := r.resolveTurnInterruptTarget().(core.TurnInterruptTargetActivePrompt)
+		if r.hasHeldClaudeTurn() || !ok || active.CommandID != command.ActivePromptID {
+			return errors.New("Turn or queue changed; refresh the available controls")
+		}
+	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor:
 		controls := r.turnControls()
 		if (controls.Primary != nil && relayCommandEqual(controls.Primary.Command, command)) ||
 			(controls.Interrupt != nil && relayCommandEqual(controls.Interrupt, command)) {
@@ -613,7 +706,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		// A journal append can succeed before snapshot persistence reports
 		// an error. Retrying the durable command must resume any remaining
 		// relay-local transition instead of merely echoing its first ACK.
-		if core.RelayCommandIsRelayLocal(command) || r.isQueuedRecoveryCancel(commandID) {
+		if core.RelayCommandIsRelayLocal(command) || r.isRelayLocalInterrupt(commandID) {
 			if err := r.finishRelayLocalCommand(commandID); err != nil {
 				return nil, nil, err
 			}
@@ -759,8 +852,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		recovery := r.snapshot.Continuation.QuotaRecovery
 		resumeInFlight := false
 		for _, dispatch := range r.snapshot.Dispatches {
-			control, ok := dispatch.Command.(core.RelayCommandGoalControl)
-			if dispatch.State == core.RelayDispatchStateInFlight && ok && control.Action == core.GoalControlActionResume {
+			if goalResumeInFlight(dispatch) {
 				resumeInFlight = true
 				break
 			}
@@ -951,7 +1043,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		return nil, nil, err
 	}
 
-	if core.RelayCommandIsRelayLocal(command) || r.isQueuedRecoveryCancel(commandID) {
+	if core.RelayCommandIsRelayLocal(command) || r.isRelayLocalInterrupt(commandID) {
 		if err := r.finishRelayLocalCommand(commandID); err != nil {
 			return nil, nil, err
 		}
@@ -1014,8 +1106,38 @@ func (r *DurableRelay) isQueuedRecoveryCancel(commandID string) bool {
 	if !ok {
 		return false
 	}
-	_, cancel := dispatch.Command.(core.RelayCommandCancelTurn)
-	return cancel
+	switch command := dispatch.Command.(type) {
+	case core.RelayCommandCancelTurn:
+		return true
+	case core.RelayCommandCancelTurnTarget:
+		target, queuedRestart := command.Target.(core.TurnInterruptTargetQueuedRestart)
+		return queuedRestart && *r.snapshot.CancellingPromptID == target.CommandID
+	}
+	return false
+}
+
+func (r *DurableRelay) isRelayLocalInterrupt(commandID string) bool {
+	if r.isQueuedRecoveryCancel(commandID) {
+		return true
+	}
+	dispatch, ok := r.snapshot.Dispatches[commandID]
+	if !ok {
+		return false
+	}
+	exact, ok := dispatch.Command.(core.RelayCommandCancelTurnTarget)
+	if !ok {
+		return false
+	}
+	switch target := exact.Target.(type) {
+	case core.TurnInterruptTargetCapacityRetry:
+		// An armed retry has no accepted prompt receipt. If it promoted
+		// before cancellation, its dispatch is owned by ACP.
+		_, accepted := r.snapshot.HandledCommands[target.CommandID]
+		return !accepted
+	case core.TurnInterruptTargetQuotaRecovery:
+		return true
+	}
+	return false
 }
 
 // finishRelayLocalCommand finishes a relay-local command from its durable
@@ -1037,6 +1159,8 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 				return err
 			}
 		}
+	}
+	if r.isRelayLocalInterrupt(commandID) {
 		kind := core.RelayCommandKindCancelTurn
 		_, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandCompleted{
 			CommandID: commandID,
@@ -1167,6 +1291,23 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	for _, id := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
 		dispatch := r.snapshot.Dispatches[id]
 		if dispatch.State != core.RelayDispatchStateQueued && dispatch.State != core.RelayDispatchStatePending {
+			continue
+		}
+		if exact, ok := dispatch.Command.(core.RelayCommandCancelTurnTarget); ok {
+			var matches bool
+			switch target := exact.Target.(type) {
+			case core.TurnInterruptTargetActivePrompt:
+				matches = r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == target.CommandID
+			case core.TurnInterruptTargetQueuedRestart:
+				matches = r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == target.CommandID
+			case core.TurnInterruptTargetCapacityRetry:
+				matches = r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == target.CommandID
+			default:
+				matches = r.OwnsUnpromptedInterrupt(target)
+			}
+			if !matches {
+				stale = append(stale, id)
+			}
 			continue
 		}
 		var target string
@@ -1694,7 +1835,8 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 		if activePromptOrdinal != nil && accepted > *activePromptOrdinal {
 			switch dispatch.Command.(type) {
 			case core.RelayCommandCancel, core.RelayCommandSteer, core.RelayCommandCancelTurnFor,
-				core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurn, core.RelayCommandGoalControl:
+				core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurn,
+				core.RelayCommandGoalControl:
 			default:
 				continue
 			}
@@ -1710,7 +1852,11 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 				continue
 			}
 		}
-		_, cancelTurn := dispatch.Command.(core.RelayCommandCancelTurn)
+		cancelTurn := false
+		switch dispatch.Command.(type) {
+		case core.RelayCommandCancelTurn, core.RelayCommandCancelTurnTarget:
+			cancelTurn = true
+		}
 		_, goalControl := dispatch.Command.(core.RelayCommandGoalControl)
 		if accepted < beforeOrdinal || (runningTurn && cancelTurn) || goalControl {
 			controls = append(controls, control{accepted: accepted, commandID: commandID})
@@ -2224,10 +2370,11 @@ func (r *DurableRelay) UndeliveredCancellationOrClosePending() bool {
 }
 
 // isCancellationCommand is the set of commands Rust matches as Cancel,
-// CancelTurn, CancelTurnFor and ApplyQueuedFor.
+// CancelTurn, CancelTurnFor, CancelTurnTarget and ApplyQueuedFor.
 func isCancellationCommand(command core.RelayCommand) bool {
 	switch command.(type) {
-	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandApplyQueuedFor:
+	case core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor,
+		core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor:
 		return true
 	}
 	return false

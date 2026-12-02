@@ -1453,12 +1453,8 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 		mode := *r.mailboxDeliveryMode
 		state.MailboxDelivery = &mode
 	}
-	// Harness-initiated turns have no owned prompt ID. Keep their existing
-	// explicit interrupt surface; queue steering always needs an owned turn.
-	if r.snapshot.ActivePrompt != nil || r.snapshot.HarnessTurn == nil {
-		controls := r.turnControls()
-		state.TurnControls = &controls
-	}
+	controls := r.turnControls()
+	state.TurnControls = &controls
 	if at, ok := r.acpActivity.LastAtMs(); ok {
 		state.LastACPActivityAtMs = &at
 	}

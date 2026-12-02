@@ -4,7 +4,11 @@
 
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+)
 
 type TurnControlStatus string
 
@@ -22,6 +26,132 @@ const (
 	TurnControlKindApplyQueued TurnControlKind = "apply_queued"
 	TurnControlKindInterrupt   TurnControlKind = "interrupt"
 )
+
+// TurnInterruptTarget is the exact turn a worker-published interrupt stops:
+// a TurnInterruptTargetActivePrompt, TurnInterruptTargetQueuedRestart,
+// TurnInterruptTargetAutonomous, TurnInterruptTargetGoalResume,
+// TurnInterruptTargetCapacityRetry or TurnInterruptTargetQuotaRecovery.
+// Serialized internally tagged by "kind"; unknown fields are refused.
+type TurnInterruptTarget interface {
+	json.Marshaler
+	isTurnInterruptTarget()
+}
+
+type TurnInterruptTargetActivePrompt struct {
+	CommandID string `json:"command_id"`
+}
+
+type TurnInterruptTargetQueuedRestart struct {
+	CommandID string `json:"command_id"`
+}
+
+type TurnInterruptTargetAutonomous struct {
+	StartOrdinal uint64 `json:"start_ordinal"`
+}
+
+type TurnInterruptTargetGoalResume struct {
+	CommandID string `json:"command_id"`
+}
+
+type TurnInterruptTargetCapacityRetry struct {
+	CommandID string `json:"command_id"`
+}
+
+type TurnInterruptTargetQuotaRecovery struct {
+	CompletedCommandID string `json:"completed_command_id"`
+}
+
+func (TurnInterruptTargetActivePrompt) isTurnInterruptTarget()  {}
+func (TurnInterruptTargetQueuedRestart) isTurnInterruptTarget() {}
+func (TurnInterruptTargetAutonomous) isTurnInterruptTarget()    {}
+func (TurnInterruptTargetGoalResume) isTurnInterruptTarget()    {}
+func (TurnInterruptTargetCapacityRetry) isTurnInterruptTarget() {}
+func (TurnInterruptTargetQuotaRecovery) isTurnInterruptTarget() {}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetActivePrompt.
+func (v TurnInterruptTargetActivePrompt) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetActivePrompt
+	return relayInternalJSON("kind", "active_prompt", plain(v))
+}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetQueuedRestart.
+func (v TurnInterruptTargetQueuedRestart) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetQueuedRestart
+	return relayInternalJSON("kind", "queued_restart", plain(v))
+}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetAutonomous.
+func (v TurnInterruptTargetAutonomous) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetAutonomous
+	return relayInternalJSON("kind", "autonomous", plain(v))
+}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetGoalResume.
+func (v TurnInterruptTargetGoalResume) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetGoalResume
+	return relayInternalJSON("kind", "goal_resume", plain(v))
+}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetCapacityRetry.
+func (v TurnInterruptTargetCapacityRetry) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetCapacityRetry
+	return relayInternalJSON("kind", "capacity_retry", plain(v))
+}
+
+// MarshalJSON writes the serde-tagged form of TurnInterruptTargetQuotaRecovery.
+func (v TurnInterruptTargetQuotaRecovery) MarshalJSON() ([]byte, error) {
+	type plain TurnInterruptTargetQuotaRecovery
+	return relayInternalJSON("kind", "quota_recovery", plain(v))
+}
+
+// turnInterruptTargetVariants decodes each TurnInterruptTarget variant by its
+// wire name, refusing unknown fields (deny_unknown_fields).
+var turnInterruptTargetVariants = map[string]func(json.RawMessage) (TurnInterruptTarget, error){
+	"active_prompt":  turnInterruptTargetVariant[TurnInterruptTargetActivePrompt](),
+	"queued_restart": turnInterruptTargetVariant[TurnInterruptTargetQueuedRestart](),
+	"autonomous":     turnInterruptTargetVariant[TurnInterruptTargetAutonomous](),
+	"goal_resume":    turnInterruptTargetVariant[TurnInterruptTargetGoalResume](),
+	"capacity_retry": turnInterruptTargetVariant[TurnInterruptTargetCapacityRetry](),
+	"quota_recovery": turnInterruptTargetVariant[TurnInterruptTargetQuotaRecovery](),
+}
+
+// turnInterruptTargetVariant decodes one variant, then requires its fields
+// as serde does (every field of every variant is required).
+func turnInterruptTargetVariant[T any]() func(json.RawMessage) (TurnInterruptTarget, error) {
+	decode := relayInternalVariant[T, TurnInterruptTarget]("kind", true)
+	return func(body json.RawMessage) (TurnInterruptTarget, error) {
+		value, err := decode(body)
+		if err != nil {
+			return nil, err
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(body, &object); err != nil {
+			return nil, err
+		}
+		structType := reflect.TypeFor[T]()
+		if err := relayRejectNullFields(object, structType, nil); err != nil {
+			return nil, err
+		}
+		if err := relayRequireFields(body, structType); err != nil {
+			return nil, err
+		}
+		return value, nil
+	}
+}
+
+// UnmarshalTurnInterruptTargetJSON decodes the serde-tagged form of
+// TurnInterruptTarget.
+func UnmarshalTurnInterruptTargetJSON(data []byte) (TurnInterruptTarget, error) {
+	name, err := relaySplitInternal(data, "kind")
+	if err != nil {
+		return nil, fmt.Errorf("decode TurnInterruptTarget: %w", err)
+	}
+	decode, ok := turnInterruptTargetVariants[name]
+	if !ok {
+		return nil, fmt.Errorf("decode TurnInterruptTarget: unknown variant %q", name)
+	}
+	return decode(data)
+}
 
 type TurnControlAction struct {
 	Kind    TurnControlKind `json:"kind"`

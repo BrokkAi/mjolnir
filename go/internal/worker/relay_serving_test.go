@@ -106,6 +106,20 @@ func TestCurrentRangeOverlapsProtocolV1(t *testing.T) {
 	if !core.RelayRequestSupportedAt(cancelTurn, core.RelayProtocolVersion) {
 		t.Fatal("cancel_turn is supported at the current protocol")
 	}
+	exact := core.RelayRequestSubmit{
+		CommandID: "cancel-exact",
+		Command:   core.RelayCommandCancelTurnTarget{Target: core.TurnInterruptTargetAutonomous{StartOrdinal: 1}},
+	}
+	if core.RelayRequestSupportedAt(exact, 85) {
+		t.Fatal("cancel_turn_target must not be supported at 85")
+	}
+	if !core.RelayRequestSupportedAt(exact, 86) {
+		t.Fatal("cancel_turn_target is supported at 86")
+	}
+	if got := core.RelayCommandMinimumProtocol(core.RelayCommandCancelTurnFor{ActivePromptID: "active"}); got != 17 {
+		t.Fatalf("cancel_turn_for minimum protocol = %d", got)
+	}
+
 	stopBackground := core.RelayRequestStopBackgroundTask{BackgroundTaskID: "terminal:task-1"}
 	expectMinimum(stopBackground, 9)
 	if !core.RelayRequestSupportedAt(stopBackground, core.RelayProtocolVersion) {

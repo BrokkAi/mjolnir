@@ -1885,7 +1885,12 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 }
 
 func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events chan<- core.RuntimeEvent, terminals *TerminalRegistry, pending *PendingElicitations) error {
-	if err := cancelPromptTurn(ctx, connection, sessionID, terminals, pending); err != nil {
+	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
+	return reportCancel(ctx, events, cancelID, outcome)
+}
+
+func reportCancel(ctx context.Context, events chan<- core.RuntimeEvent, cancelID string, outcome error) error {
+	if err := outcome; err != nil {
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventCommandRejected{
 			Reason:    core.OutcomeReasonCommandFailed,
 			RequestID: cancelID,
@@ -2144,6 +2149,8 @@ func drainRequestsFromThePreviousBridge(requests <-chan CommandRequest) {
 			variant, requestID = "RestoreExecutionMode", request.RequestID
 		case CommandRequestCancelTurnFor:
 			variant, requestID = "CancelTurnFor", request.RequestID
+		case CommandRequestCancelUnpromptedTurn:
+			variant, requestID = "CancelUnpromptedTurn", request.RequestID
 		case CommandRequestSteer:
 			variant, requestID = "Steer", request.RequestID
 		case CommandRequestCancel:

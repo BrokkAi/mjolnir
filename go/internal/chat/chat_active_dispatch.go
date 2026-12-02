@@ -313,6 +313,8 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 		c.turnControlSubmitting = true
 		var activePromptID *string
 		switch command := action.Command.(type) {
+		case core.RelayCommandCancelTurnTarget:
+			c.turnControlAwaitingState = &turnControlAwaiting{commandID: commandID, exactTarget: command.Target}
 		case core.RelayCommandCancelTurnFor:
 			activePromptID = &command.ActivePromptID
 		case core.RelayCommandApplyQueuedFor:
@@ -320,9 +322,8 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 		}
 		if activePromptID != nil {
 			target := *activePromptID
-			awaiting := commandID
 			c.turnControlTarget = &target
-			c.turnControlAwaitingState = &awaiting
+			c.turnControlAwaitingState = &turnControlAwaiting{commandID: commandID}
 		}
 		queueChatRemoteOperation(c.remote.operations(), chatRemoteOperationCancel{
 			CommandID:       commandID,
@@ -351,9 +352,10 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 		c.turnControlError = nil
 		c.turnControlTarget = cloneString(c.activePromptID)
 		c.turnControlAwaitingState = nil
-		if c.activePromptID != nil {
-			awaiting := commandID
-			c.turnControlAwaitingState = &awaiting
+		if exact, ok := command.(core.RelayCommandCancelTurnTarget); ok {
+			c.turnControlAwaitingState = &turnControlAwaiting{commandID: commandID, exactTarget: exact.Target}
+		} else if c.activePromptID != nil {
+			c.turnControlAwaitingState = &turnControlAwaiting{commandID: commandID}
 		}
 		queueChatRemoteOperation(c.remote.operations(), chatRemoteOperationCancel{
 			CommandID:       commandID,
@@ -465,6 +467,9 @@ func (c *ActiveChat) InterruptTurn() bool {
 		return false
 	}
 	action := c.interruptAction()
+	if _, none := action.(ChatActionNone); none && !c.turnControlDialogOpen {
+		return false
+	}
 	_ = c.dispatch(action)
 	return true
 }
