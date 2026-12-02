@@ -221,7 +221,7 @@ func TestFetchAllowsTheSessionTempDirWhenTheProcessTempDirDiffers(t *testing.T) 
 		t.Fatal(err)
 	}
 	marker := filepath.Join(filepath.Dir(executable), sessionTempDirFile)
-	if err := os.WriteFile(marker, []byte(sessionTemp+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(marker, []byte(sessionTemp), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(marker) })

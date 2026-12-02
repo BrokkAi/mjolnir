@@ -148,8 +148,12 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		// The fetch command is a separate process and does not repeat this
 		// login-environment setup. Record the temporary directory this
 		// session will actually use so fetch can allow it explicitly.
-		if err := recordSessionTempDir(run.root, environment); err != nil {
-			return err
+		// A checkpoint-only restart uses the bootstrap environment, not the
+		// session's login environment, so it keeps the session's record.
+		if needsLogin {
+			if err := recordSessionTempDir(run.root, environment); err != nil {
+				return err
+			}
 		}
 		worker.RecordStartupStep(run.root, "re-exec")
 	}
