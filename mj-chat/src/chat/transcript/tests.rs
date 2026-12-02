@@ -5411,6 +5411,11 @@ fn golden_rich_transcript_tool_presentation() {
             .with_recorded_at(Some(delivery_time)),
     );
     incoming.latest_seq = 3;
+    let (narrow_receipt, _) =
+        render_disclosure_entry(&incoming.entries[1], 16, &BTreeSet::new()).unwrap();
+    let narrow_receipt = line_text(narrow_receipt);
+    assert_eq!(narrow_receipt[1].trim(), "2026-10-09");
+    assert_eq!(narrow_receipt[2].trim(), "15:00");
     let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut incoming, 44, 36));
     append_transcript_golden_state(
         &mut output,

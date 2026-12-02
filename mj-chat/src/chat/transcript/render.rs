@@ -697,8 +697,11 @@ pub(super) fn render_disclosure_entry(
                 rows.push(truncate_line_to_width(header, width));
                 track.copies.push(RowCopy::default());
                 if let Some(continuation) = continuation {
-                    rows.push(truncate_line_to_width(continuation, width));
-                    track.copies.push(RowCopy::default());
+                    let wrapped = wrap_styled_line(continuation, width, ROLE_GUTTER_WIDTH);
+                    track
+                        .copies
+                        .resize_with(track.copies.len() + wrapped.len(), RowCopy::default);
+                    rows.extend(wrapped);
                 }
             }
         }
