@@ -40,6 +40,7 @@ documentation_only() {
     ':(top,glob)**/CLAUDE.md' ':(top,glob)**/CLAUDE.local.md' \
     ':(top,glob)**/GEMINI.md' ':(top,glob)**/SKILL.md' \
     ':(top,glob)**/*.instructions.md' ':(top,glob)**/*.prompt.md' \
+    ':(top,glob)**/.agents/*.md' ':(top,glob)**/.agents/skills/**' \
     ':(top,glob)**/.github/**' ':(top,glob)**/.claude/**' \
     ':(top,glob)**/.codex/**' ':(top,glob)**/.gemini/**' \
     ':(top,glob)**/.cursor/**' ':(top,glob)**/.opencode/**' || return 1

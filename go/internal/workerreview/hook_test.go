@@ -91,7 +91,13 @@ func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "docs"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"README.md", "docs/notes with\na newline.rst", "LICENSE"} {
+	for _, path := range []string{
+		"README.md",
+		"docs/notes with\na newline.rst",
+		"LICENSE",
+		".agents/docs/context.md",
+		".agents/plans/feature.md",
+	} {
 		hookTestCommitFile(t, root, path, []byte("Plain documentation\n"))
 	}
 	if status := hookTestPush(t, root, true, "HEAD:refs/heads/main").Status; status != 0 {
@@ -195,6 +201,7 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		"requirements.txt",
 		"code\nwith a newline.rs",
 		"AGENTS.md",
+		".agents/PLANS.md",
 		"nested/CLAUDE.md",
 		"assets/skills/mj/SKILL.md",
 		".github/instructions/code.instructions.md",
