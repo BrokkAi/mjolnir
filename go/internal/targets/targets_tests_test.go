@@ -258,6 +258,74 @@ func podmanOutput(stdout string) core.CommandOutput {
 	return core.CommandOutput{Status: 0, Stdout: []byte(stdout), Stderr: []byte{}}
 }
 
+func TestAppleContainerStatusAndStartFollowTheCliExitAndJSONContract(t *testing.T) {
+	const running = `{"client":{"appName":"container","build":"release","commit":"unspecified","version":"1.7.0"},"host":{"architecture":"arm64","cpus":8,"operatingSystem":"Version 27.0.1 (Build 26A434)"},"paths":{"appRoot":"/Users/jonathan/Library/Application Support/com.apple.container/","installRoot":"/opt/homebrew/Cellar/container/1.7.0/"},"resources":{"containersRunning":0,"containersTotal":0,"images":2},"server":{"appName":"container-apiserver","build":"release","commit":"unspecified","version":"1.7.0"},"status":"running"}`
+	stopped := core.CommandOutput{Status: 1, Stdout: []byte(`{"status":"unregistered"}`), Stderr: []byte{}}
+	broken := core.CommandOutput{Status: 64, Stdout: []byte{}, Stderr: []byte("Error: Unknown option --format")}
+	remote := testSSH()
+	for _, host := range []*core.SshTarget{nil, &remote} {
+		commands := func(executor *podmanPreflightExecutor) []string {
+			var lines []string
+			for _, command := range executor.seen {
+				if host != nil {
+					if command.Program != "ssh" {
+						t.Fatalf("program %q", command.Program)
+					}
+					if got := command.Args[len(command.Args)-2]; got != host.Destination {
+						t.Fatalf("destination %q", got)
+					}
+					lines = append(lines, strings.ReplaceAll(UnwrappedRemoteLine(command.Args[len(command.Args)-1]), "'", ""))
+				} else {
+					lines = append(lines, command.Program+" "+strings.Join(command.Args, " "))
+				}
+			}
+			return lines
+		}
+		observe := newPodmanPreflightExecutor(stopped, broken)
+		status, err := AppleContainerRuntimeStatus(host, observe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Kind != AppleContainerStatusStopped {
+			t.Fatalf("status = %+v", status)
+		}
+		status, err = AppleContainerRuntimeStatus(host, observe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (AppleContainerStatus{Kind: AppleContainerStatusBroken, Status: 64, Detail: "Error: Unknown option --format"}); status != want {
+			t.Fatalf("status = %+v", status)
+		}
+		brokenInstall := newPodmanPreflightExecutor(broken)
+		if _, err := EnsureAppleContainerRuntime(host, brokenInstall); err == nil || !strings.Contains(err.Error(), "status 64") {
+			t.Fatalf("ensure on a broken install: %v", err)
+		}
+		if got := commands(brokenInstall); !slices.Equal(got, []string{"container system status --format json"}) {
+			t.Fatalf("commands = %q", got)
+		}
+
+		start := newPodmanPreflightExecutor(stopped, podmanOutput(""), podmanOutput(running))
+		runtime, err := EnsureAppleContainerRuntime(host, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime != AppleContainerRuntimeStarted {
+			t.Fatalf("runtime = %v", runtime)
+		}
+		if got := commands(start); !slices.Equal(got, []string{
+			"container system status --format json",
+			"container system start --enable-kernel-install",
+			"container system status --format json",
+		}) {
+			t.Fatalf("commands = %q", got)
+		}
+	}
+	unreachable := newPodmanPreflightExecutor(core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: Connection closed")})
+	if _, err := AppleContainerRuntimeStatus(&remote, unreachable); err == nil {
+		t.Fatal("an unreachable SSH host answered the status probe")
+	}
+}
+
 func TestAWaiterForTheAppleContainerGateStopsWhenCancelled(t *testing.T) {
 	var cancelled atomic.Bool
 	checked := make(chan struct{}, 1)
@@ -278,7 +346,7 @@ func TestAWaiterForTheAppleContainerGateStopsWhenCancelled(t *testing.T) {
 	waiter := make(chan struct{})
 	go func() {
 		defer close(waiter)
-		_, err := EnsureAppleContainerRuntime(executor)
+		_, err := EnsureAppleContainerRuntime(nil, executor)
 		result <- err
 	}()
 

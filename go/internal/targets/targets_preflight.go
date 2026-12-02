@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -120,16 +123,63 @@ func VerifyLocalDocker(executor core.CommandExecutor) (ContainerPreflight, error
 	return verifyDocker(nil, executor)
 }
 
-var appleContainerEnsure sync.Mutex
+var localAppleContainerEnsure sync.Mutex
 
-// appleContainerRuntimeGate is the single gate shared by startup, launch
-// readiness, and image refresh. Tests hold it to stand in for a concurrent
-// caller.
-func appleContainerRuntimeGate() *sync.Mutex {
-	return &appleContainerEnsure
+// sshAppleContainerRuntimeGates holds one gate per SSH destination while any
+// caller holds it (Rust: a map of Weak references).
+var sshAppleContainerRuntimeGates struct {
+	sync.Mutex
+	gates map[string]weak.Pointer[sync.Mutex]
 }
 
-// AppleContainerRuntime is what ensuring Apple's local runtime did.
+func sshAppleContainerRuntimeGate(destination string) *sync.Mutex {
+	sshAppleContainerRuntimeGates.Lock()
+	defer sshAppleContainerRuntimeGates.Unlock()
+	if sshAppleContainerRuntimeGates.gates == nil {
+		sshAppleContainerRuntimeGates.gates = map[string]weak.Pointer[sync.Mutex]{}
+	}
+	gates := sshAppleContainerRuntimeGates.gates
+	maps.DeleteFunc(gates, func(_ string, gate weak.Pointer[sync.Mutex]) bool { return gate.Value() == nil })
+	if gate, ok := gates[destination]; ok {
+		if held := gate.Value(); held != nil {
+			return held
+		}
+	}
+	gate := &sync.Mutex{}
+	gates[destination] = weak.Make(gate)
+	return gate
+}
+
+// appleContainerRuntimeGate is the local gate. Tests hold it to stand in for
+// a concurrent caller.
+func appleContainerRuntimeGate() *sync.Mutex {
+	return &localAppleContainerEnsure
+}
+
+// appleContainerCommand builds the same probe locally or on the SSH host.
+func appleContainerCommand(ssh *core.SshTarget, args []string, purpose string) core.CommandSpec {
+	var command core.CommandSpec
+	if ssh != nil {
+		command = core.SSHValidationCommand(ssh, slices.Clone(args), purpose)
+	} else {
+		command = core.NewCommandSpec(args[0], args[1:]).WithPurpose(purpose)
+	}
+	return command.WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
+}
+
+func runAppleContainerCommand(ssh *core.SshTarget, args []string, purpose string, executor core.CommandExecutor) (core.CommandOutput, error) {
+	command := appleContainerCommand(ssh, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	if ssh != nil && output.Status == 255 {
+		return core.CommandOutput{}, fmt.Errorf("SSH failed on %s while trying to %s: %s", ssh.Destination, purpose, appleContainerOutput(&output))
+	}
+	return output, nil
+}
+
+// AppleContainerRuntime is what ensuring Apple's runtime did.
 type AppleContainerRuntime int
 
 const (
@@ -141,46 +191,44 @@ const (
 	AppleContainerRuntimeStarted
 )
 
-// EnsureAppleContainerRuntime ensures Apple's local container service is
-// running.
-//
-// Several launch surfaces can ask at once. One process-wide gate makes the
-// check and start one decision, so two callers cannot both try to register
-// the same launchd service. `--disable-kernel-install` keeps this unattended
-// path from prompting for, or silently downloading, Apple's default kernel;
-// the manual command documented for first-time setup remains interactive.
-func EnsureAppleContainerRuntime(executor core.CommandExecutor) (AppleContainerRuntime, error) {
-	// A launch can own this gate through the unbounded ProcessExecutor used by
-	// the options API. Daemon shutdown joins the cancellable startup and image
-	// refresh callers, so they must be able to leave while waiting for it.
+// EnsureAppleContainerRuntime serializes the check and start per host so
+// concurrent launches cannot both register the same service. The start flag
+// installs the default kernel if needed without prompting.
+func EnsureAppleContainerRuntime(ssh *core.SshTarget, executor core.CommandExecutor) (AppleContainerRuntime, error) {
+	gate := &localAppleContainerEnsure
+	if ssh != nil {
+		gate = sshAppleContainerRuntimeGate(ssh.Destination)
+	}
+	// Daemon shutdown can cancel a waiter even when a launch owns the gate.
 	backoff := time.Millisecond
 	for {
 		if executor.CancellationRequested() {
 			return 0, errors.New("operation cancelled while waiting to check Apple container runtime")
 		}
-		if appleContainerEnsure.TryLock() {
+		if gate.TryLock() {
 			break
 		}
 		time.Sleep(backoff)
 		backoff = min(backoff*2, 50*time.Millisecond)
 	}
-	defer appleContainerEnsure.Unlock()
+	defer gate.Unlock()
 	if executor.CancellationRequested() {
 		return 0, errors.New("operation cancelled while checking Apple container runtime")
 	}
 
-	status, err := AppleContainerRuntimeStatus(executor)
+	status, err := AppleContainerRuntimeStatus(ssh, executor)
 	if err != nil {
 		return 0, err
 	}
-	if status.Kind == AppleContainerStatusRunning {
+	switch status.Kind {
+	case AppleContainerStatusRunning:
 		return AppleContainerRuntimeRunning, nil
+	case AppleContainerStatusBroken:
+		return 0, fmt.Errorf("container system status failed with status %d: %s", status.Status, status.Detail)
 	}
 
-	start := core.NewCommandSpec("container", []string{"system", "start", "--disable-kernel-install"}).
-		WithPurpose("start Apple container runtime").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
-	output, err := executor.Execute(&start)
+	output, err := runAppleContainerCommand(ssh, []string{"container", "system", "start", "--enable-kernel-install"},
+		"start Apple container runtime", executor)
 	if err != nil {
 		return 0, err
 	}
@@ -188,64 +236,75 @@ func EnsureAppleContainerRuntime(executor core.CommandExecutor) (AppleContainerR
 		return 0, fmt.Errorf("container system start failed with status %d: %s", output.Status, appleContainerOutput(&output))
 	}
 
-	status, err = AppleContainerRuntimeStatus(executor)
+	status, err = AppleContainerRuntimeStatus(ssh, executor)
 	if err != nil {
 		return 0, err
 	}
-	if status.Kind == AppleContainerStatusRunning {
+	switch status.Kind {
+	case AppleContainerStatusRunning:
 		return AppleContainerRuntimeStarted, nil
+	case AppleContainerStatusStopped:
+		return 0, fmt.Errorf("Apple container service is still stopped after start: %s", status.Detail)
 	}
-	return 0, fmt.Errorf("container system status still failed after start with status %d: %s", status.Status, status.Detail)
+	return 0, fmt.Errorf("container system status failed after start with status %d: %s", status.Status, status.Detail)
 }
 
 // AppleContainerStatusKind names an AppleContainerStatus variant.
 type AppleContainerStatusKind int
 
 const (
-	// AppleContainerStatusRunning: the command exited with status 0.
 	AppleContainerStatusRunning AppleContainerStatusKind = iota
-	// AppleContainerStatusStopped: the command ran and exited nonzero, which
-	// is how it reports a stopped service.
 	AppleContainerStatusStopped
+	AppleContainerStatusBroken
 )
 
-// AppleContainerStatus is what `container system status` says about Apple's
-// local container service. One struct with a kind field: Status and Detail
-// are set for Stopped, Detail being whatever the command printed.
+// AppleContainerStatus is what `container system status --format json`
+// reports about the service. One struct with a kind field: Detail is set for
+// Stopped and Broken, Status only for Broken.
 type AppleContainerStatus struct {
 	Kind   AppleContainerStatusKind
 	Status int
 	Detail string
 }
 
-// AppleContainerRuntimeStatus asks whether Apple's local container service is
-// running, without changing anything.
-//
-// This is the one owner of that question. Callers that only need to know (the
-// launch options and the image refresher) use it alone; only
-// EnsureAppleContainerRuntime goes on to start the service. An error means
-// the answer is unknown: the command could not run, timed out, or was
-// cancelled.
-func AppleContainerRuntimeStatus(executor core.CommandExecutor) (AppleContainerStatus, error) {
-	status := core.NewCommandSpec("container", AppleContainerStatusProbe[1:]).
-		WithPurpose("check Apple container runtime").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
-	output, err := executor.Execute(&status)
+// AppleContainerRuntimeStatus observes the service without changing it. An
+// error means the service could not be queried, for example because SSH
+// failed or the probe timed out.
+func AppleContainerRuntimeStatus(ssh *core.SshTarget, executor core.CommandExecutor) (AppleContainerStatus, error) {
+	output, err := runAppleContainerCommand(ssh, AppleContainerStatusProbe[:], "check Apple container runtime", executor)
 	if err != nil {
 		return AppleContainerStatus{}, err
 	}
-	if output.Status == 0 {
-		return AppleContainerStatus{Kind: AppleContainerStatusRunning}, nil
+	// serde_json's Value indexing: any value but an object with a string
+	// `status` reads as no state.
+	var state *string
+	var report any
+	if json.Unmarshal(output.Stdout, &report) == nil {
+		if object, ok := report.(map[string]any); ok {
+			if text, ok := object["status"].(string); ok {
+				state = &text
+			}
+		}
 	}
-	return AppleContainerStatus{Kind: AppleContainerStatusStopped, Status: output.Status, Detail: appleContainerOutput(&output)}, nil
+	switch {
+	case output.Status == 0 && state != nil && *state == "running":
+		return AppleContainerStatus{Kind: AppleContainerStatusRunning}, nil
+	case output.Status != 0 && state != nil && (*state == "unregistered" || *state == "stopped"):
+		return AppleContainerStatus{Kind: AppleContainerStatusStopped, Detail: appleContainerOutput(&output)}, nil
+	}
+	return AppleContainerStatus{Kind: AppleContainerStatusBroken, Status: output.Status, Detail: appleContainerOutput(&output)}, nil
 }
 
 func appleContainerOutput(output *core.CommandOutput) string {
+	stdout, stderr := preflightLossy(output.Stdout), preflightLossy(output.Stderr)
 	var messages []string
-	for _, message := range []string{strings.TrimSpace(preflightLossy(output.Stdout)), strings.TrimSpace(preflightLossy(output.Stderr))} {
+	for _, message := range []string{strings.TrimSpace(stdout), strings.TrimSpace(stderr)} {
 		if message != "" {
 			messages = append(messages, message)
 		}
+	}
+	if len(messages) == 0 {
+		return stdout + stderr
 	}
 	return strings.Join(messages, "\n")
 }
@@ -269,106 +328,196 @@ var (
 	PreflightPlatformProbe     = [2]string{"uname", "-sm"}
 	AppleContainerMacosProbe   = [2]string{"sw_vers", "-productVersion"}
 	AppleContainerVersionProbe = [2]string{"container", "--version"}
-	AppleContainerStatusProbe  = [3]string{"container", "system", "status"}
+	AppleContainerStatusProbe  = [5]string{"container", "system", "status", "--format", "json"}
 )
 
-// AppleContainerPreflight is what a reachable Apple container host reported
-// about itself.
-type AppleContainerPreflight struct {
-	// MacosVersion is the macOS release, as `sw_vers -productVersion` prints
-	// it.
-	MacosVersion string
-	// Version is what `container --version` prints, when the CLI answers it.
-	Version string
+// ApplePlatformKind names an ApplePlatform variant.
+type ApplePlatformKind int
+
+const (
+	ApplePlatformLinux ApplePlatformKind = iota
+	ApplePlatformMacos
+	ApplePlatformOther
+)
+
+// ApplePlatform is the platform a host runs. One struct with a kind field:
+// Architecture and MajorVersion are set for Macos, Other for Other.
+type ApplePlatform struct {
+	Kind         ApplePlatformKind
+	Architecture string
+	MajorVersion uint32
+	Other        string
 }
 
-// VerifySSHAppleContainer verifies that an SSH host can run Apple
-// containers.
-//
-// Apple's `container` CLI drives a per-host VM disk image, so a session's
-// workspace lives on the SSH host exactly as a local one lives on this Mac.
-// There is no daemon socket to reach over a tunnel, which is why this target
-// exists as its own kind instead of a tunnel to a local runtime.
-//
-// Platform support comes first: a Linux host has no `container` command and
-// no reason to be told to install one.
-func VerifySSHAppleContainer(ssh *core.SshTarget, executor core.CommandExecutor) (AppleContainerPreflight, error) {
+func CurrentApplePlatform(executor core.CommandExecutor) ApplePlatform {
+	switch runtime.GOOS {
+	case "linux":
+		return ApplePlatform{Kind: ApplePlatformLinux}
+	case "darwin":
+	default:
+		// Rust's std::env::consts::OS, which spells every other platform as
+		// Go does.
+		return ApplePlatform{Kind: ApplePlatformOther, Other: runtime.GOOS}
+	}
+	var majorVersion uint32
+	command := appleContainerCommand(nil, AppleContainerMacosProbe[:], "detect macOS version")
+	if output, err := executor.Execute(&command); err == nil && output.Status == 0 {
+		if major, ok := macosMajorVersion(output.Stdout); ok {
+			majorVersion = major
+		}
+	}
+	return ApplePlatform{Kind: ApplePlatformMacos, Architecture: preflightRustArch(), MajorVersion: majorVersion}
+}
+
+// preflightRustArch is Rust's std::env::consts::ARCH.
+func preflightRustArch() string {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x86_64"
+	case "arm64":
+		return "aarch64"
+	case "386":
+		return "x86"
+	}
+	return runtime.GOARCH
+}
+
+func macosMajorVersion(output []byte) (uint32, bool) {
+	if !utf8.Valid(output) {
+		return 0, false
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(string(output)), ".")
+	return preflightParseU32(major)
+}
+
+// AppleContainerObservationKind names an AppleContainerObservation variant.
+type AppleContainerObservationKind int
+
+const (
+	AppleContainerObservationUnsupportedPlatform AppleContainerObservationKind = iota
+	AppleContainerObservationNotInstalled
+	AppleContainerObservationRunning
+	AppleContainerObservationStopped
+	AppleContainerObservationBroken
+)
+
+// AppleContainerObservation is what a host's Apple container installation
+// looks like. One struct with a kind field: Detail is set for
+// UnsupportedPlatform, NotInstalled and Broken, Version for Running, Status
+// for Broken.
+type AppleContainerObservation struct {
+	Kind    AppleContainerObservationKind
+	Detail  string
+	Version string
+	Status  int
+}
+
+func ObserveAppleContainer(platform *ApplePlatform, executor core.CommandExecutor) (AppleContainerObservation, error) {
+	return observeAppleContainerOnHost(platform, nil, executor)
+}
+
+func ObserveSSHAppleContainer(ssh *core.SshTarget, executor core.CommandExecutor) (AppleContainerObservation, error) {
 	if err := core.ValidateSSH(ssh); err != nil {
-		return AppleContainerPreflight{}, err
+		return AppleContainerObservation{}, err
 	}
-	destination := ssh.Destination
-	probe := func(args [2]string, purpose string) core.CommandSpec {
-		return core.SSHValidationCommand(ssh, []string{args[0], args[1]}, purpose).
-			WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
-	}
-	reported := func(command core.CommandSpec) (string, error) {
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return "", fmt.Errorf("Apple container preflight on %s could not run `%s`: %w", destination, command.Purpose, err)
-		}
-		if output.Status != 0 {
-			return "", fmt.Errorf("Apple container preflight failed on %s: `%s` exited with status %d: %s",
-				destination, command.Purpose, output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
-		}
-		return strings.TrimSpace(preflightLossy(output.Stdout)), nil
-	}
-
-	uname, err := reported(probe(PreflightPlatformProbe, "detect the Apple container host platform"))
+	output, err := runAppleContainerCommand(ssh, PreflightPlatformProbe[:], "detect the Apple container host platform", executor)
 	if err != nil {
-		return AppleContainerPreflight{}, err
-	}
-	platform, err := TargetPlatformParse(uname)
-	if err != nil {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: the host reported %s: %w",
-			destination, core.RustDebugString(uname), err)
-	}
-	if platform.Os != TargetOsDarwin {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: Apple container runs only on macOS, and this host reports %s.",
-			destination, core.RustDebugString(uname))
-	}
-	if platform.Architecture != "aarch64" {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: Apple container requires Apple silicon, and this host reports %s.",
-			destination, core.RustDebugString(uname))
-	}
-
-	macosVersion, err := reported(probe(AppleContainerMacosProbe, "detect the remote macOS release"))
-	if err != nil {
-		return AppleContainerPreflight{}, err
-	}
-	majorText, _, _ := strings.Cut(macosVersion, ".")
-	major, ok := preflightParseU32(majorText)
-	if !ok {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: `sw_vers -productVersion` printed %s",
-			destination, core.RustDebugString(macosVersion))
-	}
-	if major < AppleContainerMinimumMacos {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: Apple container requires macOS %d or newer, and this host runs %s.",
-			destination, AppleContainerMinimumMacos, macosVersion)
-	}
-
-	version, err := reported(probe(AppleContainerVersionProbe, "check the remote Apple container installation"))
-	if err != nil {
-		return AppleContainerPreflight{}, err
-	}
-	// `container system status` exits nonzero while the daemon is stopped, so
-	// it is checked for its status rather than its words.
-	status := core.SSHValidationCommand(ssh, AppleContainerStatusProbe[:], "check the remote Apple container daemon").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
-	output, err := executor.Execute(&status)
-	if err != nil {
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight on %s could not query the daemon: %w", destination, err)
+		return AppleContainerObservation{}, err
 	}
 	if output.Status != 0 {
-		var messages []string
-		for _, message := range []string{strings.TrimSpace(preflightLossy(output.Stdout)), strings.TrimSpace(preflightLossy(output.Stderr))} {
-			if message != "" {
-				messages = append(messages, message)
-			}
-		}
-		return AppleContainerPreflight{}, fmt.Errorf("Apple container preflight failed on %s: the Apple container daemon is not running (%s). Start it there with `container system start`.",
-			destination, strings.Join(messages, " "))
+		return AppleContainerObservation{}, fmt.Errorf("uname -sm failed with status %d: %s", output.Status, appleContainerOutput(&output))
 	}
-	return AppleContainerPreflight{MacosVersion: macosVersion, Version: version}, nil
+	uname := preflightLossy(output.Stdout)
+	platform, err := TargetPlatformParse(uname)
+	if err != nil {
+		return AppleContainerObservation{
+			Kind:   AppleContainerObservationUnsupportedPlatform,
+			Detail: fmt.Sprintf("%s reported %s: %v", ssh.Destination, core.RustDebugString(strings.TrimSpace(uname)), err),
+		}, nil
+	}
+	return ObserveSSHAppleContainerOnPlatform(ssh, platform, executor)
+}
+
+// ObserveSSHAppleContainerOnPlatform observes an SSH host whose platform the
+// caller has already probed.
+func ObserveSSHAppleContainerOnPlatform(ssh *core.SshTarget, platform TargetPlatform, executor core.CommandExecutor) (AppleContainerObservation, error) {
+	var host ApplePlatform
+	switch platform.Os {
+	case TargetOsLinux:
+		host = ApplePlatform{Kind: ApplePlatformLinux}
+	case TargetOsDarwin:
+		var majorVersion uint32
+		if platform.Architecture == "aarch64" {
+			output, err := runAppleContainerCommand(ssh, AppleContainerMacosProbe[:], "detect the remote macOS release", executor)
+			if err != nil {
+				return AppleContainerObservation{}, err
+			}
+			if output.Status != 0 {
+				return AppleContainerObservation{}, fmt.Errorf("sw_vers failed with status %d: %s", output.Status, appleContainerOutput(&output))
+			}
+			major, ok := macosMajorVersion(output.Stdout)
+			if !ok {
+				return AppleContainerObservation{}, fmt.Errorf("sw_vers printed an invalid macOS release: %s", appleContainerOutput(&output))
+			}
+			majorVersion = major
+		}
+		host = ApplePlatform{Kind: ApplePlatformMacos, Architecture: platform.Architecture, MajorVersion: majorVersion}
+	}
+	return observeAppleContainerOnHost(&host, ssh, executor)
+}
+
+func observeAppleContainerOnHost(platform *ApplePlatform, ssh *core.SshTarget, executor core.CommandExecutor) (AppleContainerObservation, error) {
+	var unsupported string
+	switch platform.Kind {
+	case ApplePlatformLinux:
+		unsupported = "macOS only"
+	case ApplePlatformOther:
+		unsupported = fmt.Sprintf("macOS only (current platform: %s)", platform.Other)
+	case ApplePlatformMacos:
+		if architecture, err := NormalizeArchitecture(platform.Architecture); err != nil || architecture != "aarch64" {
+			unsupported = "Apple container requires Apple silicon; Intel Macs are unsupported."
+		} else if platform.MajorVersion < AppleContainerMinimumMacos {
+			unsupported = fmt.Sprintf("Apple container requires macOS %d or newer (found %d).", AppleContainerMinimumMacos, platform.MajorVersion)
+		}
+	}
+	if unsupported != "" {
+		return AppleContainerObservation{Kind: AppleContainerObservationUnsupportedPlatform, Detail: unsupported}, nil
+	}
+
+	output, err := runAppleContainerCommand(ssh, AppleContainerVersionProbe[:], "check Apple container installation", executor)
+	switch {
+	case err != nil && ssh == nil && IsMissingCommand(err):
+		return AppleContainerObservation{Kind: AppleContainerObservationNotInstalled, Detail: preflightRootCause(err).Error()}, nil
+	case err != nil:
+		return AppleContainerObservation{}, err
+	case ssh != nil && output.Status == 127:
+		return AppleContainerObservation{Kind: AppleContainerObservationNotInstalled, Detail: appleContainerOutput(&output)}, nil
+	case output.Status != 0:
+		return AppleContainerObservation{Kind: AppleContainerObservationBroken, Status: output.Status, Detail: appleContainerOutput(&output)}, nil
+	}
+	version := strings.TrimSpace(preflightLossy(output.Stdout))
+	status, err := AppleContainerRuntimeStatus(ssh, executor)
+	if err != nil {
+		return AppleContainerObservation{}, err
+	}
+	switch status.Kind {
+	case AppleContainerStatusRunning:
+		return AppleContainerObservation{Kind: AppleContainerObservationRunning, Version: version}, nil
+	case AppleContainerStatusStopped:
+		return AppleContainerObservation{Kind: AppleContainerObservationStopped}, nil
+	}
+	return AppleContainerObservation{Kind: AppleContainerObservationBroken, Status: status.Status, Detail: status.Detail}, nil
+}
+
+// preflightRootCause is anyhow's root_cause: the innermost wrapped error.
+func preflightRootCause(err error) error {
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err
+		}
+		err = next
+	}
 }
 
 // preflightParseU32 is Rust's `str::parse::<u32>`: decimal digits with an

@@ -132,9 +132,6 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		commands = append(commands, core.NewCommandSpec("container", []string{"system", "status"}).
-			WithPurpose("check Apple container service").
-			WithStage(provisioning))
 		commands = append(commands, appleImagePrepareCommands(template.Container)...)
 		run, err := containerRun("container", template.Container, name, sessionID, additionalMounts, workspace)
 		if err != nil {

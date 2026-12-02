@@ -531,11 +531,11 @@ func TestPodmanContainersReapZombiesAndAppleContainersKeepTheirDefaults(t *testi
 
 	apple := mustProvisionPlan(t, containerTarget(core.TargetsTargetTemplateAppleContainer,
 		containerTemplate("ubuntu:24.04", core.ImagePullPolicyAuto, nil, core.TargetsPodmanWorkspaceStorage{})), nil, nil)
-	if apple.Commands[1].Args[0] != "run" {
-		t.Fatalf("%q", apple.Commands[1].Args)
+	if apple.Commands[0].Args[0] != "run" {
+		t.Fatalf("%q", apple.Commands[0].Args)
 	}
-	if slices.Contains(apple.Commands[1].Args, "--init") {
-		t.Fatalf("%q", apple.Commands[1].Args)
+	if slices.Contains(apple.Commands[0].Args, "--init") {
+		t.Fatalf("%q", apple.Commands[0].Args)
 	}
 }
 
