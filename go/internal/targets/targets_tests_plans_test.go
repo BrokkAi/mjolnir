@@ -1003,8 +1003,13 @@ func TestAppleAdditionalMountsUseReadOnlyBindFallback(t *testing.T) {
 	plan := mustProvisionPlan(t, containerTarget(core.TargetsTargetTemplateAppleContainer,
 		containerTemplate("ubuntu:24.04", core.ImagePullPolicyAuto, nil, core.TargetsPodmanWorkspaceStorage{})), mounts, nil)
 
-	if !containsWindow(plan.Commands[1].Args, "--mount", "type=bind,source=/Users/me/assets,target=/mnt/assets,readonly") {
-		t.Fatalf("%q", plan.Commands[1].Args)
+	index := slices.IndexFunc(plan.Commands, func(command core.CommandSpec) bool { return command.CreatesTarget })
+	if index < 0 {
+		t.Fatal("no command creates the target")
+	}
+	run := plan.Commands[index]
+	if !containsWindow(run.Args, "--mount", "type=bind,source=/Users/me/assets,target=/mnt/assets,readonly") {
+		t.Fatalf("%q", run.Args)
 	}
 }
 

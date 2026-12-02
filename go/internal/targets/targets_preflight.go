@@ -813,7 +813,7 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (Container
 		WithPurpose("check Docker daemon").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
 	if ssh != nil {
-		command = commandOverSSH(core.SshTrafficClassControl, command, ssh)
+		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {

@@ -111,7 +111,7 @@ mj_home_engine exec --user 0 "$container" sh -c 'set -eu; mkdir -p -- "$1"; chow
 `, core.EngineShellWords(engine))
 	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-container-home", locator.ContainerID})
 	if ssh != nil {
-		command = commandOverSSH(core.SshTrafficClassControl, command, ssh)
+		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 	}
 	command = command.WithPurpose("initialize session container home").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})

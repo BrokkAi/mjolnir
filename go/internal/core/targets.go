@@ -4104,6 +4104,56 @@ func (l TargetsTargetLocator) Equal(other TargetsTargetLocator) bool {
 	}
 }
 
+// ContainerEndpoint is the engine and host holding a container, borrowed
+// from its locator.
+type ContainerEndpoint struct {
+	Engine string
+	// SSH is the host the engine runs on; nil for this host.
+	SSH         *SshTarget
+	ContainerID string
+}
+
+// HostCommand runs a command on the engine's host.
+func (e ContainerEndpoint) HostCommand(class SshTrafficClass, command CommandSpec) CommandSpec {
+	if e.SSH != nil {
+		return CommandOverSSH(class, command, e.SSH)
+	}
+	return command
+}
+
+// CommandOverSSH moves a command to the remote host without losing its
+// input or lifecycle metadata.
+func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) CommandSpec {
+	remote := append([]string{command.Program}, command.Args...)
+	wrapped := SSHCommandOwned(class, ssh, remote)
+	command.Program = wrapped.Program
+	command.Args = wrapped.Args
+	// The wrapped command now opens an SSH session, so it is admitted and
+	// placed on a shared connection like any other.
+	command.SSHDestination = wrapped.SSHDestination
+	command.SSHSession = wrapped.SSHSession
+	return command
+}
+
+// ContainerEndpoint is the container this locator names and where its
+// engine runs; false for a target without one.
+func (l *TargetsTargetLocator) ContainerEndpoint() (ContainerEndpoint, bool) {
+	var ssh *SshTarget
+	switch l.Kind {
+	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
+	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshDocker, TargetsTargetLocatorSshAppleContainer,
+		TargetsTargetLocatorSshNitro:
+		ssh = l.SSH
+	default:
+		return ContainerEndpoint{}, false
+	}
+	engine, ok := l.ContainerEngine()
+	if !ok {
+		panic("container locator")
+	}
+	return ContainerEndpoint{Engine: engine, SSH: ssh, ContainerID: l.ContainerID}, true
+}
+
 // CPUAccounting: container placement includes borrowed workers: each can
 // survive its owner moving.
 func (l *TargetsTargetLocator) CPUAccounting() CpuAccountingMode {

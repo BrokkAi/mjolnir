@@ -128,37 +128,21 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 	if core.IsBorrowed(locator) {
 		return nil, nil
 	}
-	// Apple container keeps a stopped container, unlike a Podman or Docker
-	// one whose daemon restarts it, so it has no recovery plan; a remote
-	// Docker host recovers exactly as a local one does.
-	if locator.Kind == core.TargetsTargetLocatorSshDocker {
-		local, err := TargetRecoveryPlan(&core.TargetsTargetLocator{
-			Kind:        core.TargetsTargetLocatorLocalDocker,
-			ContainerID: locator.ContainerID,
-		}, sessionID)
-		if err != nil || local == nil {
-			return nil, err
-		}
-		ssh := locator.SSH
-		return &core.TargetRecoveryPlan{
-			Exists:    commandOverSSH(core.SshTrafficClassControl, local.Exists, ssh),
-			Inspect:   commandOverSSH(core.SshTrafficClassControl, local.Inspect, ssh),
-			Start:     commandOverSSH(core.SshTrafficClassControl, local.Start, ssh),
-			SessionID: local.SessionID,
-		}, nil
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		return nil, nil
 	}
-
-	containerID := locator.ContainerID
+	containerID := endpoint.ContainerID
 	var exists, inspect, start core.CommandSpec
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalPodman:
+	switch endpoint.Engine {
+	case "podman":
 		exists = core.NewCommandSpec("podman", []string{"container", "exists", containerID}).
 			WithPurpose("check for Mjolnir session container")
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
 		start = core.NewCommandSpec("podman", []string{"start", containerID}).
 			WithPurpose("start stopped Mjolnir session container")
-	case core.TargetsTargetLocatorLocalDocker:
+	case "docker":
 		exists = core.NewCommandSpec("sh", []string{
 			"-c",
 			`docker container inspect "$1" >/dev/null 2>&1 && exit 0; docker info >/dev/null 2>&1 && exit 1; exit 125`,
@@ -169,29 +153,21 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 			WithPurpose("inspect Mjolnir Docker session container")
 		start = core.NewCommandSpec("docker", []string{"start", containerID}).
 			WithPurpose("start stopped Mjolnir Docker session container")
-	case core.TargetsTargetLocatorSshPodman:
-		ssh := locator.SSH
-		exists = core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"podman", "container", "exists", containerID}).
-			WithPurpose("check for remote Mjolnir session container")
-		inspect = core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"podman", "container", "inspect", containerID}).
-			WithPurpose("inspect remote Mjolnir session container")
-		start = core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"podman", "start", containerID}).
-			WithPurpose("start stopped remote Mjolnir session container")
-	case core.TargetsTargetLocatorSshNitro:
-		// A retained sandbox stops when the host reboots or the unit dies,
-		// and the engine relaunches it from its retained disks, so it
-		// recovers exactly like Podman, through the engine on the host.
-		ssh := locator.SSH
-		exists = core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, []string{"container", "exists", containerID}).
+	case "container":
+		return nil, nil
+	case core.MicrovmEngine:
+		exists = core.EngineCommand(core.MicrovmEngine, []string{"container", "exists", containerID}).
 			WithPurpose("check for remote Mjolnir session sandbox")
-		inspect = core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, []string{"container", "inspect", containerID}).
+		inspect = core.EngineCommand(core.MicrovmEngine, []string{"container", "inspect", containerID}).
 			WithPurpose("inspect remote Mjolnir session sandbox")
-		start = core.SSHEngineCommand(core.SshTrafficClassControl, ssh, core.MicrovmEngine, []string{"start", containerID}).
+		start = core.EngineCommand(core.MicrovmEngine, []string{"start", containerID}).
 			WithPurpose("start stopped remote Mjolnir session sandbox")
 	default:
-		// SshAppleContainer, LocalBare, AppleContainer, AwsEc2 and SshBare.
-		return nil, nil
+		panic("unknown container engine")
 	}
+	exists = endpoint.HostCommand(core.SshTrafficClassControl, exists)
+	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
+	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
 	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Start: start, SessionID: sessionID}, nil
 }
 

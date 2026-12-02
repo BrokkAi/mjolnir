@@ -806,51 +806,18 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 				return err
 			}
 		}
-	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorAppleContainer:
-		var engine string
-		switch locator.Kind {
-		case core.TargetsTargetLocatorLocalPodman:
-			engine = "podman"
-		case core.TargetsTargetLocatorLocalDocker:
-			engine = "docker"
-		default:
-			engine = "container"
-		}
-		containerID := locator.ContainerID
-		launchInstalled := workerRoot + "/launch.json"
-		ownershipInstalled := workerRoot + "/ownership.json"
-		owned := []string{launchInstalled, ownershipInstalled, profileHome}
-		commands := []core.CommandSpec{
-			core.NewCommandSpec(engine, []string{"exec", containerID, "mkdir", "-p", workerRoot, profileHome}).
-				WithPurpose("create target worker directories"),
-			core.NewCommandSpec(engine, []string{"cp", launchConfig, containerID + ":" + launchInstalled}).
-				WithPurpose("upload worker launch configuration"),
-			core.NewCommandSpec(engine, []string{"cp", ownership, containerID + ":" + ownershipInstalled}).
-				WithPurpose("upload worker ownership marker"),
-			core.NewCommandSpec(engine, []string{"cp", profileStage + "/.", containerID + ":" + profileHome}).
-				WithPurpose("upload harness profile allowlist"),
-			core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, owned)).
-				WithPurpose("match uploaded files to the worker directory owner"),
-			core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "-R", "go-rwx", profileHome}).
-				WithPurpose("restrict harness profile permissions"),
-		}
-		for _, command := range commands {
-			if _, err := targets.ExecuteChecked(executor, command); err != nil {
-				return err
-			}
-		}
+		return nil
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		if err := InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths); err != nil {
-			return err
-		}
-	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker,
-		core.TargetsTargetLocatorSshAppleContainer, core.TargetsTargetLocatorSshNitro:
-		ssh, containerID := locator.SSH, locator.ContainerID
-		engine, ok := locator.ContainerEngine()
-		if !ok {
-			panic("matched a remote container target")
-		}
-		upload := core.RemoteUploadStaging + "/" + sessionID
+		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
+	}
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		panic("container locator")
+	}
+	engine, ssh, containerID := endpoint.Engine, endpoint.SSH, endpoint.ContainerID
+	upload := ""
+	if ssh != nil {
+		upload = core.RemoteUploadStaging + "/" + sessionID
 		if _, err := targets.ExecuteChecked(executor,
 			core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"mkdir", "-p", upload}).
 				WithPurpose("create remote upload staging")); err != nil {
@@ -865,7 +832,7 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			}
 		}
 		stagedProfile := upload + "/profile"
-		if locator.Kind == core.TargetsTargetLocatorSshNitro {
+		if engine == core.MicrovmEngine {
 			// A Nitro guest does not share its profile objects with the
 			// hypervisor account or another guest.
 			if err := uploadLegacyProfileArchive(executor, ssh, profileStage, stagedProfile, nil); err != nil {
@@ -874,31 +841,63 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		} else if err := uploadProfileArchive(executor, ssh, profileStage, stagedProfile, staged.SharedPaths); err != nil {
 			return err
 		}
-		launchInstalled := workerRoot + "/launch.json"
-		ownershipInstalled := workerRoot + "/ownership.json"
-		owned := []string{launchInstalled, ownershipInstalled, profileHome}
-		remote := [][]string{
-			{engine, "exec", containerID, "mkdir", "-p", workerRoot, profileHome},
-			{engine, "cp", upload + "/launch.json", containerID + ":" + launchInstalled},
-			{engine, "cp", upload + "/ownership.json", containerID + ":" + ownershipInstalled},
-			// Apple's `container cp` copies a relative `dir/.` as `dir`
-			// itself, nesting the profile one level too deep; only an
-			// absolute source copies the contents, as Docker and Podman do
-			// for either form. The staging path is home-relative.
-			{"sh", "-c", fmt.Sprintf(`exec %s cp "$HOME/$1/." "$2"`, core.EngineShellWords(engine)),
-				"mj-profile-copy", upload + "/profile", containerID + ":" + profileHome},
-			append([]string{engine}, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, owned)...),
-			{engine, "exec", containerID, "chmod", "-R", "go-rwx", profileHome},
-			{"rm", "-rf", "--", upload},
+	}
+
+	launchInstalled := workerRoot + "/launch.json"
+	ownershipInstalled := workerRoot + "/ownership.json"
+	copyInto := func(source, destination string) core.CommandSpec {
+		return core.NewCommandSpec(engine, []string{"cp", source, containerID + ":" + destination})
+	}
+	// Apple requires an absolute source for the contents-copy suffix `/.`.
+	// Resolve the home-relative staging path on the SSH host.
+	profileCopy := copyInto(profileStage+"/.", profileHome)
+	if ssh != nil {
+		profileCopy = core.NewCommandSpec("sh", []string{
+			"-c",
+			fmt.Sprintf(`exec %s cp "$HOME/$1/." "$2"`, core.EngineShellWords(engine)),
+			"mj-profile-copy",
+			upload + "/profile",
+			containerID + ":" + profileHome,
+		})
+	}
+	stagedFile := func(file, name string) string {
+		if ssh != nil {
+			return upload + "/" + name
 		}
-		// Staging removal stays a final success-only step, as before.
-		steps := make([]core.CommandStep, 0, len(remote))
-		for _, args := range remote {
-			steps = append(steps, core.NewCommandStep("install remote container worker", core.WithEngineArgv(args)))
+		return file
+	}
+	containerExec := func(args ...string) core.CommandSpec {
+		return core.NewCommandSpec(engine, append([]string{"exec", containerID}, args...))
+	}
+	commands := []core.CommandSpec{
+		containerExec("mkdir", "-p", workerRoot, profileHome).
+			WithPurpose("create target worker directories"),
+		copyInto(stagedFile(launchConfig, "launch.json"), launchInstalled).
+			WithPurpose("upload worker launch configuration"),
+		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
+			WithPurpose("upload worker ownership marker"),
+		profileCopy.WithPurpose("upload harness profile allowlist"),
+		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot,
+			[]string{launchInstalled, ownershipInstalled, profileHome})).
+			WithPurpose("match uploaded files to the worker directory owner"),
+		containerExec("chmod", "-R", "go-rwx", profileHome).
+			WithPurpose("restrict harness profile permissions"),
+	}
+	if ssh != nil {
+		// Remove the staging only after all install steps succeed.
+		commands = append(commands, core.NewCommandSpec("rm", []string{"-rf", "--", upload}))
+		steps := make([]core.CommandStep, 0, len(commands))
+		for _, command := range commands {
+			steps = append(steps, core.NewCommandStep("install remote container worker",
+				core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
 		}
-		if _, err := targets.ExecuteChecked(executor,
+		_, err := targets.ExecuteChecked(executor,
 			core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
-				WithPurpose("install remote container worker")); err != nil {
+				WithPurpose("install remote container worker"))
+		return err
+	}
+	for _, command := range commands {
+		if _, err := targets.ExecuteChecked(executor, command); err != nil {
 			return err
 		}
 	}

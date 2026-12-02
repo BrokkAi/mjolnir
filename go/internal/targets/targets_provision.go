@@ -69,35 +69,8 @@ func ProvisionPlanNamed(
 		}
 	}
 	workspace := core.ContainerWorkspaceRoot(containerWorkspace)
-	if len(additionalMounts) > 0 {
-		switch template.Kind {
-		case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateLocalDocker,
-			core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshPodman,
-			core.TargetsTargetTemplateSshDocker, core.TargetsTargetTemplateSshAppleContainer,
-			core.TargetsTargetTemplateSshNitro:
-		default:
-			return core.CommandPlan{}, errors.New("additional mounts require a container-backed target")
-		}
-	}
-	// Apple's `container` CLI drives the host's own VM disk image, so the
-	// remote plan is the local one with every command run over SSH; a remote
-	// Docker host provisions exactly as a local one does.
-	if template.Kind == core.TargetsTargetTemplateSshAppleContainer || template.Kind == core.TargetsTargetTemplateSshDocker {
-		if err := core.ValidateSSH(template.SSH); err != nil {
-			return core.CommandPlan{}, err
-		}
-		local := core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalDocker, Container: template.Container}
-		if template.Kind == core.TargetsTargetTemplateSshAppleContainer {
-			local.Kind = core.TargetsTargetTemplateAppleContainer
-		}
-		plan, err := ProvisionPlanNamed(&local, sessionID, bundle, additionalMounts, containerWorkspace, name, options)
-		if err != nil {
-			return core.CommandPlan{}, err
-		}
-		for i, command := range plan.Commands {
-			plan.Commands[i] = commandOverSSH(core.SshTrafficClassBulk, command, template.SSH)
-		}
-		return plan, nil
+	if _, container := template.ContainerEngine(); len(additionalMounts) > 0 && !container {
+		return core.CommandPlan{}, errors.New("additional mounts require a container-backed target")
 	}
 	var commands []core.CommandSpec
 	provisioning := core.ProvisionStage{Kind: core.ProvisionStageProvisioning}
@@ -118,29 +91,41 @@ func ProvisionPlanNamed(
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "podman", ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("podman"))...)
-	case core.TargetsTargetTemplateLocalDocker:
+	case core.TargetsTargetTemplateLocalDocker, core.TargetsTargetTemplateSshDocker,
+		core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshAppleContainer:
+		var ssh *core.SshTarget
+		if template.Kind == core.TargetsTargetTemplateSshDocker || template.Kind == core.TargetsTargetTemplateSshAppleContainer {
+			if err := core.ValidateSSH(template.SSH); err != nil {
+				return core.CommandPlan{}, err
+			}
+			ssh = template.SSH
+		}
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := dockerContainerRun(template.Container, name, sessionID, additionalMounts, workspace)
+		engine, ok := template.ContainerEngine()
+		if !ok {
+			panic("Docker or Apple container")
+		}
+		var run core.CommandSpec
+		var err error
+		if engine == "container" {
+			commands = append(commands, appleImagePrepareCommands(template.Container)...)
+			run, err = containerRun(engine, template.Container, name, sessionID, additionalMounts, workspace)
+		} else {
+			run, err = dockerContainerRun(template.Container, name, sessionID, additionalMounts, workspace)
+		}
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
 		commands = append(commands, run)
-		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "docker", ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("docker"))...)
-	case core.TargetsTargetTemplateAppleContainer:
-		if err := core.ValidateContainerTemplate(template.Container); err != nil {
-			return core.CommandPlan{}, err
+		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: engine, ContainerID: name}).Commands...)
+		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer(engine))...)
+		if ssh != nil {
+			for i, command := range commands {
+				commands[i] = core.CommandOverSSH(core.SshTrafficClassBulk, command, ssh)
+			}
 		}
-		commands = append(commands, appleImagePrepareCommands(template.Container)...)
-		run, err := containerRun("container", template.Container, name, sessionID, additionalMounts, workspace)
-		if err != nil {
-			return core.CommandPlan{}, err
-		}
-		commands = append(commands, run)
-		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "container", ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("container"))...)
 	case core.TargetsTargetTemplateSshBare:
 		ssh := template.SSH
 		if err := core.ValidateSSH(ssh); err != nil {
@@ -176,7 +161,7 @@ func ProvisionPlanNamed(
 		commands = append(commands, run...)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: core.MicrovmEngine, SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return commandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, args), ssh)
 		})...)
 	case core.TargetsTargetTemplateSshPodman:
 		ssh := template.SSH
@@ -193,7 +178,7 @@ func ProvisionPlanNamed(
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: "podman", SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return commandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, args), ssh)
 		})...)
 	default:
 		return core.CommandPlan{}, fmt.Errorf("unknown target kind %s", core.RustDebugString(string(template.Kind)))
@@ -346,7 +331,7 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 		remove = []string{"sh", "-c", script}
 	}
 	if ssh, remote := boundary.(ExecutionBoundarySsh); remote {
-		run = commandOverSSH(core.SshTrafficClassControl, run, ssh.SSH)
+		run = core.CommandOverSSH(core.SshTrafficClassControl, run, ssh.SSH)
 	}
 	return core.CommandPlan{
 		Description: description,
@@ -582,7 +567,7 @@ func runDockerAttachmentSmokeTest(ssh *core.SshTarget, container *core.TargetsCo
 	mount := core.AdditionalMount{Source: source.path, Destination: "/mnt/hel-overlay-smoke", Access: access}
 	atHost := func(command core.CommandSpec) core.CommandSpec {
 		if ssh != nil {
-			return commandOverSSH(core.SshTrafficClassControl, command, ssh)
+			return core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 		}
 		return command
 	}

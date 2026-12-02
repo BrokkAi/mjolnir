@@ -83,7 +83,7 @@ func InspectContainerStorage(locator *core.TargetsTargetLocator, attachments []c
 	command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
 		WithPurpose("inspect session container storage")
 	if ssh != nil {
-		command = commandOverSSH(core.SshTrafficClassControl, command, ssh)
+		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -781,20 +781,6 @@ func appleImagePrepareCommands(template *core.TargetsContainerTemplate) []core.C
 		panic("auto pull policy must resolve")
 	}
 	return []core.CommandSpec{command.WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})}
-}
-
-// commandOverSSH moves a command to the remote host without losing its input
-// or lifecycle metadata.
-func commandOverSSH(class core.SshTrafficClass, command core.CommandSpec, ssh *core.SshTarget) core.CommandSpec {
-	remote := append([]string{command.Program}, command.Args...)
-	wrapped := core.SSHCommandOwned(class, ssh, remote)
-	command.Program = wrapped.Program
-	command.Args = wrapped.Args
-	// The wrapped command now opens an SSH session, so it is admitted and
-	// placed on a shared connection like any other.
-	command.SSHDestination = wrapped.SSHDestination
-	command.SSHSession = wrapped.SSHSession
-	return command
 }
 
 func atBoundary(class core.SshTrafficClass, boundary ExecutionBoundary, args []string) core.CommandSpec {
