@@ -201,23 +201,12 @@ func retiredDestroyOrderWith(connection Queryer, sessionID string) ([]string, er
 }
 
 func DeleteRetiredHarnessSession(sessionID string) (bool, error) {
-	return retiredRemoveSession(sessionID, true)
-}
-
-// DeleteReclaimedRetiredHarnessSession: orphan recovery cleans up one
-// environment at a time. Leave the session addressable if it has more
-// environments or children to settle.
-func DeleteReclaimedRetiredHarnessSession(sessionID string) (bool, error) {
-	return retiredRemoveSession(sessionID, false)
-}
-
-func retiredRemoveSession(sessionID string, strict bool) (bool, error) {
 	return submitDatabaseWrite("delete retired-harness session", func(connection *Connection) (bool, error) {
-		return retiredRemoveSessionWith(connection, DatabasePath(), sessionID, strict)
+		return retiredRemoveSessionWith(connection, DatabasePath(), sessionID)
 	})
 }
 
-func retiredRemoveSessionWith(connection *Connection, path string, id string, strict bool) (bool, error) {
+func retiredRemoveSessionWith(connection *Connection, path string, id string) (bool, error) {
 	if err := core.ValidateID("session", id); err != nil {
 		return false, err
 	}
@@ -235,11 +224,8 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string, st
 		return false, err
 	}
 	if len(children) != 0 {
-		if strict {
-			return false, fmt.Errorf("cannot delete retired-harness session %s while it has child sessions: %s",
-				id, strings.Join(children, ", "))
-		}
-		return false, nil
+		return false, fmt.Errorf("cannot delete retired-harness session %s while it has child sessions: %s",
+			id, strings.Join(children, ", "))
 	}
 	var ownsEnvironment bool
 	if err := transaction.QueryRow(
@@ -248,10 +234,7 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string, st
 		return false, err
 	}
 	if ownsEnvironment {
-		if strict {
-			return false, fmt.Errorf("retired-harness session %s still owns an unreclaimed environment", id)
-		}
-		return false, nil
+		return false, fmt.Errorf("retired-harness session %s still owns an unreclaimed environment", id)
 	}
 	if _, err := transaction.Exec("DELETE FROM sessions WHERE session_id=?1", id); err != nil {
 		return false, err

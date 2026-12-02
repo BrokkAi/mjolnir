@@ -269,6 +269,32 @@ func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {
 	return loadMoveOperationWith(connection, sessionID)
 }
 
+// LoadMoveGrantedKeys lets explicit destroy still remove local credentials
+// when an old Move's recovery snapshot names an unsupported harness. Legacy
+// rows without grants have no local credential files.
+func LoadMoveGrantedKeys(sessionID string) ([]core.GrantedMoveKey, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var grants *string
+	err = connection.QueryRow(
+		"SELECT json_extract(operation_json, '$.granted_keys') FROM session_moves WHERE session_id=?1",
+		sessionID,
+	).Scan(&grants)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	keys := []core.GrantedMoveKey{}
+	if grants != nil {
+		if err := json.Unmarshal([]byte(*grants), &keys); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
+}
+
 // HasActiveInPlaceMove reports whether a durable in-place Move currently owns
 // sub-agent admission closed. A worker actor uses this before repairing a
 // closed gate on reconnect: an in-flight Move persists its phase before

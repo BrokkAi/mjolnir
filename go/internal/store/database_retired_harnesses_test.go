@@ -15,7 +15,7 @@ func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 	connection := dtMust(open(path))
 	defer connection.Close()
 
-	if dtMust(retiredRemoveSessionWith(connection, path, child.ID, true)) {
+	if dtMust(retiredRemoveSessionWith(connection, path, child.ID)) {
 		t.Fatal("a supported-harness child was removed")
 	}
 	if retired := dtMust(retiredReadSessions(connection, nil)); len(retired) != 0 {
@@ -59,22 +59,19 @@ func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 		t.Fatalf("child environment = %+v", retired[1].OwnedEnvironment)
 	}
 
-	_, err = retiredRemoveSessionWith(connection, path, parent.ID, true)
+	_, err = retiredRemoveSessionWith(connection, path, parent.ID)
 	if err == nil || !strings.Contains(err.Error(), child.ID) {
-		t.Fatalf("strict parent removal error = %v", err)
+		t.Fatalf("parent removal error = %v", err)
 	}
-	if dtMust(retiredRemoveSessionWith(connection, path, parent.ID, false)) {
-		t.Fatal("a parent with children was removed")
-	}
-	if !dtMust(retiredRemoveSessionWith(connection, path, child.ID, true)) {
+	if !dtMust(retiredRemoveSessionWith(connection, path, child.ID)) {
 		t.Fatal("the retired child was not removed")
 	}
-	_, err = retiredRemoveSessionWith(connection, path, parent.ID, true)
+	_, err = retiredRemoveSessionWith(connection, path, parent.ID)
 	if err == nil || !strings.Contains(err.Error(), "unreclaimed environment") {
 		t.Fatalf("unreclaimed removal error = %v", err)
 	}
 	dtExec(t, connection, "UPDATE environments SET phase='reclaimed' WHERE environment_id=?1", environment.ID)
-	if !dtMust(retiredRemoveSessionWith(connection, path, parent.ID, true)) {
+	if !dtMust(retiredRemoveSessionWith(connection, path, parent.ID)) {
 		t.Fatal("the retired parent was not removed")
 	}
 	if retired := dtMust(retiredReadSessions(connection, nil)); len(retired) != 0 {
