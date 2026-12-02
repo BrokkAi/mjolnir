@@ -176,17 +176,17 @@ func spawnBackgroundAsync[T any](
 // daemon: one listing plus one drafts query. The per-workspace snapshot this
 // replaced loaded the whole controller once per workspace for session
 // previews the manager never shows.
-func loadWorkspaceManagementEntries(ctx context.Context, daemonClient *client.DaemonClient) ([]tui.WorkspaceManagementEntry, error) {
+func loadWorkspaceManagementEntries(ctx context.Context, daemonClient *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs load_workspace_management_entries")
 }
 
 // workspaceManagementListings is the workspace list alone: names and
 // session counts, no drafts.
-func workspaceManagementListings(ctx context.Context, daemonClient *client.DaemonClient) ([]tui.WorkspaceManagementEntry, error) {
+func workspaceManagementListings(ctx context.Context, daemonClient *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs workspace_management_listings")
 }
 
-func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.DaemonClient, entries []tui.WorkspaceManagementEntry) error {
+func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.HttpDaemonClient, entries []tui.WorkspaceManagementEntry) error {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs fill_workspace_management_drafts")
 }
 
@@ -298,6 +298,19 @@ func spawnCancellableIOWithToken[T any](
 	toUpdate func(T, error) dashboardIoUpdate,
 ) (*atomic.Bool, *dashboardTask) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_cancellable_io_with_token")
+}
+
+// spawnCancellableHTTP runs HTTP work off the event loop, holding dashboard
+// exit as a cancellable operation; setting the returned flag abandons the
+// work and reports "operation cancelled".
+func spawnCancellableHTTP[T any](
+	tracker client.CriticalOperationTracker,
+	label string,
+	updates *core.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) *atomic.Bool {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_cancellable_http")
 }
 
 // spawnFirstRunSetup discovers and saves first-run configuration without

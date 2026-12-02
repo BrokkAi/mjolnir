@@ -67,6 +67,14 @@ func proofNonce() (string, error) {
 	return core.LowerHex(random), nil
 }
 
+func encodeSegment(segment string) (string, error) {
+	// The URL parser resolves dot segments even when percent-encoded.
+	if segment == "" || segment == "." || segment == ".." {
+		return "", errors.New("invalid API path segment")
+	}
+	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
+}
+
 func proofMAC(token, nonce string) hash.Hash {
 	mac := hmac.New(sha256.New, []byte(token))
 	mac.Write([]byte("mjolnir-http-api-identity-v1\x00"))

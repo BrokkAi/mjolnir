@@ -522,20 +522,6 @@ func (v *ImportedBundle) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), true)
 }
 
-type WorkspaceListing struct {
-	Workspace core.WorkspaceRecord `json:"workspace"`
-}
-
-func (v WorkspaceListing) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceListing
-	return daemonMarshalStruct(plain(v))
-}
-
-func (v *WorkspaceListing) UnmarshalJSON(data []byte) error {
-	type plain WorkspaceListing
-	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
 type SessionPreview struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
@@ -1626,10 +1612,6 @@ type DaemonActionInstallMbx struct {
 	Machine core.Machine `json:"machine"`
 }
 
-type DaemonActionPreflightNewSession struct {
-	Request NewSessionPreflightRequest `json:"request"`
-}
-
 type DaemonActionValidateProjectDirectory struct {
 	TargetID  string `json:"target_id"`
 	Directory string `json:"directory"`
@@ -1660,18 +1642,8 @@ type DaemonActionDiscoverSetup struct {
 	Machines []DaemonPair[string, core.Machine] `json:"machines"`
 }
 
-type DaemonActionCompletePath struct {
-	Host   core.CompletionHost `json:"host"`
-	Prefix string              `json:"prefix"`
-	Kind   core.CompletionKind `json:"kind"`
-}
-
 type DaemonActionCheckProjectDirectories struct {
 	Paths []string `json:"paths"`
-}
-
-type DaemonActionDiscoverProjects struct {
-	Request core.ProjectDiscoveryRequest `json:"request"`
 }
 
 type DaemonActionResolveContainerPath struct {
@@ -1793,52 +1765,11 @@ type DaemonActionWebViewerAccess struct{}
 
 type DaemonActionApiCredential struct{}
 
-// DaemonActionGitIdentity is the daemon host's Git commit author, which its sessions
-// inherit.
-type DaemonActionGitIdentity struct{}
-
-// DaemonActionSetGitIdentity writes the daemon host's global Git commit author.
-type DaemonActionSetGitIdentity struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-}
-
 type DaemonActionRecoverWebViewer struct {
 	Recovery WebViewerRecovery
 }
 
 type DaemonActionInspectWebListener struct{}
-
-type DaemonActionListWorkspaces struct{}
-
-// DaemonActionListWorkspaceDrafts is every workspace's detached drafts, without their
-// text: the workspace manager's details answer. Added in protocol 100.
-type DaemonActionListWorkspaceDrafts struct{}
-
-type DaemonActionCreateWorkspace struct {
-	Name string `json:"name"`
-}
-
-type DaemonActionRenameWorkspace struct {
-	WorkspaceID string `json:"workspace_id"`
-	Name        string `json:"name"`
-}
-
-type DaemonActionTouchWorkspace struct {
-	WorkspaceID string `json:"workspace_id"`
-}
-
-type DaemonActionCloseWorkspace struct {
-	WorkspaceID string `json:"workspace_id"`
-}
-
-type DaemonActionCancelWorkspaceClose struct {
-	WorkspaceID string `json:"workspace_id"`
-}
-
-type DaemonActionDeleteWorkspace struct {
-	WorkspaceID string `json:"workspace_id"`
-}
 
 // DaemonActionAttach takes or renews a client's attachment lease.
 type DaemonActionAttach struct {
@@ -1847,21 +1778,6 @@ type DaemonActionAttach struct {
 
 type DaemonActionDetach struct {
 	ClientID string `json:"client_id"`
-}
-
-type DaemonActionPersistReadReceipt struct {
-	ClientID    string `json:"client_id"`
-	WorkspaceID string `json:"workspace_id"`
-	SessionID   string `json:"session_id"`
-	Through     uint64 `json:"through"`
-}
-
-type DaemonActionPersistTerminalDraft struct {
-	ClientID  string                    `json:"client_id"`
-	SessionID string                    `json:"session_id"`
-	OwnerPid  uint32                    `json:"owner_pid"`
-	Revision  uint64                    `json:"revision"`
-	Draft     core.DetachedSessionDraft `json:"draft"`
 }
 
 type DaemonActionRecordAbandonedPrompt struct {
@@ -1927,21 +1843,6 @@ type DaemonActionMarkSessionTargetMissing struct {
 // suspend.
 type DaemonActionCheckpointSession struct {
 	SessionID string `json:"session_id"`
-}
-
-// DaemonActionProjectCatalog searches the user's SessionWiki index. An empty query lists
-// the most recent sessions.
-type DaemonActionProjectCatalog struct {
-	Refresh bool `json:"refresh"`
-	Retry   bool `json:"retry"`
-}
-
-type DaemonActionCreateProject struct {
-	Sources []string `json:"sources"`
-}
-
-type DaemonActionRemoveProject struct {
-	BundleID string `json:"bundle_id"`
 }
 
 // DaemonActionSessionTextSearch asks for the live sessions whose user or agent messages
@@ -2212,10 +2113,6 @@ type DaemonActionResumeSession struct {
 	Request ResumeSessionRequest
 }
 
-type DaemonActionPrepareMoveSession struct {
-	Selection core.MoveSelection
-}
-
 type DaemonActionMoveSession struct {
 	Request core.MoveSessionRequest
 }
@@ -2237,15 +2134,6 @@ type DaemonActionCancelLifecycle struct {
 	SessionID string `json:"session_id"`
 }
 
-type DaemonActionRecoverDraft struct {
-	DraftID string `json:"draft_id"`
-}
-
-type DaemonActionDiscardDrafts struct {
-	WorkspaceID string  `json:"workspace_id"`
-	DraftID     *string `json:"draft_id"`
-}
-
 type DaemonActionStop struct{}
 
 func (DaemonActionDismissNotification) isDaemonAction()            {}
@@ -2253,7 +2141,6 @@ func (DaemonActionProveIdentity) isDaemonAction()                  {}
 func (DaemonActionLoginTerminal) isDaemonAction()                  {}
 func (DaemonActionPreviewBuildCache) isDaemonAction()              {}
 func (DaemonActionInstallMbx) isDaemonAction()                     {}
-func (DaemonActionPreflightNewSession) isDaemonAction()            {}
 func (DaemonActionValidateProjectDirectory) isDaemonAction()       {}
 func (DaemonActionCheckpointArchiveSizes) isDaemonAction()         {}
 func (DaemonActionSaveSpinnerStyle) isDaemonAction()               {}
@@ -2262,9 +2149,7 @@ func (DaemonActionTestTarget) isDaemonAction()                     {}
 func (DaemonActionProfileLoginStatuses) isDaemonAction()           {}
 func (DaemonActionCheckAvailability) isDaemonAction()              {}
 func (DaemonActionDiscoverSetup) isDaemonAction()                  {}
-func (DaemonActionCompletePath) isDaemonAction()                   {}
 func (DaemonActionCheckProjectDirectories) isDaemonAction()        {}
-func (DaemonActionDiscoverProjects) isDaemonAction()               {}
 func (DaemonActionResolveContainerPath) isDaemonAction()           {}
 func (DaemonActionResolveSetupPath) isDaemonAction()               {}
 func (DaemonActionValidateMountSource) isDaemonAction()            {}
@@ -2290,22 +2175,10 @@ func (DaemonActionSessionProjectSource) isDaemonAction()           {}
 func (DaemonActionStatus) isDaemonAction()                         {}
 func (DaemonActionWebViewerAccess) isDaemonAction()                {}
 func (DaemonActionApiCredential) isDaemonAction()                  {}
-func (DaemonActionGitIdentity) isDaemonAction()                    {}
-func (DaemonActionSetGitIdentity) isDaemonAction()                 {}
 func (DaemonActionRecoverWebViewer) isDaemonAction()               {}
 func (DaemonActionInspectWebListener) isDaemonAction()             {}
-func (DaemonActionListWorkspaces) isDaemonAction()                 {}
-func (DaemonActionListWorkspaceDrafts) isDaemonAction()            {}
-func (DaemonActionCreateWorkspace) isDaemonAction()                {}
-func (DaemonActionRenameWorkspace) isDaemonAction()                {}
-func (DaemonActionTouchWorkspace) isDaemonAction()                 {}
-func (DaemonActionCloseWorkspace) isDaemonAction()                 {}
-func (DaemonActionCancelWorkspaceClose) isDaemonAction()           {}
-func (DaemonActionDeleteWorkspace) isDaemonAction()                {}
 func (DaemonActionAttach) isDaemonAction()                         {}
 func (DaemonActionDetach) isDaemonAction()                         {}
-func (DaemonActionPersistReadReceipt) isDaemonAction()             {}
-func (DaemonActionPersistTerminalDraft) isDaemonAction()           {}
 func (DaemonActionRecordAbandonedPrompt) isDaemonAction()          {}
 func (DaemonActionSaveSidebarSize) isDaemonAction()                {}
 func (DaemonActionSaveWorkspacePaneSizes) isDaemonAction()         {}
@@ -2317,9 +2190,6 @@ func (DaemonActionSetSessionWorkspace) isDaemonAction()            {}
 func (DaemonActionSetSessionContainerSettings) isDaemonAction()    {}
 func (DaemonActionMarkSessionTargetMissing) isDaemonAction()       {}
 func (DaemonActionCheckpointSession) isDaemonAction()              {}
-func (DaemonActionProjectCatalog) isDaemonAction()                 {}
-func (DaemonActionCreateProject) isDaemonAction()                  {}
-func (DaemonActionRemoveProject) isDaemonAction()                  {}
 func (DaemonActionSessionTextSearch) isDaemonAction()              {}
 func (DaemonActionScanRecovery) isDaemonAction()                   {}
 func (DaemonActionAdoptRecovery) isDaemonAction()                  {}
@@ -2364,14 +2234,11 @@ func (DaemonActionRestartSession) isDaemonAction()                 {}
 func (DaemonActionStartCreateSession) isDaemonAction()             {}
 func (DaemonActionWaitCreateSession) isDaemonAction()              {}
 func (DaemonActionResumeSession) isDaemonAction()                  {}
-func (DaemonActionPrepareMoveSession) isDaemonAction()             {}
 func (DaemonActionMoveSession) isDaemonAction()                    {}
 func (DaemonActionMoveSources) isDaemonAction()                    {}
 func (DaemonActionDestroyStoppedSession) isDaemonAction()          {}
 func (DaemonActionForceDestroySession) isDaemonAction()            {}
 func (DaemonActionCancelLifecycle) isDaemonAction()                {}
-func (DaemonActionRecoverDraft) isDaemonAction()                   {}
-func (DaemonActionDiscardDrafts) isDaemonAction()                  {}
 func (DaemonActionStop) isDaemonAction()                           {}
 
 func (v DaemonActionDismissNotification) MarshalJSON() ([]byte, error) {
@@ -2397,11 +2264,6 @@ func (v DaemonActionPreviewBuildCache) MarshalJSON() ([]byte, error) {
 func (v DaemonActionInstallMbx) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionInstallMbx
 	return daemonAdjacentStruct("action", "arguments", "install_mbx", plain(v))
-}
-
-func (v DaemonActionPreflightNewSession) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionPreflightNewSession
-	return daemonAdjacentStruct("action", "arguments", "preflight_new_session", plain(v))
 }
 
 func (v DaemonActionValidateProjectDirectory) MarshalJSON() ([]byte, error) {
@@ -2442,19 +2304,9 @@ func (v DaemonActionDiscoverSetup) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentStruct("action", "arguments", "discover_setup", plain(v))
 }
 
-func (v DaemonActionCompletePath) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCompletePath
-	return daemonAdjacentStruct("action", "arguments", "complete_path", plain(v))
-}
-
 func (v DaemonActionCheckProjectDirectories) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionCheckProjectDirectories
 	return daemonAdjacentStruct("action", "arguments", "check_project_directories", plain(v))
-}
-
-func (v DaemonActionDiscoverProjects) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionDiscoverProjects
-	return daemonAdjacentStruct("action", "arguments", "discover_projects", plain(v))
 }
 
 func (v DaemonActionResolveContainerPath) MarshalJSON() ([]byte, error) {
@@ -2565,59 +2417,12 @@ func (DaemonActionApiCredential) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "api_credential", nil)
 }
 
-func (DaemonActionGitIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "git_identity", nil)
-}
-
-func (v DaemonActionSetGitIdentity) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionSetGitIdentity
-	return daemonAdjacentStruct("action", "arguments", "set_git_identity", plain(v))
-}
-
 func (v DaemonActionRecoverWebViewer) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("action", "arguments", "recover_web_viewer", v.Recovery)
 }
 
 func (DaemonActionInspectWebListener) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "inspect_web_listener", nil)
-}
-
-func (DaemonActionListWorkspaces) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "list_workspaces", nil)
-}
-
-func (DaemonActionListWorkspaceDrafts) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("action", "arguments", "list_workspace_drafts", nil)
-}
-
-func (v DaemonActionCreateWorkspace) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCreateWorkspace
-	return daemonAdjacentStruct("action", "arguments", "create_workspace", plain(v))
-}
-
-func (v DaemonActionRenameWorkspace) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRenameWorkspace
-	return daemonAdjacentStruct("action", "arguments", "rename_workspace", plain(v))
-}
-
-func (v DaemonActionTouchWorkspace) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionTouchWorkspace
-	return daemonAdjacentStruct("action", "arguments", "touch_workspace", plain(v))
-}
-
-func (v DaemonActionCloseWorkspace) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCloseWorkspace
-	return daemonAdjacentStruct("action", "arguments", "close_workspace", plain(v))
-}
-
-func (v DaemonActionCancelWorkspaceClose) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCancelWorkspaceClose
-	return daemonAdjacentStruct("action", "arguments", "cancel_workspace_close", plain(v))
-}
-
-func (v DaemonActionDeleteWorkspace) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionDeleteWorkspace
-	return daemonAdjacentStruct("action", "arguments", "delete_workspace", plain(v))
 }
 
 func (v DaemonActionAttach) MarshalJSON() ([]byte, error) {
@@ -2628,16 +2433,6 @@ func (v DaemonActionAttach) MarshalJSON() ([]byte, error) {
 func (v DaemonActionDetach) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionDetach
 	return daemonAdjacentStruct("action", "arguments", "detach", plain(v))
-}
-
-func (v DaemonActionPersistReadReceipt) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionPersistReadReceipt
-	return daemonAdjacentStruct("action", "arguments", "persist_read_receipt", plain(v))
-}
-
-func (v DaemonActionPersistTerminalDraft) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionPersistTerminalDraft
-	return daemonAdjacentStruct("action", "arguments", "persist_terminal_draft", plain(v))
 }
 
 func (v DaemonActionRecordAbandonedPrompt) MarshalJSON() ([]byte, error) {
@@ -2693,21 +2488,6 @@ func (v DaemonActionMarkSessionTargetMissing) MarshalJSON() ([]byte, error) {
 func (v DaemonActionCheckpointSession) MarshalJSON() ([]byte, error) {
 	type plain DaemonActionCheckpointSession
 	return daemonAdjacentStruct("action", "arguments", "checkpoint_session", plain(v))
-}
-
-func (v DaemonActionProjectCatalog) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionProjectCatalog
-	return daemonAdjacentStruct("action", "arguments", "project_catalog", plain(v))
-}
-
-func (v DaemonActionCreateProject) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionCreateProject
-	return daemonAdjacentStruct("action", "arguments", "create_project", plain(v))
-}
-
-func (v DaemonActionRemoveProject) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRemoveProject
-	return daemonAdjacentStruct("action", "arguments", "remove_project", plain(v))
 }
 
 func (v DaemonActionSessionTextSearch) MarshalJSON() ([]byte, error) {
@@ -2920,10 +2700,6 @@ func (v DaemonActionResumeSession) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("action", "arguments", "resume_session", v.Request)
 }
 
-func (v DaemonActionPrepareMoveSession) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("action", "arguments", "prepare_move_session", v.Selection)
-}
-
 func (v DaemonActionMoveSession) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("action", "arguments", "move_session", v.Request)
 }
@@ -2948,16 +2724,6 @@ func (v DaemonActionCancelLifecycle) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentStruct("action", "arguments", "cancel_lifecycle", plain(v))
 }
 
-func (v DaemonActionRecoverDraft) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionRecoverDraft
-	return daemonAdjacentStruct("action", "arguments", "recover_draft", plain(v))
-}
-
-func (v DaemonActionDiscardDrafts) MarshalJSON() ([]byte, error) {
-	type plain DaemonActionDiscardDrafts
-	return daemonAdjacentStruct("action", "arguments", "discard_drafts", plain(v))
-}
-
 func (DaemonActionStop) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentJSON("action", "arguments", "stop", nil)
 }
@@ -2970,7 +2736,6 @@ var daemonActionVariantNames = []string{
 	"login_terminal",
 	"preview_build_cache",
 	"install_mbx",
-	"preflight_new_session",
 	"validate_project_directory",
 	"checkpoint_archive_sizes",
 	"save_spinner_style",
@@ -2979,9 +2744,7 @@ var daemonActionVariantNames = []string{
 	"profile_login_statuses",
 	"check_availability",
 	"discover_setup",
-	"complete_path",
 	"check_project_directories",
-	"discover_projects",
 	"resolve_container_path",
 	"resolve_setup_path",
 	"validate_mount_source",
@@ -3007,22 +2770,10 @@ var daemonActionVariantNames = []string{
 	"status",
 	"web_viewer_access",
 	"api_credential",
-	"git_identity",
-	"set_git_identity",
 	"recover_web_viewer",
 	"inspect_web_listener",
-	"list_workspaces",
-	"list_workspace_drafts",
-	"create_workspace",
-	"rename_workspace",
-	"touch_workspace",
-	"close_workspace",
-	"cancel_workspace_close",
-	"delete_workspace",
 	"attach",
 	"detach",
-	"persist_read_receipt",
-	"persist_terminal_draft",
 	"record_abandoned_prompt",
 	"save_sidebar_size",
 	"save_workspace_pane_sizes",
@@ -3034,9 +2785,6 @@ var daemonActionVariantNames = []string{
 	"set_session_container_settings",
 	"mark_session_target_missing",
 	"checkpoint_session",
-	"project_catalog",
-	"create_project",
-	"remove_project",
 	"session_text_search",
 	"scan_recovery",
 	"adopt_recovery",
@@ -3081,14 +2829,11 @@ var daemonActionVariantNames = []string{
 	"start_create_session",
 	"wait_create_session",
 	"resume_session",
-	"prepare_move_session",
 	"move_session",
 	"move_sources",
 	"destroy_stopped_session",
 	"force_destroy_session",
 	"cancel_lifecycle",
-	"recover_draft",
-	"discard_drafts",
 	"stop",
 }
 
@@ -3110,8 +2855,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return daemonStructVariant[DaemonActionPreviewBuildCache, DaemonAction](body, "arguments")
 	case "install_mbx":
 		return daemonStructVariant[DaemonActionInstallMbx, DaemonAction](body, "arguments")
-	case "preflight_new_session":
-		return daemonStructVariant[DaemonActionPreflightNewSession, DaemonAction](body, "arguments")
 	case "validate_project_directory":
 		return daemonStructVariant[DaemonActionValidateProjectDirectory, DaemonAction](body, "arguments")
 	case "checkpoint_archive_sizes":
@@ -3128,12 +2871,8 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return DaemonActionCheckAvailability{}, nil
 	case "discover_setup":
 		return daemonStructVariant[DaemonActionDiscoverSetup, DaemonAction](body, "arguments")
-	case "complete_path":
-		return daemonStructVariant[DaemonActionCompletePath, DaemonAction](body, "arguments")
 	case "check_project_directories":
 		return daemonStructVariant[DaemonActionCheckProjectDirectories, DaemonAction](body, "arguments")
-	case "discover_projects":
-		return daemonStructVariant[DaemonActionDiscoverProjects, DaemonAction](body, "arguments")
 	case "resolve_container_path":
 		return daemonStructVariant[DaemonActionResolveContainerPath, DaemonAction](body, "arguments")
 	case "resolve_setup_path":
@@ -3184,10 +2923,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return DaemonActionWebViewerAccess{}, nil
 	case "api_credential":
 		return DaemonActionApiCredential{}, nil
-	case "git_identity":
-		return DaemonActionGitIdentity{}, nil
-	case "set_git_identity":
-		return daemonStructVariant[DaemonActionSetGitIdentity, DaemonAction](body, "arguments")
 	case "recover_web_viewer":
 		var v DaemonActionRecoverWebViewer
 		if err := daemonDecodeRequired(body, "arguments", &v.Recovery); err != nil {
@@ -3196,30 +2931,10 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return v, nil
 	case "inspect_web_listener":
 		return DaemonActionInspectWebListener{}, nil
-	case "list_workspaces":
-		return DaemonActionListWorkspaces{}, nil
-	case "list_workspace_drafts":
-		return DaemonActionListWorkspaceDrafts{}, nil
-	case "create_workspace":
-		return daemonStructVariant[DaemonActionCreateWorkspace, DaemonAction](body, "arguments")
-	case "rename_workspace":
-		return daemonStructVariant[DaemonActionRenameWorkspace, DaemonAction](body, "arguments")
-	case "touch_workspace":
-		return daemonStructVariant[DaemonActionTouchWorkspace, DaemonAction](body, "arguments")
-	case "close_workspace":
-		return daemonStructVariant[DaemonActionCloseWorkspace, DaemonAction](body, "arguments")
-	case "cancel_workspace_close":
-		return daemonStructVariant[DaemonActionCancelWorkspaceClose, DaemonAction](body, "arguments")
-	case "delete_workspace":
-		return daemonStructVariant[DaemonActionDeleteWorkspace, DaemonAction](body, "arguments")
 	case "attach":
 		return daemonStructVariant[DaemonActionAttach, DaemonAction](body, "arguments")
 	case "detach":
 		return daemonStructVariant[DaemonActionDetach, DaemonAction](body, "arguments")
-	case "persist_read_receipt":
-		return daemonStructVariant[DaemonActionPersistReadReceipt, DaemonAction](body, "arguments")
-	case "persist_terminal_draft":
-		return daemonStructVariant[DaemonActionPersistTerminalDraft, DaemonAction](body, "arguments")
 	case "record_abandoned_prompt":
 		return daemonStructVariant[DaemonActionRecordAbandonedPrompt, DaemonAction](body, "arguments")
 	case "save_sidebar_size":
@@ -3242,12 +2957,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return daemonStructVariant[DaemonActionMarkSessionTargetMissing, DaemonAction](body, "arguments")
 	case "checkpoint_session":
 		return daemonStructVariant[DaemonActionCheckpointSession, DaemonAction](body, "arguments")
-	case "project_catalog":
-		return daemonStructVariant[DaemonActionProjectCatalog, DaemonAction](body, "arguments")
-	case "create_project":
-		return daemonStructVariant[DaemonActionCreateProject, DaemonAction](body, "arguments")
-	case "remove_project":
-		return daemonStructVariant[DaemonActionRemoveProject, DaemonAction](body, "arguments")
 	case "session_text_search":
 		return daemonStructVariant[DaemonActionSessionTextSearch, DaemonAction](body, "arguments")
 	case "scan_recovery":
@@ -3356,12 +3065,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 			return nil, err
 		}
 		return v, nil
-	case "prepare_move_session":
-		var v DaemonActionPrepareMoveSession
-		if err := daemonDecodeRequired(body, "arguments", &v.Selection); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "move_session":
 		var v DaemonActionMoveSession
 		if err := daemonDecodeRequired(body, "arguments", &v.Request); err != nil {
@@ -3376,10 +3079,6 @@ func UnmarshalDaemonActionJSON(data []byte) (DaemonAction, error) {
 		return daemonStructVariant[DaemonActionForceDestroySession, DaemonAction](body, "arguments")
 	case "cancel_lifecycle":
 		return daemonStructVariant[DaemonActionCancelLifecycle, DaemonAction](body, "arguments")
-	case "recover_draft":
-		return daemonStructVariant[DaemonActionRecoverDraft, DaemonAction](body, "arguments")
-	case "discard_drafts":
-		return daemonStructVariant[DaemonActionDiscardDrafts, DaemonAction](body, "arguments")
 	case "stop":
 		return DaemonActionStop{}, nil
 	}
@@ -3556,16 +3255,8 @@ type DaemonReplyNewSessionPreflight struct {
 	Preflight PreflightNew
 }
 
-type DaemonReplyPathCompletion struct {
-	Completion core.PathCompletion
-}
-
 type DaemonReplyProjectDirectories struct {
 	Directories []DaemonPair[string, bool]
-}
-
-type DaemonReplyProjectDiscovery struct {
-	Discovery core.ProjectDiscovery
 }
 
 type DaemonReplyResolvedPath struct {
@@ -3663,38 +3354,12 @@ type DaemonReplyApiCredential struct {
 	Token string
 }
 
-type DaemonReplyGitIdentity struct {
-	Identity GitIdentity
-}
-
 type DaemonReplyWebListeners struct {
 	Processes []WebListenerProcess
 }
 
 type DaemonReplySubagentOptions struct {
 	Options core.SubagentOptions
-}
-
-type DaemonReplyWorkspaces struct {
-	Workspaces []WorkspaceListing
-}
-
-type DaemonReplyWorkspace struct {
-	Workspace core.WorkspaceRecord
-}
-
-type DaemonReplyWorkspaceDrafts struct {
-	Drafts []WorkspaceDrafts
-}
-
-type DaemonReplyRecoveredDraft struct {
-	SessionID string `json:"session_id"`
-	Text      string `json:"text"`
-	Revision  *int64 `json:"revision"`
-}
-
-type DaemonReplyCount struct {
-	Count uint64
 }
 
 type DaemonReplyHostCapacity struct {
@@ -3783,10 +3448,6 @@ type DaemonReplySuspendPreflight struct {
 	Preflight core.SuspendPreflight
 }
 
-type DaemonReplyMovePreparation struct {
-	Preparation core.MovePreparation
-}
-
 type DaemonReplyMoveOutcome struct {
 	Outcome core.MoveOutcome
 }
@@ -3809,14 +3470,6 @@ type DaemonReplyOptionalSessionState struct {
 
 type DaemonReplyRecoveryScan struct {
 	Scan core.RecoveryScan
-}
-
-type DaemonReplyProjectCatalog struct {
-	View core.ProjectCatalogView
-}
-
-type DaemonReplyProjectCreated struct {
-	Project core.SavedProject
 }
 
 type DaemonReplySessionTextMatches struct {
@@ -3848,9 +3501,7 @@ func (DaemonReplyCheckpointArchiveSizes) isDaemonReply()          {}
 func (DaemonReplySetupDiscovery) isDaemonReply()                  {}
 func (DaemonReplyProfileLoginStatuses) isDaemonReply()            {}
 func (DaemonReplyNewSessionPreflight) isDaemonReply()             {}
-func (DaemonReplyPathCompletion) isDaemonReply()                  {}
 func (DaemonReplyProjectDirectories) isDaemonReply()              {}
-func (DaemonReplyProjectDiscovery) isDaemonReply()                {}
 func (DaemonReplyResolvedPath) isDaemonReply()                    {}
 func (DaemonReplyMountValidation) isDaemonReply()                 {}
 func (DaemonReplySessionMountValidation) isDaemonReply()          {}
@@ -3874,14 +3525,8 @@ func (DaemonReplyProjectSource) isDaemonReply()                   {}
 func (DaemonReplyStatus) isDaemonReply()                          {}
 func (DaemonReplyWebViewerAccess) isDaemonReply()                 {}
 func (DaemonReplyApiCredential) isDaemonReply()                   {}
-func (DaemonReplyGitIdentity) isDaemonReply()                     {}
 func (DaemonReplyWebListeners) isDaemonReply()                    {}
 func (DaemonReplySubagentOptions) isDaemonReply()                 {}
-func (DaemonReplyWorkspaces) isDaemonReply()                      {}
-func (DaemonReplyWorkspace) isDaemonReply()                       {}
-func (DaemonReplyWorkspaceDrafts) isDaemonReply()                 {}
-func (DaemonReplyRecoveredDraft) isDaemonReply()                  {}
-func (DaemonReplyCount) isDaemonReply()                           {}
 func (DaemonReplyHostCapacity) isDaemonReply()                    {}
 func (DaemonReplySnapshot) isDaemonReply()                        {}
 func (DaemonReplyDashboardStartup) isDaemonReply()                {}
@@ -3902,15 +3547,12 @@ func (DaemonReplyReplyChunk) isDaemonReply()                      {}
 func (DaemonReplyRegisteredSession) isDaemonReply()               {}
 func (DaemonReplyContainerUpgradePreview) isDaemonReply()         {}
 func (DaemonReplySuspendPreflight) isDaemonReply()                {}
-func (DaemonReplyMovePreparation) isDaemonReply()                 {}
 func (DaemonReplyMoveOutcome) isDaemonReply()                     {}
 func (DaemonReplyMoveSources) isDaemonReply()                     {}
 func (DaemonReplyOrdinal) isDaemonReply()                         {}
 func (DaemonReplyText) isDaemonReply()                            {}
 func (DaemonReplyOptionalSessionState) isDaemonReply()            {}
 func (DaemonReplyRecoveryScan) isDaemonReply()                    {}
-func (DaemonReplyProjectCatalog) isDaemonReply()                  {}
-func (DaemonReplyProjectCreated) isDaemonReply()                  {}
 func (DaemonReplySessionTextMatches) isDaemonReply()              {}
 func (DaemonReplyPromptWithdrawn) isDaemonReply()                 {}
 func (DaemonReplyStartupPromptIdentityConflict) isDaemonReply()   {}
@@ -3959,16 +3601,8 @@ func (v DaemonReplyNewSessionPreflight) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "new_session_preflight", v.Preflight)
 }
 
-func (v DaemonReplyPathCompletion) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "path_completion", v.Completion)
-}
-
 func (v DaemonReplyProjectDirectories) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "project_directories", v.Directories)
-}
-
-func (v DaemonReplyProjectDiscovery) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "project_discovery", v.Discovery)
 }
 
 func (v DaemonReplyResolvedPath) MarshalJSON() ([]byte, error) {
@@ -4063,37 +3697,12 @@ func (v DaemonReplyApiCredential) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "api_credential", v.Token)
 }
 
-func (v DaemonReplyGitIdentity) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "git_identity", v.Identity)
-}
-
 func (v DaemonReplyWebListeners) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "web_listeners", v.Processes)
 }
 
 func (v DaemonReplySubagentOptions) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "subagent_options", v.Options)
-}
-
-func (v DaemonReplyWorkspaces) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "workspaces", v.Workspaces)
-}
-
-func (v DaemonReplyWorkspace) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "workspace", v.Workspace)
-}
-
-func (v DaemonReplyWorkspaceDrafts) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "workspace_drafts", v.Drafts)
-}
-
-func (v DaemonReplyRecoveredDraft) MarshalJSON() ([]byte, error) {
-	type plain DaemonReplyRecoveredDraft
-	return daemonAdjacentStruct("reply", "value", "recovered_draft", plain(v))
-}
-
-func (v DaemonReplyCount) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "count", v.Count)
 }
 
 func (v DaemonReplyHostCapacity) MarshalJSON() ([]byte, error) {
@@ -4168,10 +3777,6 @@ func (v DaemonReplySuspendPreflight) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "suspend_preflight", v.Preflight)
 }
 
-func (v DaemonReplyMovePreparation) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "move_preparation", v.Preparation)
-}
-
 func (v DaemonReplyMoveOutcome) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "move_outcome", v.Outcome)
 }
@@ -4194,14 +3799,6 @@ func (v DaemonReplyOptionalSessionState) MarshalJSON() ([]byte, error) {
 
 func (v DaemonReplyRecoveryScan) MarshalJSON() ([]byte, error) {
 	return daemonAdjacentValue("reply", "value", "recovery_scan", v.Scan)
-}
-
-func (v DaemonReplyProjectCatalog) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "project_catalog", v.View)
-}
-
-func (v DaemonReplyProjectCreated) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("reply", "value", "project_created", v.Project)
 }
 
 func (v DaemonReplySessionTextMatches) MarshalJSON() ([]byte, error) {
@@ -4238,9 +3835,7 @@ var daemonReplyVariantNames = []string{
 	"setup_discovery",
 	"profile_login_statuses",
 	"new_session_preflight",
-	"path_completion",
 	"project_directories",
-	"project_discovery",
 	"resolved_path",
 	"mount_validation",
 	"session_mount_validation",
@@ -4264,14 +3859,8 @@ var daemonReplyVariantNames = []string{
 	"status",
 	"web_viewer_access",
 	"api_credential",
-	"git_identity",
 	"web_listeners",
 	"subagent_options",
-	"workspaces",
-	"workspace",
-	"workspace_drafts",
-	"recovered_draft",
-	"count",
 	"host_capacity",
 	"snapshot",
 	"dashboard_startup",
@@ -4292,15 +3881,12 @@ var daemonReplyVariantNames = []string{
 	"registered_session",
 	"container_upgrade_preview",
 	"suspend_preflight",
-	"move_preparation",
 	"move_outcome",
 	"move_sources",
 	"ordinal",
 	"text",
 	"optional_session_state",
 	"recovery_scan",
-	"project_catalog",
-	"project_created",
 	"session_text_matches",
 	"prompt_withdrawn",
 	"startup_prompt_identity_conflict",
@@ -4366,21 +3952,9 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 			return nil, err
 		}
 		return v, nil
-	case "path_completion":
-		var v DaemonReplyPathCompletion
-		if err := daemonDecodeRequired(body, "value", &v.Completion); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "project_directories":
 		var v DaemonReplyProjectDirectories
 		if err := daemonDecodeRequired(body, "value", &v.Directories); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "project_discovery":
-		var v DaemonReplyProjectDiscovery
-		if err := daemonDecodeRequired(body, "value", &v.Discovery); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -4514,12 +4088,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 			return nil, err
 		}
 		return v, nil
-	case "git_identity":
-		var v DaemonReplyGitIdentity
-		if err := daemonDecodeRequired(body, "value", &v.Identity); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "web_listeners":
 		var v DaemonReplyWebListeners
 		if err := daemonDecodeRequired(body, "value", &v.Processes); err != nil {
@@ -4529,32 +4097,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 	case "subagent_options":
 		var v DaemonReplySubagentOptions
 		if err := daemonDecodeRequired(body, "value", &v.Options); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "workspaces":
-		var v DaemonReplyWorkspaces
-		if err := daemonDecodeRequired(body, "value", &v.Workspaces); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "workspace":
-		var v DaemonReplyWorkspace
-		if err := daemonDecodeRequired(body, "value", &v.Workspace); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "workspace_drafts":
-		var v DaemonReplyWorkspaceDrafts
-		if err := daemonDecodeRequired(body, "value", &v.Drafts); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "recovered_draft":
-		return daemonStructVariant[DaemonReplyRecoveredDraft, DaemonReply](body, "value")
-	case "count":
-		var v DaemonReplyCount
-		if err := daemonDecodeRequired(body, "value", &v.Count); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -4674,12 +4216,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 			return nil, err
 		}
 		return v, nil
-	case "move_preparation":
-		var v DaemonReplyMovePreparation
-		if err := daemonDecodeRequired(body, "value", &v.Preparation); err != nil {
-			return nil, err
-		}
-		return v, nil
 	case "move_outcome":
 		var v DaemonReplyMoveOutcome
 		if err := daemonDecodeRequired(body, "value", &v.Outcome); err != nil {
@@ -4713,18 +4249,6 @@ func UnmarshalDaemonReplyJSON(data []byte) (DaemonReply, error) {
 	case "recovery_scan":
 		var v DaemonReplyRecoveryScan
 		if err := daemonDecodeRequired(body, "value", &v.Scan); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "project_catalog":
-		var v DaemonReplyProjectCatalog
-		if err := daemonDecodeRequired(body, "value", &v.View); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "project_created":
-		var v DaemonReplyProjectCreated
-		if err := daemonDecodeRequired(body, "value", &v.Project); err != nil {
 			return nil, err
 		}
 		return v, nil
@@ -5830,20 +5354,6 @@ func (c *DaemonClient) InspectWebListener(ctx context.Context) ([]WebListenerPro
 	return matched.Processes, err
 }
 
-func (c *DaemonClient) ListWorkspaces(ctx context.Context) ([]WorkspaceListing, error) {
-	reply, err := c.Request(ctx, DaemonActionListWorkspaces{})
-	matched, err := daemonExpect[DaemonReplyWorkspaces](reply, err, "unexpected daemon workspace reply")
-	return matched.Workspaces, err
-}
-
-// ListWorkspaceDrafts is every workspace's detached drafts, without their
-// text.
-func (c *DaemonClient) ListWorkspaceDrafts(ctx context.Context) ([]WorkspaceDrafts, error) {
-	reply, err := c.Request(ctx, DaemonActionListWorkspaceDrafts{})
-	matched, err := daemonExpect[DaemonReplyWorkspaceDrafts](reply, err, "unexpected daemon workspace-drafts reply")
-	return matched.Drafts, err
-}
-
 // HostCapacity is the capacity service's latest reading of every host and
 // fleet. This reads what the daemon holds and never probes.
 func (c *DaemonClient) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
@@ -5876,18 +5386,6 @@ func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []stri
 	return daemonExpectDone(reply, err, "unexpected probe-quota reply")
 }
 
-func (c *DaemonClient) GitIdentity(ctx context.Context) (GitIdentity, error) {
-	reply, err := c.Request(ctx, DaemonActionGitIdentity{})
-	matched, err := daemonExpect[DaemonReplyGitIdentity](reply, err, "unexpected git-identity reply")
-	return matched.Identity, err
-}
-
-func (c *DaemonClient) SetGitIdentity(ctx context.Context, name, email string) (GitIdentity, error) {
-	reply, err := c.Request(ctx, DaemonActionSetGitIdentity{Name: name, Email: email})
-	matched, err := daemonExpect[DaemonReplyGitIdentity](reply, err, "unexpected set-git-identity reply")
-	return matched.Identity, err
-}
-
 func (c *DaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {
 	reply, err := c.Request(ctx, DaemonActionRenameProfile{OldID: oldID, NewID: newID})
 	return daemonExpectDone(reply, err, "unexpected rename-profile reply")
@@ -5898,37 +5396,6 @@ func (c *DaemonClient) RenameTarget(ctx context.Context, oldID, newID string) er
 	return daemonExpectDone(reply, err, "unexpected rename-target reply")
 }
 
-func (c *DaemonClient) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
-	reply, err := c.Request(ctx, DaemonActionCreateWorkspace{Name: name})
-	matched, err := daemonExpect[DaemonReplyWorkspace](reply, err, "unexpected create-workspace reply")
-	return matched.Workspace, err
-}
-
-func (c *DaemonClient) RenameWorkspace(ctx context.Context, workspaceID, name string) error {
-	reply, err := c.Request(ctx, DaemonActionRenameWorkspace{WorkspaceID: workspaceID, Name: name})
-	return daemonExpectDone(reply, err, "unexpected rename-workspace reply")
-}
-
-func (c *DaemonClient) TouchWorkspace(ctx context.Context, workspaceID string) error {
-	reply, err := c.Request(ctx, DaemonActionTouchWorkspace{WorkspaceID: workspaceID})
-	return daemonExpectDone(reply, err, "unexpected touch-workspace reply")
-}
-
-func (c *DaemonClient) CancelWorkspaceClose(ctx context.Context, workspaceID string) error {
-	reply, err := c.Request(ctx, DaemonActionCancelWorkspaceClose{WorkspaceID: workspaceID})
-	return daemonExpectDone(reply, err, "unexpected cancel workspace close reply:")
-}
-
-func (c *DaemonClient) CloseWorkspace(ctx context.Context, workspaceID string) error {
-	reply, err := c.Request(ctx, DaemonActionCloseWorkspace{WorkspaceID: workspaceID})
-	return daemonExpectDone(reply, err, "unexpected close workspace reply:")
-}
-
-func (c *DaemonClient) DeleteWorkspace(ctx context.Context, workspaceID string) error {
-	reply, err := c.Request(ctx, DaemonActionDeleteWorkspace{WorkspaceID: workspaceID})
-	return daemonExpectDone(reply, err, "unexpected delete-workspace reply")
-}
-
 func (c *DaemonClient) Attach(ctx context.Context, clientID string) error {
 	reply, err := c.Request(ctx, DaemonActionAttach{ClientID: clientID})
 	return daemonExpectDone(reply, err, "unexpected attach reply")
@@ -5937,27 +5404,6 @@ func (c *DaemonClient) Attach(ctx context.Context, clientID string) error {
 func (c *DaemonClient) Detach(ctx context.Context, clientID string) error {
 	reply, err := c.Request(ctx, DaemonActionDetach{ClientID: clientID})
 	return daemonExpectDone(reply, err, "unexpected detach reply")
-}
-
-func (c *DaemonClient) PersistReadReceipt(ctx context.Context, clientID, workspaceID, sessionID string, through uint64) (uint64, error) {
-	reply, err := c.Request(ctx, DaemonActionPersistReadReceipt{
-		ClientID: clientID, WorkspaceID: workspaceID, SessionID: sessionID, Through: through,
-	})
-	matched, err := daemonExpect[DaemonReplyOrdinal](reply, err, "unexpected read-receipt reply")
-	return matched.Ordinal, err
-}
-
-func (c *DaemonClient) PersistTerminalDraft(
-	ctx context.Context,
-	clientID, sessionID string,
-	ownerPid uint32,
-	revision uint64,
-	draft core.DetachedSessionDraft,
-) error {
-	reply, err := c.Request(ctx, DaemonActionPersistTerminalDraft{
-		ClientID: clientID, SessionID: sessionID, OwnerPid: ownerPid, Revision: revision, Draft: draft,
-	})
-	return daemonExpectDone(reply, err, "unexpected terminal-draft reply")
 }
 
 // RecordAbandonedPrompt persists a prompt the user abandoned in the chat
@@ -6045,24 +5491,6 @@ func (c *DaemonClient) MarkSessionTargetMissing(ctx context.Context, sessionID, 
 	reply, err := c.Request(ctx, DaemonActionMarkSessionTargetMissing{SessionID: sessionID, Detail: detail, UpdatedAt: updatedAt})
 	matched, err := daemonExpect[DaemonReplyOptionalSessionState](reply, err, "unexpected target-missing reply")
 	return matched.State, err
-}
-
-// ProjectCatalog reads the project catalog the daemon keeps.
-func (c *DaemonClient) ProjectCatalog(ctx context.Context, refresh, retry bool) (core.ProjectCatalogView, error) {
-	reply, err := c.Request(ctx, DaemonActionProjectCatalog{Refresh: refresh, Retry: retry})
-	matched, err := daemonExpect[DaemonReplyProjectCatalog](reply, err, "unexpected project catalog reply:")
-	return matched.View, err
-}
-
-func (c *DaemonClient) CreateProject(ctx context.Context, sources []string) (core.SavedProject, error) {
-	reply, err := c.Request(ctx, DaemonActionCreateProject{Sources: sources})
-	matched, err := daemonExpect[DaemonReplyProjectCreated](reply, err, "unexpected project creation reply:")
-	return matched.Project, err
-}
-
-func (c *DaemonClient) RemoveProject(ctx context.Context, bundleID string) error {
-	reply, err := c.Request(ctx, DaemonActionRemoveProject{BundleID: bundleID})
-	return daemonExpectDone(reply, err, "unexpected project removal reply:")
 }
 
 func (c *DaemonClient) requestWithoutReconnect(ctx context.Context, action DaemonAction) (DaemonReply, error) {
@@ -6499,36 +5927,9 @@ func (c *DaemonClient) CancelLifecycle(ctx context.Context, sessionID string) er
 	return daemonExpectDone(reply, err, "unexpected cancel-lifecycle reply")
 }
 
-// RecoverDraft fetches a detached draft: its session, text and revision.
-// The destination terminal save retires the source.
-func (c *DaemonClient) RecoverDraft(ctx context.Context, draftID string) (string, string, *int64, error) {
-	reply, err := c.Request(ctx, DaemonActionRecoverDraft{DraftID: draftID})
-	matched, err := daemonExpect[DaemonReplyRecoveredDraft](reply, err, "unexpected recover-draft reply")
-	return matched.SessionID, matched.Text, matched.Revision, err
-}
-
-// DiscardDrafts discards one detached draft of a workspace, or all of them
-// when draftID is nil, and returns how many it discarded.
-func (c *DaemonClient) DiscardDrafts(ctx context.Context, workspaceID string, draftID *string) (uint64, error) {
-	reply, err := c.Request(ctx, DaemonActionDiscardDrafts{WorkspaceID: workspaceID, DraftID: draftID})
-	matched, err := daemonExpect[DaemonReplyCount](reply, err, "unexpected discard-drafts reply")
-	return matched.Count, err
-}
-
 func (c *DaemonClient) Stop(ctx context.Context) error {
 	reply, err := c.Request(ctx, DaemonActionStop{})
 	return daemonExpectDone(reply, err, "unexpected stop reply")
-}
-
-func (c *DaemonClient) PrepareMoveSession(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
-	reply, err := c.Request(ctx, DaemonActionPrepareMoveSession{Selection: selection})
-	if err != nil {
-		return core.MovePreparation{}, err
-	}
-	if matched, ok := reply.(DaemonReplyMovePreparation); ok {
-		return matched.Preparation, nil
-	}
-	return core.MovePreparation{}, errors.New("daemon returned an unexpected move preparation reply")
 }
 
 func (c *DaemonClient) MoveSources(ctx context.Context, sessionID string, cleanupOperationID *string) ([]core.RetainedMoveSource, error) {
@@ -6754,7 +6155,7 @@ const (
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
 	// ProtocolVersion: attachments, reviews, task stops, container
 	// upgrades, and wiki actions use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 1
+	ProtocolVersion = preHTTPSessionActionsProtocol + 2
 	// RemovedCheckpointMessage is the guidance for clients sending the
 	// removed checkpoint action.
 	RemovedCheckpointMessage = "The checkpoint action was removed; suspend saves the session."
@@ -6784,15 +6185,12 @@ const (
 // which uses dedicated connections. Closing one or handing off the daemon
 // cancels it; interrupted installs can be rerun.
 func DaemonActionIsCancellableMachineAction(action DaemonAction) bool {
-	if preflight, ok := action.(DaemonActionPreflightNewSession); ok && len(preflight.Request.RemoteRepairs) > 0 {
-		return false
-	}
 	switch action.(type) {
 	case DaemonActionInstallMbx, DaemonActionPreviewBuildCache, DaemonActionCheckpointArchiveSizes,
 		DaemonActionTestTarget, DaemonActionProfileLoginStatuses,
-		DaemonActionDiscoverSetup, DaemonActionPreflightNewSession, DaemonActionSuspendPreflight,
+		DaemonActionDiscoverSetup, DaemonActionSuspendPreflight,
 		DaemonActionValidateProjectDirectory,
-		DaemonActionCompletePath, DaemonActionCheckProjectDirectories, DaemonActionDiscoverProjects,
+		DaemonActionCheckProjectDirectories,
 		DaemonActionResolveContainerPath, DaemonActionResolveSetupPath, DaemonActionValidateMountSource,
 		DaemonActionValidateSessionMounts:
 		return true

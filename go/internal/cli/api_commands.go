@@ -1637,7 +1637,11 @@ func quickBundleForDirectory(ctx context.Context, directory string) (string, err
 		return "", err
 	}
 	defer daemon.Close()
-	created, err := daemon.CreateProject(ctx, []string{directory})
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return "", err
+	}
+	created, err := api.CreateProject(ctx, []string{directory})
 	if err != nil {
 		return "", err
 	}

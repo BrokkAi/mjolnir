@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -67,14 +66,6 @@ type StopBackgroundTaskRequest struct {
 func (v *StopBackgroundTaskRequest) UnmarshalJSON(data []byte) error {
 	type plain StopBackgroundTaskRequest
 	return daemonDecodeStruct(data, (*plain)(v), true)
-}
-
-func encodeSegment(segment string) (string, error) {
-	// The URL parser resolves dot segments even when percent-encoded.
-	if segment == "" || segment == "." || segment == ".." {
-		return "", errors.New("invalid API path segment")
-	}
-	return strings.ReplaceAll(core.FormURLEncode(segment), "+", "%20"), nil
 }
 
 func sessionPath(id, suffix string) (string, error) {
