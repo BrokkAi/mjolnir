@@ -546,7 +546,11 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 			if outcome.err != nil {
 				return outcome.err
 			}
-			return outcome.response.Body.Close()
+			// Read the acknowledgement before returning: the daemon holds
+			// the import's admission until it has written it.
+			defer outcome.response.Body.Close()
+			_, err = io.Copy(io.Discard, outcome.response.Body)
+			return err
 		}
 	}
 	done := make(chan error, 1)
@@ -597,7 +601,7 @@ func (s eofSignal) Read([]byte) (int, error) {
 func terminalWaitError(err error) error {
 	var failure *HttpApiError
 	if errors.As(err, &failure) {
-		if failure.IsHandoff() {
+		if failure.Status == http.StatusServiceUnavailable {
 			return fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 		}
 		return DaemonRefusal{Message: failure.Message}

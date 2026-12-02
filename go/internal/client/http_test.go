@@ -291,6 +291,47 @@ func TestImportRewindsAfterExplicitHandoffAndRefreshesTheEndpoint(t *testing.T) 
 	}
 }
 
+func TestCreateWaitDistinguishesShutdownFromCreationFailure(t *testing.T) {
+	listener := httpTestListen(t)
+	client, reconnects := httpTestReconnectingClient(t, listener, nil)
+	serverDone := httpTestServe(func() error {
+		for _, answer := range []struct{ status, body string }{
+			{httpTestUnavailable, `{"error":"the server is shutting down"}`},
+			{"500 Internal Server Error", `{"error":"checkout failed"}`},
+		} {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				return err
+			}
+			if request.line != "POST /api/v1/sessions/session-1/create/wait HTTP/1.1" {
+				request.conn.Close()
+				return fmt.Errorf("request line %q", request.line)
+			}
+			if err := httpTestRespond(request, answer.status, answer.body); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	shutdown := client.WaitCreateSession(ctx, "session-1")
+	if !errors.As(shutdown, new(DaemonTransportLost)) {
+		t.Fatalf("shutdown %v is not a lost transport", shutdown)
+	}
+	failed := client.WaitCreateSession(ctx, "session-1")
+	if !errors.As(failed, new(DaemonRefusal)) {
+		t.Fatalf("failure %v is not a refusal", failed)
+	}
+	if failed.Error() != "checkout failed" {
+		t.Fatalf("failure %q", failed.Error())
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+	if count := reconnects.Load(); count != 0 {
+		t.Fatalf("%d reconnect probes", count)
+	}
+}
+
 func TestAttachmentRenewalAndDetachReturnWithoutReconnectingDuringHandoff(t *testing.T) {
 	initial := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, initial, nil)
