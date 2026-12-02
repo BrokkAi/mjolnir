@@ -6,8 +6,10 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 )
 
@@ -15,6 +17,15 @@ type RetryAssessment struct {
 	CommandID string       `json:"command_id"`
 	Ordinal   uint64       `json:"ordinal"`
 	Evidence  TurnEvidence `json:"evidence"`
+}
+
+// UnmarshalJSON requires every field, as serde does.
+func (a *RetryAssessment) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[RetryAssessment](), "command_id", "ordinal", "evidence"); err != nil {
+		return err
+	}
+	type plain RetryAssessment
+	return json.Unmarshal(data, (*plain)(a))
 }
 
 // CapacityStopReason: read-only compatibility with capacity completions
@@ -27,6 +38,16 @@ type CapacityRetry struct {
 	CommandID string `json:"command_id"`
 	// Retained internally across the retry turn to advance its backoff.
 	Submitted bool `json:"submitted"`
+}
+
+// UnmarshalJSON requires the fields serde requires; submitted defaults to
+// false.
+func (r *CapacityRetry) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[CapacityRetry](), "attempt", "retry_at_ms", "command_id"); err != nil {
+		return err
+	}
+	type plain CapacityRetry
+	return json.Unmarshal(data, (*plain)(r))
 }
 
 func NewCapacityRetry(attempt uint32, ordinal uint64, nowMs int64) CapacityRetry {
