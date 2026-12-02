@@ -380,8 +380,11 @@ func openWithPort(
 			return nil, fmt.Errorf("SSH daemon tunnel exited (%s): %s", daemonExitStatus(exited), strings.Join(shown, "\n"))
 		case fresh != nil:
 			// The daemon was replaced after discovery: the new endpoint is
-			// the state change that restarts the tunnel.
-			if err := lease.Terminate(ctx); err != nil {
+			// the state change that restarts the tunnel. Rust drops the
+			// lease on both paths, releasing the child and the client log.
+			err := lease.Terminate(ctx)
+			lease.Close()
+			if err != nil {
 				return nil, err
 			}
 			endpoint = *fresh
