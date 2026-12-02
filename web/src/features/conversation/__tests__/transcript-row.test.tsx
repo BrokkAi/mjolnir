@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserTranscriptEntry } from '../../../api/types';
 import { entryKey } from '../../../stores/useTranscriptStore';
@@ -20,7 +20,11 @@ vi.mock('../../../components/MarkdownContent', () => ({
 
 import { entry } from '../../../test-utils';
 import { sameTranscriptRowProps, TranscriptRow } from '../TranscriptRow';
-import { formatClock } from '../format';
+import { TranscriptDayProvider } from '../TranscriptTimestamp';
+
+const datedOptions = {
+  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+} as const;
 
 function Harness({ rows, streamingKey }: { rows: BrowserTranscriptEntry[]; streamingKey?: string }) {
   const release = useCallback(() => {}, []);
@@ -45,6 +49,23 @@ function Harness({ rows, streamingKey }: { rows: BrowserTranscriptEntry[]; strea
 afterEach(cleanup);
 
 describe('TranscriptRow', () => {
+  it('adds the local date when an open transcript passes midnight', () => {
+    vi.useFakeTimers();
+    try {
+      const recordedAt = new Date(2026, 10, 14, 23, 30);
+      vi.setSystemTime(new Date(2026, 10, 14, 23, 59, 59));
+      const row = entry(1, { role: 'agent', recorded_at_ms: recordedAt.getTime() });
+      const { container } = render(<TranscriptDayProvider><Harness rows={[row]} /></TranscriptDayProvider>);
+      const timestamp = container.querySelector('time');
+      expect(timestamp?.textContent).toBe(recordedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      act(() => vi.advanceTimersByTime(1000));
+      expect(timestamp).toHaveTextContent(recordedAt.toLocaleString([], datedOptions));
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('opens and closes a message receipt, releasing follow only before opening', () => {
     const onBeforeExpand = vi.fn();
     const recordedAt = 1700000000000;
@@ -54,7 +75,7 @@ describe('TranscriptRow', () => {
     const button = within(receipt).getByRole('button');
     expect(button).toHaveAttribute('aria-expanded', 'false');
     expect(button).toHaveTextContent('From a child');
-    expect(button).toHaveTextContent(formatClock(recordedAt)!);
+    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString([], datedOptions));
     expect(receipt).toHaveTextContent('←');
     expect(screen.queryByText('**mail body**')).not.toBeInTheDocument();
     fireEvent.click(button);
@@ -80,7 +101,7 @@ describe('TranscriptRow', () => {
     render(<TranscriptRow entry={system} sessionId="s1" isStreaming={false} onBeforeExpand={onBeforeExpand} />);
     const button = screen.getByRole('button', { name: /Mailbox event/ });
     expect(button).toHaveAttribute('aria-expanded', 'false');
-    expect(button).toHaveTextContent(formatClock(recordedAt)!);
+    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString([], datedOptions));
     expect(screen.queryByText('Mailbox events:')).not.toBeInTheDocument();
     expect(screen.queryByText('private body')).not.toBeInTheDocument();
     fireEvent.click(button);
