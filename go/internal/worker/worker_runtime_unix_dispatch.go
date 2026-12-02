@@ -1508,9 +1508,7 @@ func dispatchPending(relay *RelayCell, commands *commandChannel, inFlight map[st
 	if err := dispatchUserShells(relay, userShells); err != nil {
 		return err
 	}
-	guard := relay.Lock()
-	pending, err := guard.ClaimPendingCommandsUpTo(sessionConfigured, len(permits))
-	guard.Unlock()
+	pending, err := claimPendingForDispatch(relay, sessionConfigured, len(permits))
 	if err != nil {
 		return err
 	}
@@ -1527,12 +1525,7 @@ func dispatchPending(relay *RelayCell, commands *commandChannel, inFlight map[st
 	}
 	for _, claimed := range pending {
 		if _, checkpoint := claimed.Command.(core.RelayCommandBeginCheckpoint); checkpoint {
-			guard := relay.Lock()
-			_, err := guard.RecordCheckpointReady(claimed.CommandID)
-			guard.Unlock()
-			if err != nil {
-				return err
-			}
+			// Ready since the hold that claimed it: claimPendingForDispatch.
 			continue
 		}
 		command := acpCommand(&claimed)
@@ -1576,6 +1569,40 @@ func dispatchPending(relay *RelayCell, commands *commandChannel, inFlight map[st
 		inFlight[claimed.CommandID] = claimed.Command
 	}
 	return nil
+}
+
+// claimPendingForDispatch claims the commands dispatchPending hands on and,
+// under the same hold of the relay, records the readiness of a checkpoint
+// barrier the claim admitted. A barrier never leaves the relay: it is ready
+// as soon as it is admitted.
+//
+// Rust's dispatch_pending takes the relay twice for this, once to claim and
+// once for record_checkpoint_ready, with no await point between the two, so
+// no task on the coordinator's thread runs in between; on the current-thread
+// runtime of its tests that is every task. A goroutine can take the relay
+// between any two holds. It would find the barrier admitted but not ready,
+// and a dropped connection cancelling the barrier there
+// (releaseCheckpointBarriers) would make the readiness record fail and stop
+// the coordinator. One hold leaves no such state to find.
+//
+// An admitted barrier is the sole claimable command
+// (ClaimPendingCommandsUpTo), so no other command of the claim is reordered
+// around the readiness record.
+func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum int) ([]core.ClaimedRelayCommand, error) {
+	guard := relay.Lock()
+	defer guard.Unlock()
+	pending, err := guard.ClaimPendingCommandsUpTo(sessionConfigured, maximum)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pending {
+		if _, checkpoint := pending[i].Command.(core.RelayCommandBeginCheckpoint); checkpoint {
+			if _, err := guard.RecordCheckpointReady(pending[i].CommandID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return pending, nil
 }
 
 // dispatchPromptHasReferences is core.HasReferences for a stable-schema
