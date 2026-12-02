@@ -1330,20 +1330,22 @@ func TestARefusedQuotaCheckReadsTheNextCheckTimeNotUnavailable(t *testing.T) {
 		dashboard.toggleQuotaPool()
 	}
 	lines = drawn(dashboard, 200, 44)
-	for _, id := range []string{"claude-1", "codex-1"} {
-		index := slices.IndexFunc(lines, func(line string) bool {
-			return strings.Contains(line, id) && strings.Contains(line, "quota check refused")
-		})
-		if index < 0 {
-			t.Fatalf("a rate limited row for %s: %#v", id, lines)
-		}
-		row := lines[index]
-		if !strings.Contains(row, "quota check refused · next in") || strings.Contains(row, "unavailable") {
-			t.Fatalf("%q", row)
-		}
-		if strings.Contains(row, "63%") != (id == "claude-1") {
-			t.Fatalf("%q", row)
-		}
+	claude := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "claude-1") })
+	if claude < 0 || claude+1 >= len(lines) {
+		t.Fatalf("the Claude quota reading: %#v", lines)
+	}
+	if !strings.Contains(lines[claude], "63%") {
+		t.Fatalf("%#v", lines)
+	}
+	if !strings.Contains(lines[claude+1], "quota check refused · next in") || strings.Contains(lines[claude+1], "unavailable") {
+		t.Fatalf("%#v", lines)
+	}
+	codex := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "codex-1:") })
+	if codex < 0 {
+		t.Fatalf("the Codex quota status: %#v", lines)
+	}
+	if row := lines[codex]; !strings.Contains(row, "quota check refused · next in") || strings.Contains(row, "unavailable") || strings.Contains(row, "63%") {
+		t.Fatalf("%q", row)
 	}
 
 	minimizeAllPanes(dashboard)

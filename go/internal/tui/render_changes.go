@@ -285,11 +285,10 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 	}
 
 	providers := providerPools(d.config.Get(), d.quotas, &d.quotaProviders, now)
-	// A reading crossing its reset changes pool totals and lanes while the
-	// countdowns stay at `0m`, so count the windows awaiting a reading (the
-	// minimized line shows the totals too). Long and five-hour windows are
-	// counted separately: either crossing its reset changes what is drawn.
-	awaiting, fiveAwaiting := 0, 0
+	// A reading crossing its reset changes pool totals and detail rows while
+	// the countdowns stay at `0m`, so count the windows awaiting a reading
+	// (the minimized line shows the totals too).
+	awaiting, fiveAwaiting, fableAwaiting := 0, 0, 0
 	for _, provider := range providers {
 		for _, pool := range provider.Pools {
 			for _, member := range pool.Members {
@@ -299,21 +298,22 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 				if member.FiveHourAwaitingReading {
 					fiveAwaiting++
 				}
+				if member.FableAwaitingReading {
+					fableAwaiting++
+				}
 			}
 		}
 	}
 	clocks = append(clocks, DisplayedClock{
 		key:   "quota:awaiting-reading",
-		value: fmt.Sprintf("%d/%d", awaiting, fiveAwaiting),
+		value: fmt.Sprintf("%d/%d/%d", awaiting, fiveAwaiting, fableAwaiting),
 	})
 	if d.PaneSize(SupportPaneQuota) != core.PaneSizeMinimized {
-		showAxis := false
 		for p := range providers {
 			provider := &providers[p]
 			textExpanded := providerTextExpanded(provider, d.quotaExpanded)
 			for _, pool := range provider.Pools {
 				expanded := pool.isExpanded(d.quotaExpanded)
-				showAxis = showAxis || expanded
 				// The key only has to tell pools apart; Rust writes the
 				// pool key's Debug form.
 				poolKey := fmt.Sprintf("%#v", pool.Key)
@@ -326,6 +326,12 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 						clocks = append(clocks, DisplayedClock{
 							key:   fmt.Sprintf("quota:%s:%s:five-hour", poolKey, member.ID),
 							value: resetDuration(member.FiveHour.ResetsAtEpochSeconds, now),
+						})
+					}
+					if expanded && member.Fable != nil {
+						clocks = append(clocks, DisplayedClock{
+							key:   fmt.Sprintf("quota:%s:%s:fable", poolKey, member.ID),
+							value: resetDuration(member.Fable.ResetsAtEpochSeconds, now),
 						})
 					}
 					if expanded && member.Note != nil {
@@ -350,9 +356,6 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 					value: providerStatusSummary(provider, d.quotaRefreshing),
 				})
 			}
-		}
-		if showAxis {
-			clocks = append(clocks, DisplayedClock{key: "quota:axis", value: strconv.FormatUint(now/60, 10)})
 		}
 	}
 	return clocks

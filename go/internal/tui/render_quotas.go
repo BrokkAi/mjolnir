@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -222,21 +223,19 @@ func quotaPaneWidth(dashboard *DashboardState) int {
 // quotaContentHeight is the lines the Quota pane wants at its own width.
 func quotaContentHeight(dashboard *DashboardState) int {
 	now := uint64(max(time.Now().Unix(), 0))
-	lines := quotaLines(dashboard, max(quotaPaneWidth(dashboard)-2, 0), now, false, clockLabel)
+	lines := quotaLines(dashboard, max(quotaPaneWidth(dashboard)-2, 0), now, false)
 	return max(len(lines.lines), 1)
 }
 
-// renderQuotas draws the Quota pane at the current time and in the local
-// timezone.
+// renderQuotas draws the Quota pane at the current time.
 func renderQuotas(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, size *core.PaneSize) {
 	now := uint64(max(time.Now().Unix(), 0))
-	renderQuotasAt(frame, area, dashboard, size, now, clockLabel)
+	renderQuotasAt(frame, area, dashboard, size, now)
 }
 
-// renderQuotasAt draws the Quota pane at now, formatting reset times with
-// clock. size is set on the combined surface, where the pane carries its
+// renderQuotasAt draws the Quota pane at now. size is set on the combined surface, where the pane carries its
 // size controls and its title opens the pane's menu.
-func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, size *core.PaneSize, now uint64, clock func(epoch int64, format string) string) {
+func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, size *core.PaneSize, now uint64) {
 	// Provider discovery is polled once per frame by the combined renderer,
 	// before pane sizing, so sizing and drawing use the same snapshot.
 	var refreshStatus string
@@ -284,7 +283,7 @@ func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	inner := block.Inner(area)
 	frame.RenderWidget(block, area)
-	laid := quotaLines(dashboard, inner.Dx(), now, focused, clock)
+	laid := quotaLines(dashboard, inner.Dx(), now, focused)
 	viewport := inner.Dy()
 	dashboard.quotaViewport = viewport
 	offset := min(dashboard.quotaScroll, max(len(laid.lines)-viewport, 0))
@@ -446,64 +445,6 @@ func resetDuration(reset *int64, now uint64) string {
 	default:
 		return fmt.Sprintf("%dm", minutes)
 	}
-}
-
-// clockLabel formats epoch in the local timezone with a chrono (strftime)
-// format string such as `%a %H:%M`; `unknown` when the time is out of range.
-func clockLabel(epoch int64, format string) string {
-	if epoch < chronoMinEpoch || epoch > chronoMaxEpoch {
-		return "unknown"
-	}
-	return chronoFormat(time.Unix(epoch, 0).Local(), format)
-}
-
-// chronoMinEpoch and chronoMaxEpoch bound the timestamps chrono's
-// DateTime::from_timestamp accepts (years -262143 through 262142).
-var (
-	chronoMinEpoch = time.Date(-262143, time.January, 1, 0, 0, 0, 0, time.UTC).Unix()
-	chronoMaxEpoch = time.Date(262142, time.December, 31, 23, 59, 59, 0, time.UTC).Unix()
-)
-
-// chronoFormat formats t with a chrono (strftime) format string. It knows
-// the specifiers the dashboard's clocks use; any other is written as it
-// stands.
-func chronoFormat(t time.Time, format string) string {
-	var out strings.Builder
-	for index := 0; index < len(format); index++ {
-		if format[index] != '%' || index+1 == len(format) {
-			out.WriteByte(format[index])
-			continue
-		}
-		index++
-		switch format[index] {
-		case 'a':
-			out.WriteString(t.Format("Mon"))
-		case 'A':
-			out.WriteString(t.Format("Monday"))
-		case 'b':
-			out.WriteString(t.Format("Jan"))
-		case 'd':
-			fmt.Fprintf(&out, "%02d", t.Day())
-		case 'e':
-			fmt.Fprintf(&out, "%2d", t.Day())
-		case 'H':
-			fmt.Fprintf(&out, "%02d", t.Hour())
-		case 'M':
-			fmt.Fprintf(&out, "%02d", t.Minute())
-		case 'S':
-			fmt.Fprintf(&out, "%02d", t.Second())
-		case 'm':
-			fmt.Fprintf(&out, "%02d", int(t.Month()))
-		case 'Y':
-			fmt.Fprintf(&out, "%d", t.Year())
-		case '%':
-			out.WriteByte('%')
-		default:
-			out.WriteByte('%')
-			out.WriteByte(format[index])
-		}
-	}
-	return out.String()
 }
 
 // poolBar is a pool's bar at width cells: the available share, then one
@@ -705,159 +646,567 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 	return spans
 }
 
-// lane is one member's 24-hour timeline at cells cells: when it is usable,
-// blocked, and where its resets fall.
-func lane(member *PoolMember, period PoolPeriod, cells int, now uint64, accent chat.Color) []chat.Span {
-	var spans []chat.Span
-	palette := chat.ThemePalette()
-	// A reading older than its own reset (weekly or five-hour) cannot say
-	// whether the profile is usable now, so draw no availability; reset
-	// markers from readings that are still current stay.
-	unknown := member.AwaitingReading || member.FiveHourAwaitingReading
-	for cell := range cells {
-		t0 := saturatingAddUint64(now, uint64(cell)*86400/uint64(cells))
-		t1 := saturatingAddUint64(now, uint64(cell+1)*86400/uint64(cells))
-		contains := func(reset *int64) bool {
-			return reset != nil && *reset >= 0 && t0 <= uint64(*reset) && uint64(*reset) < t1
-		}
-		var weeklyReset *int64
-		if !member.AwaitingReading {
-			weeklyReset = member.Reset
-		}
-		var fiveReset *int64
-		if member.FiveHour != nil && !member.FiveHourAwaitingReading {
-			fiveReset = member.FiveHour.ResetsAtEpochSeconds
-		}
-		resetAfter := func(reset *int64) bool { return reset == nil || *reset > int64(t0) }
-		blocked := (member.OtherLongBlockedUntil != nil && *member.OtherLongBlockedUntil > int64(t0)) ||
-			(member.Remaining == 0 && resetAfter(member.Reset))
-		if member.FiveHour != nil {
-			if remaining, ok := quotaRemainingPercent(member.FiveHour); ok && remaining == 0 && resetAfter(member.FiveHour.ResetsAtEpochSeconds) {
-				blocked = true
-			}
-		}
-		// A five-hour reading without a reset time is still the active
-		// balance; only its end is unknown.
-		var five *client.QuotaWindow
-		if member.FiveHour != nil && resetAfter(member.FiveHour.ResetsAtEpochSeconds) {
-			five = member.FiveHour
-		}
-		var marker rune
-		hasMarker := true
-		switch {
-		case contains(weeklyReset) && contains(fiveReset):
-			marker = '*'
-		case contains(weeklyReset):
-			marker = period.marker()
-		case contains(fiveReset):
-			marker = '5'
-		default:
-			hasMarker = false
-		}
-		foreground := palette.Muted
-		if hasMarker {
-			foreground = palette.Text
-		}
-		if unknown {
-			symbol := marker
-			if !hasMarker {
-				symbol = '·'
-				if chat.ASCII() {
-					symbol = '?'
-				}
-			}
-			spans = append(spans, chat.StyledSpan(string(symbol),
-				chat.Style{}.Foreground(foreground).Background(palette.Background)))
-			continue
-		}
-		symbol := marker
-		if !hasMarker {
-			switch {
-			case blocked && chat.ASCII():
-				symbol = '.'
-			case blocked:
-				symbol = '·'
-			case chat.ASCII() || chat.Current() == core.UiThemeMono:
-				symbol = '-'
-				if five != nil {
-					symbol = '='
-				}
-			default:
-				symbol = ' '
-			}
-		}
-		var background chat.Color
-		switch {
-		case blocked:
-			background = palette.Background
-		case five != nil:
-			remaining, _ := quotaRemainingPercent(five)
-			background = tint(accent, 0.25+0.75*float64(remaining)/100.0)
-		default:
-			background = tint(accent, 0.18)
-		}
-		spans = append(spans, chat.StyledSpan(string(symbol), chat.Style{}.Foreground(foreground).Background(background)))
+// memberHasIdleFiveHour reports whether a weekly member's absent five-hour
+// window means a fresh window starts on first use.
+func memberHasIdleFiveHour(member *PoolMember, period PoolPeriod) bool {
+	_, week := period.(PoolPeriodWeek)
+	return member.FiveHour == nil && !member.FiveHourAwaitingReading && member.FiveHourIdle && week
+}
+
+// otherLongBlocked reports whether another exhausted long window still
+// blocks the member at now.
+func otherLongBlocked(member *PoolMember, now uint64) bool {
+	until := member.OtherLongBlockedUntil
+	return until != nil && *until >= 0 && uint64(*until) > now
+}
+
+// hasFableRow reports whether the member shows a Fable sub-row: it has a
+// Fable window, unless both it and the week are known to be spent.
+func hasFableRow(member *PoolMember) bool {
+	if member.Fable == nil {
+		return false
 	}
+	percent, known := quotaRemainingPercent(member.Fable)
+	return !(member.Remaining == 0 && !member.AwaitingReading && !member.FableAwaitingReading && known && percent == 0)
+}
+
+// hairlineBar is a thin bar at width cells, filled to percent in fill: half
+// cells in Unicode, whole cells in ASCII.
+func hairlineBar(percent uint8, width int, fill chat.Color) []chat.Span {
+	palette := chat.ThemePalette()
+	var full, empty string
+	var halves int
+	if chat.ASCII() {
+		cells := (int(percent)*width + 50) / 100
+		if percent > 0 && width > 0 {
+			cells = max(cells, 1)
+		}
+		if percent < 100 && width >= 2 {
+			cells = min(cells, width-1)
+		}
+		full, empty, halves = "=", "-", cells*2
+	} else {
+		halves = (int(percent)*width*2 + 50) / 100
+		if percent >= 1 && percent < 100 && width > 0 {
+			halves = min(max(halves, 1), width*2-1)
+		}
+		full, empty = "━", "─"
+	}
+	spans := []chat.Span{chat.StyledSpan(strings.Repeat(full, halves/2), chat.Style{}.Foreground(fill))}
+	if halves%2 != 0 {
+		spans = append(spans, chat.StyledSpan("╸", chat.Style{}.Foreground(fill)))
+	}
+	spans = append(spans, chat.StyledSpan(strings.Repeat(empty, width-(halves+1)/2), chat.Style{}.Foreground(palette.Border)))
 	return spans
 }
 
-// saturatingAddUint64 is u64::saturating_add.
-func saturatingAddUint64(a, b uint64) uint64 {
-	if sum, carry := bits.Add64(a, b, 0); carry == 0 {
-		return sum
-	}
-	return math.MaxUint64
+// cellWidth is text's width in terminal cells.
+func cellWidth(text string) int {
+	return chat.RawSpan(text).Width()
 }
 
-// laneNote is the text beside a member's lane: its share, when it resets,
-// and anything else its reading says.
-func laneNote(member *PoolMember, period PoolPeriod, now uint64, clock func(epoch int64, format string) string, refreshing bool) string {
-	// A collapsed segment can be too narrow to say so; the lane always does.
-	refresh := ""
-	if refreshing {
-		refresh = "refreshing" + chat.ThemeGlyphs().Ellipsis + " · "
+// quotasPaddedCell is text cut to width cells and padded to fill them.
+func quotasPaddedCell(text string, width int) string {
+	text = truncateToCells(text, width, TruncatePlain)
+	return text + strings.Repeat(" ", max(width-cellWidth(text), 0))
+}
+
+// DetailReading is one reading on a detail row: its remaining percentage
+// (nil when unknown) and its reset countdown.
+type DetailReading struct {
+	percent *uint8
+	reset   string
+}
+
+func newDetailReading(percent *uint8, reset string, awaiting bool) DetailReading {
+	if awaiting {
+		return DetailReading{reset: "due"}
 	}
-	var note string
-	switch {
-	case member.AwaitingReading:
-		note = period.label() + " reset due, awaiting reading"
-	case member.Remaining == 0:
-		back := "unknown"
-		if member.Reset != nil {
-			back = clock(*member.Reset, "%a %H:%M")
-		}
-		note = fmt.Sprintf("%s back %s (%s)", period.label(), back, resetLabel(member.Reset, member.ResetText, now))
-	default:
-		note = fmt.Sprintf("%s %d%%, resets in %s", period.label(), member.Remaining, resetLabel(member.Reset, member.ResetText, now))
+	return DetailReading{percent: percent, reset: reset}
+}
+
+// fill is the bar colour: the error colour for a low balance, otherwise
+// normal.
+func (r *DetailReading) fill(normal chat.Color) chat.Color {
+	if r.percent != nil && *r.percent >= 1 && *r.percent <= 15 {
+		return chat.ThemePalette().Error
 	}
-	_, week := period.(PoolPeriodWeek)
+	return normal
+}
+
+func (r *DetailReading) percentStyle(fill chat.Color, bold bool) chat.Style {
+	style := chat.Style{}.Foreground(fill)
+	if r.percent == nil || *r.percent == 0 {
+		style = chat.Muted()
+	}
+	if bold {
+		return style.Bold()
+	}
+	return style
+}
+
+func (r *DetailReading) spans(barWidth, resetWidth int, fill chat.Color, percentStyle, resetStyle chat.Style) []chat.Span {
+	var percent uint8
+	if r.percent != nil {
+		percent = *r.percent
+	}
+	spans := hairlineBar(percent, barWidth, fill)
+	text := "   ?"
+	if r.percent != nil {
+		text = fmt.Sprintf("%3d%%", *r.percent)
+	}
+	spans = append(spans, chat.StyledSpan(" "+text+" ", percentStyle))
+	return append(spans, chat.StyledSpan(quotasPaddedCell(r.reset, resetWidth), resetStyle))
+}
+
+// fiveHourDetailKind is the variant of FiveHourDetail.
+type fiveHourDetailKind int
+
+const (
+	fiveHourDetailReading fiveHourDetailKind = iota
+	fiveHourDetailDue
+	fiveHourDetailReady
+	fiveHourDetailUnavailable
+)
+
+// FiveHourDetail is what a detail row's 5H column says: a reading, a reset
+// due, ready (a fresh window starts on first use), or unavailable. reading
+// is set for fiveHourDetailReading only.
+type FiveHourDetail struct {
+	kind    fiveHourDetailKind
+	reading DetailReading
+}
+
+// MemberReadings is one member's readings as its detail rows show them.
+type MemberReadings struct {
+	primary          DetailReading
+	fable            *DetailReading
+	fiveHour         FiveHourDetail
+	otherLongBlocked bool
+}
+
+func newMemberReadings(member *PoolMember, period PoolPeriod, now uint64) MemberReadings {
+	remaining := member.Remaining
+	primary := newDetailReading(&remaining, resetLabel(member.Reset, member.ResetText, now), member.AwaitingReading)
+	blocked := otherLongBlocked(member, now)
+	var five FiveHourDetail
 	switch {
 	case member.FiveHourAwaitingReading:
-		note += " · 5H reset due, awaiting reading"
+		five.kind = fiveHourDetailDue
+	case blocked || (member.Remaining == 0 && !member.AwaitingReading):
+		five.kind = fiveHourDetailUnavailable
 	case member.FiveHour != nil:
-		remaining := "?"
-		if percent, ok := quotaRemainingPercent(member.FiveHour); ok {
-			remaining = fmt.Sprintf("%d", percent)
+		var percent *uint8
+		if value, ok := quotaRemainingPercent(member.FiveHour); ok {
+			percent = &value
 		}
-		note += fmt.Sprintf(" · 5H %s%%, resets in %s", remaining,
-			resetLabel(member.FiveHour.ResetsAtEpochSeconds, member.FiveHour.Resets, now))
-	case member.Remaining > 0 && !member.AwaitingReading && member.FiveHourIdle && week:
-		note += " · 5H idle: a fresh window starts on first use"
+		five = FiveHourDetail{
+			kind:    fiveHourDetailReading,
+			reading: newDetailReading(percent, resetLabel(member.FiveHour.ResetsAtEpochSeconds, member.FiveHour.Resets, now), false),
+		}
+	case !member.AwaitingReading && memberHasIdleFiveHour(member, period):
+		five.kind = fiveHourDetailReady
+	default:
+		five.kind = fiveHourDetailUnavailable
 	}
-	if member.Remaining > 0 && !member.AwaitingReading && member.Fable != nil {
-		note += fmt.Sprintf(" · Fable %d%%", *member.Fable)
+	var fable *DetailReading
+	if member.Fable != nil && hasFableRow(member) {
+		reset := ""
+		if member.Fable.ResetsAtEpochSeconds != nil || member.Fable.Resets != nil {
+			reset = resetLabel(member.Fable.ResetsAtEpochSeconds, member.Fable.Resets, now)
+		}
+		var percent *uint8
+		if value, ok := quotaRemainingPercent(member.Fable); ok {
+			percent = &value
+		}
+		reading := newDetailReading(percent, reset, member.FableAwaitingReading)
+		fable = &reading
+	}
+	return MemberReadings{primary: primary, fable: fable, fiveHour: five, otherLongBlocked: blocked}
+}
+
+// PoolDetail is the column layout of an expanded pool's detail rows.
+type PoolDetail struct {
+	width         int
+	nameWidth     int
+	primaryBar    int
+	primaryReset  int
+	fiveBar       int
+	fiveReset     int
+	bank          int
+	gap           int
+	wrapSecondary bool
+	wrapBank      bool
+	readings      []MemberReadings
+}
+
+const (
+	poolDetailIndent = "    "
+	poolDetailMinBar = 6
+	// poolDetailReadingSpacing is four cells for the percentage and two
+	// spaces.
+	poolDetailReadingSpacing = 6
+)
+
+func newPoolDetail(pool *QuotaPool, width int, now uint64) PoolDetail {
+	period := pool.Key.Period
+	readings := make([]MemberReadings, len(pool.Members))
+	for m := range pool.Members {
+		readings[m] = newMemberReadings(&pool.Members[m], period, now)
+	}
+	_, fiveHourPeriod := period.(PoolPeriodFiveHour)
+	showFiveHour := !fiveHourPeriod && slices.ContainsFunc(readings, func(reading MemberReadings) bool {
+		return reading.fiveHour.kind != fiveHourDetailUnavailable
+	})
+	bank := 0
+	for _, member := range pool.Members {
+		if member.Banked != nil && *member.Banked > 0 {
+			bank = max(bank, max(len(strconv.FormatUint(*member.Banked, 10))+1, 4))
+		}
+	}
+	primaryReset := 0
+	for _, reading := range readings {
+		primaryReset = max(primaryReset, cellWidth(reading.primary.reset))
+		if reading.fable != nil {
+			primaryReset = max(primaryReset, cellWidth(reading.fable.reset))
+		}
+	}
+	primaryReset = min(max(primaryReset, 5), 7)
+	fiveReset := 0
+	if showFiveHour {
+		for _, reading := range readings {
+			if reading.fiveHour.kind == fiveHourDetailReading {
+				fiveReset = max(fiveReset, cellWidth(reading.fiveHour.reading.reset))
+			}
+		}
+		fiveReset = min(max(fiveReset, 5), 7)
+	}
+
+	fableName := 0
+	if slices.ContainsFunc(readings, func(reading MemberReadings) bool { return reading.fable != nil }) {
+		fableName = 9
+	}
+	desiredName := 0
+	for _, member := range pool.Members {
+		desiredName = max(desiredName, cellWidth(member.ID))
+	}
+	desiredName = max(desiredName, fableName)
+	boolCount := func(value bool) int {
+		if value {
+			return 1
+		}
+		return 0
+	}
+	primaryTarget, fiveTarget := 16, 0
+	if showFiveHour {
+		primaryTarget, fiveTarget = 12, 10
+	}
+	primaryFixed := 4 + poolDetailReadingSpacing + primaryReset
+	fiveFixed := 0
+	if showFiveHour {
+		fiveFixed = poolDetailReadingSpacing + fiveReset
+	}
+	columns := boolCount(showFiveHour) + boolCount(bank > 0)
+	minBars := poolDetailMinBar * (1 + boolCount(showFiveHour))
+	fixed := primaryFixed + fiveFixed + bank
+	minimumName := min(desiredName, 9)
+	nameBudget := func(available int) int {
+		preserveName := min(minimumName, max(available-1, 0))
+		return min(desiredName, max(max(available-poolDetailMinBar, 0), preserveName))
+	}
+	var boundedName int
+	if columns == 0 {
+		boundedName = nameBudget(max(width-primaryFixed, 0))
+	} else {
+		boundedName = min(desiredName, max(width-(fixed+2*columns+minBars), 0))
+	}
+	wrapSecondary := columns > 0 && width < minimumName+fixed+2*columns+minBars
+	var nameWidth, primaryBar, fiveBar, gap int
+	wrapBank := false
+	if wrapSecondary {
+		nameWidth = nameBudget(max(width-primaryFixed, 0))
+		primaryBar = min(primaryTarget, max(width-(nameWidth+primaryFixed), 0))
+		available := max(width-(len(poolDetailIndent)+fiveFixed), 0)
+		wrapBank = showFiveHour && bank > 0 && available < poolDetailMinBar+2+bank
+		bankSpace := 0
+		if showFiveHour && bank > 0 && !wrapBank {
+			bankSpace = 2 + bank
+		}
+		fiveBar = min(fiveTarget, max(available-bankSpace, 0))
+		gap = 2
+	} else {
+		gap = 2
+		if boundedName+fixed+3*columns+primaryTarget+fiveTarget <= width {
+			gap = 3
+		}
+		available := max(width-(boundedName+fixed+gap*columns), 0)
+		if showFiveHour {
+			// Share the remaining cells in proportion to each bar's target
+			// above its minimum.
+			span := primaryTarget + fiveTarget - minBars
+			extra := min(available-minBars, span)
+			primaryExtra := (extra*(primaryTarget-poolDetailMinBar) + span/2) / span
+			primaryBar = poolDetailMinBar + primaryExtra
+			fiveBar = poolDetailMinBar + extra - primaryExtra
+		} else {
+			primaryBar = min(available, primaryTarget)
+		}
+		nameWidth = boundedName
+	}
+	return PoolDetail{
+		width:         width,
+		nameWidth:     nameWidth,
+		primaryBar:    primaryBar,
+		primaryReset:  primaryReset,
+		fiveBar:       fiveBar,
+		fiveReset:     fiveReset,
+		bank:          bank,
+		gap:           gap,
+		wrapSecondary: wrapSecondary,
+		wrapBank:      wrapBank,
+		readings:      readings,
+	}
+}
+
+func (d *PoolDetail) hasSecondary() bool {
+	return d.fiveReset > 0 || d.bank > 0
+}
+
+func (d *PoolDetail) primaryEnd() int {
+	return d.nameWidth + 4 + d.primaryBar + poolDetailReadingSpacing + d.primaryReset
+}
+
+func (d *PoolDetail) fiveWidth() int {
+	return d.fiveBar + poolDetailReadingSpacing + d.fiveReset
+}
+
+// appendSecondary adds the 5H and BANK columns to a row, or, when they
+// wrap, returns them as the lines that follow it.
+func (d *PoolDetail) appendSecondary(primary *[]chat.Span, five []chat.Span, bank *chat.Span) []chat.Line {
+	var continuation []chat.Span
+	var following []chat.Line
+	target := primary
+	if d.wrapSecondary {
+		if len(five) > 0 || (bank != nil && !d.wrapBank) {
+			continuation = append(continuation, chat.RawSpan(poolDetailIndent))
+		}
+		target = &continuation
+	} else {
+		*primary = append(*primary, chat.RawSpan(strings.Repeat(" ", d.gap)))
+	}
+	hasFive := len(five) > 0
+	*target = append(*target, five...)
+	if bank != nil {
+		if d.wrapBank {
+			following = append(following, chat.LineFrom(chat.RawSpan(poolDetailIndent), *bank))
+		} else {
+			if hasFive {
+				*target = append(*target, chat.RawSpan(strings.Repeat(" ", d.gap)))
+			}
+			*target = append(*target, *bank)
+		}
+	}
+	if len(continuation) > 0 {
+		following = slices.Insert(following, 0, chat.LineFrom(continuation...))
+	}
+	return following
+}
+
+// headers is the column heading lines of the pool's detail rows.
+func (d *PoolDetail) headers(period PoolPeriod) []chat.Line {
+	title := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - ('a' - 'A')
+		}
+		return r
+	}, period.label())
+	primary := []chat.Span{chat.StyledSpan(
+		strings.Repeat(" ", d.nameWidth+4)+quotasPaddedCell(title, d.primaryEnd()-d.nameWidth-4),
+		chat.Muted())}
+	var five []chat.Span
+	if d.fiveReset > 0 {
+		five = []chat.Span{chat.StyledSpan(quotasPaddedCell("5H", d.fiveWidth()), chat.Muted())}
+	}
+	var bank *chat.Span
+	if d.bank > 0 {
+		span := chat.StyledSpan("BANK", chat.Muted())
+		bank = &span
+	}
+	following := d.appendSecondary(&primary, five, bank)
+	return slices.Insert(following, 0, chat.LineFrom(primary...))
+}
+
+func (d *PoolDetail) fiveHourSpans(five *FiveHourDetail, accent chat.Color) []chat.Span {
+	palette := chat.ThemePalette()
+	var text string
+	var color chat.Color
+	switch five.kind {
+	case fiveHourDetailReading:
+		reading := &five.reading
+		fill := reading.fill(accent)
+		var percentStyle chat.Style
+		if reading.percent != nil && *reading.percent == 0 {
+			percentStyle = chat.Style{}.Foreground(palette.Error).Bold()
+		} else {
+			percentStyle = reading.percentStyle(fill, reading.percent != nil)
+		}
+		return reading.spans(d.fiveBar, d.fiveReset, fill, percentStyle, chat.Muted())
+	case fiveHourDetailDue:
+		text, color = "due", palette.Warning
+	case fiveHourDetailReady:
+		text, color = "ready", palette.Success
+	default:
+		text, color = "—", palette.Muted
+		if chat.ASCII() {
+			text = "-"
+		}
+	}
+	return []chat.Span{chat.StyledSpan(quotasPaddedCell(text, d.fiveWidth()), chat.Style{}.Foreground(color))}
+}
+
+// memberLines is a member's detail rows: its reading, the wrapped 5H and
+// BANK columns, its Fable sub-row, and its notes.
+func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, selected, refreshing bool, accent chat.Color) []chat.Line {
+	palette := chat.ThemePalette()
+	usable := member.Remaining > 0 && !member.AwaitingReading
+	var nameStyle chat.Style
+	switch {
+	case selected:
+		nameStyle = chat.Selection(true)
+	case usable:
+		nameStyle = chat.Style{}.Foreground(palette.Text)
+	default:
+		nameStyle = chat.Muted()
+	}
+	selection := " "
+	if selected {
+		selection = ">"
+	}
+	spans := []chat.Span{
+		chat.StyledSpan(selection+" "+quotasPaddedCell(member.ID, d.nameWidth), nameStyle),
+		chat.RawSpan("  "),
+	}
+	primary := &readings.primary
+	fill := primary.fill(accent)
+	spans = append(spans, primary.spans(d.primaryBar, d.primaryReset, fill, primary.percentStyle(fill, usable), chat.Muted())...)
+	var secondary []chat.Line
+	if d.hasSecondary() {
+		var five []chat.Span
+		if d.fiveReset > 0 {
+			five = d.fiveHourSpans(&readings.fiveHour, accent)
+		}
+		secondary = d.appendSecondary(&spans, five, bankedSpan(member))
+	}
+
+	var notes []string
+	if refreshing {
+		notes = append(notes, "refreshing"+chat.ThemeGlyphs().Ellipsis)
+	}
+	if member.AwaitingReading {
+		notes = append(notes, "reset due, awaiting reading")
+	}
+	if member.FiveHourAwaitingReading {
+		notes = append(notes, "5H reset due, awaiting reading")
+	}
+	if member.FableAwaitingReading {
+		notes = append(notes, "Fable reset due, awaiting reading")
+	}
+	if readings.otherLongBlocked {
+		notes = append(notes, "blocked by other limit")
 	}
 	if member.Note != nil {
-		note += " · " + *member.Note
+		notes = append(notes, *member.Note)
 	}
-	if member.Banked != nil && *member.Banked > 0 {
-		mark := "⟲"
-		if chat.ASCII() {
-			mark = "B"
+	// Keep provider-supplied reset text readable without widening the
+	// countdown columns.
+	fullReset := func(label, reset string, width int) {
+		if cellWidth(reset) > width {
+			notes = append(notes, label+" "+reset)
 		}
-		note += fmt.Sprintf(" · %s%d banked", mark, *member.Banked)
 	}
-	return refresh + note
+	fullReset("Resets", primary.reset, d.primaryReset)
+	if readings.fable != nil {
+		fullReset("Fable resets", readings.fable.reset, d.primaryReset)
+	}
+	if d.fiveReset > 0 && readings.fiveHour.kind == fiveHourDetailReading {
+		fullReset("5H resets", readings.fiveHour.reading.reset, d.fiveReset)
+	}
+	note := strings.Join(notes, " · ")
+	inlineNote := !d.hasSecondary() && d.primaryEnd()+d.gap+cellWidth(note) <= d.width
+	if inlineNote && note != "" {
+		spans = append(spans, chat.StyledSpan(strings.Repeat(" ", d.gap)+note, chat.Muted()))
+	}
+	lines := []chat.Line{chat.LineFrom(spans...)}
+	lines = append(lines, secondary...)
+
+	if fable := readings.fable; fable != nil {
+		label := "  ↳ fable"
+		if chat.ASCII() {
+			label = "  > fable"
+		}
+		blocked := member.Remaining == 0 && !member.AwaitingReading
+		labelColor, fill := palette.Warning, fable.fill(palette.Warning)
+		if blocked {
+			labelColor, fill = palette.Muted, palette.Muted
+		}
+		sameReset := false
+		if window := member.Fable; window != nil {
+			if window.ResetsAtEpochSeconds == nil && member.Reset == nil {
+				sameReset = ingestOptionEqual(window.Resets, member.ResetText)
+			} else {
+				sameReset = ingestOptionEqual(window.ResetsAtEpochSeconds, member.Reset)
+			}
+		}
+		resetColor := palette.Muted
+		if sameReset {
+			resetColor = palette.Border
+		}
+		spans := []chat.Span{chat.StyledSpan("  "+quotasPaddedCell(label, d.nameWidth)+"  ", chat.Style{}.Foreground(labelColor))}
+		spans = append(spans, fable.spans(d.primaryBar, d.primaryReset, fill,
+			fable.percentStyle(fill, !blocked && fable.percent != nil && *fable.percent <= 15),
+			chat.Style{}.Foreground(resetColor))...)
+		var annotation string
+		var annotationColor chat.Color
+		switch {
+		case blocked:
+			annotation, annotationColor = "week 0%", palette.Muted
+		case !member.AwaitingReading && fable.percent != nil && *fable.percent < member.Remaining:
+			annotation = "◀ fable cap"
+			if chat.ASCII() {
+				annotation = "< fable cap"
+			}
+			annotationColor = palette.Warning
+			if fable.percent == nil || *fable.percent <= 15 {
+				annotationColor = palette.Error
+			}
+		}
+		if annotation != "" && d.primaryEnd()+d.gap+cellWidth(annotation) <= d.width {
+			spans = append(spans, chat.StyledSpan(strings.Repeat(" ", d.gap)+annotation, chat.Style{}.Foreground(annotationColor)))
+		}
+		lines = append(lines, chat.LineFrom(spans...))
+	}
+
+	if !inlineNote && note != "" {
+		indent := poolDetailIndent[:min(len(poolDetailIndent), max(d.width-1, 0))]
+		for _, text := range wrapNote(note, max(d.width-len(indent), 0)) {
+			lines = append(lines, chat.StyledLine(indent+text, chat.Muted()))
+		}
+	}
+	return lines
+}
+
+// bankedSpan is the member's banked resets, as the BANK column shows them;
+// nil when it has none.
+func bankedSpan(member *PoolMember) *chat.Span {
+	if member.Banked == nil || *member.Banked == 0 {
+		return nil
+	}
+	symbol := "⟲"
+	if chat.ASCII() {
+		symbol = "B"
+	}
+	span := chat.StyledSpan(fmt.Sprintf("%s%d", symbol, *member.Banked), chat.Style{}.Foreground(chat.ThemePalette().Warning).Bold())
+	return &span
 }
 
 // wrapNote wraps text to width cells, one string per row.
@@ -909,7 +1258,7 @@ type ProfileRowLine struct {
 }
 
 // quotaLines lays out the Quota pane's content at width cells.
-func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool, clock func(epoch int64, format string) string) QuotaLines {
+func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) QuotaLines {
 	var laid QuotaLines
 	isRefreshing := func(id string) bool {
 		_, ok := dashboard.quotaRefreshing[id]
@@ -977,58 +1326,18 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool, 
 			if !expanded {
 				continue
 			}
-			nameWidth := 0
-			for m := range pool.Members {
-				nameWidth = max(nameWidth, utf8.RuneCountInString(pool.Members[m].ID))
+			detail := newPoolDetail(pool, width, now)
+			if detail.hasSecondary() {
+				laid.lines = append(laid.lines, detail.headers(pool.Key.Period)...)
 			}
-			nameWidth += 3
-			nameWidth = min(nameWidth, max(width-12, 3))
-			notes := make([]string, len(pool.Members))
-			longestNote := 0
 			for m := range pool.Members {
 				member := &pool.Members[m]
-				notes[m] = laneNote(member, pool.Key.Period, now, clock, isRefreshing(member.ID))
-				longestNote = max(longestNote, chat.RawSpan(notes[m]).Width())
-			}
-			laneWidth := min(max(min(max(width-(nameWidth+longestNote+2), 0), 48), 12), max(width-nameWidth, 0))
-			axis := []rune(strings.Repeat(" ", laneWidth))
-			for cell := 0; cell < laneWidth; cell += max(laneWidth/6, 6) {
-				label := clock(int64(now)+int64(cell*86400/laneWidth), "%H:%M")
-				if cell+len(label) <= laneWidth {
-					for i, ch := range []rune(label) {
-						axis[cell+i] = ch
-					}
-				}
-			}
-			laid.lines = append(laid.lines, chat.StyledLine(strings.Repeat(" ", nameWidth)+string(axis), chat.Muted()))
-			for m := range pool.Members {
-				member, note := &pool.Members[m], notes[m]
-				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: member.ID, Line: len(laid.lines)})
 				var row QuotaRow = QuotaRowLane{Key: pool.Key, ID: member.ID}
 				selected := isSelected(row)
-				laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
-				marker := " "
-				if selected {
-					marker = ">"
-				}
-				spans := []chat.Span{chat.StyledSpan(
-					fmt.Sprintf("%s %-*s ", marker, nameWidth-3, truncateToCells(member.ID, nameWidth-3, TruncatePlain)),
-					rowStyle(selected))}
-				timeline := lane(member, pool.Key.Period, laneWidth, now, accent)
-				if slices.ContainsFunc(timeline, func(span chat.Span) bool { return span.Content == "*" }) {
-					note += fmt.Sprintf(" · *=%c+5 (both resets)", pool.Key.Period.marker())
-				}
-				spans = append(spans, timeline...)
-				if nameWidth+laneWidth+2+chat.RawSpan(note).Width() <= width {
-					spans = append(spans, chat.StyledSpan("  "+note, chat.Muted()))
-					laid.lines = append(laid.lines, chat.LineFrom(spans...))
-					continue
-				}
-				laid.lines = append(laid.lines, chat.LineFrom(spans...))
-				for _, text := range wrapNote(note, max(width-4, 0)) {
+				for _, line := range detail.memberLines(member, &detail.readings[m], selected, isRefreshing(member.ID), accent) {
 					laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
 					laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: member.ID, Line: len(laid.lines)})
-					laid.lines = append(laid.lines, chat.StyledLine("    "+text, chat.Muted()))
+					laid.lines = append(laid.lines, line)
 				}
 			}
 		}

@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -379,9 +378,6 @@ type PoolPeriod interface {
 	ordinal() int
 	// label is the period's name in a pool heading.
 	label() string
-	// marker is one character naming the period on timelines and in the
-	// legend.
-	marker() rune
 }
 
 type PoolPeriodWeek struct{}
@@ -410,21 +406,6 @@ func (PoolPeriodWeek) label() string     { return "week" }
 func (PoolPeriodMonth) label() string    { return "Month" }
 func (PoolPeriodFiveHour) label() string { return "5H" }
 func (p PoolPeriodOther) label() string  { return p.Label }
-
-func (PoolPeriodWeek) marker() rune     { return 'W' }
-func (PoolPeriodMonth) marker() rune    { return 'M' }
-func (PoolPeriodFiveHour) marker() rune { return '5' }
-func (p PoolPeriodOther) marker() rune {
-	for _, ch := range p.Label {
-		if unicode.IsLetter(ch) {
-			if ch >= 'a' && ch <= 'z' {
-				return ch - ('a' - 'A')
-			}
-			return ch
-		}
-	}
-	return 'R'
-}
 
 // comparePoolPeriods is PoolPeriod's derived Ord.
 func comparePoolPeriods(a, b PoolPeriod) int {
@@ -762,17 +743,18 @@ type PoolMember struct {
 	AwaitingReading bool
 	// OtherLongBlockedUntil is the latest reset among the profile's other
 	// exhausted unscoped long windows (math.MaxInt64 when one reports no
-	// reset): the lane stays blocked until then.
+	// reset): the other limit blocks use until then.
 	OtherLongBlockedUntil   *int64
 	Banked                  *uint64
 	FiveHour                *client.QuotaWindow
 	FiveHourAwaitingReading bool
 	// ResetText is the provider's reset text, for reports without a reset
 	// timestamp.
-	ResetText    *string
-	FiveHourIdle bool
-	Fable        *uint8
-	Note         *string
+	ResetText            *string
+	FiveHourIdle         bool
+	Fable                *client.QuotaWindow
+	FableAwaitingReading bool
+	Note                 *string
 }
 
 // providerPools groups the enabled profiles' quota readings into one entry
@@ -918,16 +900,16 @@ func providerPools(config *core.Config, quotas map[string]client.ProfileQuota, p
 						member.OtherLongBlockedUntil = &until
 					}
 				}
-				if five := report.FiveHourWindow(); five != nil {
-					if !reflect.DeepEqual(*five, *window) {
-						copied := *five
-						member.FiveHour = &copied
-					}
+				if five := report.FiveHourWindow(); five != nil && !reflect.DeepEqual(*five, *window) {
+					copied := *five
+					member.FiveHour = &copied
 					member.FiveHourAwaitingReading = resetPassed(five.ResetsAtEpochSeconds, quota.RefreshedAtEpochSeconds)
 				}
-				if fable := quota.FableWeeklyWindow(); fable != nil {
-					if percent, ok := quotaRemainingPercent(fable); ok {
-						member.Fable = &percent
+				if _, week := keyPeriod.(PoolPeriodWeek); week {
+					if fable := quota.FableWeeklyWindow(); fable != nil {
+						copied := *fable
+						member.Fable = &copied
+						member.FableAwaitingReading = resetPassed(fable.ResetsAtEpochSeconds, quota.RefreshedAtEpochSeconds)
 					}
 				}
 				var notes []string
