@@ -3,21 +3,150 @@
 package client
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestSSHPortSelectionRetriesCollisionAndReservesDistinctPorts(t *testing.T) {
+	attempts := 0
+	control, api, err := distinctPorts(context.Background(), true, func(needAPI bool) (uint16, *uint16, error) {
+		if !needAPI {
+			t.Fatal("the HTTP port was not asked for")
+		}
+		attempts++
+		if attempts == 1 {
+			colliding := uint16(12345)
+			return 12345, &colliding, nil
+		}
+		return selectPorts(needAPI)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("%d attempts", attempts)
+	}
+	if api == nil || *api == control {
+		t.Fatalf("control %d, api %v", control, api)
+	}
+	_, none, err := selectPorts(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none != nil {
+		t.Fatalf("an HTTP port %d was selected when none was needed", *none)
+	}
+}
+
+func TestHTTPProofNeverSendsBearerAndRejectsAnImposter(t *testing.T) {
+	const token = "proof-test-secret"
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := netip.MustParseAddrPort(listener.Addr().String())
+
+	type answer struct {
+		status   string
+		validMac bool
+	}
+	answers := []answer{{"401 Unauthorized", false}, {"200 OK", false}, {"200 OK", true}}
+	served := make(chan error, 1)
+	go func() {
+		served <- func() error {
+			for _, answer := range answers {
+				stream, err := listener.Accept()
+				if err != nil {
+					return err
+				}
+				reader := bufio.NewReader(stream)
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					stream.Close()
+					return err
+				}
+				rest, found := strings.CutPrefix(line, "GET /api/v1/prove?nonce=")
+				if !found {
+					stream.Close()
+					return fmt.Errorf("request line %q", line)
+				}
+				nonce := strings.Fields(rest)[0]
+				if !IsValidProofNonce(nonce) {
+					stream.Close()
+					return fmt.Errorf("invalid nonce %q", nonce)
+				}
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						stream.Close()
+						return err
+					}
+					if line == "\r\n" {
+						break
+					}
+					if strings.HasPrefix(strings.ToLower(line), "authorization:") || strings.Contains(line, token) {
+						stream.Close()
+						return fmt.Errorf("the proof request carried a credential: %q", line)
+					}
+				}
+				key := "wrong secret"
+				if answer.validMac {
+					key = token
+				}
+				body, err := json.Marshal(map[string]string{"mac": HTTPAPIProofHex(key, nonce)})
+				if err != nil {
+					stream.Close()
+					return err
+				}
+				response := fmt.Sprintf("HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+					answer.status, len(body), body)
+				_, err = io.WriteString(stream, response)
+				stream.Close()
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, expected := range []bool{false, false, true} {
+		proven, err := proveHTTPListener(ctx, address, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if proven != expected {
+			t.Fatalf("raw proof %t, want %t", proven, expected)
+		}
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the server did not finish")
+	}
+}
 
 func TestRemoteEndpointJSONWorksWithOldAndNewDiscoveryClients(t *testing.T) {
 	old := map[string]any{
@@ -253,14 +382,14 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	}
 	lease, err := Open(ctx, placement, &instance, DiscoveryIntentExisting, nil)
 	must(err)
-	if lease.Endpoint.InstanceID != endpoint.InstanceID {
+	if lease.endpoint.InstanceID != endpoint.InstanceID {
 		t.Fatal("the tunnel reaches another daemon")
 	}
 	url, token, ok := lease.APIEndpoint()
 	if !ok {
 		t.Fatal("the remote publishes its HTTP API")
 	}
-	if lease.LocalAPIAddr.Port() == lease.LocalAddr.Port() {
+	if lease.localAPIAddr.Port() == lease.LocalAddr.Port() {
 		t.Fatal("the control and HTTP forwards share a local port")
 	}
 	http, err := NewHttpDaemonClient(url, token)
@@ -273,12 +402,16 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	defer occupied.Close()
 	occupiedPort := uint16(occupied.Addr().(*net.TCPAddr).Port)
 	first := true
-	second, err := openWithPort(ctx, placement, &instance, DiscoveryIntentExisting, func() (uint16, error) {
+	second, err := openWithPorts(ctx, placement, &instance, DiscoveryIntentExisting, func(needAPI bool) (uint16, *uint16, error) {
+		control, api, err := selectPorts(needAPI)
+		if err != nil {
+			return 0, nil, err
+		}
 		if first {
 			first = false
-			return occupiedPort, nil
+			return occupiedPort, api, nil
 		}
-		return selectPort()
+		return control, api, nil
 	})
 	must(err)
 	if first {
@@ -287,7 +420,7 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	if second.LocalAddr.Port() == occupiedPort {
 		t.Fatal("the tunnel took the occupied port")
 	}
-	if second.Endpoint.InstanceID != endpoint.InstanceID {
+	if second.endpoint.InstanceID != endpoint.InstanceID {
 		t.Fatal("the tunnel reaches another daemon")
 	}
 	must(second.Terminate(ctx))

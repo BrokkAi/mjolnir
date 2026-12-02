@@ -499,15 +499,17 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	case startupOutcomeReady:
 		ready := outcome.ready
 		if container := launched.container; container != nil && ready.identity != nil {
-			if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
-				Address:         container.apiAddress,
-				Token:           container.apiToken,
-				Pid:             0,
-				InstanceID:      ready.identity.InstanceID,
-				ProtocolVersion: container.metadata.ProtocolVersion,
-			}); err != nil {
-				ready.Close()
-				return nil, err
+			if container.apiAddress != nil && container.apiToken != nil {
+				if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+					Address:         *container.apiAddress,
+					Token:           *container.apiToken,
+					Pid:             0,
+					InstanceID:      ready.identity.InstanceID,
+					ProtocolVersion: container.metadata.ProtocolVersion,
+				}); err != nil {
+					ready.Close()
+					return nil, err
+				}
 			}
 			if err := writeLauncherMetadata(&container.metadata); err != nil {
 				ready.Close()

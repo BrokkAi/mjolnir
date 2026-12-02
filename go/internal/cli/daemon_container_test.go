@@ -126,8 +126,10 @@ func testContainerSpec(mounts []string) *containerSpec {
 // one data volume, and no implicit host home or path.
 func TestADaemonContainerSharesNothingButItsVolume(t *testing.T) {
 	spec := testContainerSpec([]string{"/srv/project"})
-	if spec.nameWithAPIPort(containerAPIPort) == spec.nameWithAPIPort(8789) {
-		t.Fatal("the container name does not depend on the HTTP API port")
+	// This name must also identify a container created before HTTP
+	// publication.
+	if name := spec.containerName(); name != "mj-daemon-instance-961f67edb6f6" {
+		t.Fatalf("container name %q", name)
 	}
 	args := spec.runCommand()
 	has := func(wanted string) bool {
