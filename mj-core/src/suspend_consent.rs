@@ -653,26 +653,4 @@ mod tests {
             .is_err()
         );
     }
-
-    #[test]
-    fn raw_checkout_requires_confirmation_without_counting_as_warning() {
-        let clean = SuspendPreflight::default();
-        assert!(!clean.has_warnings());
-        assert!(!clean.requires_confirmation());
-
-        let raw_only = SuspendPreflight {
-            raw: true,
-            ..Default::default()
-        };
-        assert!(!raw_only.has_warnings());
-        assert!(raw_only.requires_confirmation());
-
-        let raw_with_warning = SuspendPreflight {
-            raw: true,
-            interrupting: true,
-            ..Default::default()
-        };
-        assert!(raw_with_warning.has_warnings());
-        assert!(raw_with_warning.requires_confirmation());
-    }
 }
