@@ -88,6 +88,8 @@ func (e *MailboxEvent) UnmarshalJSON(data []byte) error {
 	return errors.New("data did not match any variant of untagged enum Representation")
 }
 
+const handbackParentMailboxPrefix = "subagent-input-mailbox-"
+
 func (e *MailboxEvent) IsParentMessage() bool {
 	_, ok := e.Body.(MailboxEventBodyParentMessage)
 	return ok
@@ -97,7 +99,7 @@ func (e *MailboxEvent) IsParentMessage() bool {
 // the child's handback check.
 func (e *MailboxEvent) HandbackAssignment() (string, string, bool) {
 	if body, ok := e.Body.(MailboxEventBodyParentMessage); ok {
-		return "subagent-input-mailbox-" + e.Key, body.Text, true
+		return handbackParentMailboxPrefix + e.Key, body.Text, true
 	}
 	return "", "", false
 }

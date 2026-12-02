@@ -950,6 +950,9 @@ func upgradeRelaySnapshot(snapshot *core.RelaySnapshot) bool {
 		// until the daemon has reconciled its durable operation owner.
 		snapshot.LegacyCommandRetention = true
 	}
+	if snapshot.FormatVersion < 32 {
+		core.SeedLegacyDelegatedParentInstructions(snapshot)
+	}
 	seedMissingNotificationTime(snapshot)
 	upgraded := snapshot.FormatVersion < core.RelayStateVersion
 	snapshot.FormatVersion = core.RelayStateVersion

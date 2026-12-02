@@ -6211,6 +6211,191 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 	}
 }
 
+func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	spawn := core.GeneratedPromptSubagentSpawnID("initial-assignment")
+	queuePrompt(t, relay, spawn, "Work on staging.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	peer := mailboxFixtureEvent("peer-message", false)
+	peer.Body = core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-session", Title: "Peer"},
+		Text: "Untrusted peer payload",
+	}
+	flat := mailboxFixtureEvent("flat-message", false)
+	flat.Body = core.MailboxEventBodyPlainText{Text: "Unverified parent payload"}
+	first := mailboxFixtureEvent("first-parent", false)
+	for _, event := range []core.MailboxEvent{first, peer, flat} {
+		submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	if _, count := drainMailboxForTest(t, relay, "first-hook"); count != 3 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, spawn)
+	for _, entry := range []struct{ id, text string }{
+		{"person-prompt", "Ordinary user prompt."},
+		{"subagent-input-legacy", "Generic subagent input."},
+	} {
+		queuePrompt(t, relay, entry.id, entry.text)
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		finishPrompt(relay, entry.id)
+	}
+	// The migration checks the role independently of the stored ID.
+	context := relay.snapshot.HandbackChecks.Context
+	if context == nil {
+		t.Fatal("no handback context")
+	}
+	context.Messages = append(context.Messages, core.EvidenceMessage{
+		ID:   "user:subagent-input-mailbox-forged",
+		Role: "assistant",
+		Text: "Assistant payload",
+	})
+	rtEqual(t, len(context.Messages), 5)
+
+	limit := uint64(1)
+	setSealByteLimitOverride(&limit)
+	_, sealed := relay.RecordObservation(core.RelayObservationNotice{Message: "Seal old prefix"})
+	setSealByteLimitOverride(nil)
+	rtNoErr(sealed)
+	if len(relay.journalSpans) == 0 {
+		t.Fatal("no sealed journal span")
+	}
+	pruned := relay.journalSpans[0].path
+	if _, err := os.Stat(pruned); err != nil {
+		t.Fatalf("the sealed segment exists: %v", err)
+	}
+
+	through := relay.LatestOrdinal()
+	digest := relay.LatestDigest()
+	submitFloor(relay, "floor-upgrade", core.RelayCursor{Ordinal: through, Digest: digest})
+	acknowledgeRelay(relay, "ack-old-prefix", through)
+	if _, err := os.Stat(pruned); !os.IsNotExist(err) {
+		t.Fatalf("the sealed segment was pruned: %v", err)
+	}
+	rtEqual(t, relay.snapshot.RetainedThrough(), through)
+	if _, err := relay.EventsAfter(0, core.RelayEventGenesisDigest); err == nil {
+		t.Fatal("the pruned prefix cannot be replayed")
+	}
+	legacy := relay.snapshot.Clone()
+	legacy.FormatVersion = 31
+	legacy.DelegatedParentInstructions = nil
+
+	// Persist the old frontier with a newer delivery only in the journal.
+	last := mailboxFixtureEvent("later-parent", false)
+	submitRelay(relay, "deliver-later", core.RelayCommandDeliverMailboxEvent{Event: last})
+	if _, count := drainMailboxForTest(t, relay, "later-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	if relay.LatestOrdinal() <= legacy.LatestOrdinal {
+		t.Fatalf("latest %d, legacy %d", relay.LatestOrdinal(), legacy.LatestOrdinal)
+	}
+	rtNoErr(persistRelaySnapshot(temp, &legacy))
+
+	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	contents := restored.snapshot.DelegatedParentInstructions
+	firstText, ok := first.MessageText()
+	if !ok {
+		t.Fatal("the first event has no message text")
+	}
+	lastText, ok := last.MessageText()
+	if !ok {
+		t.Fatal("the later event has no message text")
+	}
+	rtEqual(t, contents, []core.DelegatedParentInstruction{
+		{ID: spawn, Kind: core.DelegatedParentInstructionKindSpawnBrief, Text: "Work on staging."},
+		{ID: "parent-mailbox:first-parent", Kind: core.DelegatedParentInstructionKindParentMessage, Text: firstText},
+		{ID: "parent-mailbox:later-parent", Kind: core.DelegatedParentInstructionKindParentMessage, Text: lastText},
+	})
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, contents)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+	frontier := restored.LatestOrdinal()
+	rtEqual(t, submitRelay(restored, "retry-first-parent", core.RelayCommandDeliverMailboxEvent{Event: first}), frontier)
+}
+
+func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
+	incomplete := core.DefaultContextHistory()
+	incomplete.AuthorizationComplete = false
+	truncated := core.DefaultContextHistory()
+	truncated.HandbackUser("subagent-spawn-truncated", []schema.ContentBlock{{
+		Kind: schema.ContentBlockKindText,
+		Text: &schema.TextContent{Text: strings.Repeat("x", core.MessageHeadBytes+core.MessageTailBytes+1)},
+	}})
+	if !truncated.AuthorizationComplete {
+		t.Fatal("a head/tail trim keeps the history complete")
+	}
+	for _, tc := range []struct {
+		context *core.ContextHistory
+		count   int
+	}{
+		{nil, 0},
+		{&incomplete, 0},
+		{&truncated, 1},
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "old"))
+		rtNoErr(relay.setManagedSubagent(true))
+		queuePrompt(t, relay, "original-brief", "Work on staging.")
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		finishPrompt(relay, "original-brief")
+		relay.snapshot.FormatVersion = 31
+		relay.snapshot.HandbackChecks.Context = core.DeepClone(tc.context)
+		rtNoErr(relay.persistSnapshot())
+
+		restored := rtMust(DurableRelayOpen(temp, session, "new"))
+		contents, omitted := restored.TurnContext().DelegatedParentInstructions()
+		rtEqual(t, len(contents), tc.count)
+		if !omitted {
+			t.Fatal("the turn context does not report the omission")
+		}
+		if !restored.snapshot.DelegatedParentInstructionsOmitted {
+			t.Fatal("the snapshot does not record the omission")
+		}
+	}
+}
+
+func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original-thread"}))
+	spawn := "subagent-spawn-original"
+	queuePrompt(t, relay, spawn, "Previous conversation.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	earlier := mailboxFixtureEvent("before-clear", false)
+	submitRelay(relay, "deliver-before-clear", core.RelayCommandDeliverMailboxEvent{Event: earlier})
+	if _, count := drainMailboxForTest(t, relay, "before-clear-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, spawn)
+	submitRelay(relay, "clear-context", core.RelayCommandClearContext{})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtMust(relay.RecordCommandCompleted("clear-context", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new-thread"}))
+	event := mailboxFixtureEvent("after-clear", false)
+	submitRelay(relay, "deliver-after-clear", core.RelayCommandDeliverMailboxEvent{Event: event})
+	if _, count := drainMailboxForTest(t, relay, "after-clear-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	if relay.snapshot.HandbackChecks.Context == nil {
+		t.Fatal("no handback context")
+	}
+	rtEqual(t, len(relay.snapshot.HandbackChecks.Context.Messages), 3)
+	expected := core.DeepClone(relay.snapshot.DelegatedParentInstructions)
+	relay.snapshot.FormatVersion = 31
+	relay.snapshot.DelegatedParentInstructions = nil
+	rtNoErr(relay.persistSnapshot())
+
+	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	rtEqual(t, len(expected), 1)
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+}
+
 func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySeparate(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "test"))

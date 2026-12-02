@@ -2071,6 +2071,73 @@ func recordHandbackMailboxAssignments(snapshot *RelaySnapshot, events []MailboxE
 	}
 }
 
+// SeedLegacyDelegatedParentInstructions restores delivered parent
+// authorization from the handback window saved by workers that did not yet
+// keep a dedicated Guardian projection.
+func SeedLegacyDelegatedParentInstructions(snapshot *RelaySnapshot) {
+	if len(snapshot.DelegatedParentInstructions) != 0 {
+		return
+	}
+	if snapshot.HandbackChecks.Context == nil {
+		if snapshot.ManagedSubagent && snapshot.LatestPromptAcceptedOrdinal != nil {
+			snapshot.DelegatedParentInstructionsOmitted = true
+		}
+		return
+	}
+	context := DeepClone(*snapshot.HandbackChecks.Context)
+
+	// /clear reset the conversation, but kept lifetime handback assignments.
+	// Only a retained receipt can prove that a legacy snapshot had a clear.
+	var clearedThrough *uint64
+	for _, receipt := range snapshot.HandledCommands {
+		if _, cleared := receipt.Outcome.(RelayCommandOutcomeContextCleared); !cleared || receipt.TerminalOrdinal == nil {
+			continue
+		}
+		if clearedThrough == nil || *receipt.TerminalOrdinal > *clearedThrough {
+			ordinal := *receipt.TerminalOrdinal
+			clearedThrough = &ordinal
+		}
+	}
+
+	if !context.AuthorizationComplete {
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	for _, message := range context.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		rawID, ok := strings.CutPrefix(message.ID, "user:")
+		if !ok {
+			continue
+		}
+		var id string
+		var kind DelegatedParentInstructionKind
+		if key, parent := strings.CutPrefix(rawID, handbackParentMailboxPrefix); parent {
+			if clearedThrough != nil {
+				ordinal, delivered := snapshot.DeliveredMailboxEventKeys[key]
+				if !delivered {
+					snapshot.DelegatedParentInstructionsOmitted = true
+					continue
+				}
+				if ordinal <= *clearedThrough {
+					continue
+				}
+			}
+			id, kind = "parent-mailbox:"+key, DelegatedParentInstructionKindParentMessage
+		} else if producer, generated := GeneratedPromptOf(rawID); clearedThrough == nil && generated && producer == GeneratedPromptSubagentSpawn {
+			id, kind = rawID, DelegatedParentInstructionKindSpawnBrief
+		} else {
+			continue
+		}
+		// A head/tail trim did not change the legacy completeness flag, and
+		// assistant eviction does not say whether a parent entry was lost.
+		if strings.Contains(message.Text, trimMiddleMarkerSuffix) {
+			snapshot.DelegatedParentInstructionsOmitted = true
+		}
+		recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{ID: id, Kind: kind, Text: message.Text})
+	}
+}
+
 func recordDelegatedParentInstruction(snapshot *RelaySnapshot, instruction DelegatedParentInstruction) {
 	if slices.ContainsFunc(snapshot.DelegatedParentInstructions, func(input DelegatedParentInstruction) bool {
 		return input.ID == instruction.ID
