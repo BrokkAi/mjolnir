@@ -1902,7 +1902,7 @@ pub(super) async fn apply_cancel(
     events: &mpsc::Sender<RuntimeEvent>,
     terminals: &TerminalRegistry,
     pending: &PendingElicitations,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let outcome = cancel_prompt_turn(connection, session_id, terminals, pending);
     report_cancel(events, cancel_id, outcome).await
 }
@@ -1911,7 +1911,7 @@ pub(super) async fn report_cancel(
     events: &mpsc::Sender<RuntimeEvent>,
     cancel_id: String,
     outcome: std::result::Result<(), agent_client_protocol::Error>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     match outcome {
         Ok(()) => {
             emit_runtime_event(
@@ -1920,9 +1920,12 @@ pub(super) async fn report_cancel(
                     request_id: cancel_id,
                 },
             )
-            .await
+            .await?;
+            Ok(None)
         }
         Err(error) => {
+            tracing::warn!(%error, request_id = %cancel_id, "failed to send ACP cancel notification");
+            let send_error = error.to_string();
             emit_runtime_event(
                 events,
                 RuntimeEvent::CommandRejected {
@@ -1931,7 +1934,8 @@ pub(super) async fn report_cancel(
                     message: format!("cancel ACP prompt: {error}"),
                 },
             )
-            .await
+            .await?;
+            Ok(Some(send_error))
         }
     }
 }

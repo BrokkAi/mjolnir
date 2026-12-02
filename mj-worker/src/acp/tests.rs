@@ -5105,6 +5105,30 @@ async fn acknowledged_cancel_keeps_the_bridge_for_the_next_prompt() {
     bridge.abort();
 }
 
+#[tokio::test]
+async fn cancel_notification_outcomes_preserve_events_and_error() {
+    let (events, mut received) = mpsc::channel(2);
+    assert_eq!(
+        report_cancel(&events, "sent".into(), Ok(())).await.unwrap(),
+        None
+    );
+    assert!(
+        matches!(received.recv().await, Some(RuntimeEvent::CancelApplied { request_id }) if request_id == "sent")
+    );
+
+    let error = agent_client_protocol::Error::internal_error();
+    let expected = error.to_string();
+    assert_eq!(
+        report_cancel(&events, "failed".into(), Err(error))
+            .await
+            .unwrap(),
+        Some(expected.clone())
+    );
+    assert!(
+        matches!(received.recv().await, Some(RuntimeEvent::CommandRejected { request_id, message, .. }) if request_id == "failed" && message == format!("cancel ACP prompt: {expected}"))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn unacked_cancel_restarts_the_harness_after_sixty_seconds() {
     let (client_stream, bridge_stream) = tokio::io::duplex(64 * 1024);
