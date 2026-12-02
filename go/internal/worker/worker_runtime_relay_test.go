@@ -6120,9 +6120,13 @@ func TestOversizedResponseIsRejectedBeforeWriting(t *testing.T) {
 // "operation_ids":null, which the Rust daemon refused, so no session started.
 // The frames were recorded from the Rust worker at 3dde0c11b (a fresh OpenCode
 // session's control socket); a fresh Go relay must answer each request with
-// the same bytes.
+// the same bytes. The recording carries the protocol of the worker that
+// made it (85); a relay serves only its own protocol, so the frames are read
+// at the current one, whose answers to these requests are unchanged.
 func TestAFreshRelayAnswersAsTheRustWorkerDid(t *testing.T) {
 	recorded := runtimeRelayReadFile(t, filepath.Join("testdata", "rust_worker_exchange", "fresh_relay_frames.txt"))
+	recorded = []byte(strings.ReplaceAll(string(recorded), `"protocol_version":85,`,
+		fmt.Sprintf(`"protocol_version":%d,`, core.RelayProtocolVersion)))
 	frames := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
 	if len(frames) == 0 || len(frames)%2 != 0 {
 		t.Fatalf("the recording holds %d frames, not request and response pairs", len(frames))
