@@ -1114,20 +1114,27 @@ func TestDroppingBridgeConnectionDiscardsAPendingImplementation(t *testing.T) {
 	}
 }
 
-func TestGuardianWithoutAutoReportsFailureInsteadOfSelectingManualMode(t *testing.T) {
+func TestGuardianWithoutAutoUsesAPermittedManualMode(t *testing.T) {
 	probe := newPlanProbe(t, core.ExecutionPolicyConfiguredApprovals)
-	prompt, _, answer := probe.approve("Plan", []string{"exit-plan-default", "exit-plan-clear-auto", "reject"})
-	if jsonAt(answer, "result", "outcome", "outcome") != "cancelled" {
-		t.Fatalf("answer = %v", answer)
+	params := planPermission(t, "Plan", []string{"exit-plan-default", "exit-plan-clear-auto", "reject"})
+	probe.send(map[string]any{
+		"jsonrpc": "2.0", "id": "exit-plan-default", "method": "session/request_permission",
+		"params": params,
+	})
+	request := probe.elicitationRequested()
+	selectKind, ok := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	if !ok {
+		t.Fatal("the permission approval is a select")
 	}
-	for {
-		if warning, ok := probe.event().(core.RuntimeEventWarning); ok && strings.Contains(warning.Message, "required auto") {
-			break
-		}
+	selected := selectKind.Options[0].Value
+	if err := probe.resolve(request.ID, core.ElicitationResponse{Action: core.ElicitationResponseAccept,
+		Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString(selected)}}); err != nil {
+		t.Fatal(err)
 	}
-	probe.result(prompt, map[string]any{"stopReason": "end_turn"})
-	probe.finished()
-	probe.noMessage()
+	answer := probe.message()
+	if got := jsonAt(answer, "result", "outcome", "optionId"); got != selected {
+		t.Fatalf("selected %v, want %s", got, selected)
+	}
 	probe.close()
 }
 

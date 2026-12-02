@@ -633,6 +633,71 @@ func TestClaudePlanApprovalFormSelectsThePolicyModeAndRefusesHiddenBypass(t *tes
 	}
 }
 
+func TestClaudePlanWithoutAutoModeUsesPolicyFilteredPermissionForm(t *testing.T) {
+	probe := newPlanProbe(t, core.ExecutionPolicyConfiguredApprovals)
+	params, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
+	jsonAt(params, "toolCall", "rawInput").(map[string]any)["plan"] = "Ship the feature"
+	var reject any
+	for _, option := range params["options"].([]any) {
+		if jsonAt(option, "optionId") == "reject" {
+			reject = option
+			break
+		}
+	}
+	if reject == nil {
+		t.Fatal("the pinned bridge offers reject")
+	}
+	params["options"] = []any{
+		map[string]any{"optionId": "exit-plan-bypass", "name": "Yes, bypass permissions", "kind": "allow_always"},
+		map[string]any{"optionId": "exit-plan-accept-edits", "name": "Yes, accept edits", "kind": "allow_once"},
+		map[string]any{"optionId": "exit-plan-default", "name": "Yes, default mode", "kind": "allow_once"},
+		reject,
+	}
+	probe.send(map[string]any{
+		"jsonrpc": "2.0", "id": "exit-plan-lower-mode", "method": "session/request_permission",
+		"params": params,
+	})
+	var request core.ElicitationRequest
+	for found := false; !found; {
+		switch event := probe.event().(type) {
+		case core.RuntimeEventElicitationRequested:
+			request, found = event.Request, true
+		case core.RuntimeEventWarning:
+			t.Fatalf("plan permission must not warn: %s", event.Message)
+		}
+	}
+	if request.ToolPermission == nil {
+		t.Fatal("the approval is a tool permission form")
+	}
+	if strings.HasPrefix(request.ID, "plan-review-") {
+		t.Fatal(request.ID)
+	}
+	selectKind, ok := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
+	if !ok {
+		t.Fatal("the permission approval is a select")
+	}
+	var optionIDs []string
+	for _, option := range selectKind.Options {
+		optionIDs = append(optionIDs, option.Value)
+	}
+	if !reflect.DeepEqual(optionIDs, []string{"exit-plan-accept-edits", "exit-plan-default", "reject"}) {
+		t.Fatalf("options = %v", optionIDs)
+	}
+
+	if err := probe.resolve(request.ID, core.ElicitationResponse{Action: core.ElicitationResponseAccept,
+		Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("exit-plan-accept-edits")}}); err != nil {
+		t.Fatal(err)
+	}
+	answer := probe.message()
+	if answer["id"] != "exit-plan-lower-mode" {
+		t.Fatalf("answer = %v", answer)
+	}
+	if got := jsonAt(answer, "result", "outcome", "optionId"); got != "exit-plan-accept-edits" {
+		t.Fatalf("selected %v", got)
+	}
+	probe.close()
+}
+
 // Exercise the actual ACP callbacks, including the harness-specific plan
 // envelopes, while keeping question ownership independent of harness kind.
 // A parent agent answers questions with a message but cannot grant

@@ -326,6 +326,16 @@ const (
 	PlanPermissionCodex
 )
 
+func (p PlanPermission) canImplement(request *schema.RequestPermissionRequest, enforcement *core.ExecutionEnforcement) bool {
+	switch p {
+	case PlanPermissionCodex:
+		return true
+	default:
+		return claudePolicyPlanOption(request, enforcement) != nil ||
+			claudePolicyMode(enforcement) == "bypassPermissions"
+	}
+}
+
 // planPermissionRecognize is the plan approval request is for harness, or
 // nil when it is any other permission request.
 func planPermissionRecognize(request *schema.RequestPermissionRequest, harness core.HarnessKind) *PlanPermission {

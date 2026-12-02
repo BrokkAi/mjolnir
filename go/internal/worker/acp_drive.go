@@ -431,9 +431,11 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		guardianPreface = preface
 	}
 	nativeChild := d.isChild(sessionID)
-	// Claude still needs consent without plan text. In that case the normal
-	// permission card presents its policy-filtered modes.
-	if planPermission != nil && !nativeChild {
+	// Claude still needs consent when plan text is absent or its policy mode
+	// is unavailable without ContinueInBypass. In those cases the normal
+	// permission card presents its policy-filtered modes so lower modes stay
+	// selectable.
+	if planPermission != nil && !nativeChild && planPermission.canImplement(&request, d.enforcement) {
 		raw, err := json.Marshal(request)
 		if err != nil {
 			return nil, acpInternalErrorWithoutData()
