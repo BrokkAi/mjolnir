@@ -54,6 +54,17 @@ documentation_only() {
     ':(top,exclude,glob)COPYIN[G]' ':(top,exclude,glob)AUTHOR[S]' \
     ':(top,exclude,glob)CONTRIBUTOR[S]' ':(top,exclude,glob)CHANGELO[G]' \
     ':(top,exclude,glob)NEW[S]' || return 1
+  # File format alone cannot distinguish documentation from embedded runtime prompts.
+  # Require a conventional documentation location or filename as well.
+  git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+    "$1" "$2" -- ':(top)**' \
+    ':(top,exclude,glob)**/docs/**' ':(top,exclude,glob)**/doc/**' \
+    ':(top,exclude,glob)**/.agents/plans/**' \
+    ':(top,exclude,glob)**/READM[E]*' ':(top,exclude,glob)**/LICENS[E]*' \
+    ':(top,exclude,glob)**/COPYIN[G]*' ':(top,exclude,glob)**/AUTHOR[S]*' \
+    ':(top,exclude,glob)**/CONTRIBUTOR[S]*' ':(top,exclude,glob)**/CHANGELO[G]*' \
+    ':(top,exclude,glob)**/NEW[S]*' ':(top,exclude,glob)**/CONTRIBUTIN[G]*' \
+    ':(top,exclude,glob)**/CODE_OF_CONDUC[T]*' ':(top,exclude,glob)**/SECURIT[Y]*' || return 1
   # A documentation extension cannot exempt executables, links, or binary data.
   git diff --raw --numstat --no-abbrev --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
     "$1" "$2" -- > "$tmp.diff" || return 1

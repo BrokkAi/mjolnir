@@ -206,6 +206,8 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		"assets/skills/mj/SKILL.md",
 		".github/instructions/code.instructions.md",
 		".claude/rules/conventions.md",
+		"assets/instructions/review_rubric.md",
+		"src/guardian/policy.md",
 		"README/build.sh",
 		"LICENSE/main.rs",
 		"nested.md/main.rs",
@@ -220,22 +222,25 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		}
 		testsGit(root, "reset", "--hard", base)
 	}
-	hookTestCommitFile(t, root, "binary.md", []byte("binary\x00data\n"))
+	hookTestCommitFile(t, root, "docs/binary.md", []byte("binary\x00data\n"))
 	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
 		t.Fatal("binary data under a documentation name was exempt")
 	}
 	testsGit(root, "reset", "--hard", base)
-	hookTestCommitFile(t, root, "executable.md", []byte("#!/bin/sh\nexit 0\n"))
-	testsGit(root, "update-index", "--chmod=+x", "executable.md")
+	hookTestCommitFile(t, root, "docs/executable.md", []byte("#!/bin/sh\nexit 0\n"))
+	testsGit(root, "update-index", "--chmod=+x", "docs/executable.md")
 	testsGit(root, "commit", "-qm", "make documentation executable")
 	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
 		t.Fatal("an executable under a documentation name was exempt")
 	}
 	testsGit(root, "reset", "--hard", base)
-	if err := os.Symlink("tracked.txt", filepath.Join(root, "link.md")); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	testsGit(root, "add", "link.md")
+	if err := os.Symlink("../tracked.txt", filepath.Join(root, "docs/link.md")); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "add", "docs/link.md")
 	testsGit(root, "commit", "-qm", "add a symbolic link")
 	if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
 		t.Fatal("a symbolic link under a documentation name was exempt")
