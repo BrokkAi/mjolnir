@@ -140,6 +140,10 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: Rust 7adf3754c moves agent-client-protocol to 5.5.1. The Go build stays on `github.com/BrokkAi/acp-go` v0.14.0; no replayed code has needed a newer schema yet, and nobody has checked whether acp-go carries what 5.5.1 added.
 
+- Observation: tests red in Go because Rust itself is red at the replayed commit, each until the Rust commit that corrects it is replayed: `TestAppleAdditionalMountsUseReadOnlyBindFallback` (targets; red from 67f8ea68e until ea7678cbe, which fixes the test's command index) and `TestWorkerGitUsesTheRequestedRepositoryDespiteAPollutedLauncher` (cmd/mj-worker; red from e11c3ac72 until 30f3c65c8, which adds `--patch`). Remove an entry when it turns green. Earlier entries already green: `TestGoldenSupportPaneTitleMenu` (green at 3e462036c).
+
+- Observation: relay snapshot types other than the queue entries (for example `ActiveRelayPrompt`) decode without requiring fields serde requires, so a Go reader accepts snapshots a Rust reader rejects. The queue entries were fixed in b94358e19; the rest is a known gap, to be closed type by type against the Rust derives.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 

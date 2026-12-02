@@ -88,7 +88,9 @@ the one writing agent may move it.
    - Rust itself red: when a Rust test or golden file is wrong at the commit
      you are on and a later Rust commit corrects it, keep the Go side as
      Rust has it and let the Go test fail. Name the Rust commit that
-     corrects it in the commit body and in your report.
+     corrects it in the commit body and in your report. If you find it only
+     after the commit is pushed, name it in your report; the coordinator
+     records it in the plan's list of tests red until a later Rust commit.
    - Declarations only: where the Go body is `panic("unported: ...")`, keep it
      unported. Keep the declarations in step with Rust: add, rename and remove
      functions, types and constants, and change signatures, giving new
