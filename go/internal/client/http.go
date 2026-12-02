@@ -17,6 +17,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -211,7 +212,9 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		response.Header.Get("x-mj-upgrade") == "pending"
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, err
+		// reqwest reports a failed read of the error body as a
+		// reqwest::Error, a failure of the transport.
+		return nil, TransportError{Err: err}
 	}
 	var decoded struct {
 		Error *string `json:"error"`
@@ -232,6 +235,23 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		Message:       message,
 		handoffHeader: handoffHeader,
 	}, nil
+}
+
+// TransportError marks a failure reading a response body. With a failed
+// send (net/http's *url.Error) it is what reqwest calls a reqwest::Error: the
+// exchange failed, not the daemon's answer.
+type TransportError struct{ Err error }
+
+func (e TransportError) Error() string { return e.Err.Error() }
+func (e TransportError) Unwrap() error { return e.Err }
+
+// IsTransportError reports whether err's chain holds a transport failure,
+// as Rust's `error.is::<reqwest::Error>()` does: a failed send or a failed
+// body read. It is the one test of that question for every caller.
+func IsTransportError(err error) bool {
+	var sent *url.Error
+	var body TransportError
+	return errors.As(err, &sent) || errors.As(err, &body)
 }
 
 // NewHttpDaemonClient builds a client of baseURL that sends token as its

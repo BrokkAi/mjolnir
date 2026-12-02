@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"sync"
 
@@ -606,9 +605,7 @@ func terminalWaitError(err error) error {
 		}
 		return DaemonRefusal{Message: failure.Message}
 	}
-	// reqwest's transport failures are net/http's url.Error.
-	var transport *url.Error
-	if errors.As(err, &transport) {
+	if IsTransportError(err) {
 		return fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 	}
 	return err
