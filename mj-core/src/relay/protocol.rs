@@ -41,11 +41,21 @@ impl RelayVersionRange {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncType {
+    AppendLog,
+    CompressedAppendLog,
+    WholeFile,
+    SqlitePages,
+}
+
 /// A file already present in the daemon mirror. Identity detects replacement
 /// even when the old prefix happens to be identical.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownFile {
     pub path: String,
+    pub sync_type: SyncType,
     pub identity: Option<String>,
     pub state: KnownFileState,
 }
@@ -69,6 +79,7 @@ pub enum KnownFileState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncFile {
     pub path: String,
+    pub sync_type: SyncType,
     pub identity: Option<String>,
     pub delta: SyncFileDelta,
 }
@@ -1634,6 +1645,35 @@ fn review_base_changed_default() -> bool {
 
 #[cfg(test)]
 mod project_memory_wire_tests {
+    #[test]
+    fn live_sync_protocol_requires_new_worker() {
+        use super::*;
+        for request in [
+            RelayRequest::PrepareSync { known: vec![] },
+            RelayRequest::ReadSyncRange {
+                prepare_id: "p".into(),
+                file: "f".into(),
+                offset: 0,
+                len: 1,
+            },
+            RelayRequest::ReleaseSync {
+                prepare_id: "p".into(),
+            },
+        ] {
+            assert_eq!(
+                request.minimum_protocol(),
+                crate::relay::RELAY_LIVE_SYNC_PROTOCOL
+            );
+            assert!(!request.supported_at(crate::relay::RELAY_LIVE_SYNC_PROTOCOL - 1));
+            assert!(request.supported_at(crate::relay::RELAY_LIVE_SYNC_PROTOCOL));
+            let encoded = serde_json::to_vec(&request).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<RelayRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
