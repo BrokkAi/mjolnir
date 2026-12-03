@@ -21,6 +21,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+const (
+	workerBinaryOverrideSource = "MJ_WORKER_BINARY"
+	pinnedWorkerCacheSource    = "pinned worker cache"
+)
+
 // WorkerBinaryAvailability is where a worker binary can be had: a local
 // file (WorkerBinaryAvailabilityLocal) or a download
 // (WorkerBinaryAvailabilityRemote). Rust enum; the variants are comparable
@@ -310,7 +315,9 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 			}
 			outcome := pinnedPaths[availability.Path]
 			if outcome.err == nil {
-				recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, outcome.cached)
+				if availability.Source != workerBinaryOverrideSource && availability.Source != pinnedWorkerCacheSource {
+					recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, outcome.cached)
+				}
 				slog.Info("worker source selected", "triple", requirement.Triple(arch), "source", availability.Source,
 					"path", availability.Path, "pinned", outcome.cached, "build", core.WorkerBuildID(),
 					"resolve_ms", result.elapsed.Milliseconds(), "pin_ms", outcome.elapsed.Milliseconds())
@@ -845,7 +852,9 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if err != nil {
 		return nil, fmt.Errorf("pin the re-resolved worker source: %w", err)
 	}
-	recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
+	if local.Source != workerBinaryOverrideSource && local.Source != pinnedWorkerCacheSource {
+		recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
+	}
 	slog.Info("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
@@ -891,7 +900,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 		if err := verify(path); err != nil {
 			return nil, fmt.Errorf("MJ_WORKER_BINARY does not match the running mj; rebuild it from the same commit or unset MJ_WORKER_BINARY: %w", err)
 		}
-		return WorkerBinaryAvailabilityLocal{Path: path, Source: "MJ_WORKER_BINARY"}, nil
+		return WorkerBinaryAvailabilityLocal{Path: path, Source: workerBinaryOverrideSource}, nil
 	}
 	// A rebuilt or renamed checkout leaves a running controller pointing at
 	// a path that no longer holds a binary. Every lookup derived from that
@@ -921,11 +930,6 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			return WorkerBinaryAvailabilityLocal{Path: path, Source: source}, nil
 		}
 	}
-	if cacheRoot != nil {
-		if path, ok := lookupBuildPinnedWorker(*cacheRoot, core.WorkerBuildID(), arch, requirement, isFile, verify); ok {
-			return WorkerBinaryAvailabilityLocal{Path: path, Source: "pinned worker cache"}, nil
-		}
-	}
 	if template, ok := core.EnvOverride("WORKER_URL"); ok {
 		expected, ok := core.EnvOverride("WORKER_SHA256")
 		if !ok {
@@ -939,6 +943,11 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			SHA256: expected,
 			Triple: triple,
 		}, nil
+	}
+	if cacheRoot != nil {
+		if path, ok := lookupBuildPinnedWorker(*cacheRoot, core.WorkerBuildID(), arch, requirement, isFile, verify); ok {
+			return WorkerBinaryAvailabilityLocal{Path: path, Source: pinnedWorkerCacheSource}, nil
+		}
 	}
 	if len(rejected) != 0 {
 		return nil, fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%s\nInstall the worker from the same mj release, or rebuild it from the current workspace inputs with `cargo build --target %s -p brokk-mj-worker --bin mj-worker` and set MJ_WORKER_BINARY to that file (local native: `cargo build -p brokk-mj-worker --bin mj-worker`).",

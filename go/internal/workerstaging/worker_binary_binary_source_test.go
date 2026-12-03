@@ -13,6 +13,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func TestBuildPinCaptureDoesNotRegisterUnscopedOverrideOrCacheSources(t *testing.T) {
+	directory := t.TempDir()
+	worker := filepath.Join(directory, "override-worker")
+	writeFixture(t, worker, []byte("override"+core.WorkerBuildStamp()))
+	for _, source := range []string{workerBinaryOverrideSource, pinnedWorkerCacheSource} {
+		cache := filepath.Join(directory, source)
+		snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+			return WorkerBinaryAvailabilityLocal{Path: worker, Source: source}, nil
+		})
+		for key, result := range snapshot.Entries {
+			if result.Availability == nil {
+				t.Fatalf("%#v", result)
+			}
+			if _, err := os.Stat(buildPinEntry(cache, core.WorkerBuildID(), key.Arch, key.Requirement)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s (%s) has a build pin: %v", key.Arch, key.Requirement, err)
+			}
+			if path, ok := lookupBuildPinnedWorker(cache, core.WorkerBuildID(), key.Arch, key.Requirement, isFile, core.VerifyWorkerBuild); ok {
+				t.Fatal(path)
+			}
+		}
+	}
+}
+
 func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	directory := t.TempDir()
 	cache := filepath.Join(directory, "cache")
@@ -53,7 +76,7 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	lookup := func() (WorkerBinaryAvailability, error) {
 		return workerBinaryPrerequisiteWithCache(arch, requirement, controller, isFile, verifyA, &cache)
 	}
-	fromCache := WorkerBinaryAvailabilityLocal{Path: pinned, Source: "pinned worker cache"}
+	fromCache := WorkerBinaryAvailabilityLocal{Path: pinned, Source: pinnedWorkerCacheSource}
 	if got, err := lookup(); err != nil || got != fromCache {
 		t.Fatalf("lookup = %#v, %v", got, err)
 	}
@@ -104,7 +127,7 @@ func TestBuildPinSurvivesInstallReplacementAndRejectsCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (WorkerBinaryAvailabilityLocal{Path: portablePin, Source: "pinned worker cache"}); got != want {
+	if want := (WorkerBinaryAvailabilityLocal{Path: portablePin, Source: pinnedWorkerCacheSource}); got != want {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
 	// A stamp verifier can still succeed after unrelated bytes are corrupted.

@@ -1249,3 +1249,55 @@ func TestAContainerMbxThatReportsAnotherVersionNeverReplacesTheStablePath(t *tes
 		t.Fatal(last)
 	}
 }
+
+func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
+	const caseVariable = "MJ_TEST_WORKER_URL_BUILD_PIN"
+	testCase, ok := os.LookupEnv(caseVariable)
+	if !ok {
+		for _, testCase := range []string{"valid", "missing", "malformed"} {
+			directory := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName(testsModule, "TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum")).
+				IsolatedStore(directory).
+				Env(caseVariable, testCase).
+				EnvRemove("MJ_WORKER_BINARY").
+				EnvRemove("MJ_WORKER_DIR").
+				Env("MJ_WORKER_URL", "https://example.invalid/{target}").
+				EnvRemove("MJ_WORKER_SHA256")
+			if testCase != "missing" {
+				checksum := "invalid"
+				if testCase == "valid" {
+					checksum = strings.Repeat("a", 64)
+				}
+				test = test.Env("MJ_WORKER_SHA256", checksum)
+			}
+			test.Run()
+		}
+		return
+	}
+	directory := t.TempDir()
+	cache := filepath.Join(directory, "cache")
+	source := filepath.Join(directory, "source")
+	writeFixture(t, source, StampedWorker([]byte("cached worker")))
+	WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityLocal{Path: source, Source: "installed"}, nil
+	})
+	result, err := workerBinaryPrerequisiteWithCache("x86_64", WorkerBinaryRequirementPortableLinux,
+		filepath.Join(directory, "missing-controller"), isFile, core.VerifyWorkerBuild, &cache)
+	switch testCase {
+	case "valid":
+		if err != nil {
+			t.Fatal(err)
+		}
+		if remote, ok := result.(WorkerBinaryAvailabilityRemote); !ok || remote.SHA256 != strings.Repeat("a", 64) {
+			t.Fatalf("result %#v", result)
+		}
+	case "missing":
+		requireErrorContains(t, err, "MJ_WORKER_URL requires MJ_WORKER_SHA256")
+	case "malformed":
+		if err == nil {
+			t.Fatalf("result %#v", result)
+		}
+	default:
+		t.Fatal("unknown test case")
+	}
+}
