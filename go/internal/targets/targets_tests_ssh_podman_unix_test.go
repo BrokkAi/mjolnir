@@ -148,8 +148,8 @@ func TestAnSshPodmanCreationInitializesHomeAndReportsMountsInOneCommand(t *testi
 		}
 		return count
 	}
-	if got := counted("volume inspect"); got != 2 {
-		t.Fatalf("one identity check per volume: %d", got)
+	if got := counted("volume inspect"); got != 4 {
+		t.Fatalf("an identity check before and after each volume is created: %d", got)
 	}
 	if got := counted("volume create"); got != 2 {
 		t.Fatalf("volume create %d", got)
@@ -224,6 +224,34 @@ func TestAnSshPodmanCreationRefusesAForeignWorkspaceVolume(t *testing.T) {
 	}
 	if string(volumes) != foreign+"\n" {
 		t.Fatalf("the foreign volume survives; only the volume this script made is removed: %q", volumes)
+	}
+}
+
+// Another process can create a volume of the same name between the
+// script's failed `volume inspect` and its `volume create`; the engine then
+// succeeds without applying the labels. The script must read the identity
+// back, for the workspace volume and the temporary volume alike.
+func TestAnSshPodmanCreationRefusesAVolumeCreatedBySomeoneElseDuringTheRace(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	for _, race := range []struct{ volume, message string }{
+		{name + "-workspace", "Podman volume {volume} does not carry the expected Mjolnir identity"},
+		{name + "-tmp", "refusing foreign podman temporary volume {volume}"},
+	} {
+		environment := fakeSSHPodmanEnvironment(t)
+		// The volume is absent when the script first looks, and carries
+		// someone else's labels once the script's `volume create` returns.
+		output := runSSHPodmanCreation(t, environment, name, LaunchImageGateExclusive,
+			environmentVariable{"FAKE_FOREIGN_VOLUME", race.volume})
+		if output.Status == 0 {
+			t.Fatalf("%s was adopted", race.volume)
+		}
+		stderr := lossyText(output.Stderr)
+		if !strings.Contains(stderr, strings.ReplaceAll(race.message, "{volume}", race.volume)) {
+			t.Fatal(stderr)
+		}
+		if slices.ContainsFunc(fakePodmanInvocations(environment), func(line string) bool { return strings.HasPrefix(line, "run ") }) {
+			t.Fatalf("no container may start on %s", race.volume)
+		}
 	}
 }
 

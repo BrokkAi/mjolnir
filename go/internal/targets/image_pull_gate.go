@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -452,6 +453,16 @@ const (
 // LaunchImageGateFor is the gate a launch of target takes (Rust:
 // launch_image_gate). Only Podman targets whose pull policy does not ask for
 // a registry check can use a shared hold.
+//
+// Two kinds of run arguments keep a launch on the exclusive path, where
+// `podman run` itself decides whether to download:
+//   - An explicit `--pull` overrides the policy the shared path relies on.
+//   - A platform selection (`--platform`, `--arch`, `--os`, `--variant`)
+//     with the Missing policy. `podman image exists` and the image id lookup
+//     match a tag without looking at its OS, architecture or variant, and the
+//     download on a miss names no platform, so only `podman run`'s own
+//     platform-aware pull is correct. Never never checks or downloads, so a
+//     platform argument does not change what it does.
 func LaunchImageGateFor(target *core.TargetsTargetTemplate) LaunchImageGate {
 	host, container, ok := target.ImageHost()
 	if !ok {
@@ -460,8 +471,22 @@ func LaunchImageGateFor(target *core.TargetsTargetTemplate) LaunchImageGate {
 	if host.Kind != core.ImageHostLocalPodman && host.Kind != core.ImageHostSshPodman {
 		return LaunchImageGateExclusive
 	}
+	sets := func(flags ...string) bool {
+		return slices.ContainsFunc(container.ExtraRunArgs, func(arg string) bool {
+			return slices.ContainsFunc(flags, func(flag string) bool {
+				rest, ok := strings.CutPrefix(arg, flag)
+				return ok && (rest == "" || strings.HasPrefix(rest, "="))
+			})
+		})
+	}
+	if sets("--pull") {
+		return LaunchImageGateExclusive
+	}
 	switch container.PullPolicy.AtLaunch(container.Image) {
 	case core.ImagePullPolicyMissing:
+		if sets("--platform", "--arch", "--os", "--variant") {
+			return LaunchImageGateExclusive
+		}
 		return LaunchImageGateSharedPullOnMiss
 	case core.ImagePullPolicyNever:
 		return LaunchImageGateShared

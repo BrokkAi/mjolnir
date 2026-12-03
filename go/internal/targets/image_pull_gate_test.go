@@ -402,3 +402,49 @@ func TestALaunchStopsDownloadingAnImageThatKeepsDisappearing(t *testing.T) {
 		t.Fatalf("%d pulls: %q", pulls, executor.commands)
 	}
 }
+
+// Arguments that change which image `podman run` wants, or how it pulls,
+// keep the launch on the path where `podman run` decides.
+func TestPlatformAndPullArgumentsKeepALaunchOnTheExclusivePath(t *testing.T) {
+	gate := func(policy core.ImagePullPolicy, args ...string) LaunchImageGate {
+		return LaunchImageGateFor(&core.TargetsTargetTemplate{
+			Kind: core.TargetsTargetTemplateLocalPodman,
+			Container: &core.TargetsContainerTemplate{
+				Image:        "example.test/gate:1",
+				PullPolicy:   policy,
+				ExtraRunArgs: append([]string{}, args...),
+			},
+		})
+	}
+	if got := gate(core.ImagePullPolicyMissing); got != LaunchImageGateSharedPullOnMiss {
+		t.Fatalf("%v", got)
+	}
+	if got := gate(core.ImagePullPolicyNever); got != LaunchImageGateShared {
+		t.Fatalf("%v", got)
+	}
+	for _, args := range [][]string{
+		{"--platform=linux/amd64"},
+		{"--platform", "linux/amd64"},
+		{"--arch=amd64"},
+		{"--os", "linux"},
+		{"--variant=v8"},
+	} {
+		if got := gate(core.ImagePullPolicyMissing, args...); got != LaunchImageGateExclusive {
+			t.Fatalf("%q: %v", args, got)
+		}
+		if got := gate(core.ImagePullPolicyNever, args...); got != LaunchImageGateShared {
+			t.Fatalf("%q: %v", args, got)
+		}
+	}
+	for _, args := range [][]string{{"--pull=always"}, {"--pull", "never"}} {
+		for _, policy := range []core.ImagePullPolicy{core.ImagePullPolicyMissing, core.ImagePullPolicyNever} {
+			if got := gate(policy, args...); got != LaunchImageGateExclusive {
+				t.Fatalf("%v %q: %v", policy, args, got)
+			}
+		}
+	}
+	// A flag that only shares a prefix is not the flag.
+	if got := gate(core.ImagePullPolicyMissing, "--platformish=1", "--pull-extra"); got != LaunchImageGateSharedPullOnMiss {
+		t.Fatalf("%v", got)
+	}
+}
