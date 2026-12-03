@@ -265,7 +265,10 @@ const (
 	RelayCheckpointPromptContextProtocol uint32 = 95
 	// 96 pages retained quota and steered input at a checkpoint cut.
 	RelayCheckpointQuotaInputProtocol uint32 = 96
-	RelayProtocolVersion              uint32 = RelayCheckpointQuotaInputProtocol
+	// 97 pages the whole checkpoint mailbox, queued wake prompts included,
+	// from one serialization of the cut.
+	RelayCheckpointMailboxPagesProtocol uint32 = 97
+	RelayProtocolVersion                uint32 = RelayCheckpointMailboxPagesProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

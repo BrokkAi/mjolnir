@@ -368,6 +368,24 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if _, ok := mailbox.DeliveredEventKeys["delivered"]; !ok {
 		t.Fatalf("delivered = %v", mailbox.DeliveredEventKeys)
 	}
+	// The paged read serves the same mail from one serialization of the cut.
+	readPageAtCut := func(relay *DurableRelay) core.RelayResponseBody {
+		return relay.Handle(relayRequest("read-mail-page", core.RelayRequestReadCheckpointMailboxPage{
+			BarrierCommandID: "suspend-barrier",
+			Cut:              cut,
+			Offset:           0,
+		})).Body
+	}
+	ok, isOk := readPageAtCut(source).(core.RelayResponseBodyOk)
+	page, isPage := ok.Payload.(core.RelayResponsePayloadCheckpointMailboxPage)
+	if !isOk || !isPage || page.NextOffset != nil {
+		t.Fatal("the relay refused to page its mail at the ready cut")
+	}
+	var paged core.CheckpointMailboxRead
+	checkpointTestsMust(t, json.Unmarshal([]byte(page.Page), &paged))
+	if got, want := checkpointTestsJSON(t, paged.Mailbox), checkpointTestsJSON(t, mailbox); got != want {
+		t.Fatalf("paged mailbox = %s, want %s", got, want)
+	}
 	// Mail accepted after the cut moves the relay past it, as it would refuse
 	// a Close there; the cut's mail can no longer be read.
 	submitRelay(source, "deliver-late", deliver(checkpointTestsParentMail("late", false)))
@@ -378,6 +396,14 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	}
 	if failure.Code != core.RelayErrorCodeInvalidState {
 		t.Fatalf("code = %s", failure.Code)
+	}
+	// The serialization the relay cached for the cut is not served past it.
+	pageFailure, isError := readPageAtCut(source).(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatal("the relay paged mail for a cut it has moved past")
+	}
+	if pageFailure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", pageFailure.Error.Code)
 	}
 
 	// The fixture's queued prompt carries claimed mail, as a recovery prompt
