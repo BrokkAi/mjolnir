@@ -83,7 +83,6 @@ const (
 	WizardControlOracle
 	WizardControlOrchestrators
 	WizardControlCreateManagedWorktree
-	WizardControlUseSandboxedTarget
 	WizardControlDiscardQueue
 	WizardControlCancel
 	WizardControlBack

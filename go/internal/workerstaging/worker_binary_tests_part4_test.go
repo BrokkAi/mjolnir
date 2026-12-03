@@ -754,7 +754,4 @@ func TestACustomProviderSessionCarriesItsKeyAndRunsFromAPrivateHome(t *testing.T
 	if launch.Environment["INITIAL_AGENT_MODE"] != "agent" {
 		t.Fatal(launch.Environment["INITIAL_AGENT_MODE"])
 	}
-	if profile.Kind.Guardian() != core.GuardianReviewerHarness {
-		t.Fatalf("%v", profile.Kind.Guardian())
-	}
 }

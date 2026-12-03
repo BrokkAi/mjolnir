@@ -5815,11 +5815,7 @@ func newSessionWizardKeepsItsFrameAcrossSteps(t *testing.T) {
 	}
 }
 
-// reviewWarnsOnceAndOffersASandboxedTarget: an agent using the Mjolnir
-// guardian on a raw machine is warned about once, at the review, with the
-// sandboxed target one press away; without one the warning says what is
-// missing instead.
-func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
+func newReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	build := func(withPodman bool) *DashboardState {
 		configuration := config()
 		configuration.Profiles = map[string]core.HarnessProfile{"kimi-1": wzKimiProfile()}
@@ -5846,41 +5842,16 @@ func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 
-	without := build(false)
-	screen := draw(without)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "No compatible sandbox is available")
-
-	with := build(true)
-	screen = draw(with)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "Use podman instead (sandboxed)")
-	// Activating the offer returns to the target step with the sandbox
-	// chosen.
-	wzClick(with, point(strings.Split(screen, "\n"), "Use podman instead"))
-	screen = draw(with)
-	if !strings.Contains(screen, "TARGET") || !strings.Contains(screen, "STATUS") {
-		t.Fatalf("the offer opens the target step:\n%s", screen)
-	}
-	wizard := newWizard(with)
-	if wizard.step != WizardStepTarget {
-		t.Fatalf("step %v, want Target", wizard.step)
-	}
-	if wizard.target == "localhost" {
-		t.Fatal("the sandbox is chosen")
+	for _, withPodman := range []bool{false, true} {
+		screen := draw(build(withPodman))
+		wzContains(t, screen, "kimi-1")
+		if strings.Contains(screen, "sandbox") || strings.Contains(screen, "runs directly on the host") {
+			t.Fatalf("a raw host is not warned about:\n%s", screen)
+		}
 	}
 }
 
-// Hard-won: 01a64d2e8: trimming blank lines could remove the sandbox button row.
-// resumeReviewKeepsTheSandboxButtonAsItsLastRow: resuming on a bare target
-// an agent using the Mjolnir guardian: the review carries the sandbox
-// button, and no worktree, sub-agent or attachment control follows it, so
-// its row is the last control row.
-func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
+func resumeReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	session := stoppedSession()
 	session.TargetTemplateID = "localhost"
 	session.ProjectDirectory = wzPtr("/work/project")
@@ -5902,13 +5873,16 @@ func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
 	wizard.targetStepSkipped = false
 	wizard.step = WizardStepReview
 	review := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
-	wzContains(t, review, "sandboxed")
+	wzContains(t, review, "kimi-1")
+	if strings.Contains(review, "sandbox") {
+		t.Fatalf("a raw host is not warned about:\n%s", review)
+	}
 }
 
 func TestGoldenWizardTargetStep(t *testing.T) {
 	wzCaptureGolden(t, "wizard-target-step", []wzScenario{
-		{"review_warns_once_and_offers_a_sandboxed_target", reviewWarnsOnceAndOffersASandboxedTarget},
-		{"resume_review_keeps_the_sandbox_button_as_its_last_row", resumeReviewKeepsTheSandboxButtonAsItsLastRow},
+		{"new_review_allows_mjolnir_guardian_on_raw_hosts", newReviewAllowsMjolnirGuardianOnRawHosts},
+		{"resume_review_allows_mjolnir_guardian_on_raw_hosts", resumeReviewAllowsMjolnirGuardianOnRawHosts},
 		{"new_session_wizard_keeps_its_frame_across_steps", newSessionWizardKeepsItsFrameAcrossSteps},
 		{"new_session_prefers_interactive_choices_over_newer_unattended_sessions", newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions},
 		{"new_session_skips_the_target_step_when_only_one_target_is_offered", newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered},

@@ -115,7 +115,6 @@ type WizardDraft interface {
 	// re-requests its preparation, because the draft it was prepared for has
 	// changed.
 	ReenterReview(dashboard *DashboardState) DashboardAction
-	ReviewHarness(dashboard *DashboardState) (core.HarnessKind, bool)
 	// ReviewBackStep is the step Back leaves the review for.
 	ReviewBackStep(dashboard *DashboardState) WizardStep
 	// NoteDraftChange records a draft edit, cancelling whatever background
@@ -195,12 +194,6 @@ func draftHasBack(wizard WizardDraft) bool {
 		return !wizard.SkipsReview()
 	default:
 		return true
-	}
-}
-
-func declareSandboxOffer(dashboard *DashboardState, wizard WizardDraft, form *chat.Dialog[WizardControl]) {
-	if offer := dashboard.sandboxOffer(wizard); offer != nil && offer.alternative != nil {
-		form.DeclareWithEnabled(WizardControlUseSandboxedTarget, chat.ControlKindButton{}, true)
 	}
 }
 
@@ -310,18 +303,6 @@ func (w *NewWizard) ReenterReview(dashboard *DashboardState) DashboardAction {
 		w.step = WizardStepLaunching
 	}
 	return dashboard.keep(w)
-}
-
-func (w *NewWizard) ReviewHarness(dashboard *DashboardState) (core.HarnessKind, bool) {
-	id, ok := w.selectedProfileID(dashboard)
-	if !ok || id == "" {
-		return "", false
-	}
-	profile, ok := dashboard.config.Get().Profiles[id]
-	if !ok {
-		return "", false
-	}
-	return profile.Kind, true
 }
 
 // ReviewBackStep: a bare project target reviews a directory; every other
@@ -749,7 +730,6 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 		options, ok := w.selectedWorktreeOptions()
 		form.DeclareWithEnabled(WizardControlCreateManagedWorktree, chat.ControlKindCheckbox{}, ok && options.Available)
 	}
-	declareSandboxOffer(dashboard, w, form)
 	w.subagents.declare(form)
 	if core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
@@ -834,14 +814,6 @@ func (w *ResumeWizard) ReenterReview(dashboard *DashboardState) DashboardAction 
 		return dashboard.keep(w)
 	}
 	return dashboard.requestMovePreparationForReview(w, w.destinationProfile(dashboard))
-}
-
-func (w *ResumeWizard) ReviewHarness(dashboard *DashboardState) (core.HarnessKind, bool) {
-	profiles := dashboard.resumeWizardProfiles(w)
-	if w.profile < 0 || w.profile >= len(profiles) {
-		return "", false
-	}
-	return profiles[w.profile].Kind, true
 }
 
 // ReviewBackStep: resume has no bundle or project step, so Back returns to
@@ -977,7 +949,6 @@ func (w *ResumeWizard) FocusedExtraPathInput(dashboard *DashboardState) (*chat.P
 }
 
 func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Dialog[WizardControl]) bool {
-	declareSandboxOffer(dashboard, w, form)
 	if w.subagentChoiceApplies(dashboard) {
 		w.subagents.declare(form)
 	}
