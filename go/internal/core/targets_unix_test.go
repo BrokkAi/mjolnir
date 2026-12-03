@@ -1469,6 +1469,76 @@ func TestCleanupTimeoutBoundsTheShutdownOnlyViewWithoutLosingItsStops(t *testing
 	}
 }
 
+// countingAdmissionExecutor counts the admission callbacks it receives.
+type countingAdmissionExecutor struct {
+	CommandExecutorDefaults
+	begun, yielded, ended atomic.Int64
+}
+
+func (*countingAdmissionExecutor) Execute(*CommandSpec) (CommandOutput, error) {
+	panic("only admission callbacks are driven here")
+}
+
+func (c *countingAdmissionExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
+	return c.Execute(command)
+}
+
+func (c *countingAdmissionExecutor) ExecuteCleanupWithTimeout(command *CommandSpec, _ time.Duration) (CommandOutput, error) {
+	return c.ExecuteCleanup(command)
+}
+
+func (c *countingAdmissionExecutor) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
+	return c.Execute(command)
+}
+
+func (c *countingAdmissionExecutor) ExecuteWithStdinWithoutDeadline(command *CommandSpec, _ io.Reader) (CommandOutput, error) {
+	return c.Execute(command)
+}
+
+func (*countingAdmissionExecutor) CancellationRequestedWithoutDeadline() bool { return false }
+
+func (*countingAdmissionExecutor) PauseDeadline() *DeadlinePause { return DeadlinePauseNone() }
+
+func (c *countingAdmissionExecutor) BeginResumableWork() error {
+	c.begun.Add(1)
+	return nil
+}
+
+func (c *countingAdmissionExecutor) YieldAdmissionIfResumable() bool {
+	c.yielded.Add(1)
+	return true
+}
+
+func (c *countingAdmissionExecutor) EndResumableWork(string) error {
+	c.ended.Add(1)
+	return nil
+}
+
+// The views hand admission callbacks to the one supervising executor, once
+// per call: a caller that brackets work the callee already brackets would
+// readmit twice, so the views must neither add nor drop a call.
+func TestViewsForwardEachAdmissionCallbackExactlyOnce(t *testing.T) {
+	probe := &countingAdmissionExecutor{}
+	shutdownOnly := NewShutdownOnly(probe)
+	bounded := NewCleanupTimeout(shutdownOnly, time.Second)
+	for _, view := range []CommandExecutor{shutdownOnly, bounded} {
+		before := [3]int64{probe.begun.Load(), probe.yielded.Load(), probe.ended.Load()}
+		if err := view.BeginResumableWork(); err != nil {
+			t.Fatal(err)
+		}
+		if !view.YieldAdmissionIfResumable() {
+			t.Fatal("the view did not yield admission")
+		}
+		if err := view.EndResumableWork("test"); err != nil {
+			t.Fatal(err)
+		}
+		got := [3]int64{probe.begun.Load() - before[0], probe.yielded.Load() - before[1], probe.ended.Load() - before[2]}
+		if got != [3]int64{1, 1, 1} {
+			t.Fatalf("%T forwarded %v", view, got)
+		}
+	}
+}
+
 func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 	// 1. The child exits non-zero before reading stdin while the reader
 	// blocks.
