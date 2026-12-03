@@ -488,20 +488,29 @@ pub(crate) async fn materialize_generation(
         .write_all(&serde_json::to_vec(&manifest)?)
         .await?;
     manifest_file.sync_all().await?;
-    sync_dir(live).await?;
+    sync_dir(live.clone()).await?;
     sync_dir(build.clone()).await?;
     sync_dir(session_dir.to_owned()).await?;
     let refs: HashSet<_> = manifest.files.iter().map(|f| &f.storage).collect();
-    let unreferenced = published
+    let mut unreferenced: HashSet<PathBuf> = published
         .into_iter()
         .flat_map(|m| &m.files)
         .filter(|f| !refs.contains(&f.storage))
         .map(|f| session_dir.join(&f.storage))
         .collect();
+    let mut entries = tokio::fs::read_dir(&live).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        let relative =
+            PathBuf::from(mj_core::config::SESSION_MIRROR_LIVE_DIR).join(entry.file_name());
+        if !refs.contains(&relative) && entry.file_type().await?.is_file() {
+            unreferenced.insert(entry.path());
+        }
+    }
     Ok(BuiltGeneration {
         build_dir: build,
         manifest,
-        unreferenced,
+        unreferenced: unreferenced.into_iter().collect(),
     })
 }
 
