@@ -406,7 +406,7 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		return nil, err
 	}
 	defer transaction.Rollback()
-	state, err := loadStateWith(transaction, sessionsRoot)
+	state, err := LoadStateWith(transaction, sessionsRoot)
 	if err != nil {
 		return nil, err
 	}

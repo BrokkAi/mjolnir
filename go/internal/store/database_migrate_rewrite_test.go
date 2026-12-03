@@ -295,6 +295,81 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 	}
 }
 
+func TestMigrationRewriteDiscoveryPreservesHistoricalKindsAndRefusesAmbiguity(t *testing.T) {
+	_, path, spec := rewriteFixture(t)
+	clear(spec.PinnedMemoryKeys)
+	spec.SourceTemplates["localhost"] = map[string]string{"local-bare": "source-bare"}
+	spec.SourceTemplates["podman"] = map[string]string{"local-podman": "source-podman"}
+	spec.SourceTemplates["local"]["local-docker"] = "source-docker"
+	current := session("one", "project")
+	current.Checkpoint = nil
+	current.TargetTemplateID = "podman"
+	schemaTestSaveSession(t, path, current)
+	other := session("other", "project")
+	other.Checkpoint = nil
+	other.Target = rewriteTestLocalBare(&spec, "other")
+	schemaTestSaveSession(t, path, other)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('old-env','other','reclaimed',?1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&other)))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('old-lease','old-env','other','local-docker','old','local')")
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes")
+	insertChange := func(session, template string) int64 {
+		t.Helper()
+		result, err := connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES (?1,?2)", session, template)
+		schemaTestMust(t, err)
+		id, err := result.LastInsertId()
+		schemaTestMust(t, err)
+		return id
+	}
+	var progress int64
+	for _, template := range []string{"localhost", "podman", "remote-ssh", "local"} {
+		progress = insertChange("one", template)
+	}
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", progress)
+	for _, template := range []string{"localhost", "podman", "remote-ssh"} {
+		insertChange("one", template)
+	}
+	insertChange("other", "local")
+	bad := insertChange("one", "local")
+	schemaTestMust(t, setStoreFence(connection, &spec.ExpectedFence))
+	inspect := func() []string {
+		t.Helper()
+		result, err := InspectMigrationPreconditions(connection, spec.OldDataRoot)
+		schemaTestMust(t, err)
+		return result.Blockers
+	}
+	if blockers := inspect(); !slices.ContainsFunc(blockers, func(blocker string) bool {
+		return strings.Contains(blocker, fmt.Sprintf("change %d", bad)) && strings.Contains(blocker, "ambiguous")
+	}) {
+		t.Fatalf("%q", blockers)
+	}
+	if _, err := ApplyStoreMigration(path, &spec); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("%v", err)
+	}
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=?1", bad)
+	if blockers := inspect(); len(blockers) != 0 {
+		t.Fatalf("%q", blockers)
+	}
+	schemaTestMust(t, connection.Close())
+	_, err := ApplyStoreMigration(path, &spec)
+	schemaTestMust(t, err)
+	connection = schemaTestOpen(t, path)
+	rows, err := connection.Query("SELECT target_template_id FROM project_discovery_changes ORDER BY sequence")
+	schemaTestMust(t, err)
+	var actual []string
+	for rows.Next() {
+		var id string
+		schemaTestMust(t, rows.Scan(&id))
+		actual = append(actual, id)
+	}
+	schemaTestMust(t, rows.Err())
+	schemaTestMust(t, rows.Close())
+	want := []string{"source-bare", "source-podman", "remote-ssh", "local", "source-bare", "source-podman", "remote-ssh", "source-bare"}
+	if !slices.Equal(actual, want) {
+		t.Fatalf("%q, want %q", actual, want)
+	}
+}
+
 func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	_, path, spec := rewriteFixture(t)
 	spec.SourceTemplates["local"]["local-docker"] = "source-docker"
@@ -347,6 +422,8 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	}) {
 		t.Fatalf("%+v", inventory.UnidentifiedPlacements)
 	}
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('podman-env','podman','reclaimed',?1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&podman)))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id,runtime_json) VALUES ('podman-lease','podman-env','podman','local-podman','podman-old','podman',NULL)")
 	placement := EnvironmentPlacementFromSession(&record)
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','active',?1)", rewriteTestJSON(t, placement))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id,runtime_json) VALUES ('lease','env','one','local-bare',?1,'local',?2)",
@@ -413,7 +490,40 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	connection = schemaTestOpen(t, path)
 	assertRecordedTarget(t, connection, "one", "ssh-host-bare")
 	assertRecordedTarget(t, connection, "legacy", "ssh-host-bare")
-	assertRecordedTarget(t, connection, "podman", "ssh-podman")
+	var podmanTemplate string
+	var podmanRuntime *string
+	schemaTestRow(t, connection, "SELECT target_template_id,target_runtime_json FROM sessions WHERE session_id='podman'", nil, &podmanTemplate, &podmanRuntime)
+	if podmanTemplate != "source-podman" || podmanRuntime != nil {
+		t.Fatalf("(%q, %v)", podmanTemplate, podmanRuntime)
+	}
+	var leaseTemplate string
+	var leaseRuntime *string
+	schemaTestRow(t, connection, "SELECT target_template_id,runtime_json FROM environment_workers WHERE lease_id='podman-lease'", nil, &leaseTemplate, &leaseRuntime)
+	if leaseTemplate != "source-podman" || leaseRuntime != nil {
+		t.Fatalf("(%q, %v)", leaseTemplate, leaseRuntime)
+	}
+	var container core.ContainerTemplate
+	schemaTestMust(t, json.Unmarshal([]byte("{}"), &container))
+	container.Environment = core.EnvironmentFromSources(map[string]core.EnvironmentValue{
+		"LITERAL": core.EnvironmentValueLiteral{Value: "kept"},
+		"SECRET":  core.EnvironmentValueFromSecret{Value: "key"},
+	})
+	config := core.DefaultConfig()
+	config.Targets["source-podman"] = core.TargetTemplateSshPodman{SSH: spec.SourceSSH, ContainerTemplate: container}
+	allTargets, err := readTargets(connection, nil)
+	schemaTestMust(t, err)
+	locator := allTargets["podman"]
+	settings, err := core.TargetRuntimeSettingsFor("podman", podmanTemplate, &spec.SourceMachineID, locator, nil, &config)
+	schemaTestMust(t, err)
+	if settings.Environment["LITERAL"] != "kept" {
+		t.Fatalf("%v", settings.Environment)
+	}
+	if !reflect.DeepEqual(settings.EnvironmentReferences["SECRET"], core.EnvironmentValue(core.EnvironmentValueFromSecret{Value: "key"})) {
+		t.Fatalf("%v", settings.EnvironmentReferences)
+	}
+	if _, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: locator, Runtime: settings, SessionID: "podman"}); err != nil {
+		t.Fatal(err)
+	}
 	var reclaimedRuntime core.TargetRuntimeSettings
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT runtime_json FROM environment_workers WHERE lease_id='reclaimed-lease'")), &reclaimedRuntime))
 	if ssh, ok := reclaimedRuntime.Connection.(core.TargetConnectionSsh); !ok || ssh.SSH.IdentityFile == nil ||

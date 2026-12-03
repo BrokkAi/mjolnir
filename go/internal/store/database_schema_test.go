@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 163
+const minimumCompatibleVersion int64 = 164
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -498,7 +498,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	before := schemaTestState(t, connection)
 	schemaTestExpectState(t, before, 151, 151)
-	previous, err := loadStateWith(connection, configuredSessionsRoot())
+	previous, err := LoadStateWith(connection, configuredSessionsRoot())
 	schemaTestMust(t, err)
 	if policy := schemaTestSession(t, previous, "mjolnir").Subagents; policy == nil ||
 		policy.Mode != core.SubagentPolicyMjolnir || policy.Orchestrators {
@@ -513,7 +513,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schema := schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, 152, 152)
 	schemaTestMustFail(t, schema.ensureSupportedBy(151), "a revision-151 build")
-	state, err := loadStateWith(connection, configuredSessionsRoot())
+	state, err := LoadStateWith(connection, configuredSessionsRoot())
 	schemaTestMust(t, err)
 	migrated := schemaTestSession(t, state, "mjolnir").Subagents
 	if migrated == nil || migrated.Mode != core.SubagentPolicyMjolnir || !migrated.Orchestrators {
@@ -639,7 +639,7 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
 	}
 }
 
-func TestMemoryKeySidecarUpgrades163WithoutRaisingCompatibilityFloor(t *testing.T) {
+func TestMemoryKeySidecarUpgrades163AndRaisesCompatibilityFloor(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
 	schemaTestSaveSession(t, path, session("kept", "project"))
@@ -648,8 +648,9 @@ func TestMemoryKeySidecarUpgrades163WithoutRaisingCompatibilityFloor(t *testing.
 	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 164, 163)
-	schemaTestMust(t, state.ensureSupportedBy(163))
+	schemaTestExpectState(t, state, 164, 164)
+	schemaTestMustFail(t, state.ensureSupportedBy(163), "a revision-163 build")
+	schemaTestMust(t, state.ensureSupportedBy(164))
 	schemaTestMust(t, pinSessionMemoryKeyWith(connection, "kept", "pinned"))
 	expectKey := func(want *string) {
 		t.Helper()
@@ -707,7 +708,7 @@ func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
             INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('lease','environment','old','local-bare',X'2F746D702F6F6C64','target');
             UPDATE environments SET target_lease_id='lease' WHERE environment_id='environment';`)
 	schemaTestMust(t, migrateSchema(connection, nil))
-	if floor := schemaTestFloor(schemaTestState(t, connection)); floor != 163 {
+	if floor := schemaTestFloor(schemaTestState(t, connection)); floor != 164 {
 		t.Fatalf("floor %d", floor)
 	}
 	if enabled := foreignKeys(); enabled != 1 {

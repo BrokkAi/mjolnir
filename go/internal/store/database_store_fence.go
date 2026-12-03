@@ -43,6 +43,13 @@ func (r *StoreFenceRecord) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MatchesSnapshot matches the source snapshot identity; the optional note is
+// informational.
+func (r *StoreFenceRecord) MatchesSnapshot(other *StoreFenceRecord) bool {
+	return r.Destination == other.Destination && r.FencedAt == other.FencedAt &&
+		r.FencedHost == other.FencedHost && core.PathEqual(r.FencedDataDir, other.FencedDataDir)
+}
+
 // Refusal is the refusal a daemon or client at currentDataDir on this host
 // gets.
 func (r *StoreFenceRecord) Refusal(currentDataDir string) core.StoreFenced {

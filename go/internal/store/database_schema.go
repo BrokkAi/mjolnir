@@ -4779,8 +4779,9 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 			return err
 		}
 	}
-	// Revision 164 is compatible: this O(1) sidecar is ignored by older
-	// readers and remains intact when they update sessions.
+	// Revision 164 is breaking: older readers ignore pinned legacy
+	// project-memory identities and compute different directories after
+	// migration. O(1) DDL.
 	if version < 164 {
 		if err := func() error {
 			transaction, err := connection.BeginWith(TransactionImmediate)
@@ -4792,6 +4793,7 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
                  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
                  memory_key TEXT NOT NULL CHECK(length(trim(memory_key)) > 0)
              ) STRICT;
+             UPDATE schema_compatibility SET minimum_compatible_version = 164 WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (164, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=164;`); err != nil {

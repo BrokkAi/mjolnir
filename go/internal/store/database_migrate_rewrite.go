@@ -101,16 +101,19 @@ func rewriteTemplate(id *string, kind string, spec *MigrationRewriteSpec) error 
 }
 
 func rewriteUnambiguousTemplate(id *string, spec *MigrationRewriteSpec, kinds map[string]map[string]struct{}, resolved bool) error {
-	recorded, ok := kinds[*id]
-	if !ok {
-		return nil
+	allKinds := maps.Clone(kinds[*id])
+	if allKinds == nil {
+		allKinds = map[string]struct{}{}
 	}
-	if len(recorded) > 1 {
+	for kind := range spec.SourceTemplates[*id] {
+		allKinds[kind] = struct{}{}
+	}
+	if len(allKinds) > 1 {
 		if !resolved {
 			return fmt.Errorf("historical template %s has multiple local kinds and no recorded locator", core.RustDebugString(*id))
 		}
-	} else if len(recorded) == 1 {
-		return rewriteTemplate(id, slices.Sorted(maps.Keys(recorded))[0], spec)
+	} else if len(allKinds) == 1 {
+		return rewriteTemplate(id, slices.Sorted(maps.Keys(allKinds))[0], spec)
 	}
 	return nil
 }
@@ -206,11 +209,8 @@ func rewriteRuntime(runtime *core.TargetRuntimeSettings, localKind string, hasLo
 }
 
 func rewriteOptionalRuntime(runtime **core.TargetRuntimeSettings, kind string, hasKind bool, spec *MigrationRewriteSpec) {
-	if *runtime == nil && hasKind {
+	if *runtime == nil && hasKind && kind == "local-bare" {
 		synthesized := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-		if kind != "local-bare" {
-			synthesized.ExecutionPolicy = core.ExecutionPolicyUnconstrained
-		}
 		*runtime = &synthesized
 	}
 	if *runtime != nil {
@@ -519,10 +519,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 	if fence == nil {
 		return summary, errors.New("staged store is not fenced")
 	}
-	if fence.Destination != spec.ExpectedFence.Destination ||
-		fence.FencedAt != spec.ExpectedFence.FencedAt ||
-		fence.FencedHost != spec.ExpectedFence.FencedHost ||
-		!core.PathEqual(fence.FencedDataDir, spec.ExpectedFence.FencedDataDir) {
+	if !fence.MatchesSnapshot(&spec.ExpectedFence) {
 		return summary, errors.New("staged store fence does not match migration source")
 	}
 	preconditions, err := InspectMigrationPreconditions(tx, spec.OldDataRoot)
@@ -568,6 +565,12 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 	}); err != nil {
 		return summary, err
 	}
+	type originalSession struct {
+		template string
+		kind     string
+		hasKind  bool
+	}
+	originalSessions := map[string]originalSession{}
 	for _, row := range sessions {
 		template := row.template
 		var runtime *core.TargetRuntimeSettings
@@ -586,6 +589,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 				}
 			}
 		}
+		originalSessions[row.id] = originalSession{template: template, kind: kind, hasKind: hasKind}
 		if hasKind {
 			if err := rewriteTemplate(&template, kind, spec); err != nil {
 				return summary, err
@@ -936,13 +940,20 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 			worktree = &decoded
 			rewriteWorktree(worktree, spec)
 		}
-		if kind, ok := localSessions[row.id]; ok {
-			if err := rewriteTemplate(&template, kind, spec); err != nil {
-				return summary, err
-			}
-		} else if _, placed := targets[row.id]; !placed {
-			if err := rewriteUnambiguousTemplate(&template, spec, templateKinds, row.processed); err != nil {
-				return summary, err
+		if kinds, ok := spec.SourceTemplates[template]; ok {
+			if len(kinds) == 1 {
+				if err := rewriteTemplate(&template, slices.Collect(maps.Keys(kinds))[0], spec); err != nil {
+					return summary, err
+				}
+			} else if len(kinds) > 1 && !row.processed {
+				original, ok := originalSessions[row.id]
+				_, known := kinds[original.kind]
+				if !ok || original.template != template || !original.hasKind || !known {
+					return summary, fmt.Errorf("project discovery change %d has ambiguous historical template %s", row.sequence, core.RustDebugString(template))
+				}
+				if err := rewriteTemplate(&template, original.kind, spec); err != nil {
+					return summary, err
+				}
 			}
 		}
 		worktreeText, err := migrateJSONText(worktree)

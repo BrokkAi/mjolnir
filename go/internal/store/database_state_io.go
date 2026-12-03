@@ -321,10 +321,11 @@ func LoadStateFrom(path string) (core.StateState, error) {
 		return core.StateState{}, err
 	}
 	defer connection.Rollback()
-	return loadStateWith(connection, sessionsRootFor(path))
+	return LoadStateWith(connection, sessionsRootFor(path))
 }
 
-func loadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
+// LoadStateWith loads the controller state through connection.
+func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
 	state := core.NewStateState()
 	if err := connection.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
 		Scan(&state.OperatorPresence.Away, &state.OperatorPresence.Revision); err != nil {

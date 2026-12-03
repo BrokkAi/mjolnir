@@ -509,14 +509,33 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string) (Mi
 			result.CarriedMoves++
 		}
 	}
-	if err := migrateQueryRows(connection, "SELECT d.sequence,d.target_template_id FROM project_discovery_changes d LEFT JOIN session_targets t ON t.session_id=d.session_id WHERE t.session_id IS NULL AND (d.sequence > (SELECT sequence FROM project_discovery_progress WHERE singleton=1) OR EXISTS(SELECT 1 FROM project_discovery_failures f WHERE f.sequence=d.sequence)) ORDER BY d.sequence", nil, func(scan func(...any) error) error {
+	if err := migrateQueryRows(connection, "SELECT d.sequence,d.target_template_id,s.target_template_id,t.kind,s.target_runtime_json FROM project_discovery_changes d LEFT JOIN sessions s ON s.session_id=d.session_id LEFT JOIN session_targets t ON t.session_id=d.session_id WHERE d.sequence > (SELECT sequence FROM project_discovery_progress WHERE singleton=1) OR EXISTS(SELECT 1 FROM project_discovery_failures f WHERE f.sequence=d.sequence) ORDER BY d.sequence", nil, func(scan func(...any) error) error {
 		var sequence int64
 		var id string
-		if err := scan(&sequence, &id); err != nil {
+		var current, targetKind, runtimeText *string
+		if err := scan(&sequence, &id, &current, &targetKind, &runtimeText); err != nil {
 			return err
 		}
-		if ambiguousTemplate(id) {
-			result.Blockers = append(result.Blockers, fmt.Sprintf("project discovery change %d has ambiguous historical template %s without a recorded locator", sequence, core.RustDebugString(id)))
+		if !ambiguousTemplate(id) {
+			return nil
+		}
+		kinds := templateKinds[id]
+		kind := targetKind
+		if kind == nil && runtimeText != nil {
+			var runtime core.TargetRuntimeSettings
+			if err := json.Unmarshal([]byte(*runtimeText), &runtime); err != nil {
+				return err
+			}
+			if _, local := runtime.Connection.(core.TargetConnectionLocal); local {
+				kind = &runtime.Kind
+			}
+		}
+		matches := false
+		if kind != nil {
+			_, matches = kinds[*kind]
+		}
+		if current == nil || *current != id || !matches {
+			result.Blockers = append(result.Blockers, fmt.Sprintf("project discovery change %d has ambiguous historical template %s without a matching current placement", sequence, core.RustDebugString(id)))
 		}
 		return nil
 	}); err != nil {
