@@ -24,6 +24,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// retireSelectorValues removes the accepted model and/or effort from durable
+// configuration values. A harness may record a selector under its own option
+// id, which AcceptedSessionConfig's reader also reads, so both go.
+func retireSelectorValues(values map[string]string, options []acpschema.SessionConfigOption, model, effort bool) bool {
+	changed := false
+	for _, selector := range []struct {
+		canonical string
+		retire    bool
+	}{{"model", model}, {"effort", effort}} {
+		if !selector.retire {
+			continue
+		}
+		if _, ok := values[selector.canonical]; ok {
+			delete(values, selector.canonical)
+			changed = true
+		}
+		if option := core.FindSessionConfigOption(options, selector.canonical); option != nil {
+			if _, ok := values[string(option.ID)]; ok {
+				delete(values, string(option.ID))
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
 func validateIdentifier(value, name string) error {
 	valid := len(value) >= 8 && len(value) <= 128
 	for _, character := range value {
@@ -195,6 +221,12 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		}
 	}
 	next := r.snapshot.Clone()
+	// A Move that starts a fresh native conversation booted without the
+	// accepted pair (acceptedConfigForBoot). Retire it from the journal with
+	// the Move, or the next worker start restores it (#1704).
+	if parked.DiscardNativeSessionID != nil {
+		retireSelectorValues(next.Config, next.ConfigOptions, true, true)
+	}
 	if handoff := parked.PromptContext; handoff != nil {
 		if strings.TrimSpace(*handoff) == "" {
 			return errors.New("pending prompt context is empty")
@@ -219,6 +251,32 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	// command.
 	next.HandledCommands[marker] = r.parkedMoveReceipt()
 	return r.commitSnapshot(next)
+}
+
+// RetireAcceptedSelectorsForReload retires the accepted selectors a reload to
+// launch makes stale, from the journal and from the runtime's shared view in
+// one step. Another harness cannot restore this harness's model or effort,
+// and a launch that names its own initial model supersedes the accepted
+// model. Call before the reload records its harness as the running one.
+func (r *DurableRelay) RetireAcceptedSelectorsForReload(launch *core.WorkerLaunchConfig) error {
+	harnessChanged := r.verdictHarness == nil || *r.verdictHarness != launch.Harness
+	model := harnessChanged || launch.InitialModel != nil
+	effort := harnessChanged
+	next := r.snapshot.Clone()
+	if retireSelectorValues(next.Config, next.ConfigOptions, model, effort) {
+		if err := r.commitSnapshot(next); err != nil {
+			return err
+		}
+	}
+	accepted, unlock := r.acceptedConfig.Lock()
+	defer unlock()
+	if model {
+		accepted.Model = nil
+	}
+	if effort {
+		accepted.Effort = nil
+	}
+	return nil
 }
 
 // CompletePendingParkedMove: the destination has opened; commit the Move

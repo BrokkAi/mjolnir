@@ -445,6 +445,12 @@ type DurableRelay struct {
 	// owns; Shutdown closes it. The turn context lends it to classifiers.
 	decisionLog    *core.DecisionLog
 	verdictHarness *core.HarnessKind
+	// acceptedConfig is the accepted model and effort the ACP runtime starts
+	// each bridge from. Shared with the runtime, but only this relay retires
+	// values from it, in the same step that retires them from the snapshot's
+	// durable `config`. A reset held only in memory came back at the next
+	// worker start (#1704).
+	acceptedConfig *Shared[core.AcceptedSessionConfig]
 	jevDisabled    bool
 	// authenticationLoginPath is read only by the Unix worker control runtime.
 	authenticationLoginPath *string
@@ -1159,6 +1165,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		stepClock:              &core.StepClock{},
 		foregroundTools:        &core.ToolsInFlight{},
 		turnContext:            &transcript.TurnContext{},
+		acceptedConfig:         NewShared(core.AcceptedSessionConfig{}),
 		jevDisabled:            core.DisabledByEnvironment(),
 		loginIdentity:          &ClaudeLoginIdentity{},
 		airTasks:               map[string]*AirTaskEntry{},
@@ -1885,6 +1892,12 @@ func (r *DurableRelay) Shutdown() {
 
 func (r *DurableRelay) TurnContext() *transcript.TurnContext {
 	return r.turnContext
+}
+
+// AcceptedConfig is the accepted model and effort shared with the ACP
+// runtime. See RetireAcceptedSelectorsForReload.
+func (r *DurableRelay) AcceptedConfig() *Shared[core.AcceptedSessionConfig] {
+	return r.acceptedConfig
 }
 
 func (r *DurableRelay) AcpActivityClock() core.AcpActivityClock {

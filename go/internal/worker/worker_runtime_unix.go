@@ -490,8 +490,13 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	turnContext := guard.TurnContext()
 	loginIdentity := guard.loginIdentity
 	operatorAway := guard.operatorAway
+	accepted := guard.AcceptedConfig()
 	guard.Unlock()
-	accepted := NewShared(acceptedConfig)
+	{
+		shared, unlock := accepted.Lock()
+		*shared = acceptedConfig
+		unlock()
+	}
 	shellCleanup := userShells.completionTracker()
 	if request := config.GoalResumeRequest; request != nil {
 		if err := func() error {

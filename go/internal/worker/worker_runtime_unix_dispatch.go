@@ -1293,6 +1293,16 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			// Rust keeps the setup before it publishes, so a failure leaves it.
 			return nil, err
 		}
+		// The launch is committed; the replacement bridge starts from what is
+		// left of the accepted pair. The running harness is still the old
+		// one.
+		if err := func() error {
+			guard := relay.Lock()
+			defer guard.Unlock()
+			return guard.RetireAcceptedSelectorsForReload(&launchConfig)
+		}(); err != nil {
+			return nil, err
+		}
 		before := maps.Clone(launchConfig.Environment)
 		// Rust runs the configurators under a fresh cancellation token.
 		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
