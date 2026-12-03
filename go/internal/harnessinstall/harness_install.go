@@ -604,7 +604,7 @@ func FindCommand(command string, environment map[string]string) (string, bool, e
 	if err != nil || !ok {
 		return "", false, err
 	}
-	absolute, err := absolutePath(selected)
+	absolute, err := core.AbsolutePath(selected)
 	if err != nil {
 		return "", false, fmt.Errorf("make runtime command %s absolute: %w", selected, err)
 	}

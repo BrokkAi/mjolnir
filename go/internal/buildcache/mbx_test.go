@@ -4,6 +4,7 @@
 package buildcache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,10 +12,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // isolatedMbx serializes the tests that use the process-wide resolution
@@ -60,6 +64,48 @@ func (p *probeExecutor) ran() []string {
 	return slices.Clone(p.seen)
 }
 
+// answerFor is the canned answer for one question, or a 127 that names it.
+func (p *probeExecutor) answerFor(needle string) (int, string) {
+	for _, answer := range p.answers {
+		if answer.needle == needle {
+			return answer.status, answer.stdout
+		}
+	}
+	return 127, ""
+}
+
+// discovery is what the batched SSH discovery script prints, given the
+// canned answers to the separate questions it replaces and the order in which
+// the script asks them.
+func (p *probeExecutor) discovery(script string) []byte {
+	var probes []targets.ProbeFixture
+	ask := func(name, needle, suffix string) (int, string) {
+		status, stdout := p.answerFor(needle)
+		if status == 0 {
+			stdout += suffix
+		}
+		probes = append(probes, targets.ProbeFixture{Name: name, Status: status, Stdout: stdout})
+		return status, stdout
+	}
+	if strings.Contains(script, "uname -sm") {
+		_, platform := ask("platform", "uname -sm", "")
+		if !strings.HasPrefix(platform, "Linux") {
+			if strings.HasPrefix(platform, "Darwin") {
+				ask("native", `$resolved" --version`, "")
+			}
+			return targets.SSHPodmanProbeFixture(probes)
+		}
+	}
+	native, _ := ask("native", `$resolved" --version`, "")
+	if native == 0 && strings.Contains(script, "cache_dir") {
+		ask("cache_dir", "mbx cache dir --json", "")
+	}
+	if status, _ := ask("config_dir", "XDG_CONFIG_HOME", ""); status == 0 {
+		ask("config", `[ -f "$1" ]`, "x")
+	}
+	return targets.SSHPodmanProbeFixture(probes)
+}
+
 func (p *probeExecutor) answer(command *core.CommandSpec) (core.CommandOutput, error) {
 	line := command.Program + " " + strings.Join(command.Args, " ")
 	p.mu.Lock()
@@ -69,6 +115,9 @@ func (p *probeExecutor) answer(command *core.CommandSpec) (core.CommandOutput, e
 	searchable := line
 	if command.Program == "ssh" {
 		searchable = strings.ReplaceAll(strings.ReplaceAll(line, `'\''`, "'"), "' '", " ")
+	}
+	if strings.Contains(searchable, "hel-mbx-discover") {
+		return core.CommandOutput{Status: 0, Stdout: p.discovery(searchable), Stderr: []byte{}}, nil
 	}
 	if strings.Contains(searchable, "hel-mbx-profile") {
 		return output(0, "preview\n~/.profile\nposix\n/home/jonathan/.local/share/mbx/bin", ""), nil
@@ -924,5 +973,352 @@ func TestLocalStorageConfigReportsBrokenFiles(t *testing.T) {
 		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "dangling symlink") {
 			t.Fatalf("dangling: %v", err)
 		}
+	}
+}
+
+// -- one SSH round trip per host -------------------------------------
+
+func sshHost() CacheHost {
+	return CacheHost{SSH: &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}}}
+}
+
+// gate lets a test hold an inspection inside its first host command.
+type gate struct {
+	started atomic.Int64
+	mu      sync.Mutex
+	isOpen  bool
+	opened  chan struct{}
+}
+
+func newGate() *gate {
+	return &gate{opened: make(chan struct{})}
+}
+
+func (g *gate) startedCount() int {
+	return int(g.started.Load())
+}
+
+func (g *gate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.isOpen {
+		g.isOpen = true
+		close(g.opened)
+	}
+}
+
+func (g *gate) waitUntilStarted(t *testing.T, count int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for g.startedCount() < count {
+		if !time.Now().Before(deadline) {
+			t.Fatal("no inspection started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// gatedExecutor answers like probeExecutor, except that the discovery
+// command waits at the gate, and may panic once it is released.
+type gatedExecutor struct {
+	gate           *gate
+	inner          *probeExecutor
+	cancelled      bool
+	panicAfterGate bool
+	// cancelAfterGate: cancelled once the gate opens: the caller is
+	// cancelled while its inspection is running, and the discovery command
+	// then fails.
+	cancelAfterGate bool
+}
+
+func (g gatedExecutor) isCancelled() bool {
+	if g.cancelled {
+		return true
+	}
+	if !g.cancelAfterGate {
+		return false
+	}
+	g.gate.mu.Lock()
+	defer g.gate.mu.Unlock()
+	return g.gate.isOpen
+}
+
+func (g gatedExecutor) executor() *funcExecutor {
+	return &funcExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if strings.HasPrefix(command.Purpose, "discover the container host") {
+				g.gate.started.Add(1)
+				<-g.gate.opened
+				if g.panicAfterGate {
+					panic("the host inspection panicked")
+				}
+				if g.cancelAfterGate {
+					return core.CommandOutput{}, errors.New("cancelled while inspecting the host")
+				}
+			}
+			return g.inner.answer(command)
+		},
+		cancelled: g.isCancelled,
+	}
+}
+
+func ownerRef(gate *gate, inner *probeExecutor) gatedExecutor {
+	return gatedExecutor{gate: gate, inner: inner}
+}
+
+func inspectedDirectory(executor core.CommandExecutor) (*string, error) {
+	inspected, err := inspect(sshHost(), &core.TargetBuildCache{}, freshnessMemoized, executor)
+	if err != nil {
+		return nil, err
+	}
+	if inspected.cache == nil {
+		return nil, nil
+	}
+	directory := inspected.cache.Directory
+	return &directory, nil
+}
+
+// directoryResult is one inspectedDirectory call run on its own goroutine,
+// as the Rust tests run it on a scoped thread: done closes when it returns
+// or panics.
+type directoryResult struct {
+	done      chan struct{}
+	directory *string
+	err       error
+	panicked  any
+}
+
+func spawnInspectedDirectory(executor core.CommandExecutor) *directoryResult {
+	result := &directoryResult{done: make(chan struct{})}
+	go func() {
+		defer close(result.done)
+		defer func() { result.panicked = recover() }()
+		result.directory, result.err = inspectedDirectory(executor)
+	}()
+	return result
+}
+
+func (r *directoryResult) finished() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// join is Rust's `join().unwrap().unwrap()`: the directory, failing the test
+// when the call panicked or returned an error.
+func (r *directoryResult) join(t *testing.T) *string {
+	t.Helper()
+	<-r.done
+	if r.panicked != nil {
+		t.Fatalf("panicked: %v", r.panicked)
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.directory
+}
+
+func requireDirectory(t *testing.T, got *string, want string) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("directory = %v, want %s", got, want)
+	}
+}
+
+func TestConcurrentSessionsShareOneHostInspectionAndACancelledWaiterLeaves(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	owner := ownerRef(gate, probe).executor()
+	waiter := ownerRef(gate, probe).executor()
+	cancelledRef := ownerRef(gate, probe)
+	cancelledRef.cancelled = true
+	cancelled := cancelledRef.executor()
+	t.Cleanup(gate.open)
+
+	first := spawnInspectedDirectory(owner)
+	gate.waitUntilStarted(t, 1)
+	second := spawnInspectedDirectory(waiter)
+	// The waiter that was cancelled leaves at once, without holding up or
+	// corrupting the inspection it was waiting for.
+	started := time.Now()
+	_, err := inspectedDirectory(cancelled)
+	if err == nil || !strings.Contains(alternate(err), "cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if time.Since(started) >= 10*time.Second {
+		t.Fatal(time.Since(started))
+	}
+	// Give the second caller every chance to start a second probe.
+	time.Sleep(400 * time.Millisecond)
+	if second.finished() {
+		t.Fatal("the second caller waits for the first")
+	}
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("the host is asked once: %d", got)
+	}
+	gate.open()
+	requireDirectory(t, first.join(t), "/mnt/fast/mbx-cache")
+	requireDirectory(t, second.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("both callers shared one inspection: %d", got)
+	}
+	// Memoized: a later caller is answered without asking the host.
+	ran := len(probe.ran())
+	directory, err := inspectedDirectory(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directory == nil {
+		t.Fatal("no cache")
+	}
+	if got := len(probe.ran()); got != ran {
+		t.Fatalf("ran %d commands, want %d", got, ran)
+	}
+}
+
+func TestAPanickingInspectionFreesItsSlotForWaitersAndLaterCallers(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	doomedRef := ownerRef(gate, probe)
+	doomedRef.panicAfterGate = true
+	doomed := doomedRef.executor()
+	healthy := ownerRef(gate, probe).executor()
+	t.Cleanup(gate.open)
+
+	first := spawnInspectedDirectory(doomed)
+	gate.waitUntilStarted(t, 1)
+	second := spawnInspectedDirectory(healthy)
+	time.Sleep(300 * time.Millisecond)
+	gate.open()
+	<-first.done
+	if first.panicked == nil {
+		t.Fatal("the first inspection panicked")
+	}
+	// The waiter was not left pending: it asked the host itself.
+	requireDirectory(t, second.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 2 {
+		t.Fatal(got)
+	}
+	resolutions.Lock()
+	defer resolutions.Unlock()
+	for key, resolution := range resolutions.byKey {
+		if resolution.flight != nil {
+			t.Fatalf("%s is still in flight", key)
+		}
+	}
+}
+
+func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	stale := newProbeExecutor(nativeHost())
+	var repaired []probeAnswer
+	for _, answer := range nativeHost() {
+		switch answer.needle {
+		case "mbx cache dir --json":
+			answer.stdout = `{"version":1,"store":"/mnt/repaired/actions"}`
+		case "while [ ! -d":
+			answer.stdout = "/mnt/repaired"
+		}
+		repaired = append(repaired, answer)
+	}
+	fresh := newProbeExecutor(repaired)
+	gate := newGate()
+	openGate := newGate()
+	openGate.open()
+	slow := ownerRef(gate, stale).executor()
+	joined := ownerRef(gate, stale).executor()
+	t.Cleanup(gate.open)
+
+	memoized := spawnInspectedDirectory(slow)
+	gate.waitUntilStarted(t, 1)
+	// A session that joined the slow inspection while it ran.
+	waiter := spawnInspectedDirectory(joined)
+	time.Sleep(300 * time.Millisecond)
+	// The settings screen reads the host while the session's inspection is
+	// still running, and its answer wins.
+	screen, err := inspect(sshHost(), &core.TargetBuildCache{}, freshnessFresh, ownerRef(openGate, fresh).executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if screen.cache == nil || screen.cache.Directory != "/mnt/repaired" {
+		t.Fatalf("%+v", screen.cache)
+	}
+	gate.open()
+	// The session still gets the answer its own inspection found.
+	requireDirectory(t, memoized.join(t), "/mnt/fast/mbx-cache")
+	// The one that joined it is not handed that older answer: it looks again
+	// and finds the fresher one.
+	requireDirectory(t, waiter.join(t), "/mnt/repaired")
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("the waiter did not ask the host itself: %d", got)
+	}
+	directory, err := inspectedDirectory(ownerRef(openGate, fresh).executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directory == nil || *directory != "/mnt/repaired" {
+		t.Fatalf("the slow inspection did not overwrite the fresher answer: %v", directory)
+	}
+}
+
+func TestACancelledInspectionIsNeverRememberedAndItsWaitersAskTheHostThemselves(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	healthy := ownerRef(gate, probe).executor()
+	cancelledOwnerRef := ownerRef(gate, probe)
+	cancelledOwnerRef.cancelAfterGate = true
+	cancelledOwner := cancelledOwnerRef.executor()
+	t.Cleanup(gate.open)
+
+	owner := spawnInspectedDirectory(cancelledOwner)
+	gate.waitUntilStarted(t, 1)
+	waiter := spawnInspectedDirectory(healthy)
+	time.Sleep(300 * time.Millisecond)
+	if waiter.finished() {
+		t.Fatal("the waiter waits for the owner")
+	}
+	gate.open()
+	<-owner.done
+	if owner.panicked != nil {
+		t.Fatalf("panicked: %v", owner.panicked)
+	}
+	if owner.err == nil || !strings.Contains(alternate(owner.err), "cancelled") {
+		t.Fatalf("%v", owner.err)
+	}
+	// The waiter was not handed the owner's cancellation: it asked the
+	// healthy host itself.
+	requireDirectory(t, waiter.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 2 {
+		t.Fatal(got)
+	}
+
+	// With nobody waiting, the cancellation is not cached for later callers
+	// either, on the memoized path or the fresh one.
+	for _, freshness := range []freshness{freshnessMemoized, freshnessFresh} {
+		clearResolutions()
+		if _, err := inspect(sshHost(), &core.TargetBuildCache{}, freshness, cancelledOwner); err == nil {
+			t.Fatalf("%v: the cancelled inspection succeeded", freshness)
+		}
+		resolutions.Lock()
+		remembered := len(resolutions.byKey)
+		resolutions.Unlock()
+		if remembered != 0 {
+			t.Fatalf("%v remembered a cancelled caller's failure", freshness)
+		}
+		directory, err := inspectedDirectory(healthy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireDirectory(t, directory, "/mnt/fast/mbx-cache")
 	}
 }

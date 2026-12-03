@@ -864,7 +864,7 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 		return "", err
 	}
 	// std::path::absolute, which snapshot.rs uses as well.
-	return snapshotAbsolute(gitJoin(repository, path))
+	return core.AbsolutePath(gitJoin(repository, path))
 }
 
 // gitDirectories returns the worktree's own Git directory and the

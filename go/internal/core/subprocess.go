@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -462,6 +463,106 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 		<-waited
 		return ProcessOutput{}, ctx.Err()
 	}
+}
+
+// CaptureWithInput is Capture for a child that reads input on stdin. The
+// input is written while stdout and stderr drain, so a child that answers
+// before it has read everything cannot deadlock against a full pipe. Stdin
+// is closed once the input is written (or the child stops reading it) so the
+// child sees EOF. There is no deadline or size limit; cancelling ctx
+// terminates the child's process group.
+func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (ProcessOutput, error) {
+	stdinRead, stdinWrite, err := os.Pipe()
+	if err != nil {
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	command.Stdin = stdinRead
+	pipes, err := newOutputPipes(command)
+	if err != nil {
+		_ = stdinRead.Close()
+		_ = stdinWrite.Close()
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	prepareOwnedGroup(command)
+	err = SpawnChild(command)
+	_ = stdinRead.Close()
+	pipes.closeWriteEnds()
+	defer pipes.closeReadEnds()
+	if err != nil {
+		_ = stdinWrite.Close()
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	job, err := childJobAttach(command.Process)
+	if err != nil {
+		_ = stdinWrite.Close()
+		killAndReap(command)
+		return ProcessOutput{}, err
+	}
+	defer job.close()
+	group := NewProcessGroupGuard(command.Process.Pid)
+	defer group.Close()
+
+	finished := make(chan error, 3)
+	go func() {
+		_, err := stdinWrite.Write(input)
+		// A child that exits or closes stdin early is not a write failure.
+		if err != nil && isBrokenPipe(err) {
+			err = nil
+		}
+		// Closing the pipe is what sends EOF.
+		_ = stdinWrite.Close()
+		if err != nil {
+			err = fmt.Errorf("write captured subprocess stdin: %w", err)
+		}
+		finished <- err
+	}()
+	var stdout, stderr boundedOutput
+	go func() {
+		if err := readBounded(pipes.stdoutRead, &stdout, math.MaxInt); err != nil {
+			finished <- fmt.Errorf("read captured stdout: %w", err)
+			return
+		}
+		finished <- nil
+	}()
+	go func() {
+		if err := readBounded(pipes.stderrRead, &stderr, math.MaxInt); err != nil {
+			finished <- fmt.Errorf("read captured stderr: %w", err)
+			return
+		}
+		finished <- nil
+	}()
+	waited := make(chan waitResult, 1)
+	go func() { waited <- waitForExit(command) }()
+
+	var status *os.ProcessState
+	var failure error
+	reaped := false
+	for pending := 4; pending > 0 && failure == nil; pending-- {
+		select {
+		case outcome := <-waited:
+			reaped = true
+			status = outcome.state
+			if outcome.err != nil {
+				failure = fmt.Errorf("wait for captured subprocess: %w", outcome.err)
+			}
+		case err := <-finished:
+			failure = err
+		case <-ctx.Done():
+			failure = ctx.Err()
+		}
+	}
+	if failure == nil {
+		return ProcessOutput{Status: status, Stdout: stdout.take(), Stderr: stderr.take()}, nil
+	}
+	// Any failure ends the whole capture, as dropping the Rust future does:
+	// the group goes, the input pipe closes, and the child is reaped.
+	group.Kill()
+	_ = stdinWrite.Close()
+	if !reaped {
+		_ = command.Process.Kill()
+		<-waited
+	}
+	return ProcessOutput{}, failure
 }
 
 // CaptureWithStdoutFile captures stdout in an unnamed file. Inbox Win32

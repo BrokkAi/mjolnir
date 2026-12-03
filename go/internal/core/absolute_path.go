@@ -5,10 +5,9 @@ package core
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 // AbsolutePath is Rust's std::path::absolute: path made absolute without
@@ -16,14 +15,17 @@ import (
 // directory, `.` components and repeated separators are dropped, and `..`
 // components, a trailing separator and a leading `//` (exactly two) are
 // kept, as POSIX resolution needs the filesystem to remove them; unlike
-// filepath.Abs it does not clean the path. Windows resolves the path as
-// GetFullPathNameW does, which filepath.Abs calls.
+// filepath.Abs it does not clean the path. The current directory is
+// getcwd(3)'s, as Rust's env::current_dir, not $PWD, which os.Getwd prefers.
+// Windows passes a verbatim (`\\?\`) path through unchanged and resolves
+// any other as GetFullPathNameW does, without the cleaning filepath.Abs
+// adds (absolutePathWindows).
 func AbsolutePath(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("cannot make an empty path absolute")
 	}
 	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
+		return absolutePathWindows(path)
 	}
 	var absolute string
 	rest := path
@@ -34,7 +36,7 @@ func AbsolutePath(path string) (string, error) {
 	case strings.HasPrefix(path, "/"):
 		absolute = "/"
 	default:
-		cwd, err := os.Getwd()
+		cwd, err := syscall.Getwd()
 		if err != nil {
 			return "", err
 		}

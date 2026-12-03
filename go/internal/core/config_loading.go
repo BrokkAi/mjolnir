@@ -18,8 +18,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
-
-	"github.com/BurntSushi/toml"
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
@@ -762,7 +760,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 // `text.parse::<toml::Value>()` on a whole file).
 func decodeTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		return nil, err
 	}
 	if document == nil {

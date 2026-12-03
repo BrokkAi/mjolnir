@@ -89,7 +89,7 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 	}
 	if !filepath.IsAbs(directory) {
 		// The supervisor applies its spec's cwd from its own launch directory.
-		base, err := gitEnvAbsolute(launch.Cwd)
+		base, err := core.AbsolutePath(launch.Cwd)
 		if err != nil {
 			return err
 		}

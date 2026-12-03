@@ -139,13 +139,13 @@ the one writing agent may move it.
                                               name you changed
 
    Run the tests you touched first with `-run`, then the package. The
-   packages `worker`, `tui`, `store` and `chat` are slow: `worker` and `tui`
-   each take longer than Go's default ten-minute test timeout. For those, run
-   per commit only the tests the commit touches and the tests of the functions
-   it changes, with `-run`. Run each of them whole, with `-timeout 60m`, once
-   after the batch's last commit that touches it, and fix what that finds in
-   a follow-up commit titled `go port: fix <what> (rust <sha>)`, naming the
-   Rust commit the fix belongs to.
+   packages `worker`, `tui` and `store` are slow (`worker` and `tui` each
+   take longer than Go's default ten-minute test timeout). For those, run
+   only the tests the commit touches and the tests of the functions it
+   changes, with `-run`; do not run them whole. The coordinator runs them
+   whole on your pushed commits in a separate checkout while you go on, and
+   sends you any failure to fix in a follow-up commit titled
+   `go port: fix <what> (rust <sha>)`. Smaller packages you still run whole.
 
    Run tests through `go test`, never by running a `go test -c` binary
    directly: tests that start Python helpers need the environment the `go`

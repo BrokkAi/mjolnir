@@ -378,7 +378,6 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 		"create managed harness preparation staging",
 		"remove stale private worker staging",
 		"link shared Mjolnir worker into session",
-		"collect unused Mjolnir worker binaries",
 		"stage managed harness launch configuration",
 		"prepare exact managed harness",
 		"remove managed harness preparation staging",
@@ -1188,44 +1187,15 @@ func TestALocalContainerMbxIsCopiedCheckedAndOnlyThenPublished(t *testing.T) {
 	}
 }
 
-func TestASshContainerMbxIsCopiedByTheEngineOnTheContainerHost(t *testing.T) {
-	recorder := newMbxStagingRecorder("1.30.0")
-	locator := sshPodmanLocator()
-
-	if _, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0"); err != nil {
-		t.Fatal(err)
-	}
-
-	commands := recorder.recorded()
-	copied := commands[0]
-	if copied.Program != "ssh" {
-		t.Fatal(copied.Program)
-	}
-	// Drop the shell quoting around each word of the remote step script.
-	script := strings.ReplaceAll(strings.ReplaceAll(copied.Args[len(copied.Args)-1], `'\''`, ""), "'", "")
-	if !strings.Contains(script, "( podman cp /home/dev/.local/bin/mbx hel-session:") {
-		t.Fatalf("the host engine reads the host's own file: %s", script)
-	}
-	if !strings.Contains(script, "chmod 755") {
-		t.Fatal(script)
-	}
-	for _, command := range commands {
-		if command.Program == "scp" || command.Program == "rsync" {
-			t.Fatalf("no bytes pass through the daemon: %q", recorder.lines())
-		}
-	}
-	for _, command := range commands {
-		for _, arg := range command.Args {
-			if strings.Contains(arg, "rm") && strings.Contains(arg, "/home/dev/.local/bin/mbx") {
-				t.Fatal("the host's native mbx is never part of cleanup")
-			}
-		}
-	}
-}
-
 func TestAContainerMbxThatReportsAnotherVersionNeverReplacesTheStablePath(t *testing.T) {
 	recorder := newMbxStagingRecorder("1.29.0")
-	locator := sshPodmanLocator()
+	locator := core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorLocalPodman,
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
 
 	_, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0")
 	if err == nil {

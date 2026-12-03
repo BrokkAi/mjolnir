@@ -375,12 +375,27 @@ func BuildHandoffContextWithPrior(ctx context.Context, sessionID string, config 
 		if ctx.Err() != nil {
 			return "", err
 		}
-		// No utility model is configured, credentialed, or in quota. The
-		// handoff still has to happen, so send the shared recent transcript
-		// view instead of failing.
-		slog.Warn("no utility model is available for the handoff; handing over the shared recent transcript view",
+		// No utility model is configured, credentialed, or in quota. A
+		// Claude profile can still summarize through the Claude Code CLI;
+		// failing that, the handoff still has to happen, so send the shared
+		// recent transcript view instead of failing.
+		slog.Warn("no utility model is available for the handoff; trying Claude Code print mode",
 			"session_id", sessionID, "error", err.Error())
-		return RenderRecentSnapshot(snapshot, contextBytes), nil
+		backend, err := ResolveClaudePrintCompactionBackend(ctx, config)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return "", err
+		case err != nil:
+			slog.Warn("Claude Code print mode is unavailable for the handoff; handing over the shared recent transcript view",
+				"session_id", sessionID, "error", err.Error())
+			return RenderRecentSnapshot(snapshot, contextBytes), nil
+		case backend == nil:
+			slog.Warn("no Claude profile can summarize the handoff; handing over the shared recent transcript view",
+				"session_id", sessionID)
+			return RenderRecentSnapshot(snapshot, contextBytes), nil
+		}
+		defer backend.Close()
+		return summarizeOrRecent(ctx, sessionID, snapshot, contextBytes, backend, backend.PageBytes(), prior)
 	}
 	backend := NewUtilityCompactionBackend(ctx, candidates)
 	pageBytes := backend.PageBytes()

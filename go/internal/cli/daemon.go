@@ -848,11 +848,11 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	// Resolve against the client's cwd before the child changes directory.
 	// ConfigDir/DataDir own override and named-instance precedence.
-	config, err := absolutePath(core.ConfigDir())
+	config, err := core.AbsolutePath(core.ConfigDir())
 	if err != nil {
 		return err
 	}
-	data, err := absolutePath(core.DataDir())
+	data, err := core.AbsolutePath(core.DataDir())
 	if err != nil {
 		return err
 	}
@@ -881,38 +881,6 @@ func removeCommandEnv(environment []string, name string) []string {
 		kept = append(kept, entry)
 	}
 	return kept
-}
-
-// absolutePath is std::path::absolute: a relative path is joined to the
-// current directory without touching the filesystem. `.` components and
-// repeated separators go; `..` components stay, as POSIX resolution would
-// need the filesystem to remove them.
-func absolutePath(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if !filepath.IsAbs(path) {
-		directory, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = directory + string(filepath.Separator) + path
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
-	}
-	var kept []string
-	for _, component := range strings.Split(path, "/") {
-		if component == "" || component == "." {
-			continue
-		}
-		kept = append(kept, component)
-	}
-	absolute := "/" + strings.Join(kept, "/")
-	if strings.HasSuffix(path, "/") && absolute != "/" {
-		absolute += "/"
-	}
-	return absolute, nil
 }
 
 // launchDaemon starts `mj daemon-run` where `[daemon] runtime` says: a
@@ -992,7 +960,7 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 	if err != nil {
 		return nil, err
 	}
-	exitDir, err := absolutePath(core.DaemonExitsDir(core.DataDir()))
+	exitDir, err := core.AbsolutePath(core.DaemonExitsDir(core.DataDir()))
 	if err != nil {
 		return nil, err
 	}
@@ -1012,7 +980,7 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 		if !ok {
 			instance = "default"
 		}
-		launcher, err := absolutePath(systemdRun)
+		launcher, err := core.AbsolutePath(systemdRun)
 		if err != nil {
 			return nil, err
 		}

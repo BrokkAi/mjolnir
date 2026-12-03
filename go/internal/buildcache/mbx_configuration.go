@@ -13,10 +13,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// configurationDirectoryScript prints the host's mbx configuration
+// directory.
+const configurationDirectoryScript = `printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/mbx"`
+
+// configurationReadFramedScript reads the file named by `$1`, or exits 3 when
+// it is not there. A trailing `x` marks the end of the file, so a shell that
+// captures the output (a batched probe does) keeps the file's final newlines.
+const configurationReadFramedScript = `[ -f "$1" ] || exit 3
+cat -- "$1" && printf x`
+
+const configurationDirectoryPurpose = "locate host mbx configuration"
+
+const configurationReadPurpose = "read machine mbx configuration"
 
 // configurationHostDirectory is the directory of the host's own mbx
 // configuration.
@@ -24,17 +36,22 @@ func configurationHostDirectory(host CacheHost, executor core.CommandExecutor) (
 	if host.IsLocal() {
 		directory, err := os.UserConfigDir()
 		if err != nil {
-			return "", errors.New("locate host mbx configuration")
+			return "", errors.New(configurationDirectoryPurpose)
 		}
 		return pathJoin(directory, "mbx"), nil
 	}
-	command := host.ShellCommand(`printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/mbx"`, label, nil,
-		"locate host mbx configuration")
+	command := host.ShellCommand(configurationDirectoryScript, label, nil, configurationDirectoryPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
 	}
-	output, err = mbxChecked(output, &command)
+	return configurationDirectoryFromProbe(output)
+}
+
+// configurationDirectoryFromProbe reads the answer to
+// configurationDirectoryScript, however the probe was run.
+func configurationDirectoryFromProbe(output core.CommandOutput) (string, error) {
+	output, err := mbxCheckedAs(output, configurationDirectoryPurpose)
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +68,7 @@ func configurationHostDirectory(host CacheHost, executor core.CommandExecutor) (
 // configurationReadFile is the machine mbx configuration file at path, or
 // nil when it does not exist.
 func configurationReadFile(host CacheHost, path string, executor core.CommandExecutor) (*string, error) {
-	command := host.ShellCommand(readConfigScript, label, []string{path}, "read machine mbx configuration")
+	command := host.ShellCommand(readConfigScript, label, []string{path}, configurationReadPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -70,6 +87,27 @@ func configurationReadFile(host CacheHost, path string, executor core.CommandExe
 	return &text, nil
 }
 
+// configurationFileFromFramedProbe reads the answer to
+// configurationReadFramedScript run in a batched probe.
+func configurationFileFromFramedProbe(output core.CommandOutput) (*string, error) {
+	if output.Status == 3 {
+		return nil, nil
+	}
+	output, err := mbxCheckedAs(output, configurationReadPurpose)
+	if err != nil {
+		return nil, err
+	}
+	text, err := fromUTF8(output.Stdout)
+	if err != nil {
+		return nil, fmt.Errorf("decode machine mbx configuration: %w", err)
+	}
+	text, ok := strings.CutSuffix(text, "x")
+	if !ok {
+		return nil, errors.New("the machine mbx configuration was cut short")
+	}
+	return &text, nil
+}
+
 // configurationConfiguredLimit is the size string `table.field` sets in an
 // mbx configuration text, or nil when the text or the field is absent.
 func configurationConfiguredLimit(text *string, table, field string) (*string, error) {
@@ -77,7 +115,7 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 		return nil, nil
 	}
 	var document map[string]any
-	if _, err := toml.Decode(*text, &document); err != nil {
+	if _, err := core.DecodeTOML(*text, &document); err != nil {
 		return nil, fmt.Errorf("parse host mbx configuration: %w", err)
 	}
 	section, ok := document[table].(map[string]any)

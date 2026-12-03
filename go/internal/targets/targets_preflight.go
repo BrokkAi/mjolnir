@@ -1593,22 +1593,23 @@ type ProbeFrames struct {
 	Status string
 }
 
-var podmanProbeFrames = ProbeFrames{
+// DefaultProbeFrames is the frames ProbeHelperSh prints and
+// ParseFramedProbes reads.
+var DefaultProbeFrames = ProbeFrames{
 	Begin:  probeBlockBegin,
 	End:    probeBlockEnd,
 	Status: probeStatusPrefix,
 }
 
-// SSHPodmanPreflightScript runs every remote Podman probe in one SSH round
-// trip.
-//
-// Each probe's stdout is captured in a shell variable and reprinted between
-// framing markers, while its stderr is written straight to the saved stdout
-// inside its own frame, so multi-line and arbitrary output survives intact.
-// The version probe short-circuits the rest: without Podman the later probes
-// can only repeat its failure.
-const SSHPodmanPreflightScript = `
-exec 3>&1
+// ProbeHelperSh is the shell function every batched remote probe script
+// shares. A script that starts with it runs `probe <name> <command...>` for
+// each question and parses the output with ParseFramedProbes and
+// DefaultProbeFrames. Each probe's stdout is captured in `$out`, reprinted
+// between framing markers, and its stderr is written straight to the saved
+// stdout inside its own frame, so multi-line and arbitrary output survives
+// intact. The function returns the probe's status, so a script can stop
+// where later probes could only repeat an earlier failure.
+const ProbeHelperSh = `exec 3>&1
 probe() {
     name=$1
     shift
@@ -1620,7 +1621,14 @@ probe() {
     printf '__mj_probe_status__ %s %s\n' "$name" "$status"
     return "$status"
 }
-probe platform uname -s || exit 0
+`
+
+// SSHPodmanPreflightScript runs every remote Podman probe in one SSH round
+// trip.
+//
+// The version probe short-circuits the rest: without Podman the later probes
+// can only repeat its failure. See ProbeHelperSh for the framing.
+const SSHPodmanPreflightScript = "\n" + ProbeHelperSh + `probe platform uname -s || exit 0
 [ "$out" = Linux ] || exit 0
 probe version podman --version || exit 0
 probe info podman info --format json
@@ -1685,7 +1693,7 @@ func SSHPodmanProbeFixture(probes []ProbeFixture) []byte {
 // truncated mid-probe is reported as a missing probe rather than a partial
 // result.
 func parsePodmanProbeOutput(stdout []byte) map[string]core.CommandOutput {
-	return ParseFramedProbes(stdout, podmanProbeFrames)
+	return ParseFramedProbes(stdout, DefaultProbeFrames)
 }
 
 // ParseFramedProbes splits framed output into one result per probe, as

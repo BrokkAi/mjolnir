@@ -24,8 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/BurntSushi/toml"
 )
 
 // firstInPlaceVersion is the first version whose file shape this build
@@ -333,7 +331,7 @@ func placedLast(item tomlEditItem, nextPosition *int) tomlEditItem {
 // reflect.DeepEqual.
 func decodeTomlComparable(text string) (map[string]any, error) {
 	var document map[string]any
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		return nil, err
 	}
 	if document == nil {
@@ -477,7 +475,7 @@ func (v *tomlEditValue) decoded() (any, bool) {
 		return nil, false
 	}
 	var holder map[string]any
-	if _, err := toml.Decode("v = "+v.repr, &holder); err != nil {
+	if _, err := DecodeTOML("v = "+v.repr, &holder); err != nil {
 		return nil, false
 	}
 	value, ok := holder["v"]

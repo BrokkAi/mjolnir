@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -51,6 +52,8 @@ type profileTestReceiver struct {
 	// nofile is the receiver's soft descriptor limit; 0 for the inherited
 	// one.
 	nofile uint32
+	// env is set in the receiver's environment.
+	env map[string]string
 }
 
 func newProfileTestReceiver(home string) *profileTestReceiver {
@@ -68,6 +71,10 @@ func (r *profileTestReceiver) claimedObjects(t *testing.T) []map[string]struct{}
 	t.Helper()
 	var claimed []map[string]struct{}
 	for _, batch := range r.recordedBatches() {
+		// A support probe sends no input.
+		if len(batch) == 0 {
+			continue
+		}
 		objects := map[string]struct{}{}
 		data := bytes.Index(batch, []byte("\n\n")) + 2
 		if data == len(batch) {
@@ -162,10 +169,17 @@ func (r *profileTestReceiver) ExecuteWithStdin(command *core.CommandSpec, input 
 		local.Env = map[string]string{}
 	}
 	local.Env["HOME"] = r.home
-	r.mu.Lock()
-	hold := r.hold
-	r.hold = nil
-	r.mu.Unlock()
+	for name, value := range r.env {
+		local.Env[name] = value
+	}
+	var hold *profileHold
+	// A support probe is not the transfer a test holds.
+	if command.Purpose != "check negotiated profile receiver support" {
+		r.mu.Lock()
+		hold = r.hold
+		r.hold = nil
+		r.mu.Unlock()
+	}
 	record := &profileRecord{input: input, hold: hold}
 	output, err := core.ProcessExecutor{}.ExecuteWithStdin(&local, record)
 	r.mu.Lock()
@@ -480,5 +494,432 @@ func TestUnclassifiedProfileEntriesStayPrivate(t *testing.T) {
 		if storeExists(filepath.Join(home, profileContentStore, profileTestDigest(entry.body))) {
 			t.Fatalf("%s entered the shared store", entry.name)
 		}
+	}
+}
+
+// profileTreeEntry is one entry of profileTreeSnapshot: its mode and, for a
+// file, its bytes.
+type profileTreeEntry struct {
+	mode  uint32
+	bytes []byte
+}
+
+func profileTreeSnapshot(t *testing.T, root string) map[string]profileTreeEntry {
+	t.Helper()
+	out := map[string]profileTreeEntry{}
+	var visit func(path string)
+	visit = func(path string) {
+		info, err := os.Lstat(path)
+		storeMust(t, err)
+		name, ok := pathStripPrefix(path, root)
+		if !ok {
+			t.Fatalf("%s is not under %s", path, root)
+		}
+		mode := uint32(info.Sys().(*syscall.Stat_t).Mode) & 0o7777
+		if info.IsDir() {
+			out[name] = profileTreeEntry{mode: mode, bytes: []byte{}}
+			entries, err := os.ReadDir(path)
+			storeMust(t, err)
+			for _, entry := range entries {
+				visit(filepath.Join(path, entry.Name()))
+			}
+			return
+		}
+		out[name] = profileTreeEntry{mode: mode, bytes: storeRead(t, path)}
+	}
+	visit(root)
+	return out
+}
+
+// profileMakeWritable lets tests remove trees that contain read-only
+// directories.
+func profileMakeWritable(t *testing.T, root string) {
+	t.Helper()
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	storeMust(t, os.Chmod(root, 0o700))
+	entries, err := os.ReadDir(root)
+	storeMust(t, err)
+	for _, entry := range entries {
+		profileMakeWritable(t, filepath.Join(root, entry.Name()))
+	}
+}
+
+// profileBatchEntry is one entry of a batch: its name and bytes.
+type profileBatchEntry struct {
+	name  string
+	bytes []byte
+}
+
+func profileBatchEntries(t *testing.T, batch []byte) []profileBatchEntry {
+	t.Helper()
+	data := bytes.Index(batch, []byte("\n\n"))
+	if data < 0 {
+		t.Fatal("a batch without an offer")
+	}
+	decompressed, err := gzip.NewReader(bytes.NewReader(batch[data+2:]))
+	storeMust(t, err)
+	archive := tar.NewReader(decompressed)
+	var entries []profileBatchEntry
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			return entries
+		}
+		storeMust(t, err)
+		body, err := io.ReadAll(archive)
+		storeMust(t, err)
+		entries = append(entries, profileBatchEntry{name: header.Name, bytes: body})
+	}
+}
+
+func profileRandom(t *testing.T, size int) []byte {
+	t.Helper()
+	body := make([]byte, size)
+	_, err := rand.Read(body)
+	storeMust(t, err)
+	return body
+}
+
+// The private bundle is compressed once, by the batch's own gzip stream,
+// and the receiver publishes the tree by rename into a parent directory it
+// creates. The published files are copies: changing one leaves the shared
+// object in the store as it was.
+func TestPrivateBundleIsCompressedOnceAndThePublishedProfileIsNotTheStore(t *testing.T) {
+	home := t.TempDir()
+	source := filepath.Join(home, "source")
+	storeMust(t, os.MkdirAll(filepath.Join(source, "replica"), 0o777))
+	storeMust(t, os.MkdirAll(filepath.Join(source, "notes"), 0o777))
+	shared := profileRandom(t, 96*1024+5)
+	storeMust(t, os.WriteFile(filepath.Join(source, "replica/topic"), shared, 0o666))
+	// Compressible and over 64 KiB: a second gzip layer would show.
+	private := bytes.Repeat([]byte("private profile line\n"), 8*1024)
+	storeMust(t, os.WriteFile(filepath.Join(source, "notes/private.txt"), private, 0o666))
+	storeMust(t, os.WriteFile(filepath.Join(source, "auth.json"), []byte("a private login"), 0o666))
+	receiver := newProfileTestReceiver(home)
+	roots := []string{"replica"}
+	storeMust(t, profileTestUpload(receiver, profileTestSSH(), source, "missing/parent/out", roots))
+
+	batches := receiver.recordedBatches()
+	entries := profileBatchEntries(t, batches[0])
+	var names []string
+	var bundle []byte
+	for _, entry := range entries {
+		names = append(names, entry.name)
+		if entry.name == "private.tar" {
+			bundle = entry.bytes
+		}
+	}
+	if !slices.Contains(names, "private.tar") || slices.Contains(names, "private.tar.gz") {
+		t.Fatalf("%q", names)
+	}
+	if bytes.HasPrefix(bundle, []byte{0x1f, 0x8b}) {
+		t.Fatal("private.tar is gzip")
+	}
+	if len(bundle) <= len(private) {
+		t.Fatalf("bundle of %d bytes", len(bundle))
+	}
+	var bundled []string
+	archive := tar.NewReader(bytes.NewReader(bundle))
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		storeMust(t, err)
+		bundled = append(bundled, header.Name)
+	}
+	if !slices.Contains(bundled, "notes/private.txt") {
+		t.Fatalf("%q", bundled)
+	}
+
+	published := filepath.Join(home, "missing/parent/out")
+	if !bytes.Equal(storeRead(t, filepath.Join(published, "notes/private.txt")), private) {
+		t.Fatal("the private file was not published")
+	}
+	if got := storeRead(t, filepath.Join(published, "auth.json")); string(got) != "a private login" {
+		t.Fatalf("auth.json = %q", got)
+	}
+	for _, parent := range []string{"missing", "missing/parent"} {
+		info, err := os.Stat(filepath.Join(home, parent))
+		storeMust(t, err)
+		if mode := uint32(info.Sys().(*syscall.Stat_t).Mode) & 0o7777; mode != 0o700 {
+			t.Fatalf("%s mode %o", parent, mode)
+		}
+	}
+	object := filepath.Join(home, profileContentStore, profileTestDigest(shared))
+	if !bytes.Equal(storeRead(t, object), shared) {
+		t.Fatal("the store object is not the shared content")
+	}
+	topic := filepath.Join(published, "replica/topic")
+	if !bytes.Equal(storeRead(t, topic), shared) {
+		t.Fatal("the published topic is not the shared content")
+	}
+	storeMust(t, os.Chmod(topic, 0o600))
+	storeMust(t, os.WriteFile(topic, []byte("changed in the published profile"), 0o600))
+	if !bytes.Equal(storeRead(t, object), shared) {
+		t.Fatal("changing the published profile changed the store")
+	}
+	siblings, err := os.ReadDir(filepath.Join(home, "missing/parent"))
+	storeMust(t, err)
+	for _, entry := range siblings {
+		if entry.Name() != "out" {
+			t.Fatalf("%s beside the published profile", entry.Name())
+		}
+	}
+}
+
+// A destination on another filesystem makes rename fail with EXDEV. The
+// receiver then copies in pure Perl, without `cp`, and still publishes
+// atomically. The failure is forced by a module the test preloads into the
+// receiver, so production code carries no test switch.
+func TestRenameAcrossFilesystemsFallsBackToAPurePerlCopyWithTheSameResult(t *testing.T) {
+	home := t.TempDir()
+	hook := filepath.Join(home, "hook")
+	storeMust(t, os.Mkdir(hook, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(hook, "ForceExdev.pm"), []byte(`package ForceExdev;
+use Errno qw(EXDEV);
+BEGIN {
+    *CORE::GLOBAL::rename = sub {
+        my ($from, $to) = @_;
+        if ($to eq $ENV{MJ_TEST_EXDEV} && $from =~ m{/profile\z}) {
+            open(my $log, '>>', $ENV{MJ_TEST_EXDEV_LOG}) or die "log: $!";
+            print $log "exdev\n";
+            close($log);
+            $! = EXDEV;
+            return 0;
+        }
+        return CORE::rename($from, $to);
+    };
+}
+1;
+`), 0o666))
+	shim := filepath.Join(home, "shim")
+	storeMust(t, os.Mkdir(shim, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(shim, "cp"), []byte("#!/bin/sh\necho cp >> \"$HOME/cp-called\"\nexit 1\n"), 0o755))
+
+	source := filepath.Join(home, "source")
+	storeMust(t, os.MkdirAll(filepath.Join(source, "replica/nested/deeper"), 0o777))
+	storeMust(t, os.MkdirAll(filepath.Join(source, "replica/locked"), 0o777))
+	storeMust(t, os.MkdirAll(filepath.Join(source, "notes/0"), 0o777))
+	shared := profileRandom(t, 96*1024+9)
+	storeMust(t, os.WriteFile(filepath.Join(source, "replica/topic"), shared, 0o666))
+	storeMust(t, os.Chmod(filepath.Join(source, "replica/topic"), 0o755))
+	storeMust(t, os.WriteFile(filepath.Join(source, "replica/nested/deeper/leaf"), []byte("leaf"), 0o666))
+	storeMust(t, os.WriteFile(filepath.Join(source, "replica/locked/rule"), []byte("read only rule"), 0o666))
+	storeMust(t, os.Chmod(filepath.Join(source, "replica/locked/rule"), 0o400))
+	storeMust(t, os.Chmod(filepath.Join(source, "replica/locked"), 0o500))
+	// A file named "0" is false in Perl but is still an entry.
+	storeMust(t, os.WriteFile(filepath.Join(source, "notes/0/0"), []byte("zero"), 0o666))
+	storeMust(t, os.WriteFile(filepath.Join(source, "auth.json"), []byte("a private login"), 0o666))
+	storeMust(t, os.Chmod(filepath.Join(source, "auth.json"), 0o600))
+	defer profileMakeWritable(t, source)
+	roots := []string{"replica"}
+
+	// A hard-killed earlier attempt left its staging beside the destination.
+	stale := filepath.Join(home, "elsewhere/exdev-out.staging")
+	storeMust(t, os.MkdirAll(filepath.Join(stale, "half-copied"), 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(stale, "half-copied/file"), []byte("stale"), 0o666))
+	log := filepath.Join(home, "exdev.log")
+	path := shim + ":" + os.Getenv("PATH")
+	forced := newProfileTestReceiver(home)
+	forced.env = map[string]string{
+		"PERL5OPT":          "-I" + hook + " -MForceExdev",
+		"MJ_TEST_EXDEV":     "elsewhere/exdev-out",
+		"MJ_TEST_EXDEV_LOG": log,
+		"PATH":              path,
+	}
+	storeMust(t, profileTestUpload(forced, profileTestSSH(), source, "elsewhere/exdev-out/", roots))
+	if got := storeRead(t, log); string(got) != "exdev\n" {
+		t.Fatalf("exdev log %q", got)
+	}
+	renamed := newProfileTestReceiver(home)
+	renamed.env = map[string]string{"PATH": path}
+	storeMust(t, profileTestUpload(renamed, profileTestSSH(), source, "elsewhere/renamed-out", roots))
+	if storeExists(filepath.Join(home, "cp-called")) {
+		t.Fatal("the receiver ran cp")
+	}
+
+	copied := profileTreeSnapshot(t, filepath.Join(home, "elsewhere/exdev-out"))
+	if !maps.EqualFunc(copied, profileTreeSnapshot(t, filepath.Join(home, "elsewhere/renamed-out")),
+		func(a, b profileTreeEntry) bool { return a.mode == b.mode && bytes.Equal(a.bytes, b.bytes) }) {
+		t.Fatal("the copied profile differs from the renamed one")
+	}
+	for name, mode := range map[string]uint32{"replica/locked": 0o500, "replica/locked/rule": 0o400, "replica/topic": 0o755} {
+		if copied[name].mode != mode {
+			t.Fatalf("%s mode %o", name, copied[name].mode)
+		}
+	}
+	if string(copied["notes/0/0"].bytes) != "zero" {
+		t.Fatalf("notes/0/0 = %q", copied["notes/0/0"].bytes)
+	}
+	if string(copied["auth.json"].bytes) != "a private login" {
+		t.Fatalf("auth.json = %q", copied["auth.json"].bytes)
+	}
+	if !bytes.Equal(copied["replica/topic"].bytes, shared) {
+		t.Fatal("replica/topic is not the shared content")
+	}
+	// No staging directory is left beside the published profile.
+	siblings, err := os.ReadDir(filepath.Join(home, "elsewhere"))
+	storeMust(t, err)
+	var names []string
+	for _, entry := range siblings {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, []string{"exdev-out", "renamed-out"}) {
+		t.Fatalf("%q", names)
+	}
+	for name := range copied {
+		if strings.Contains(name, "half-copied") {
+			t.Fatalf("the stale staging leaked into the profile: %s", name)
+		}
+	}
+	// The copy is its own: the store object is untouched by changing it.
+	object := filepath.Join(home, profileContentStore, profileTestDigest(shared))
+	profileMakeWritable(t, filepath.Join(home, "elsewhere"))
+	storeMust(t, os.WriteFile(filepath.Join(home, "elsewhere/exdev-out/replica/topic"), []byte("changed"), 0o666))
+	if !bytes.Equal(storeRead(t, object), shared) {
+		t.Fatal("changing the copy changed the store")
+	}
+}
+
+// Transfers of one content set to a host are serialized in this daemon, so
+// they never meet the receiver's `busy` reply, while a transfer of other
+// content to the same host does not wait behind them; an empty prewarm does
+// not touch the host; and the host's upload generation advances only when a
+// launch had to send objects.
+func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGeneration(t *testing.T) {
+	home := t.TempDir()
+	ssh := &core.SshTarget{Destination: "serialized-transfer-test-host", SSHArgs: []string{"-p", "2222"}}
+	roots := []string{"replica"}
+	shared := profileRandom(t, 96*1024+3)
+	var profiles []*ProfileContentManifest
+	for _, name := range []string{"first", "second"} {
+		profile := filepath.Join(home, name)
+		storeMust(t, os.MkdirAll(filepath.Join(profile, "replica"), 0o777))
+		storeMust(t, os.WriteFile(filepath.Join(profile, "replica/topic"), shared, 0o666))
+		storeMust(t, os.WriteFile(filepath.Join(profile, "auth.json"), []byte("login of "+name), 0o666))
+		manifest, err := ProfileContentManifestFromStaged(profile, roots)
+		storeMust(t, err)
+		profiles = append(profiles, manifest)
+	}
+	generation := func() uint64 { return ProfileUploadGeneration(ssh) }
+	initial := generation()
+
+	// Nothing shareable: no support probe, no receiver, no generation.
+	empty := filepath.Join(home, "empty")
+	storeMust(t, os.Mkdir(empty, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(empty, "auth.json"), []byte("only private"), 0o666))
+	untouched := newProfileTestReceiver(home)
+	nothing, err := ProfileContentManifestFromStaged(empty, roots)
+	storeMust(t, err)
+	if ok, err := nothing.TryTransfer(untouched, ssh, nil); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if len(untouched.recordedBatches()) != 0 {
+		t.Fatal("an empty prewarm reached the host")
+	}
+
+	other := filepath.Join(home, "other")
+	storeMust(t, os.MkdirAll(filepath.Join(other, "replica"), 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(other, "replica/other"), []byte("other shared content"), 0o666))
+	otherManifest, err := ProfileContentManifestFromStaged(other, roots)
+	storeMust(t, err)
+	first := newProfileTestReceiver(home)
+	second := newProfileTestReceiver(home)
+	third := newProfileTestReceiver(home)
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{}, 1)
+	first.hold = &profileHold{reached: reached, release: release}
+	type result struct {
+		ok  bool
+		err error
+	}
+	one, two := "one-out", "two-out"
+	started := make(chan result, 1)
+	go func() {
+		ok, err := profiles[0].TryTransfer(first, ssh, &one)
+		started <- result{ok, err}
+	}()
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first transfer never sent its batch")
+	}
+	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
+	gate := StoreGateFor(&host, profileContentStore+"/"+profileTestDigest([]byte(profileTestDigest(shared))))
+	if guard := gate.TryLock("probe", "probe"); guard != nil {
+		guard.Release()
+		t.Fatal("gate not held")
+	}
+	queued := make(chan result, 1)
+	go func() {
+		ok, err := profiles[1].TryTransfer(second, ssh, &two)
+		queued <- result{ok, err}
+	}()
+	// The second transfer passes its support probe, then waits at the gate:
+	// it must not reach the receiver while the first holds it.
+	profileTestWaitFor(func() bool { return len(second.recordedBatches()) != 0 })
+	// Other content to the same host goes through while the first transfer
+	// is held.
+	threeOut := "three-out"
+	disjoint := make(chan result, 1)
+	go func() {
+		ok, err := otherManifest.TryTransfer(third, ssh, &threeOut)
+		disjoint <- result{ok, err}
+	}()
+	select {
+	case got := <-disjoint:
+		if got.err != nil || !got.ok {
+			t.Fatalf("%v %v", got.ok, got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waited behind an unrelated transfer")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := len(second.recordedBatches()); got != 1 {
+		t.Fatalf("only the probe: %d batches", got)
+	}
+	release <- struct{}{}
+	for _, done := range []chan result{started, queued} {
+		if got := <-done; got.err != nil || !got.ok {
+			t.Fatalf("%v %v", got.ok, got.err)
+		}
+	}
+	// One transfer batch each: nobody was told `busy`. The shared object
+	// crossed the link once.
+	if got := first.claimedObjects(t); !profileTestSetsEqual(got, []map[string]struct{}{profileTestSet(profileTestDigest(shared))}) {
+		t.Fatalf("first claimed %v", got)
+	}
+	if got := second.claimedObjects(t); !profileTestSetsEqual(got, []map[string]struct{}{profileTestSet()}) {
+		t.Fatalf("second claimed %v", got)
+	}
+	if !bytes.Equal(storeRead(t, filepath.Join(home, "two-out/replica/topic")), shared) {
+		t.Fatal("two-out was not published")
+	}
+	if got := third.claimedObjects(t); !profileTestSetsEqual(got, []map[string]struct{}{profileTestSet(profileTestDigest([]byte("other shared content")))}) {
+		t.Fatalf("third claimed %v", got)
+	}
+	// The first launch and the unrelated one each sent objects.
+	if got := generation(); got != initial+2 {
+		t.Fatalf("generation %d, want %d", got, initial+2)
+	}
+
+	// A launch that finds everything present, and a prewarm that sends an
+	// object, leave the generation alone.
+	again := "again"
+	_, err = profiles[1].TryTransfer(second, ssh, &again)
+	storeMust(t, err)
+	fresh := filepath.Join(home, "fresh")
+	storeMust(t, os.MkdirAll(filepath.Join(fresh, "replica"), 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(fresh, "replica/new"), []byte("new shared content"), 0o666))
+	freshManifest, err := ProfileContentManifestFromStaged(fresh, roots)
+	storeMust(t, err)
+	_, err = freshManifest.TryTransfer(second, ssh, nil)
+	storeMust(t, err)
+	if got := generation(); got != initial+2 {
+		t.Fatalf("generation %d, want %d", got, initial+2)
 	}
 }

@@ -422,12 +422,12 @@ func (f *ConfigFiles) Layer(home string) (*string, error) {
 	}
 	merged := map[string]any{}
 	if f.Base != nil {
-		if _, err := toml.Decode(*f.Base, &merged); err != nil {
+		if _, err := DecodeTOML(*f.Base, &merged); err != nil {
 			return nil, fmt.Errorf("parse Codex configuration %s: %w", path, err)
 		}
 	}
 	layer := map[string]any{}
-	if _, err := toml.Decode(*f.Overlay.Text, &layer); err != nil {
+	if _, err := DecodeTOML(*f.Overlay.Text, &layer); err != nil {
 		return nil, fmt.Errorf("parse Codex configuration %s: %w", overlayPath, err)
 	}
 	mergeTables(merged, layer)
@@ -536,7 +536,7 @@ func ParseConfig(text, path string) (*CodexProvider, error) {
 // key of the wrong type is an error.
 func decodeCodexConfigFile(text string, file *CodexConfigFile) error {
 	document := map[string]any{}
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		return err
 	}
 	optionalString := func(table map[string]any, key string) (*string, error) {

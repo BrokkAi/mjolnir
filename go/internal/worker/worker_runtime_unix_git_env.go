@@ -149,7 +149,7 @@ const SessionSetupGuidance = "resume the session to restore its setup"
 // authentication without rewriting it. The wrapper reads the latest token
 // only when Git invokes its helper.
 func AttachSessionGitEnvironment(root string, environment map[string]string, noGithubCredentials bool) error {
-	root, err := gitEnvAbsolute(root)
+	root, err := core.AbsolutePath(root)
 	if err != nil {
 		return fmt.Errorf("resolve session worker root: %w", err)
 	}
@@ -326,7 +326,7 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 		}
 		body = githubCLICredentialFreeWrapper
 	} else {
-		absolute, err := gitEnvAbsolute(tokenPath)
+		absolute, err := core.AbsolutePath(tokenPath)
 		if err != nil {
 			return fmt.Errorf("resolve session GitHub token path: %w", err)
 		}
@@ -570,13 +570,13 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		} else {
 			return errors.New("resolve HOME for session Git configuration")
 		}
-		home, err := gitEnvAbsolute(home)
+		home, err := core.AbsolutePath(home)
 		if err != nil {
 			return fmt.Errorf("make session HOME absolute: %w", err)
 		}
 		xdgHome := filepath.Join(home, ".config")
 		if configHome := environment["XDG_CONFIG_HOME"]; configHome != "" {
-			if xdgHome, err = gitEnvAbsolute(configHome); err != nil {
+			if xdgHome, err = core.AbsolutePath(configHome); err != nil {
 				return fmt.Errorf("make XDG_CONFIG_HOME absolute: %w", err)
 			}
 		}
@@ -586,7 +586,7 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		}
 	}
 	if extraGlobalInclude != nil {
-		include, err := gitEnvAbsolute(*extraGlobalInclude)
+		include, err := core.AbsolutePath(*extraGlobalInclude)
 		if err != nil {
 			return fmt.Errorf("make extra session Git config include absolute: %w", err)
 		}
@@ -811,30 +811,6 @@ func escapeGitConfigText(text string) string {
 func gitEnvIsSymlink(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSymlink != 0
-}
-
-// gitEnvAbsolute is Rust's std::path::absolute on Unix: a relative path is
-// joined to the current directory, `.` components and repeated separators
-// are dropped, and `..` components are kept, without touching the
-// filesystem.
-func gitEnvAbsolute(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if !filepath.IsAbs(path) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = cwd + string(filepath.Separator) + path
-	}
-	var parts []string
-	for _, part := range strings.Split(path, string(filepath.Separator)) {
-		if part != "" && part != "." {
-			parts = append(parts, part)
-		}
-	}
-	return string(filepath.Separator) + strings.Join(parts, string(filepath.Separator)), nil
 }
 
 func gitEnvIsASCIIAlphanumeric(character rune) bool {

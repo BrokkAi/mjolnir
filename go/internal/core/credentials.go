@@ -84,20 +84,23 @@ type ClaudeEnvironmentAuth struct {
 	Token string
 }
 
-// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
-func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
-	// Claude Code interprets these trimmed values case-insensitively.
-	enabled := func(name string) bool {
-		value, ok := environment[name]
-		if !ok {
-			return false
-		}
-		switch asciiLowercase(strings.TrimSpace(value)) {
-		case "1", "true", "yes", "on":
-			return true
-		}
+// ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
+// Claude Code interprets the trimmed value case-insensitively.
+func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
+	value, ok := environment[name]
+	if !ok {
 		return false
 	}
+	switch asciiLowercase(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
+func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
+	enabled := func(name string) bool { return ClaudeEnvironmentFlag(environment, name) }
 	if enabled("CLAUDE_CODE_USE_BEDROCK") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
 	}
