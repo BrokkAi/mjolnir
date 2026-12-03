@@ -377,7 +377,8 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
             for kind in HarnessKind::ALL {
                 assert!(text.contains(&format!("dev.mj.harnesses.{}=", kind.id())));
             }
-            assert_eq!(text.matches("COPY --from").count(), 9);
+            // Node, then one layer per harness.
+            assert_eq!(text.matches("COPY --from").count(), 1 + HarnessKind::ALL.len());
             assert_eq!(text.matches("LABEL dev.mj.harnesses.").count(), 1);
             for (kind, install) in [
                 (HarnessKind::Codex, "npm ci"),
