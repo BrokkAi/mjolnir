@@ -680,7 +680,7 @@ func inferCandidates[T any](
 		if errors.As(err, &inferError) {
 			kind = inferError.Kind()
 		}
-		failures = append(failures, fmt.Sprintf("%s model %s (%v)", candidate.ProfileID, candidate.Model, kind))
+		failures = append(failures, fmt.Sprintf("%s model %s (%v): %v", candidate.ProfileID, candidate.Model, kind, err))
 		switch kind {
 		case anvilclient.InferErrorKindAuthentication,
 			anvilclient.InferErrorKindRateLimited,
