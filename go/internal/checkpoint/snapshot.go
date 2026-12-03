@@ -1760,7 +1760,7 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 	if !snapshotIsAbsolute(remote) && !relativeLocalRemote(remote) {
 		return remote, nil
 	}
-	absolute, err := snapshotAbsolute(gitJoin(checkout, remote))
+	absolute, err := core.AbsolutePath(gitJoin(checkout, remote))
 	if err != nil {
 		return "", err
 	}
@@ -1787,7 +1787,7 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 	// prefix.
 	anchor := checkout
 	if !snapshotIsAbsolute(checkout) {
-		absolute, err := snapshotAbsolute(checkout)
+		absolute, err := core.AbsolutePath(checkout)
 		if err != nil {
 			return "", err
 		}
@@ -2561,7 +2561,7 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 		revisions.WriteString(oid)
 		revisions.WriteByte('\n')
 	}
-	base, err := snapshotAbsolute(base)
+	base, err := core.AbsolutePath(base)
 	if err != nil {
 		return "", err
 	}
@@ -3538,11 +3538,11 @@ func keepRelative(repository RepositoryInput) (string, bool, error) {
 	if repository.KeepDir == nil {
 		return "", false, nil
 	}
-	root, err := snapshotAbsolute(repository.Checkout)
+	root, err := core.AbsolutePath(repository.Checkout)
 	if err != nil {
 		return "", false, err
 	}
-	keep, err := snapshotAbsolute(gitJoin(root, *repository.KeepDir))
+	keep, err := core.AbsolutePath(gitJoin(root, *repository.KeepDir))
 	if err != nil {
 		return "", false, err
 	}
@@ -3807,7 +3807,7 @@ func localFileOriginRoute(address string) (string, error) {
 }
 
 func originRouteIsRemoved(route string, roots []string, inspected map[string]bool) (bool, error) {
-	route, err := snapshotAbsolute(route)
+	route, err := core.AbsolutePath(route)
 	if err != nil {
 		return false, err
 	}
@@ -4150,7 +4150,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	}
 	providerCache := map[string][]string{}
 	for _, candidate := range candidates {
-		absolute, err := snapshotAbsolute(candidate.route)
+		absolute, err := core.AbsolutePath(candidate.route)
 		if err != nil {
 			return err
 		}
@@ -5078,45 +5078,6 @@ func snapshotIsAbsolute(path string) bool { return filepath.IsAbs(path) }
 func snapshotValidUTF8(text string) bool {
 	_, err := gitDecodeUTF8([]byte(text))
 	return err == nil
-}
-
-// snapshotAbsolute is Rust's std::path::absolute. On Unix a relative path is
-// joined to the current directory, `.` components and repeated separators
-// are dropped, `..` components and a trailing separator are kept, and the
-// filesystem is not consulted. Windows resolves the path as
-// GetFullPathNameW does.
-func snapshotAbsolute(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
-	}
-	var absolute string
-	rest := path
-	switch {
-	case strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///"):
-		absolute = "//"
-		rest = path[2:]
-	case strings.HasPrefix(path, "/"):
-		absolute = "/"
-	default:
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		absolute = cwd
-	}
-	for _, part := range strings.Split(rest, "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		absolute = gitJoin(absolute, part)
-	}
-	if strings.HasSuffix(path, "/") && !strings.HasSuffix(absolute, "/") {
-		absolute += "/"
-	}
-	return absolute, nil
 }
 
 // snapshotPushComponent is PathBuf::push of one component's text.

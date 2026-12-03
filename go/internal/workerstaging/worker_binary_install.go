@@ -230,35 +230,11 @@ func SharedProfileLogin(profile *core.HarnessProfile, backend *core.TargetsTarge
 	// A relative link would resolve against the worker's home, not the
 	// directory the profile home is relative to; without an absolute path
 	// the worker keeps a copy.
-	file, ok := sharedLoginAbsolutePath(profile.AuthenticationMarker())
-	if !ok {
+	file, err := core.AbsolutePath(profile.AuthenticationMarker())
+	if err != nil {
 		return nil
 	}
 	return &SharedLogin{Name: profile.Kind.CredentialFileName(), File: file}
-}
-
-// sharedLoginAbsolutePath is Rust's std::path::absolute on Unix: a relative path is
-// joined to the current directory without resolving links or `..`, and
-// leading `.` components are dropped. False for an empty path or an
-// unreadable current directory.
-func sharedLoginAbsolutePath(path string) (string, bool) {
-	if path == "" {
-		return "", false
-	}
-	if filepath.IsAbs(path) {
-		return path, true
-	}
-	current, err := os.Getwd()
-	if err != nil {
-		return "", false
-	}
-	for strings.HasPrefix(path, "./") {
-		path = strings.TrimLeft(strings.TrimPrefix(path, "."), "/")
-	}
-	if path == "." || path == "" {
-		return current, true
-	}
-	return strings.TrimSuffix(current, string(filepath.Separator)) + string(filepath.Separator) + path, true
 }
 
 // InstallLocalProfileStage copies a staged home into a home on this machine,
