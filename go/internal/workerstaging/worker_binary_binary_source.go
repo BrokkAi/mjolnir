@@ -405,7 +405,7 @@ func captureWorkerBinarySources() (*WorkerBinarySourceSnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
-	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
+	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	return WorkerBinarySourceSnapshotCapture(cacheRoot, func(arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
 		return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile,
 			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) }, &cacheRoot)
@@ -799,7 +799,7 @@ func WorkerBinaryForArch(arch string, requirement WorkerBinaryRequirement) (Work
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
-	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
+	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 }
 
@@ -834,7 +834,7 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
-	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
+	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 	if err != nil {
 		// Report what the daemon found at startup as well: it may name a

@@ -608,7 +608,7 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 		return err
 	}
 	root := func(key string) string {
-		return filepath.Join(core.DataDir(), "projects", key, "memory")
+		return filepath.Join(core.CurrentDataLayout().ProjectsDir(), key, "memory")
 	}
 	var legacy []string
 	if bundle != nil {

@@ -100,7 +100,7 @@ func runSSHPodmanCreation(t *testing.T, environment, name string, gate LaunchIma
 	template := containerTemplate("fake:image", core.ImagePullPolicyMissing, nil,
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
 	ssh := testSSH()
-	command, err := podmanContainerRunGated(&template, name, testSession, nil, &ssh, "/workspace", gate)
+	command, err := podmanContainerRunGated(&template, name, testSession, "test-instance", nil, &ssh, "/workspace", gate)
 	if err != nil {
 		t.Fatal(err)
 	}

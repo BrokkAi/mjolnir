@@ -2092,7 +2092,7 @@ machine = "builder"
 		if configTestReadFile(t, path) != source {
 			t.Fatal("load is read-only")
 		}
-		for _, id := range []string{"local", "builder", "other"} {
+		for _, id := range []MachineID{"local", "builder", "other"} {
 			cache := configTestMachineCache(t, config.Machines[id])
 			if cache == nil || cache.Enabled == nil || *cache.Enabled {
 				t.Fatalf("%s cache %+v", id, cache)
@@ -2185,7 +2185,7 @@ enabled = true
 
 func TestLegacyGlobalCacheOptOutIsAppliedAfterFusedTargetConversion(t *testing.T) {
 	config := configTestFromTOML(t, configTestVersionTenConfig+"\n[build_cache]\nenabled = false\n")
-	for _, id := range []string{"local", "builder.example.com"} {
+	for _, id := range []MachineID{"local", "builder.example.com"} {
 		if cache := configTestMachineCache(t, config.Machines[id]); cache == nil || cache.Enabled == nil || *cache.Enabled {
 			t.Fatalf("%s cache %+v", id, cache)
 		}
@@ -2704,7 +2704,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}
-	if got := sortedKeys(config.Machines); !slices.Equal(got, []string{"aws", "builder.example.com", "local"}) {
+	if got := sortedKeys(config.Machines); !slices.Equal(got, []MachineID{"aws", "builder.example.com", "local"}) {
 		t.Fatalf("machines %v", got)
 	}
 	cache := TargetBuildCache{MaxTotalSize: configTestPtr("50GiB")}

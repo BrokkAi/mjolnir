@@ -2183,3 +2183,76 @@ func TestAManagedCheckoutDirectoryKeepsPosixSeparators(t *testing.T) {
 		t.Fatalf("checkout directory %q", got)
 	}
 }
+
+func TestTargetRuntimeFollowsTheRecordedMachineWhenItsTemplateIsGone(t *testing.T) {
+	machineID, err := NewMachineID("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := func(key string) SshConnection {
+		user := "dev"
+		return SshConnection{
+			Host:         "builder.test",
+			User:         &user,
+			IdentityFile: &key,
+			ExtraArgs:    []string{"-p", "2222"},
+		}
+	}
+	machine := func(key string) Machine {
+		return MachineSsh{SSH: ssh(key), WorkspacePrefix: DefaultWorkspacePrefix}
+	}
+	template, err := UnmarshalTargetTemplateJSON([]byte(`{
+		"kind": "ssh-podman", "host": "builder.test", "user": "dev",
+		"identity_file": "/keys/old", "extra_args": ["-p", "2222"], "image": "test"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := TargetRuntimeSettingsFromTemplate(template)
+	// The runtime's template was deleted, so only the machine can refresh it.
+	config := DefaultConfig()
+	config.Machines[machineID] = machine("/keys/old")
+	identity := func(config *Config) *string {
+		settings, err := TargetRuntimeSettingsFor("session", "deleted-template", &machineID, nil, &frozen, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection, ok := settings.Connection.(TargetConnectionSsh)
+		if !ok {
+			t.Fatalf("expected an SSH connection, found %#v", settings.Connection)
+		}
+		return connection.SSH.IdentityFile
+	}
+	if got := identity(&config); got == nil || *got != "/keys/old" {
+		t.Fatalf("identity %v", got)
+	}
+
+	config.Machines[machineID] = machine("/keys/new")
+	if got := identity(&config); got == nil || *got != "/keys/new" {
+		t.Fatalf("identity %v", got)
+	}
+
+	delete(config.Machines, machineID)
+	if got := identity(&config); got == nil || *got != "/keys/old" {
+		t.Fatalf("a machine that is gone leaves the frozen settings: %v", got)
+	}
+
+	// The template now names the same host with another key. While the
+	// recorded machine reaches the placement it answers, even when its own
+	// options have not changed since the placement was frozen.
+	repointed, err := UnmarshalTargetTemplateJSON([]byte(`{
+		"kind": "ssh-podman", "host": "builder.test", "user": "dev",
+		"identity_file": "/keys/other", "extra_args": ["-p", "2222"], "image": "test"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["deleted-template"] = repointed
+	if got := identity(&config); got == nil || *got != "/keys/other" {
+		t.Fatalf("with no machine, the template refreshes the placement: %v", got)
+	}
+	config.Machines[machineID] = machine("/keys/old")
+	if got := identity(&config); got == nil || *got != "/keys/old" {
+		t.Fatalf("a machine that reaches the placement is not overridden by the template: %v", got)
+	}
+}

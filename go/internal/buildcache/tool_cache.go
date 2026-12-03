@@ -51,7 +51,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	// local machines and raw SSH runtimes whose template has no cache fields.
 	machines := maps.Clone(config.Machines)
 	if machines == nil {
-		machines = map[string]core.Machine{}
+		machines = map[core.MachineID]core.Machine{}
 	}
 	stored := core.StoredTargetOf(templateID, template, machines)
 	var settings *core.TargetBuildCache

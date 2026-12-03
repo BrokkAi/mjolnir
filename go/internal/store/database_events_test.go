@@ -1234,14 +1234,14 @@ func TestRequestedCheckpointResultCommitsWithMetadataAndOnlyForItsOwner(t *testi
 		schemaTestMust(t, err)
 		// Rollback undoes both metadata and the terminal event.
 		defer tx.Rollback()
-		if saveRequestedCheckpointWith(tx, &record, "stale-owner") == nil {
+		if saveRequestedCheckpointWith(tx, &record, "stale-owner", configuredSessionsRoot()) == nil {
 			t.Fatal("a stale owner saved the checkpoint")
 		}
 		schemaTestMust(t, finishFailedCheckpointWith(tx, &record, "stale-owner", false, "late failure"))
 		if count := schemaTestInt(t, tx, "SELECT count(*) FROM api_events"); count != 0 {
 			t.Fatalf("events %d", count)
 		}
-		schemaTestMust(t, saveRequestedCheckpointWith(tx, &record, "owner"))
+		schemaTestMust(t, saveRequestedCheckpointWith(tx, &record, "owner", configuredSessionsRoot()))
 	}()
 	if checkpoint := schemaTestSession(t, schemaTestLoadState(t, path), "session-1").Checkpoint; !reflect.DeepEqual(checkpoint, previousCheckpoint) {
 		t.Fatalf("checkpoint %#v", checkpoint)
@@ -1253,7 +1253,7 @@ func TestRequestedCheckpointResultCommitsWithMetadataAndOnlyForItsOwner(t *testi
 		tx, err := connection.Begin()
 		schemaTestMust(t, err)
 		defer tx.Rollback()
-		schemaTestMust(t, saveRequestedCheckpointWith(tx, &record, "owner"))
+		schemaTestMust(t, saveRequestedCheckpointWith(tx, &record, "owner", configuredSessionsRoot()))
 		schemaTestMust(t, finishFailedCheckpointWith(tx, &record, "owner", false, "late cleanup failure"))
 		schemaTestMust(t, tx.Commit())
 	}()

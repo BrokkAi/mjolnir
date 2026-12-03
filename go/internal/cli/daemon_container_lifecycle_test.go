@@ -144,11 +144,11 @@ func fakePodman(t *testing.T, child string) bool {
 
 func engineState(t *testing.T, state string) {
 	t.Helper()
-	check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.state"), []byte(state), 0o644))
+	check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.state"), []byte(state), 0o644))
 }
 
 func engineCalls() string {
-	calls, err := os.ReadFile(filepath.Join(core.DataDir(), "engine.calls"))
+	calls, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.calls"))
 	if err != nil {
 		return ""
 	}
@@ -185,7 +185,7 @@ func testOwner(metadata *client.DaemonMetadata, containerID, name string) client
 
 func setEndpoint(t *testing.T, listener net.Listener) {
 	t.Helper()
-	check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.endpoint"), []byte(listener.Addr().String()), 0o644))
+	check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.endpoint"), []byte(listener.Addr().String()), 0o644))
 }
 
 // serveContainerReadiness answers one readiness probe: a Ping carrying the
@@ -274,7 +274,7 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 		{"legacy-idle", false, true},
 	} {
 		engineState(t, step.state)
-		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
+		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.calls"), nil, 0o644))
 		spec := configureContainer(t)
 		listener, pendingMetadata := fakeDaemon(t, 0)
 		setEndpoint(t, listener)
@@ -292,7 +292,7 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 				Runtime: &runtime,
 			},
 		}
-		startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+		startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 		check(t, err)
 		var stream net.Conn
 		wait := runBeside(t, func() { stream = serveContainerReadiness(t, listener, identity) })
@@ -384,13 +384,13 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 		{"worker", testContainerID},
 	} {
 		engineState(t, step.state)
-		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.calls"), nil, 0o644))
+		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.calls"), nil, 0o644))
 		old, metadata := fakeDaemon(t, 0)
 		ready, _ := fakeDaemon(t, 0)
 		api, err := net.Listen("tcp", "127.0.0.1:0")
 		check(t, err)
 		apiAddress := listenerAddress(api)
-		check(t, os.WriteFile(filepath.Join(core.DataDir(), "engine.api-endpoint"), []byte(apiAddress.String()), 0o644))
+		check(t, os.WriteFile(filepath.Join(core.CurrentDataLayout().Root(), "engine.api-endpoint"), []byte(apiAddress.String()), 0o644))
 		apiServer := &http.Server{Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.URL.Path != "/api/v1/sessions" || request.Method != http.MethodGet {
 				http.NotFound(writer, request)
@@ -411,7 +411,7 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 			t.Fatalf("%s: release = %+v", step.state, release)
 		}
 
-		startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+		startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 		check(t, err)
 		runtime := testContainerRuntime
 		identity := client.DaemonIdentity{
@@ -477,7 +477,7 @@ func TestExitedContainerDaemonsRelaunchWithoutDisruptingWorkers(t *testing.T) {
 		if owner.APIToken == nil || *owner.APIToken != endpoint.Token {
 			t.Fatalf("owner api token = %v, endpoint token %q", owner.APIToken, endpoint.Token)
 		}
-		execAPIToken, err := os.ReadFile(filepath.Join(core.DataDir(), "exec.api-token"))
+		execAPIToken, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().Root(), "exec.api-token"))
 		check(t, err)
 		if string(execAPIToken) != endpoint.Token {
 			t.Fatalf("exec api token = %q", execAPIToken)
@@ -522,7 +522,7 @@ func TestSilentContainerEndpointRetainsOwnershipAndBlocksRelaunch(t *testing.T) 
 	if _, unanswered := existing.(existingDaemonUnanswered); !unanswered {
 		t.Fatalf("existing = %#v", existing)
 	}
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	defer startup.release()
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -595,7 +595,7 @@ func TestEngineAndOwnerRecordErrorsFailClosed(t *testing.T) {
 	}
 
 	check(t, os.Remove(client.ContainerOwnerPath()))
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	defer startup.release()
 	opened, err := connectOrStartHolding(ctx, startup)
@@ -623,7 +623,7 @@ func TestSuccessorAdoptsAContainerAfterTheLauncherLosesItsLock(t *testing.T) {
 	listener, _ := fakeDaemon(t, 0)
 	defer listener.Close()
 	setEndpoint(t, listener)
-	lock := filepath.Join(core.DataDir(), "daemon-start.lock")
+	lock := core.CurrentDataLayout().DaemonStartLock()
 	launcher, err := acquireStartGuard(ctx, lock)
 	check(t, err)
 	launch, err := launchContainerDaemon(ctx, spec, nil)
@@ -770,7 +770,7 @@ func TestRetryReusesCredentialsOfAnInterruptedContainerExec(t *testing.T) {
 		if ping.Token != prior.Token {
 			t.Errorf("ping token = %q", ping.Token)
 		}
-		execToken, err := os.ReadFile(filepath.Join(core.DataDir(), "exec.token"))
+		execToken, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().Root(), "exec.token"))
 		if err != nil || string(execToken) != prior.Token {
 			t.Errorf("exec token = %q, %v", execToken, err)
 		}
@@ -782,7 +782,7 @@ func TestRetryReusesCredentialsOfAnInterruptedContainerExec(t *testing.T) {
 		if record.APIToken == nil || *record.APIToken != *prior.APIToken {
 			t.Errorf("owner api token = %v", record.APIToken)
 		}
-		apiToken, err := os.ReadFile(filepath.Join(core.DataDir(), "exec.api-token"))
+		apiToken, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().Root(), "exec.api-token"))
 		if err != nil || string(apiToken) != *prior.APIToken {
 			t.Errorf("exec api token = %q, %v", apiToken, err)
 		}
@@ -804,7 +804,7 @@ func TestRetryReusesCredentialsOfAnInterruptedContainerExec(t *testing.T) {
 			Placement:    metadata.Placement,
 		}}))
 	})
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	defer startup.release()
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -837,7 +837,7 @@ func TestFailingToRecordLegacyContainerOwnerLeavesDaemonRunning(t *testing.T) {
 	}
 	check(t, writeLauncherMetadata(&metadata))
 	engineState(t, "ps-error")
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = replaceDaemon(bounded, startup, &metadata, &identity.Placement, &preparedDaemonLaunch{})

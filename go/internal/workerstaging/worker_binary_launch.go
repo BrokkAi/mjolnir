@@ -367,12 +367,12 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// Harnesses clear their environment. Host CLI commands must still
 		// address the daemon that created this session, including named
 		// instances.
-		configDir, err := core.AbsolutePath(core.ConfigDir())
+		configDir, err := core.AbsolutePath(core.CurrentConfigLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir configuration directory: %w", err))
 		}
 		environment["MJ_CONFIG_DIR"] = configDir
-		dataDir, err := core.AbsolutePath(core.DataDir())
+		dataDir, err := core.AbsolutePath(core.CurrentDataLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir data directory: %w", err))
 		}

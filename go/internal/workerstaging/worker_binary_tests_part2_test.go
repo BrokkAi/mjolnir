@@ -177,7 +177,7 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 		return
 	}
 	source := filepath.Join(os.Getenv("MJ_WORKER_DIR"), "mj-worker-x86_64-unknown-linux-musl")
-	cacheRoot := filepath.Join(core.DataDir(), "workers", "pinned")
+	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	if _, ok := IndexedPinnedWorker(cacheRoot, source); ok {
 		t.Fatal("the source was indexed before warming")
 	}
@@ -314,7 +314,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 		t.Fatal(serveErr)
 	}
 	requireErrorContains(t, err, "missing worker build stamp")
-	cached := filepath.Join(core.DataDir(), "workers/pinned", digest, "hel")
+	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}

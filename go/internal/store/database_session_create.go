@@ -85,7 +85,7 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 	if unfinished {
 		return CreateEndUnfinished{}, nil
 	}
-	record, err := loadSessionWith(snapshot, sessionID)
+	record, err := loadSessionWith(snapshot, sessionID, configuredSessionsRoot())
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *c
 }
 
 func failedLaunchRecordWith(connection Queryer, id string) (*core.SessionRecord, error) {
-	record, err := loadSessionWith(connection, id)
+	record, err := loadSessionWith(connection, id, configuredSessionsRoot())
 	if err != nil || record == nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		current, err := loadSessionWith(tx, session.ID)
+		current, err := loadSessionWith(tx, session.ID, configuredSessionsRoot())
 		if err != nil {
 			return struct{}{}, err
 		}

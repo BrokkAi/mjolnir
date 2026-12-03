@@ -352,7 +352,7 @@ func fetchedPathReadFrom(file *os.File) (*FetchedPath, error) {
 // which is commonly tmpfs. The final user copy keeps its requested
 // destination; only rebuildable transport scratch lives here.
 func CreateFetchSpool() (*os.File, error) {
-	directory := filepath.Join(core.DataDir(), "fetch-spool")
+	directory := core.CurrentDataLayout().FetchSpoolDir()
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return nil, fmt.Errorf("create fetch spool directory: %w", err)
 	}

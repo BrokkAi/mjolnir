@@ -751,13 +751,13 @@ func (k HarnessKind) IsDefaultHome(home string) bool {
 // Mjolnir, rather than the harness's own installation, as the owner of the
 // login and native data.
 func (k HarnessKind) ManagedProfileHome(profileID string) string {
-	return k.ManagedProfileHomeIn(ConfigDir(), profileID)
+	return k.ManagedProfileHomeIn(CurrentConfigLayout().Root(), profileID)
 }
 
 // ManagedProfileHomeIn is ManagedProfileHome with an explicit configuration
 // root for tests and callers that are already operating on another instance.
 func (k HarnessKind) ManagedProfileHomeIn(configRoot, profileID string) string {
-	return filepath.Join(configRoot, "profiles", profileID, k.ID())
+	return filepath.Join(ConfigLayoutAt(configRoot).ProfilesDir(), profileID, k.ID())
 }
 
 // IsOwnNestedHome reports whether home is the person's own home for a harness
@@ -1396,10 +1396,12 @@ func (k HarnessKind) SupportsReviewGate() bool {
 }
 
 // HasNativeSubagents reports whether the harness has sub-agents of its own,
-// which the Native delegation choice keeps. dsh-acp has none, so Native would
-// do nothing for DSH and is not offered there.
+// which the Native delegation choice keeps. Antigravity has none that
+// Mjolnir offers, so Native would do nothing for it. DSH's runtime has its
+// own sub-agents; Mjolnir removes their plugins unless the session keeps
+// Native.
 func (k HarnessKind) HasNativeSubagents() bool {
-	return k != HarnessKindDsh && k != HarnessKindAntigravity
+	return k != HarnessKindAntigravity
 }
 
 // NativeSessionDirs is the harness-home-relative directories that hold its

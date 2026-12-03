@@ -102,7 +102,7 @@ func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.Ta
 // liveStagingRegister registers name and returns every name live for the
 // session, this one included, in order, from the same locked view.
 func liveStagingRegister(sessionID, name string) (*LiveStaging, []string) {
-	key := liveStagingKey{dataDir: core.DataDir(), sessionID: sessionID}
+	key := liveStagingKey{dataDir: core.CurrentDataLayout().Root(), sessionID: sessionID}
 	liveStagings.mu.Lock()
 	defer liveStagings.mu.Unlock()
 	if liveStagings.names == nil {

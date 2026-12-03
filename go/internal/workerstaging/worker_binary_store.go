@@ -80,7 +80,7 @@ func StoreKey(locator *core.TargetsTargetLocator, root string) string {
 	for index, arg := range command.Args {
 		args[index] = core.RustDebugString(arg)
 	}
-	return fmt.Sprintf("%s:%s:[%s]:%s", core.RustDebugString(core.DataDir()), command.Program,
+	return fmt.Sprintf("%s:%s:[%s]:%s", core.RustDebugString(core.CurrentDataLayout().Root()), command.Program,
 		strings.Join(args, ", "), root)
 }
 

@@ -439,6 +439,11 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	guard := relay.Lock()
+	// Any committed reload has rolled forward into config by now.
+	if err := guard.AdoptLaunch(&config); err != nil {
+		guard.Unlock()
+		return nil, err
+	}
 	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
 	guard.Unlock()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
@@ -490,8 +495,13 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	turnContext := guard.TurnContext()
 	loginIdentity := guard.loginIdentity
 	operatorAway := guard.operatorAway
+	accepted := guard.AcceptedConfig()
 	guard.Unlock()
-	accepted := NewShared(acceptedConfig)
+	{
+		shared, unlock := accepted.Lock()
+		*shared = acceptedConfig
+		unlock()
+	}
 	shellCleanup := userShells.completionTracker()
 	if request := config.GoalResumeRequest; request != nil {
 		if err := func() error {
@@ -2521,6 +2531,27 @@ func applyProfileConfiguration(
 		} else {
 			profileRegistration = false
 		}
+	case config.Harness == core.HarnessKindDsh:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		suppressNative := config.Subagents.SuppressesNative()
+		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+			if stepCtx.Err() != nil {
+				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
+			}
+			return struct{}{}, configureDshNativeSubagents(root, sessionID, home, suppressNative)
+		}); err != nil {
+			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
+		}
+		// DSH receives its MCP servers through ACP.
+		profileRegistration = false
 	}
 	cacheEnvironment := maps.Clone(baseEnvironment)
 	if cacheEnvironment == nil {

@@ -176,7 +176,7 @@ func runPollLoop(ctx context.Context, host GithubWatchHost, student **githubrele
 		}
 		if config.LocalInference {
 			if *student == nil {
-				*student = githubrelevance.NewStudent(core.DataDir(), config.UseGPU, func(notice githubrelevance.StudentNotice) {
+				*student = githubrelevance.NewStudent(core.CurrentDataLayout().Root(), config.UseGPU, func(notice githubrelevance.StudentNotice) {
 					notices.StudentNotice(notice)
 				})
 			}
