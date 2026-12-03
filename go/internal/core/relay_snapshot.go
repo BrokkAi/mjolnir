@@ -1700,8 +1700,10 @@ type RelaySnapshot struct {
 	// outside this journal. Codex writes a thread's rollout only at its first
 	// user message, so an unused thread can be missing on disk and safely
 	// replaced; a used one cannot. Older snapshots omit the field and read as
-	// false, and it is written only once true so an older worker keeps
-	// reading the snapshots of sessions that never used their thread.
+	// false. It resets on ContextCleared and on a non-resumed SessionOpened
+	// that records a new native session id. It is omitted while false so an
+	// older worker keeps reading the snapshots of sessions that never used
+	// their thread.
 	NativeSessionUsed bool                      `json:"native_session_used,omitempty"`
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
 	// Accepted command receipts retained until their durable operation

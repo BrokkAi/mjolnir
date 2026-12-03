@@ -746,6 +746,9 @@ func applySessionOpened(snapshot *RelaySnapshot, event *RelayEvent, opened *Rela
 		snapshot.Continuation.QuotaSuppressed = true
 		snapshot.Continuation.WithdrawnOrdinal = &ordinal
 	}
+	// Read this before the id is overwritten. A same-id reopen with no
+	// version-1 evidence still uses the legacy sticky flag.
+	sameID := snapshot.NativeSessionID != nil && *snapshot.NativeSessionID == opened.NativeSessionID
 	nativeSessionID := opened.NativeSessionID
 	snapshot.NativeSessionID = &nativeSessionID
 	snapshot.NativeSessionOpenedOrdinal = &ordinal
@@ -754,20 +757,24 @@ func applySessionOpened(snapshot *RelaySnapshot, event *RelayEvent, opened *Rela
 	snapshot.NativeContinuityLost = opened.NativeContinuityLost
 	snapshot.ReplacedUnusedNativeSessionID = cloneStringPtr(opened.ReplacedUnusedNativeSessionID)
 	// A resumed thread was not created here, so this journal cannot show
-	// everything the thread contains. Once true this never clears: replacing
-	// such a thread would discard native history.
-	if opened.Resumed {
-		snapshot.NativeSessionUsed = true
-	}
+	// everything the thread contains. Replacing it would discard native
+	// history. NativeSessionUsed resets on ContextCleared and on a
+	// non-resumed open of a new native session id.
 	var usage NativeSessionUse
 	switch evidence := snapshot.NativeUseEvidence; {
 	case opened.Resumed:
+		snapshot.NativeSessionUsed = true
 		usage = NativeSessionUseUsed
 	case evidence != nil && evidence.Version == 1 && evidence.NativeSessionID == opened.NativeSessionID:
 		usage = evidence.Usage
-	case snapshot.NativeSessionUsed:
+	case sameID && snapshot.NativeSessionUsed:
+		// Legacy journals proved this same id was used before evidence
+		// existed. Keep that protection.
 		usage = NativeSessionUseUnknown
 	default:
+		// session/new created an empty identity (cross-harness Move, or the
+		// native_continuity_lost replacement).
+		snapshot.NativeSessionUsed = false
 		usage = NativeSessionUseUnused
 	}
 	snapshot.RecordNativeUse(usage)

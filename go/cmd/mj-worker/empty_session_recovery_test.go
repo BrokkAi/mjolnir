@@ -71,12 +71,12 @@ func claudeMissingSession() map[string]any {
 
 func recoverMissingNativeSession(t *testing.T, harness string, missingError map[string]any, used bool) {
 	t.Helper()
-	recoverNativeSessionFrom(t, originJournal, harness, missingError, used)
+	recoverNativeSessionFrom(t, originJournal, harness, missingError, used, nil, nil)
 }
 
 // recoverNativeSessionFrom runs a bridge that loads the original thread
 // unless given a JSON-RPC error.
-func recoverNativeSessionFrom(t *testing.T, origin relayOrigin, harness string, missingError map[string]any, used bool) {
+func recoverNativeSessionFrom(t *testing.T, origin relayOrigin, harness string, missingError map[string]any, used bool, priorUsedSession *string, promptContext *string) {
 	t.Helper()
 	original := "saved-thread"
 	if missingError != nil {
@@ -97,9 +97,14 @@ func recoverNativeSessionFrom(t *testing.T, origin relayOrigin, harness string, 
 	} else {
 		errorJSON = mustJSON(t, string(mustJSON(t, missingError)))
 	}
+	contextJSON := []byte("None")
+	if promptContext != nil {
+		contextJSON = mustJSON(t, *promptContext)
+	}
 	if err := os.WriteFile(script, []byte(fmt.Sprintf(`import json, sys
 log = %[1]s
 error = json.loads(%[2]s)
+context = %[5]s
 modes = {"currentModeId": "agent",
           "availableModes": [{"id": "agent", "name": "Guardian"},
                              {"id": "auto", "name": "Auto"}]}
@@ -122,6 +127,8 @@ for line in sys.stdin:
         result = {"sessionId": "replacement", "modes": modes}
     elif method == "session/prompt":
         assert request["params"]["sessionId"] == %[4]s, request
+        if context is not None:
+            assert context in json.dumps(request), request
         # Answer the way a real agent does: the reply streams as an update on
         # the session the prompt named, then the prompt returns (R8-1).
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -134,7 +141,7 @@ for line in sys.stdin:
         result = {}
     if ident is not None:
         print(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}), flush=True)
-`, logJSON, errorJSON, core.RustDebugString(original), core.RustDebugString(ready))), 0o666); err != nil {
+`, logJSON, errorJSON, core.RustDebugString(original), core.RustDebugString(ready), contextJSON)), 0o666); err != nil {
 		t.Fatal(err)
 	}
 
@@ -144,6 +151,19 @@ for line in sys.stdin:
 		if err != nil {
 			t.Fatal(err)
 		}
+		if priorUsedSession != nil {
+			if _, err := relay.RecordObservation(core.RelayObservationSessionOpened{
+				NativeSessionID:               *priorUsedSession,
+				Resumed:                       false,
+				NativeContinuityLost:          false,
+				ReplacedUnusedNativeSessionID: nil,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := relay.MarkNativeSessionUsed(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := relay.RecordObservation(core.RelayObservationSessionOpened{
 			NativeSessionID:               original,
 			Resumed:                       false,
@@ -151,6 +171,11 @@ for line in sys.stdin:
 			ReplacedUnusedNativeSessionID: nil,
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if promptContext != nil {
+			if err := relay.InstallPromptContext(*promptContext); err != nil {
+				t.Fatal(err)
+			}
 		}
 		accepted := relay.Handle(core.RelayRequestEnvelope{
 			RequestID:       "submit-queued-prompt",
@@ -163,8 +188,8 @@ for line in sys.stdin:
 				t.Fatal(err)
 			}
 		}
-		if relay.NativeSessionMayHaveHistory() != used {
-			t.Fatalf("native session may have history = %v", !used)
+		if want := used && priorUsedSession == nil; relay.NativeSessionMayHaveHistory() != want {
+			t.Fatalf("native session may have history = %v", !want)
 		}
 	case originRestoredSeed:
 		// What restore_checkpoint leaves for a session suspended with one
@@ -389,6 +414,12 @@ func TestClaudeMissingUnusedSessionRecoversAfterWorkerRestart(t *testing.T) {
 	recoverMissingNativeSession(t, "claude", claudeMissingSession(), false)
 }
 
+// Hard-won: #1701: a used prior native session made a fresh non-resumed open look like it had history.
+func TestClaudeFreshSessionAfterUsedIdentityRecoversAfterWorkerRestart(t *testing.T) {
+	prior, context := "old-antigravity", "HANDOFF-1701"
+	recoverNativeSessionFrom(t, originJournal, "claude", claudeMissingSession(), false, &prior, &context)
+}
+
 func TestUsedNativeHistoryIsNotReplacedAfterWorkerRestart(t *testing.T) {
 	recoverMissingNativeSession(t, "codex", codexMissingThread("no rollout found for thread id missing-thread"), true)
 	recoverMissingNativeSession(t, "claude", claudeMissingSession(), true)
@@ -401,15 +432,15 @@ func TestUsedNativeHistoryIsNotReplacedAfterWorkerRestart(t *testing.T) {
 // <id>").
 // Hard-won: 0bb9439: a restored session with no prompts could not resume its unused native thread.
 func TestANeverPromptedSessionResumesFreshFromItsCheckpoint(t *testing.T) {
-	recoverNativeSessionFrom(t, originRestoredSeed, "codex", codexMissingThread("thread not found: missing-thread"), false)
-	recoverNativeSessionFrom(t, originRestoredSeed, "claude", claudeMissingSession(), false)
+	recoverNativeSessionFrom(t, originRestoredSeed, "codex", codexMissingThread("thread not found: missing-thread"), false, nil, nil)
+	recoverNativeSessionFrom(t, originRestoredSeed, "claude", claudeMissingSession(), false, nil, nil)
 	// A checkpoint that cannot vouch for the session keeps it protected.
-	recoverNativeSessionFrom(t, originRestoredSeed, "codex", codexMissingThread("thread not found: missing-thread"), true)
+	recoverNativeSessionFrom(t, originRestoredSeed, "codex", codexMissingThread("thread not found: missing-thread"), true, nil, nil)
 }
 
 // Hard-won: dc5d9891a: a restored session whose only turns were mailbox wakes was replaced although loadable
 func TestCodexLoadsARestoredThreadMarkedUnusedByTheSeed(t *testing.T) {
-	recoverNativeSessionFrom(t, originRestoredSeed, "codex", nil, false)
+	recoverNativeSessionFrom(t, originRestoredSeed, "codex", nil, false, nil, nil)
 }
 
 func TestRejectedSeededConfigExitsWithStartupFailureBeforeTheBrief(t *testing.T) {

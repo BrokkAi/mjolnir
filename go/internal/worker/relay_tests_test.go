@@ -1507,6 +1507,45 @@ func TestALocallyCreatedEmptyNativeSessionHasNoHistory(t *testing.T) {
 	}
 }
 
+// Hard-won: #1701: a used prior native session made a fresh non-resumed open look like it had history.
+func TestFreshNonResumedOpenClearsNativeUseAfterAUsedSession(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	rtMust(relay.RecordObservation(rtOpenedSession("old-antigravity")))
+	if err := relay.MarkNativeSessionUsed(); err != nil {
+		t.Fatal(err)
+	}
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+
+	rtMust(relay.RecordObservation(rtOpenedSession("new-claude-id")))
+	if relay.snapshot.NativeSessionUsed {
+		t.Fatal("a fresh open must clear the used flag")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUnused)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryCreatedHereUnused)
+
+	resumed := rtOpenedSession("resumed-claude")
+	resumed.Resumed = true
+	rtMust(relay.RecordObservation(resumed))
+	if !relay.snapshot.NativeSessionUsed {
+		t.Fatal("a resumed open is used")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUsed)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+
+	// No version-1 evidence for this id: the sticky flag still protects it.
+	relay.snapshot.NativeUseEvidence = nil
+	relay.snapshot.NativeSessionUsed = true
+	sameID := "same-id"
+	relay.snapshot.NativeSessionID = &sameID
+	rtMust(relay.RecordObservation(rtOpenedSession("same-id")))
+	if !relay.snapshot.NativeSessionUsed {
+		t.Fatal("a same-id reopen keeps the legacy flag")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUnknown)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+}
+
 func TestADispatchedPromptGivesTheNativeSessionHistory(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
