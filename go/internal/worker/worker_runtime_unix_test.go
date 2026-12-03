@@ -1964,12 +1964,16 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the refusal bound the socket: %v", err)
 	}
-	acceptor := core.Spawn(func() error {
+	acceptor := core.Spawn(func() (failure error) {
 		command := <-commands.receiver()
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return fmt.Errorf("expected reload, got %#v", command)
 		}
+		// Answer the reload on every path, as the sender Rust drops when its
+		// acceptor panics does, so a failed check fails the restart instead
+		// of leaving it waiting.
+		defer func() { reload.Resolved <- failure }()
 		if reload.Leases != nil {
 			defer reload.Leases.Release()
 		}
@@ -1986,7 +1990,6 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		case reload.ManagedSubagent:
 			return errors.New("the reload is a managed sub-agent")
 		}
-		reload.Resolved <- nil
 		return nil
 	})
 	changed := preparation.Changed()
