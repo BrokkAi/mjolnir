@@ -21,6 +21,7 @@ pub use locking::{
     CLAUDE_REFRESH_LOCK_WAIT, CredentialInstall, CredentialWriteGuard,
     canonical_login_is_replaced_by, install_credentials_if_newer, install_session_credentials,
 };
+pub use mcode::AUTH_STATE_FILE as MCODE_AUTH_STATE_FILE;
 
 use crate::hex::lower_hex;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -623,7 +624,7 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
     if kind == HarnessKind::Mcode {
         let lock = mcode::Lock::acquire(path)?;
         lock.check()?;
-        mcode::write_locked(&lock, path, bytes)?;
+        mcode::write_locked(&lock, path, bytes, false)?;
         return lock.check();
     }
     refuse_symlinked_token("credential", path)?;

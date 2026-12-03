@@ -2278,6 +2278,9 @@ fn upload_legacy_profile_archive(
 pub fn profile_clear_spec(harness: HarnessKind) -> (Vec<String>, Vec<String>) {
     let mut paths = profile_configuration_paths(harness);
     paths.push(harness.credential_file_name());
+    if harness == HarnessKind::Mcode {
+        paths.push(mj_core::credentials::MCODE_AUTH_STATE_FILE);
+    }
     paths.extend(mj_core::aws_credentials::FILES);
     if harness == HarnessKind::Codex {
         paths.push(STAGED_CATALOG_FILE);

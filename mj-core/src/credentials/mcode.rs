@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+/// The state file mcode pairs with its `auth.json` record store.
+pub const AUTH_STATE_FILE: &str = "auth/prod/en/mcode-public/auth-state.json";
+
 /// mcode 0.8.2 uses proper-lockfile on auth.lock, with 30s stale and 15s update.
 pub(super) struct Lock {
     path: PathBuf,
@@ -82,6 +85,11 @@ impl Lock {
                 let (mutex, condvar) = &*wake;
                 let mut stopped = mutex.lock().unwrap();
                 loop {
+                    // `Drop` may have stopped the lock before this thread
+                    // first took the mutex; its notification is then gone.
+                    if *stopped {
+                        break;
+                    }
                     let (next, _) = condvar
                         .wait_timeout(stopped, Duration::from_secs(15))
                         .unwrap();
@@ -209,9 +217,14 @@ pub(super) fn read_locked(path: &Path) -> Result<Option<Vec<u8>>> {
         .get("records")
         .and_then(|r| r.get(&key))
         .context("mcode credential record is not ready")?;
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(path.with_file_name("auth-state.json"))?)
-            .context("parse mcode auth state")?;
+    // Every reader and writer holds mcode's lock, so a record without a state
+    // is a write interrupted between its two renames (mcode itself writes the
+    // state first). Report it absent so the next install replaces it.
+    let state: Value = match std::fs::read(path.with_file_name("auth-state.json")) {
+        Ok(state) => serde_json::from_slice(&state).context("parse mcode auth state")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     if state.get("status").and_then(Value::as_str) != Some("authenticated")
         || state.get("generation") != token.get("generation")
         || token.get("generation").is_none()
@@ -231,7 +244,14 @@ pub(super) fn fingerprint(bytes: &[u8]) -> String {
     super::credential_fingerprint(normalized.as_deref().unwrap_or(bytes))
 }
 
-pub(super) fn write_locked(lock: &Lock, path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes `bytes` as this data directory's record. `sole_record` drops every
+/// other record in the same write, for a staged copy re-keyed to a new path.
+pub(super) fn write_locked(
+    lock: &Lock,
+    path: &Path,
+    bytes: &[u8],
+    sole_record: bool,
+) -> Result<()> {
     let mut token: Value = serde_json::from_slice(bytes).context("parse mcode credentials")?;
     ensure!(
         token.get("schemaVersion").and_then(Value::as_u64) == Some(1)
@@ -287,13 +307,23 @@ pub(super) fn write_locked(lock: &Lock, path: &Path, bytes: &[u8]) -> Result<()>
             .get("generation")
             .and_then(Value::as_u64)
             .context("existing mcode credential has no generation")?;
-        let state: Value = serde_json::from_slice(&std::fs::read(&state_path)?)?;
-        ensure!(
-            state.get("status").and_then(Value::as_str) == Some("authenticated")
-                && state.get("generation").and_then(Value::as_u64) == Some(generation),
-            "existing mcode credential state is not ready"
-        );
+        match std::fs::read(&state_path) {
+            Ok(state) => {
+                let state: Value = serde_json::from_slice(&state)?;
+                ensure!(
+                    state.get("status").and_then(Value::as_str) == Some("authenticated")
+                        && state.get("generation").and_then(Value::as_u64) == Some(generation),
+                    "existing mcode credential state is not ready"
+                );
+            }
+            // An interrupted write of ours (see `read_locked`): repair it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         token["generation"] = generation.into();
+    }
+    if sole_record {
+        records.clear();
     }
     let state = json!({"schemaVersion":2,"status":"authenticated","storeKind":"file", "clientId":token["clientId"], "scopes":token["scopes"], "audience":token["audience"], "buildEnv":build_env,"region":region,"generation":token["generation"],"expiresAtMs":token["expiresAtMs"]});
     records.insert(key, token);
@@ -328,15 +358,19 @@ pub(super) fn relocate_staged(path: &Path) -> Result<()> {
         .values()
         .next()
         .context("staged mcode credential is empty")?;
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(path.with_file_name("auth-state.json"))?)?;
+    let state: Value = match std::fs::read(path.with_file_name("auth-state.json")) {
+        Ok(state) => serde_json::from_slice(&state)?,
+        // Interrupted staging reads as absent; credential sync supplies it.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return lock.check(),
+        Err(error) => return Err(error.into()),
+    };
     ensure!(
         state.get("status").and_then(Value::as_str) == Some("authenticated")
             && token.get("generation").is_some()
             && token.get("generation") == state.get("generation"),
         "staged mcode credential is not ready"
     );
-    write_locked(&lock, path, &serde_json::to_vec(token)?)?;
+    write_locked(&lock, path, &serde_json::to_vec(token)?, true)?;
     lock.check()
 }
 
@@ -382,6 +416,22 @@ mod tests {
         let state: Value = serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
         assert_eq!(state["status"], "authenticated");
         assert_eq!(state["generation"], 1);
+        // A write interrupted before its state rename reads as absent and the
+        // next write repairs it.
+        std::fs::remove_file(marker.with_file_name("auth-state.json")).unwrap();
+        assert!(
+            !read_credential_file(HarnessKind::Mcode, &marker)
+                .unwrap()
+                .0
+                .present
+        );
+        write_credential_file(HarnessKind::Mcode, &marker, &bytes).unwrap();
+        assert!(
+            read_credential_file(HarnessKind::Mcode, &marker)
+                .unwrap()
+                .0
+                .present
+        );
     }
     #[tokio::test]
     async fn new_canonical_login_replaces_a_longer_lived_old_session_login() {
@@ -438,6 +488,22 @@ mod tests {
             read_credential_file(HarnessKind::Mcode, &destination)
                 .unwrap()
                 .1,
+            bytes
+        );
+        // A second transfer re-keys again only if the first left one record.
+        let second = dir
+            .path()
+            .join("second/auth/prod/en/mcode-public/auth.json");
+        std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+        std::fs::copy(&destination, &second).unwrap();
+        std::fs::copy(
+            destination.with_file_name("auth-state.json"),
+            second.with_file_name("auth-state.json"),
+        )
+        .unwrap();
+        relocate_staged(&second).unwrap();
+        assert_eq!(
+            read_credential_file(HarnessKind::Mcode, &second).unwrap().1,
             bytes
         );
     }
