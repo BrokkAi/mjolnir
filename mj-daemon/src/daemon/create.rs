@@ -2,8 +2,9 @@ use super::*;
 use mj_core::subagent::SubagentPolicy;
 
 #[derive(Clone, Copy)]
-pub(super) enum CreateDelegationDefault {
-    Mjolnir,
+pub(super) enum CreateDefaults {
+    Interactive,
+    Web,
     Harness,
 }
 
@@ -15,14 +16,14 @@ impl RuntimeState {
         self: &Arc<Self>,
         request: CreateSessionRequest,
     ) -> Result<RegisteredSession> {
-        self.start_create_session_with_delegation_default(request, CreateDelegationDefault::Mjolnir)
+        self.start_create_session_with_defaults(request, CreateDefaults::Interactive)
             .await
     }
 
-    pub(super) async fn start_create_session_with_delegation_default(
+    pub(super) async fn start_create_session_with_defaults(
         self: &Arc<Self>,
         mut request: CreateSessionRequest,
-        delegation_default: CreateDelegationDefault,
+        defaults: CreateDefaults,
     ) -> Result<RegisteredSession> {
         let (primary_selection, provider_reservation, delegation_notice) = if request
             .profile_id
@@ -101,12 +102,7 @@ impl RuntimeState {
             (None, None, None)
         };
         let (registered, _, warning) = self
-            .start_create_session_inner(
-                request,
-                LifecycleControl::default(),
-                None,
-                delegation_default,
-            )
+            .start_create_session_inner(request, LifecycleControl::default(), None, defaults)
             .await?;
         if let Some(reservation) = provider_reservation {
             reservation.commit(Some(registered.session.id.clone()));
@@ -628,13 +624,8 @@ impl RuntimeState {
         control: LifecycleControl,
         publication: tokio::sync::oneshot::Receiver<std::result::Result<(), String>>,
     ) -> Result<(RegisteredSession, Option<&'static str>, Option<String>)> {
-        self.start_create_session_inner(
-            request,
-            control,
-            Some(publication),
-            CreateDelegationDefault::Mjolnir,
-        )
-        .await
+        self.start_create_session_inner(request, control, Some(publication), CreateDefaults::Web)
+            .await
     }
 
     pub(super) async fn start_create_session_inner(
@@ -642,7 +633,7 @@ impl RuntimeState {
         request: CreateSessionRequest,
         control: LifecycleControl,
         publication: Option<tokio::sync::oneshot::Receiver<std::result::Result<(), String>>>,
-        delegation_default: CreateDelegationDefault,
+        defaults: CreateDefaults,
     ) -> Result<(RegisteredSession, Option<&'static str>, Option<String>)> {
         let mut admission_timing =
             mj_controller::launch_timing::LaunchPhaseTimer::new("", "admit and register session");
@@ -672,13 +663,13 @@ impl RuntimeState {
         let policy = request
             .subagents
             .or_else(|| remembered.as_ref().map(|policy| policy.as_choice_for(kind)))
-            .unwrap_or_else(|| match delegation_default {
-                CreateDelegationDefault::Mjolnir => SubagentPolicy::Mjolnir {
+            .unwrap_or_else(|| match defaults {
+                CreateDefaults::Interactive | CreateDefaults::Web => SubagentPolicy::Mjolnir {
                     orchestrators: false,
                     straightforward: None,
                     subtle: None,
                 },
-                CreateDelegationDefault::Harness => SubagentPolicy::default_for(kind),
+                CreateDefaults::Harness => SubagentPolicy::default_for(kind),
             });
         let validation_timing =
             mj_controller::launch_timing::LaunchPhaseTimer::new("", "validate subagent choices");
@@ -784,6 +775,8 @@ impl RuntimeState {
                     no_later_history: request.no_later_history,
                     subagents: Some(policy),
                     oracle: request.oracle,
+                    oracle_default: !matches!(defaults, CreateDefaults::Web)
+                        || !controller.config.subagents.oracle_configured(),
                     oracle_choice: request.oracle_choice,
                     review: request.review,
                     no_project_memory: request.no_project_memory,
@@ -1313,7 +1306,7 @@ mod capacity_admission_tests {
 
 #[cfg(test)]
 mod delegation_replay_tests {
-    use super::{CreateDelegationDefault, CreateWait, LifecycleControl};
+    use super::{CreateDefaults, CreateWait, LifecycleControl};
     use mj_controller::controller::test_support::{IsolatedTest, test_name};
 
     #[tokio::test]
@@ -1440,6 +1433,10 @@ mod delegation_replay_tests {
         config
             .targets
             .insert("localhost".into(), TargetTemplate::LocalBare);
+        config.subagents.oracle = vec![SubagentChoice {
+            model: "available-model".into(),
+            effort: None,
+        }];
         config.save().unwrap();
         let workspace = mj_controller::database::create_workspace("create delegation").unwrap();
         let runtime = crate::daemon::tests::test_runtime_state_loading_the_store();
@@ -1584,10 +1581,13 @@ mod delegation_replay_tests {
             config.save().unwrap();
             let (publish, publication) = tokio::sync::oneshot::channel();
             let control = LifecycleControl::default();
+            let explicit_enable = profile == "codex" && supplied == Some(SubagentPolicy::None);
             let mut launch = request(profile, supplied, true);
-            if matches!(profile, "codex-second" | "codex-proxy") {
-                launch.oracle = None;
-            }
+            launch.oracle = if matches!(profile, "codex-second" | "codex-proxy") {
+                None
+            } else {
+                Some(explicit_enable)
+            };
             let (registered, _, notice) = runtime
                 .start_create_session_controlled(launch, control.clone(), publication)
                 .await
@@ -1603,7 +1603,10 @@ mod delegation_replay_tests {
                 .launch_preference_key()
                 .unwrap();
             assert_eq!(state.last_subagent_policies.get(&key), remembered.as_ref());
-            assert_eq!(registered.session.oracle, profile == "codex-proxy");
+            assert_eq!(
+                registered.session.oracle,
+                explicit_enable || profile == "codex-second"
+            );
             assert_eq!(
                 state.last_oracle_choices.get(&key),
                 Some(&registered.session.oracle)
@@ -1670,7 +1673,7 @@ mod delegation_replay_tests {
                 request("codex", None, false),
                 control.clone(),
                 Some(publication),
-                CreateDelegationDefault::Harness,
+                CreateDefaults::Harness,
             )
             .await
             .unwrap();

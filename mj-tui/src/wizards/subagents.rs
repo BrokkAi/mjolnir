@@ -328,7 +328,9 @@ impl SubagentDraft {
     ) {
         let key = provider.and_then(|provider| provider.launch_preference_key());
         let policy = state.remembered_subagent_policy_for(profile, key.as_deref());
-        let oracle = state.last_oracle_choice_for(profile, key.as_deref());
+        let oracle = state
+            .remembered_oracle_choice_for(profile, key.as_deref())
+            .unwrap_or(true);
         self.refresh_create(profile, key, config, policy.as_ref(), oracle);
     }
 

@@ -2856,13 +2856,16 @@ impl State {
         changed
     }
 
-    /// Oracle is enabled when neither the provider nor the legacy profile has a saved choice.
-    pub fn last_oracle_choice_for(&self, profile_id: &str, provider_key: Option<&str>) -> bool {
+    /// A saved provider Oracle choice, then a legacy profile choice.
+    pub fn remembered_oracle_choice_for(
+        &self,
+        profile_id: &str,
+        provider_key: Option<&str>,
+    ) -> Option<bool> {
         provider_key
             .and_then(|key| self.last_oracle_choices.get(key))
             .or_else(|| self.last_oracle_choices.get(profile_id))
             .copied()
-            .unwrap_or(true)
     }
     /// Ordinary workers share the review choice of their environment owner.
     /// Oracles and reviewers retain the choice on their own record.

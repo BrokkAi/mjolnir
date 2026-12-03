@@ -2055,7 +2055,11 @@ fn remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updat
     let key = mj_core::config::QuotaProvider::OpenAI
         .launch_preference_key()
         .unwrap();
-    let draft_oracle = |state: &State| state.last_oracle_choice_for("codex-2", Some(&key));
+    let draft_oracle = |state: &State| {
+        state
+            .remembered_oracle_choice_for("codex-2", Some(&key))
+            .unwrap_or(true)
+    };
     let mut daemon_state = State::default();
     daemon_state.last_oracle_choices.insert(key.clone(), false);
     // The feed's wire shape keeps one key per preference.

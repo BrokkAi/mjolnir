@@ -833,6 +833,7 @@ fn launch_options(additional_mounts: Vec<AdditionalMount>) -> SessionLaunchOptio
         oracle_choice: None,
         remember_launch_choices: true,
         provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
+        oracle_default: true,
         subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
         remember_container_size: true,
         review: None,
@@ -1659,7 +1660,12 @@ fn configuration_id_rename_rewrites_durable_session_references() {
         .launch_preference_key()
         .unwrap();
     assert!(controller.state.sessions[&session_id].oracle);
-    assert!(controller.state.last_oracle_choice_for("codex", Some(&key)));
+    assert_eq!(
+        controller
+            .state
+            .remembered_oracle_choice_for("codex", Some(&key)),
+        Some(true)
+    );
 
     controller
         .rename_profile_id("codex", "codex-renamed")

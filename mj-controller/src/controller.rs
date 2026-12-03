@@ -786,6 +786,7 @@ pub struct SessionLaunchOptions {
     pub no_later_history: bool,
     pub subagents: Option<mj_core::subagent::SubagentPolicy>,
     pub oracle: Option<bool>,
+    pub oracle_default: bool,
     pub oracle_choice: Option<mj_core::config::SubagentChoice>,
     /// Turn review for this session; `None` follows `[review]`.
     pub review: Option<mj_core::config::SessionReview>,
@@ -1078,6 +1079,7 @@ impl Controller {
             no_later_history,
             subagents,
             oracle,
+            oracle_default,
             mut oracle_choice,
             review,
             no_project_memory,
@@ -1233,7 +1235,8 @@ impl Controller {
             oracle_choice.is_some()
                 || self
                     .state
-                    .last_oracle_choice_for(profile_id, provider_key.as_deref())
+                    .remembered_oracle_choice_for(profile_id, provider_key.as_deref())
+                    .unwrap_or(oracle_default)
         });
         let mut oracle_notice = None;
         // Only an explicit request is turned off here; an implicit one keeps
