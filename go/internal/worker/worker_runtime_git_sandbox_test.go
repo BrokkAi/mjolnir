@@ -574,6 +574,19 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 		t.Fatalf("a .git symlink was granted: %+v", got)
 	}
 
+	// A `.git` symlink to another checkout's gitfile does not borrow its
+	// backlink.
+	borrowed := filepath.Join(workspace, "linked-gitfile")
+	if err := os.MkdirAll(borrowed, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repositories.worktree, ".git"), filepath.Join(borrowed, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(borrowed); len(got) != 0 {
+		t.Fatalf("a borrowed gitfile was granted: %+v", got)
+	}
+
 	// A real external worktree proves ownership both ways and is accepted;
 	// so is one whose directory moved when its repository is in the
 	// workspace's approved roots.

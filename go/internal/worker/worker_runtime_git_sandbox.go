@@ -458,8 +458,18 @@ func resolveDotgit(dotgit, base string, approved []string) (gitSandboxTarget, bo
 				backlink = resolved
 			}
 		}
-		named, namedErr := core.Canonicalize(dotgit)
-		if !administrative || backlink == "" || namedErr != nil || !core.PathEqual(backlink, named) {
+		// The backlink must name this workspace's own `.git` file. A symlink
+		// there would borrow the proof of the checkout it leads to.
+		ownGitfile := filepath.Join(gitSandboxCanonical(base), ".git")
+		proven := administrative
+		if proven {
+			link, err := os.Lstat(dotgit)
+			if err != nil {
+				return gitSandboxTarget{}, false, err
+			}
+			proven = link.Mode()&fs.ModeSymlink == 0 && backlink != "" && core.PathEqual(backlink, ownGitfile)
+		}
+		if !proven {
 			return gitSandboxTarget{}, false, fmt.Errorf("%s points outside the workspace at a Git directory that does not belong to it", dotgit)
 		}
 	}
