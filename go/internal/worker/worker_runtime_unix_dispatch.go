@@ -141,6 +141,14 @@ func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointRes
 	return &taskMonitors{}
 }
 
+// close stops the monitors and joins the scans they started, as dropping
+// Rust's TaskMonitors with the coordinator does.
+func (m *taskMonitors) close() {
+	if m.antigravity != nil {
+		m.antigravity.close()
+	}
+}
+
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
 	if err := prepareKimiRuntimeEvent(ctx, m.kimi, relay, event); err != nil {
 		return err
@@ -214,8 +222,10 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	// The coordinator owns the receiving side of the dispatch wakes: once it
 	// stops, a sender sees the closed channel.
 	defer dispatchWakes.closeReceiver()
+	// The monitors are the coordinator's: it joins their scans on return.
+	defer monitors.close()
 	// It owns the idle reservations' refresh requests the same way.
-	var antigravityRefreshes <-chan chan bool
+	var antigravityRefreshes <-chan chan *uint64
 	if antigravityRefresh != nil {
 		defer antigravityRefresh.closeReceiver()
 		antigravityRefreshes = antigravityRefresh.requests
@@ -362,6 +372,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		cutHeld := guard.WorkerWritesHeld()
 		held := cutHeld || guard.ClosePending()
 		guard.Unlock()
+		if held && monitors.antigravity != nil {
+			monitors.antigravity.failIdleWaiters()
+		}
 		if !cutHeld {
 			guard := relay.Lock()
 			pendingSettle := guard.HasPendingAntigravityTurnSettle()
@@ -514,12 +527,14 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			stopC, stops = fired, append(stops, stop)
 		}
 		var kimiC, antigravityC <-chan time.Time
+		var antigravityScanC <-chan struct{}
 		if !held {
 			if monitors.kimi != nil {
 				kimiC = kimiTicker.C
 			}
 			if monitors.antigravity != nil {
 				antigravityC = antigravityTicker.C
+				antigravityScanC = monitors.antigravity.scanDone()
 			}
 		}
 		var verdictC <-chan verdictTaskResult
@@ -675,20 +690,23 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, monitors.kimi.refresh(ctx, relay, false)
 		}
 		onAntigravityPoll := func() (bool, error) {
-			return false, monitors.antigravity.refresh(ctx, relay, false)
+			return false, monitors.antigravity.startPeriodicPoll(relay)
 		}
-		onAntigravityRefresh := func(reply chan bool) (bool, error) {
-			ok := true
-			if held {
-				ok = false
-			} else if monitors.antigravity != nil {
-				refreshed, err := monitors.antigravity.refreshForIdleReservation(ctx, relay)
-				if err != nil {
-					return false, err
-				}
-				ok = refreshed
+		onAntigravityScan := func() (bool, error) {
+			return false, monitors.antigravity.finishInFlightScan(relay)
+		}
+		onAntigravityRefresh := func(reply chan *uint64) (bool, error) {
+			switch {
+			case held:
+				reply <- nil
+			case monitors.antigravity != nil:
+				return false, monitors.antigravity.requestIdleReservationRefresh(relay, reply)
+			default:
+				guard := relay.Lock()
+				epoch := guard.AntigravityHookEpoch()
+				guard.Unlock()
+				reply <- &epoch
 			}
-			reply <- ok
 			return false, nil
 		}
 		onLoginRead := func(result loginReadResult) (bool, error) {
@@ -799,6 +817,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				action = onKimiPoll
 			case reply := <-antigravityRefreshes:
 				action = func() (bool, error) { return onAntigravityRefresh(reply) }
+			case <-antigravityScanC:
+				action = onAntigravityScan
 			case <-antigravityC:
 				action = onAntigravityPoll
 			case <-verdictPoll:

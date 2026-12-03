@@ -84,16 +84,17 @@ const antigravityRefreshCapacity = 16
 // antigravityRefreshChannel carries idle reservations' refresh requests from
 // relay connections to the relay coordinator, the single owner of the
 // Antigravity task monitor (Rust: an mpsc channel of oneshot senders). Each
-// request is a reply channel the coordinator answers once.
+// request is a reply channel the coordinator answers once, with the hook
+// epoch a scan the relay accepted was synchronized to, or nil.
 type antigravityRefreshChannel struct {
-	requests  chan chan bool
+	requests  chan chan *uint64
 	closed    chan struct{}
 	closeOnce sync.Once
 }
 
 func newAntigravityRefreshChannel() *antigravityRefreshChannel {
 	return &antigravityRefreshChannel{
-		requests: make(chan chan bool, antigravityRefreshCapacity),
+		requests: make(chan chan *uint64, antigravityRefreshCapacity),
 		closed:   make(chan struct{}),
 	}
 }
@@ -106,29 +107,30 @@ func (c *antigravityRefreshChannel) closeReceiver() {
 }
 
 // request asks the coordinator for a fresh scan and waits for its answer:
-// false when the coordinator is gone or ctx ends first.
-func (c *antigravityRefreshChannel) request(ctx context.Context) bool {
-	reply := make(chan bool, 1)
+// the hook epoch the accepted scan was synchronized to, or nil when there
+// was none, the coordinator is gone, or ctx ends first.
+func (c *antigravityRefreshChannel) request(ctx context.Context) *uint64 {
+	reply := make(chan *uint64, 1)
 	select {
 	case c.requests <- reply:
 	case <-c.closed:
-		return false
+		return nil
 	case <-ctx.Done():
-		return false
+		return nil
 	}
 	select {
-	case ok := <-reply:
-		return ok
+	case epoch := <-reply:
+		return epoch
 	case <-c.closed:
 		// An answer sent before the coordinator stopped still counts.
 		select {
-		case ok := <-reply:
-			return ok
+		case epoch := <-reply:
+			return epoch
 		default:
-			return false
+			return nil
 		}
 	case <-ctx.Done():
-		return false
+		return nil
 	}
 }
 
@@ -140,13 +142,39 @@ const antigravityTaskIdlePollInterval = 10 * time.Second
 
 const antigravityBusyWarnAfter = 15 * time.Second
 
+// antigravityScan is one finished scan: the follower it used and what it
+// read.
+type antigravityScan struct {
+	follower *AntigravityStateFollower
+	snapshot AntigravitySnapshot
+	cursor   AntigravityRefreshCursor
+	err      error
+}
+
+// inFlightAntigravityScan is the one scan the monitor has running. Its
+// waiters are idle reservations answered when it finishes.
+type inFlightAntigravityScan struct {
+	task              *core.JoinHandle[antigravityScan]
+	force             bool
+	hookEpoch         uint64
+	attemptsRemaining uint8
+	waiters           []chan *uint64
+}
+
 // AntigravityTaskMonitor follows the native task state of the Antigravity
-// conversation the harness opened.
+// conversation the harness opened. Its scans run on blocking goroutines
+// and never stall the coordinator that owns it; close joins them.
 type AntigravityTaskMonitor struct {
 	// home is the Antigravity home, or why it cannot be located.
-	home                kimiHome
-	nativeSessionID     *string
-	follower            *AntigravityStateFollower
+	home               kimiHome
+	nativeSessionID    *string
+	follower           *AntigravityStateFollower
+	inFlight           *inFlightAntigravityScan
+	pendingIdleWaiters []chan *uint64
+	// abandoned are scans a detach left running, as Rust aborts the task
+	// and drops its follower. Each is joined and its follower closed once
+	// it finishes; close waits for them.
+	abandoned           []*core.JoinHandle[antigravityScan]
 	nextErrorRetryAt    *time.Time
 	busySince           *time.Time
 	lastSuccessAt       *time.Time
@@ -164,14 +192,52 @@ func newAntigravityTaskMonitor(home kimiHome) *AntigravityTaskMonitor {
 }
 
 func (m *AntigravityTaskMonitor) detach() {
+	m.failIdleWaiters()
+	if scan := m.inFlight; scan != nil {
+		m.inFlight = nil
+		m.abandoned = append(m.abandoned, scan.task)
+	}
+	m.reapAbandoned()
 	m.nativeSessionID = nil
-	m.follower = nil
+	if m.follower != nil {
+		m.follower.Close()
+		m.follower = nil
+	}
 	m.nextErrorRetryAt = nil
 	m.busySince = nil
 	m.lastSuccessAt = nil
 	m.lastSyncedHookEpoch = nil
 	m.retryDelay = antigravityTaskPollInterval
 	m.lastWarning = nil
+}
+
+// reapAbandoned closes the followers of abandoned scans that have finished.
+func (m *AntigravityTaskMonitor) reapAbandoned() {
+	kept := m.abandoned[:0]
+	for _, task := range m.abandoned {
+		select {
+		case <-task.Done():
+			if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
+				scan.follower.Close()
+			}
+		default:
+			kept = append(kept, task)
+		}
+	}
+	clear(m.abandoned[len(kept):])
+	m.abandoned = kept
+}
+
+// close detaches the monitor and joins every scan it started (Rust's Drop,
+// where the runtime joins the blocking tasks).
+func (m *AntigravityTaskMonitor) close() {
+	m.detach()
+	for _, task := range m.abandoned {
+		if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
+			scan.follower.Close()
+		}
+	}
+	m.abandoned = nil
 }
 
 func (m *AntigravityTaskMonitor) attach(ctx context.Context, nativeSessionID string, relay *RelayCell) error {
@@ -183,111 +249,216 @@ func (m *AntigravityTaskMonitor) attach(ctx context.Context, nativeSessionID str
 	return m.refresh(ctx, relay, true)
 }
 
-// refresh scans the databases when due, or at once when force, and applies
-// the snapshot.
+// refresh waits for the scan in flight, then scans at once when force, or
+// when due otherwise, and waits for that scan. An abort (ctx) leaves the
+// scan in flight for the owner to finish or close.
 func (m *AntigravityTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force bool) error {
-	_, err := m.refreshOutcome(ctx, relay, force)
-	return err
+	for m.inFlight != nil {
+		if err := m.awaitInFlightScan(ctx, relay); err != nil {
+			return err
+		}
+	}
+	if force {
+		if err := m.startScan(relay, true, 1, nil); err != nil {
+			return err
+		}
+	} else if err := m.startPeriodicPoll(relay); err != nil {
+		return err
+	}
+	for m.inFlight != nil {
+		if err := m.awaitInFlightScan(ctx, relay); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// refreshForIdleReservation scans at once for an idle reservation and
-// reports whether the relay accepted the scan.
-func (m *AntigravityTaskMonitor) refreshForIdleReservation(ctx context.Context, relay *RelayCell) (bool, error) {
-	return m.refreshOutcome(ctx, relay, true)
-}
-
-// refreshOutcome scans and reports whether the relay applied the snapshot.
-// A periodic scan waits out an error's backoff, and while the task state is
-// settled idle it scans only every antigravityTaskIdlePollInterval. A scan
-// the relay rejects because a hook arrived meanwhile is retried once when
-// forced; its cursor is never committed.
-func (m *AntigravityTaskMonitor) refreshOutcome(ctx context.Context, relay *RelayCell, force bool) (bool, error) {
-	if m.nativeSessionID == nil {
-		return false, nil
+// startPeriodicPoll starts a scan when one is due: not while one is in
+// flight, not before an error's backoff ends, and only every
+// antigravityTaskIdlePollInterval while the task state is settled idle.
+func (m *AntigravityTaskMonitor) startPeriodicPoll(relay *RelayCell) error {
+	if m.inFlight != nil {
+		return nil
 	}
 	now := time.Now()
-	if !force {
-		if m.nextErrorRetryAt != nil && now.Before(*m.nextErrorRetryAt) {
-			return false, nil
+	if m.nextErrorRetryAt != nil && now.Before(*m.nextErrorRetryAt) {
+		return nil
+	}
+	if m.nextErrorRetryAt == nil && m.lastSuccessAt != nil && now.Sub(*m.lastSuccessAt) < antigravityTaskIdlePollInterval {
+		guard := relay.Lock()
+		fast := guard.antigravityNeedsFastPoll(m.lastSyncedHookEpoch)
+		guard.Unlock()
+		if !fast {
+			return nil
 		}
-		if m.nextErrorRetryAt == nil && m.lastSuccessAt != nil && now.Sub(*m.lastSuccessAt) < antigravityTaskIdlePollInterval {
-			guard := relay.Lock()
-			fast := guard.antigravityNeedsFastPoll(m.lastSyncedHookEpoch)
-			guard.Unlock()
-			if !fast {
-				return false, nil
-			}
+	}
+	return m.startScan(relay, false, 0, nil)
+}
+
+// requestIdleReservationRefresh answers reply once a forced scan finishes:
+// the scan in flight when it was started for the current hook epoch,
+// otherwise a fresh one.
+func (m *AntigravityTaskMonitor) requestIdleReservationRefresh(relay *RelayCell, reply chan *uint64) error {
+	if m.nativeSessionID == nil {
+		reply <- nil
+		return nil
+	}
+	guard := relay.Lock()
+	epoch := guard.AntigravityHookEpoch()
+	guard.Unlock()
+	if scan := m.inFlight; scan != nil {
+		if scan.force && scan.hookEpoch == epoch {
+			scan.waiters = append(scan.waiters, reply)
+		} else {
+			m.pendingIdleWaiters = append(m.pendingIdleWaiters, reply)
 		}
+		return nil
+	}
+	return m.startScan(relay, true, 1, []chan *uint64{reply})
+}
+
+// failIdleWaiters answers every waiting idle reservation with no scan.
+func (m *AntigravityTaskMonitor) failIdleWaiters() {
+	answerAntigravityWaiters(m.pendingIdleWaiters, nil)
+	m.pendingIdleWaiters = nil
+	if m.inFlight != nil {
+		answerAntigravityWaiters(m.inFlight.waiters, nil)
+		m.inFlight.waiters = nil
+	}
+}
+
+func answerAntigravityWaiters(waiters []chan *uint64, epoch *uint64) {
+	for _, reply := range waiters {
+		// Each reply has room for its one answer.
+		reply <- epoch
+	}
+}
+
+// scanDone is closed when the scan in flight finishes; nil without one.
+func (m *AntigravityTaskMonitor) scanDone() <-chan struct{} {
+	if m.inFlight == nil {
+		return nil
+	}
+	return m.inFlight.task.Done()
+}
+
+func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attemptsRemaining uint8, waiters []chan *uint64) error {
+	if m.inFlight != nil {
+		panic("an Antigravity scan is already in flight")
+	}
+	m.reapAbandoned()
+	if m.nativeSessionID == nil {
+		answerAntigravityWaiters(waiters, nil)
+		return nil
 	}
 	follower := m.follower
 	m.follower = nil
 	if follower == nil {
 		if m.home.err != nil {
-			return false, m.recordFailure(relay, fmt.Errorf("cannot locate Antigravity home: %s", m.home.err))
+			answerAntigravityWaiters(waiters, nil)
+			return m.recordFailure(relay, fmt.Errorf("cannot locate Antigravity home: %s", m.home.err))
 		}
 		follower = NewAntigravityStateFollower(m.home.path, *m.nativeSessionID)
 	}
-	attempts := 1
-	if force {
-		attempts = 2
+	guard := relay.Lock()
+	hookEpoch := guard.AntigravityHookEpoch()
+	guard.Unlock()
+	task := core.SpawnBlocking(func() antigravityScan {
+		snapshot, cursor, err := follower.RefreshPending()
+		return antigravityScan{follower: follower, snapshot: snapshot, cursor: cursor, err: err}
+	})
+	m.inFlight = &inFlightAntigravityScan{
+		task:              task,
+		force:             force,
+		hookEpoch:         hookEpoch,
+		attemptsRemaining: attemptsRemaining,
+		waiters:           waiters,
 	}
-	for attempt := range attempts {
-		guard := relay.Lock()
-		scanHookEpoch := guard.AntigravityHookEpoch()
-		guard.Unlock()
-		type scan struct {
-			snapshot AntigravitySnapshot
-			cursor   AntigravityRefreshCursor
-			err      error
-		}
-		scanFollower := follower
-		scanned, joinErr := core.SpawnBlocking(func() scan {
-			snapshot, cursor, err := scanFollower.RefreshPendingWithForce(force)
-			return scan{snapshot: snapshot, cursor: cursor, err: err}
-		}).Join(ctx)
-		if joinErr != nil {
-			return false, m.recordFailure(relay, fmt.Errorf("Antigravity background task scan stopped: %s", joinErr))
-		}
-		if scanned.err != nil {
-			m.follower = scanFollower
-			return false, m.recordFailure(relay, scanned.err)
-		}
-		m.retryDelay = antigravityTaskPollInterval
-		m.nextErrorRetryAt = nil
-		m.busySince = nil
-		m.lastWarning = nil
-		guard = relay.Lock()
-		applied, err := guard.AntigravitySnapshotChanged(scanned.snapshot, scanHookEpoch)
-		guard.Unlock()
-		if err != nil {
-			return false, err
-		}
-		if applied {
-			scanFollower.CommitRefresh(scanned.cursor)
-			m.follower = scanFollower
-			succeeded := time.Now()
-			m.lastSuccessAt = &succeeded
-			m.lastSyncedHookEpoch = &scanHookEpoch
-			return true, nil
-		}
-		if attempt == 1 || !force {
-			m.nextErrorRetryAt = nil
-			m.follower = scanFollower
-			return false, nil
-		}
-		follower = scanFollower
-	}
-	return false, nil
+	return nil
 }
 
-// recordFailure backs the next periodic scan off and reports the failure. A
-// database briefly locked by Antigravity's own writes is tolerated for
-// busyWarnAfter before tracking is marked unavailable.
+// awaitInFlightScan waits for the scan in flight and finishes it. An abort
+// (ctx) leaves it in flight.
+func (m *AntigravityTaskMonitor) awaitInFlightScan(ctx context.Context, relay *RelayCell) error {
+	select {
+	case <-m.inFlight.task.Done():
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return m.finishInFlightScan(relay)
+}
+
+// finishInFlightScan applies the finished scan in flight, answers its
+// waiters, and retries a forced scan the relay rejected because a hook
+// arrived meanwhile; its cursor is never committed. Idle reservations that
+// waited for another scan share a new forced scan.
+func (m *AntigravityTaskMonitor) finishInFlightScan(relay *RelayCell) error {
+	scan := m.inFlight
+	m.inFlight = nil
+	result, joinErr := scan.task.Join(context.Background())
+	var syncedEpoch *uint64
+	// The waiters are answered on every return: an error stops the
+	// coordinator, as dropping Rust's oneshot senders answers them.
+	defer func() { answerAntigravityWaiters(scan.waiters, syncedEpoch) }()
+	switch {
+	case joinErr != nil:
+		if err := m.recordFailure(relay, fmt.Errorf("Antigravity background task scan stopped: %s", joinErr)); err != nil {
+			return err
+		}
+	case result.err != nil:
+		m.follower = result.follower
+		if err := m.recordFailure(relay, result.err); err != nil {
+			return err
+		}
+	default:
+		m.nextErrorRetryAt = nil
+		m.retryDelay = antigravityTaskPollInterval
+		m.busySince = nil
+		m.lastWarning = nil
+		guard := relay.Lock()
+		applied, err := guard.AntigravitySnapshotChanged(result.snapshot, scan.hookEpoch)
+		guard.Unlock()
+		if err != nil {
+			result.follower.Close()
+			return err
+		}
+		if applied {
+			result.follower.CommitRefresh(result.cursor)
+			succeeded := time.Now()
+			m.lastSuccessAt = &succeeded
+			epoch := scan.hookEpoch
+			m.lastSyncedHookEpoch = &epoch
+			syncedEpoch = &epoch
+		}
+		m.follower = result.follower
+		if !applied && scan.force && scan.attemptsRemaining > 0 {
+			waiters := scan.waiters
+			scan.waiters = nil
+			return m.startScan(relay, true, scan.attemptsRemaining-1, waiters)
+		}
+	}
+	if len(m.pendingIdleWaiters) != 0 {
+		waiters := m.pendingIdleWaiters
+		m.pendingIdleWaiters = nil
+		return m.startScan(relay, true, 1, waiters)
+	}
+	return nil
+}
+
+// recordFailure backs the next periodic scan off and marks tracking
+// unavailable at once, so nothing that needs a settled idle state proceeds.
+// A database briefly locked by Antigravity's own writes is tolerated for
+// busyWarnAfter before the warning.
 func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) error {
 	now := time.Now()
 	retryAt := now.Add(m.retryDelay)
 	m.nextErrorRetryAt = &retryAt
 	m.retryDelay = min(m.retryDelay*2, antigravityTaskMaxRetryDelay)
+	guard := relay.Lock()
+	defer guard.Unlock()
+	if err := guard.AntigravityTasksUnavailable(); err != nil {
+		return err
+	}
 	if isSqliteBusy(cause) {
 		if m.busySince == nil {
 			m.busySince = &now
@@ -300,11 +471,6 @@ func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) er
 		m.busySince = nil
 	}
 	message := fmt.Sprintf("Antigravity background task tracking is unavailable; worker replacement is blocked: %v", cause)
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if err := guard.AntigravityTasksUnavailable(); err != nil {
-		return err
-	}
 	if m.lastWarning == nil || *m.lastWarning != message {
 		if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
 			return err

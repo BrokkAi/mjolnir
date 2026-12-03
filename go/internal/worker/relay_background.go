@@ -304,15 +304,33 @@ func (r *DurableRelay) hasHandledCommand(commandID string) bool {
 	return handled
 }
 
-// needsAntigravityRefreshBeforeReserveIdle reports whether an idle
-// reservation must wait for a fresh Antigravity task scan first.
-func (r *DurableRelay) needsAntigravityRefreshBeforeReserveIdle(commandID string) bool {
-	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) ||
-		len(r.reviewerAdmissions) != 0 || r.snapshot.NativeSessionID == nil || r.verdictHarness == nil {
-		return false
+// reserveIdleAntigravityCheck is how an idle reservation is admitted for
+// an Antigravity session.
+type reserveIdleAntigravityCheck int
+
+const (
+	// reserveIdleProceedDirectly: no Antigravity task state to refresh, or
+	// a retry of a reservation already answered.
+	reserveIdleProceedDirectly reserveIdleAntigravityCheck = iota
+	// reserveIdleRejectNow: the session is busy; no scan can make it idle.
+	reserveIdleRejectNow
+	// reserveIdleRefreshFirst: admit only after a fresh task scan.
+	reserveIdleRefreshFirst
+)
+
+// reserveIdleAntigravityCheck decides, under the relay lock, how an idle
+// reservation for commandID is admitted.
+func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string) reserveIdleAntigravityCheck {
+	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) {
+		return reserveIdleProceedDirectly
 	}
-	state := r.OperationalState()
-	return state.SafeToReplace(*r.verdictHarness)
+	if len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
+		return reserveIdleRejectNow
+	}
+	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {
+		return reserveIdleRejectNow
+	}
+	return reserveIdleRefreshFirst
 }
 
 // SetBackgroundWorkPolicy chooses where commands the agent left running are

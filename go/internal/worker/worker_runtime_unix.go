@@ -3538,28 +3538,32 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			var response core.RelayResponseEnvelope
 			var err error
-			refreshOK := true
 			if reserve, ok := envelope.Request.(core.RelayRequestReserveIdle); ok {
+				// Admission and the reservation happen under the relay lock;
+				// a scan in between only supplies the epoch it synchronized
+				// to, which the second hold checks against the current one.
 				guard := relay.Lock()
-				needsRefresh := guard.needsAntigravityRefreshBeforeReserveIdle(reserve.CommandID)
-				guard.Unlock()
-				if needsRefresh && antigravityRefresh != nil {
-					refreshOK = antigravityRefresh.request(ctx)
-				}
-				// A retry of a reservation already accepted keeps its answer.
-				if !refreshOK {
+				switch guard.reserveIdleAntigravityCheck(reserve.CommandID) {
+				case reserveIdleProceedDirectly:
+					response = guard.Handle(envelope)
+					guard.Unlock()
+				case reserveIdleRejectNow:
+					response = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+					guard.Unlock()
+				default:
+					guard.Unlock()
+					var syncedEpoch *uint64
+					if antigravityRefresh != nil {
+						syncedEpoch = antigravityRefresh.request(ctx)
+					}
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					guard := relay.Lock()
-					refreshOK = guard.hasHandledCommand(reserve.CommandID)
+					response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch)
 					guard.Unlock()
 				}
-			}
-			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); !refreshOK {
-				response = core.RelayResponseEnvelope{
-					RequestID:       envelope.RequestID,
-					ProtocolVersion: envelope.ProtocolVersion,
-					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{}},
-				}
-			} else if stop {
+			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)

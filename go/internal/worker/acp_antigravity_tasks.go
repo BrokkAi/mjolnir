@@ -42,65 +42,6 @@ func isSqliteBusy(err error) bool {
 	return false
 }
 
-// antigravityFileStamp is what a periodic scan compares to tell an
-// unchanged task database: its file identity, length and modification
-// time.
-type antigravityFileStamp struct {
-	identity [2]uint64
-	len      int64
-	// modified is the modification time; hasModified is false when the
-	// platform reports none.
-	modified    time.Time
-	hasModified bool
-}
-
-// readAntigravityFileStamp stats path; nil when it does not exist.
-func readAntigravityFileStamp(path string) (*antigravityFileStamp, error) {
-	meta, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("stat Antigravity task database: %w", err)
-	}
-	modified := meta.ModTime()
-	return &antigravityFileStamp{
-		identity:    antigravitySummaryIdentity(meta),
-		len:         meta.Size(),
-		modified:    modified,
-		hasModified: !modified.IsZero(),
-	}, nil
-}
-
-// clean reports whether the file was last modified at least 2 s before the
-// scan started, so a write in the same clock tick cannot hide behind an
-// unchanged stamp.
-func (s *antigravityFileStamp) clean(started time.Time) bool {
-	return s.hasModified && !started.Before(s.modified) && started.Sub(s.modified) >= 2*time.Second
-}
-
-func (s *antigravityFileStamp) equal(other *antigravityFileStamp) bool {
-	if s == nil || other == nil {
-		return s == other
-	}
-	return s.identity == other.identity && s.len == other.len &&
-		s.hasModified == other.hasModified && s.modified.Equal(other.modified)
-}
-
-// antigravityTaskDBStamp is the task database's and its write-ahead log's
-// stamps, and whether both were clean when read.
-type antigravityTaskDBStamp struct {
-	db    antigravityFileStamp
-	wal   *antigravityFileStamp
-	clean bool
-}
-
-// antigravityCursorTasks is the stamp a cursor read the running tasks at.
-type antigravityCursorTasks struct {
-	stamp antigravityTaskDBStamp
-	tasks []AntigravityBackgroundTask
-}
-
 // AntigravityRunStatus is a conversation's run status.
 type AntigravityRunStatus int
 
@@ -163,12 +104,13 @@ type AntigravitySnapshot struct {
 	RunningTasks     []AntigravityBackgroundTask
 }
 
-// AntigravityRefreshCursor is how far a follower has read the summary
-// database. Copies share its immutable summary.
+// AntigravityRefreshCursor is how far a follower has read the task and
+// summary databases. Copies share its immutable summary and tasks.
 type AntigravityRefreshCursor struct {
-	tasks       *antigravityCursorTasks
-	dataVersion *int64
-	summary     *antigravityCursorSummary
+	taskDataVersion *int64
+	runningTasks    []AntigravityBackgroundTask
+	dataVersion     *int64
+	summary         *antigravityCursorSummary
 }
 
 // antigravityCursorSummary is the cursor's summary row and its digest.
@@ -178,11 +120,15 @@ type antigravityCursorSummary struct {
 }
 
 // AntigravityStateFollower follows one conversation's native state in an
-// Antigravity home. Close releases its summary connection (Rust's Drop).
+// Antigravity home. Close releases its connections (Rust's Drop).
 type AntigravityStateFollower struct {
 	home           string
 	conversationID string
-	summary        *antigravityDatabase
+	tasks          *antigravityDatabase
+	// tasksIdentity is the open task database's file identity; nil when
+	// none is open.
+	tasksIdentity *[2]uint64
+	summary       *antigravityDatabase
 	// summaryIdentity is the open summary database's file identity; nil
 	// when none is open.
 	summaryIdentity *[2]uint64
@@ -289,9 +235,17 @@ func (f *AntigravityStateFollower) ConversationID() string {
 	return f.conversationID
 }
 
-// Close releases the summary connection the follower holds.
+// Close releases the connections the follower holds.
 func (f *AntigravityStateFollower) Close() {
+	f.closeTasks()
 	f.closeSummary()
+}
+
+func (f *AntigravityStateFollower) closeTasks() {
+	if f.tasks != nil {
+		f.tasks.close()
+		f.tasks = nil
+	}
 }
 
 func (f *AntigravityStateFollower) closeSummary() {
@@ -311,16 +265,10 @@ func (f *AntigravityStateFollower) Refresh() (AntigravitySnapshot, error) {
 }
 
 // RefreshPending reads the current database state without advancing the
-// committed summary cursor. Call CommitRefresh only after the relay accepts
-// the snapshot so a rejected concurrent scan cannot drop a real commit.
+// committed summary or task cursor. Call CommitRefresh only after the relay
+// accepts the snapshot so a rejected concurrent scan cannot drop a real
+// commit.
 func (f *AntigravityStateFollower) RefreshPending() (AntigravitySnapshot, AntigravityRefreshCursor, error) {
-	return f.RefreshPendingWithForce(true)
-}
-
-// RefreshPendingWithForce is RefreshPending; without force it reuses the
-// committed running tasks when the task database and its log are unchanged
-// and were already clean when committed.
-func (f *AntigravityStateFollower) RefreshPendingWithForce(force bool) (AntigravitySnapshot, AntigravityRefreshCursor, error) {
 	if err := antigravityValidateConversationID(f.conversationID); err != nil {
 		return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
 	}
@@ -329,35 +277,44 @@ func (f *AntigravityStateFollower) RefreshPendingWithForce(force bool) (Antigrav
 	// Do not consume a summary commit if the steps read fails and the relay
 	// cannot reconcile the resulting snapshot.
 	taskPath := filepath.Join(dir, "conversations", f.conversationID+".db")
-	scanStarted := time.Now()
-	db, err := readAntigravityFileStamp(taskPath)
+	conversationDBPresent, err := pathTryExists(taskPath)
 	if err != nil {
-		return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
+		return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("locate Antigravity steps database: %w", err)
 	}
-	var tasks *antigravityCursorTasks
-	if db != nil {
-		wal, err := readAntigravityFileStamp(taskPath + "-wal")
+	if conversationDBPresent {
+		meta, err := os.Stat(taskPath)
 		if err != nil {
-			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
+			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("stat Antigravity steps database: %w", err)
 		}
-		stamp := antigravityTaskDBStamp{
-			clean: db.clean(scanStarted) && (wal == nil || wal.clean(scanStarted)),
-			db:    *db,
-			wal:   wal,
+		identity := antigravitySummaryIdentity(meta)
+		if f.tasksIdentity == nil || *f.tasksIdentity != identity || f.tasks == nil {
+			database, err := antigravityOpenReadonlyWithTimeout(taskPath, timeout)
+			if err != nil {
+				return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
+			}
+			f.closeTasks()
+			f.tasks = database
+			f.tasksIdentity = &identity
+			f.cursor.taskDataVersion = nil
 		}
-		var running []AntigravityBackgroundTask
-		if cached := f.cursor.tasks; cached != nil && !force && cached.stamp.clean &&
-			cached.stamp.db.equal(&stamp.db) && cached.stamp.wal.equal(stamp.wal) {
-			running = slices.Clone(cached.tasks)
-		} else if running, err = antigravityReadTasksWithTimeout(taskPath, timeout); err != nil {
-			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
-		}
-		tasks = &antigravityCursorTasks{stamp: stamp, tasks: running}
+	} else {
+		f.closeTasks()
+		f.tasksIdentity = nil
+		f.cursor.taskDataVersion = nil
 	}
-	conversationDBPresent := tasks != nil
+	var taskDataVersion *int64
 	var runningTasks []AntigravityBackgroundTask
-	if tasks != nil {
-		runningTasks = slices.Clone(tasks.tasks)
+	if f.tasks != nil {
+		var version int64
+		if err := f.tasks.conn.QueryRowContext(context.Background(), "PRAGMA data_version").Scan(&version); err != nil {
+			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("read Antigravity steps data_version: %w", err)
+		}
+		if f.cursor.taskDataVersion != nil && *f.cursor.taskDataVersion == version {
+			runningTasks = slices.Clone(f.cursor.runningTasks)
+		} else if runningTasks, err = antigravityReadTasksConn(f.tasks.conn); err != nil {
+			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
+		}
+		taskDataVersion = &version
 	}
 	summaryPath := antigravitySummaryDBPath(f.home)
 	summaryExists, err := pathTryExists(summaryPath)
@@ -407,7 +364,8 @@ func (f *AntigravityStateFollower) RefreshPendingWithForce(force bool) (Antigrav
 			}
 		}
 	}
-	cursor.tasks = tasks
+	cursor.taskDataVersion = taskDataVersion
+	cursor.runningTasks = slices.Clone(runningTasks)
 	// data_version covers the entire database. A child conversation can
 	// commit without changing any field in the parent's row.
 	var summaryRowDigest *[32]byte
@@ -704,14 +662,9 @@ func antigravityDecodeSummary(bytes []byte, s *AntigravitySummarySnapshot) error
 	})
 }
 
-func antigravityReadTasksWithTimeout(path string, timeout time.Duration) ([]AntigravityBackgroundTask, error) {
-	database, err := antigravityOpenReadonlyWithTimeout(path, timeout)
-	if err != nil {
-		return nil, err
-	}
-	defer database.close()
+func antigravityReadTasksConn(conn *sql.Conn) ([]AntigravityBackgroundTask, error) {
 	ctx := context.Background()
-	statement, err := database.conn.PrepareContext(ctx,
+	statement, err := conn.PrepareContext(ctx,
 		"SELECT idx, task_details FROM steps WHERE status = 2 AND task_details IS NOT NULL ORDER BY idx ASC")
 	if err != nil {
 		return nil, fmt.Errorf("prepare Antigravity steps query: %w", err)
