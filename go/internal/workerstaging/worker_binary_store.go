@@ -430,7 +430,13 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 	// an entry before the link, so that explicitly unaccepted installation
 	// retries with fresh bytes.
 	command := func(mode string) core.CommandSpec {
-		return script(core.SshTrafficClassControl, locator, linkSharedWorkerScript,
+		// A link moves only metadata; the copy fallback moves the whole
+		// build, so it stays on the Bulk lane.
+		class := core.SshTrafficClassBulk
+		if mode == "link" {
+			class = core.SshTrafficClassControl
+		}
+		return script(class, locator, linkSharedWorkerScript,
 			[]string{cached, temporary, destination, digest, mode}, "link shared Mjolnir worker into session")
 	}
 	publish := false
