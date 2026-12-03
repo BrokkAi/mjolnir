@@ -1460,6 +1460,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	column := slices.Index([]rune(lines[baseRow]), '▂')
 	nextColumn := slices.Index([]rune(lines[baseRow]), '▆')
+	if column < 0 || nextColumn < 0 {
+		t.Fatalf("no ▂ or ▆ bar on the graph base row %q", lines[baseRow])
+	}
 	pitch := nextColumn - column
 	click := func(usage *DashboardState, position uv.Position, modifiers tea.KeyMod) {
 		for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
