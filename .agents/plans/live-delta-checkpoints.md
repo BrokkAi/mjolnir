@@ -153,6 +153,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: advisor review: a pointer file and a row would be two owners of one fact, the previous generation had no reader, and handoff mid-sync needs unique build directories.
   Date/Author: 2026-12-03, plan author.
 
+- Decision: `session-mirrors/<session-id>/live/` is a reserved directory holding the AppendLog files, appended in place. A generation is its build directory plus the `live/` byte ranges its manifest references (exact filename and length). When an AppendLog file falls back to a whole-file send (replaced or truncated), the sync owner starts a new `live/` file under a new name rather than rewriting the referenced one. The sync owner is the only writer and cleaner of `live/`: after each publish it removes `live/` files the published manifest no longer references. The startup sweep never touches `live/`. Destroy and session deletion remove the whole `session-mirrors/<session-id>/` directory. Host migration carries it because the whole tree is classified.
+  Rationale: appending in place is what makes AppendLog writes proportional to new bytes, and a published generation stays valid because its recorded lengths are prefix-stable.
+  Date/Author: 2026-12-03, plan author (raised by the store and daemon slices).
+
 - Decision: the Git part of a generation is captured live through a private index, as described in Milestone 1. If HEAD or the pinned refs moved during capture, only the working-state half is dropped (`working_state_skipped`); the refs and pack are kept, because pinned refs are immutable. A generation whose Git capture failed outright inherits the previous generation's Git part with its own capture ordinal. A checkout owner with no Git part at all is not publishable. Borrowed children have no Git part.
   Rationale: advisor review: "skip the Git part" had no representation in `restore_workspace_snapshot`, and skipping refs would starve the commit trigger in a session that commits steadily.
   Date/Author: 2026-12-03, plan author.
