@@ -1276,6 +1276,138 @@ func (r *blockingReader) abort() {
 	}
 }
 
+// After a person cancels an operation, its cleanup runs on the shutdown-only
+// view: the person's cancel and an expired operation deadline no longer stop
+// it, but daemon shutdown still does, in every way a command can run
+// (captured, to a file, streamed stdin larger than a pipe buffer, without a
+// deadline).
+func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) {
+	supervised := func(token context.Context) CancellableProcessExecutor {
+		cancelled := new(atomic.Bool)
+		cancelled.Store(true)
+		return NewCancellableProcessExecutor(cancelled).
+			WithShutdownCancellation(token).
+			WithDeadline(0)
+	}
+	quick := NewCommandSpec("sh", []string{"-c", "printf ok"})
+
+	// The person's cancel and the spent deadline stop the plain executor.
+	token, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := supervised(token)
+	if _, err := executor.Execute(&quick); err == nil {
+		t.Fatal("the cancelled executor ran the command")
+	}
+
+	// The view still runs every kind of command to completion.
+	view := NewShutdownOnly(executor)
+	if view.CancellationRequested() {
+		t.Fatal("the view reads a person's cancel as its own")
+	}
+	expectOK := func(output CommandOutput, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(output.Stdout) != "ok" {
+			t.Fatalf("stdout %q", output.Stdout)
+		}
+	}
+	expectOK(view.Execute(&quick))
+	expectOK(view.ExecuteWithoutDeadline(&quick))
+	expectOK(view.ExecuteCleanup(&quick))
+	file, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := view.ExecuteToFile(&quick, file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	written, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != "ok" {
+		t.Fatalf("written %q", written)
+	}
+	archive := bytes.Repeat([]byte{7}, 300*1024)
+	count := NewCommandSpec("sh", []string{"-c", "wc -c"})
+	counted, err := view.ExecuteWithStdin(&count, bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(counted.Stdout)); got != "307200" {
+		t.Fatalf("counted %q", got)
+	}
+
+	// Shutdown arrives while a command is stalled; each path ends promptly
+	// instead of waiting out the 30 s child.
+	stalled := NewCommandSpec("sh", []string{"-c", "sleep 30"})
+	shutDownSoon := func(cancel context.CancelFunc) chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			time.Sleep(300 * time.Millisecond)
+			cancel()
+		}()
+		return done
+	}
+	started := time.Now()
+	token, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	executor = supervised(token)
+	view = NewShutdownOnly(executor)
+	canceller := shutDownSoon(cancel)
+	_, err = view.Execute(&stalled)
+	<-canceller
+	if err == nil {
+		t.Fatal("the stalled command finished")
+	}
+	if !view.CancellationRequested() {
+		t.Fatal("shutdown does not read as cancellation on the view")
+	}
+	if !strings.Contains(err.Error(), "operation cancelled") {
+		t.Fatalf("%v", err)
+	}
+
+	for run := range 3 {
+		token, cancel := context.WithCancel(context.Background())
+		executor := supervised(token)
+		view := NewShutdownOnly(executor)
+		canceller := shutDownSoon(cancel)
+		var err error
+		switch run {
+		case 0:
+			_, err = view.ExecuteWithoutDeadline(&stalled)
+		case 1:
+			output, createErr := os.CreateTemp(t.TempDir(), "stalled")
+			if createErr != nil {
+				t.Fatal(createErr)
+			}
+			_, err = view.ExecuteToFile(&stalled, output)
+			output.Close()
+		default:
+			// The child never reads, so the writer blocks on a full pipe.
+			_, err = view.ExecuteWithStdin(&stalled, bytes.NewReader(archive))
+		}
+		<-canceller
+		cancel()
+		if err == nil {
+			t.Fatalf("path %d: the stalled command finished", run)
+		}
+		if !strings.Contains(err.Error(), "operation cancelled") {
+			t.Fatalf("path %d: %v", run, err)
+		}
+	}
+	if elapsed := time.Since(started); elapsed >= 20*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+}
+
 func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 	// 1. The child exits non-zero before reading stdin while the reader
 	// blocks.

@@ -383,6 +383,10 @@ type CommandSpec struct {
 	// cancels this command. The caller must ensure children can complete
 	// without the command process. Executor-local; not serialized.
 	preserveChildrenOnCancel bool
+	// shutdownOnly: run for the supervisor's daemon shutdown only: a
+	// person's cancellation and the operation deadline do not stop it (see
+	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
+	shutdownOnly bool
 	// SSHDestination is the SSH destination this command opens a connection
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
@@ -728,6 +732,19 @@ func (c CommandSpec) WithCreatesTarget() CommandSpec {
 func (c CommandSpec) PreserveChildrenOnCancel() CommandSpec {
 	c.preserveChildrenOnCancel = true
 	return c
+}
+
+// ShutdownOnly stops this command only for daemon shutdown. Prefer
+// NewShutdownOnly; this is for code that rewrites a command it received
+// from one.
+func (c CommandSpec) ShutdownOnly() CommandSpec {
+	c.shutdownOnly = true
+	return c
+}
+
+// IsShutdownOnly reports whether only daemon shutdown may stop this command.
+func (c *CommandSpec) IsShutdownOnly() bool {
+	return c.shutdownOnly
 }
 
 // WithSensitiveStdin feeds private file content through the shared
@@ -1422,6 +1439,94 @@ func (w *WithoutDeadline) ExecuteWithStdin(command *CommandSpec, input io.Reader
 	return w.executor.ExecuteWithStdinWithoutDeadline(command, input)
 }
 
+// ShutdownOnly is a view of an executor whose commands stop only when the
+// daemon shuts the supervising operation down, never for a person's
+// cancellation or the operation's deadline. Cleanup that must finish after a
+// person cancels an operation runs on this, so a later daemon handoff still
+// interrupts it.
+//
+// It is the same executor, not a replacement: stage reporting, admission
+// callbacks and SSH ownership of the supervisor stay in effect, because each
+// command is only marked (CommandSpec.IsShutdownOnly) and the leaf executor
+// that runs it applies the narrower cancellation. An executor with no
+// cancellation of its own runs such a command as usual. Rust's
+// CommandExecutor::shutdown_only returns this view too.
+type ShutdownOnly struct {
+	executor CommandExecutor
+}
+
+// NewShutdownOnly is the shutdown-only view of executor.
+func NewShutdownOnly(executor CommandExecutor) *ShutdownOnly {
+	return &ShutdownOnly{executor: executor}
+}
+
+func shutdownOnlyMarked(command *CommandSpec) *CommandSpec {
+	marked := command.Clone()
+	marked.shutdownOnly = true
+	return &marked
+}
+
+func (v *ShutdownOnly) Execute(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.Execute(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(v.executor, shutdownOnlyMarked(command), output)
+}
+
+func (v *ShutdownOnly) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteCleanup(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(shutdownOnlyMarked(command), timeout)
+}
+
+func (v *ShutdownOnly) ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdin(shutdownOnlyMarked(command), input)
+}
+
+func (v *ShutdownOnly) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteWithoutDeadline(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteWithStdinWithoutDeadline(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdinWithoutDeadline(shutdownOnlyMarked(command), input)
+}
+
+// CancellationRequested: the view stops for shutdown only, so a person's
+// cancellation and the operation deadline must not read as a reason to stop
+// here either.
+func (v *ShutdownOnly) CancellationRequested() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *ShutdownOnly) CancellationRequestedWithoutDeadline() bool {
+	return v.executor.ShutdownInterrupted()
+}
+
+func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone() }
+
+func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
+func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
+func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+
+func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
+	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+}
+
+func (v *ShutdownOnly) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+
+func (v *ShutdownOnly) BeginResumableWork() error { return v.executor.BeginResumableWork() }
+
+func (v *ShutdownOnly) YieldAdmissionIfResumable() bool {
+	return v.executor.YieldAdmissionIfResumable()
+}
+
+func (v *ShutdownOnly) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *ShutdownOnly) EndResumableWork(label string) error {
+	return v.executor.EndResumableWork(label)
+}
+
 // ProvisionStageGuard is a scoped lifecycle-stage report for controller-side
 // work or a sequence of commands. Ending the guard reports completion even
 // when the work returns early with an error; call End on every path
@@ -2083,6 +2188,12 @@ type CancellableProcessExecutor struct {
 	CommandExecutorDefaults
 	cancelled *atomic.Bool
 	token     context.Context
+	// shutdown is cancelled when the daemon is stopping the supervising
+	// operation. A person's cancellation and the deadline never set it.
+	shutdown context.Context
+	// shutdownOnly: this executor runs ShutdownOnly commands, so it stops
+	// only for shutdown.
+	shutdownOnly bool
 	// foregroundTerminal is Unix only.
 	foregroundTerminal bool
 	deadline           *ProcessDeadline
@@ -2181,6 +2292,9 @@ func (e CancellableProcessExecutor) ExecuteWithAbortableStdin(command *CommandSp
 }
 
 func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, input io.Reader, abortStdin func(), observer CommandOutputObserver) (CommandOutput, error) {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.executeWithStdinInner(command, input, abortStdin, observer)
+	}
 	running := blockingOperationCommand(command)
 	defer running.End()
 	// The stream is not read until the session has started, so a refused
@@ -2225,7 +2339,43 @@ func (e CancellableProcessExecutor) WithCancellation(ctx context.Context) Cancel
 	return e
 }
 
-// IsCancelled reports cancellation by token, flag or deadline.
+// WithShutdownCancellation names the context the supervising operation
+// cancels when the daemon stops it (Rust: a CancellationToken). ShutdownOnly
+// commands stop for this context alone.
+func (e CancellableProcessExecutor) WithShutdownCancellation(ctx context.Context) CancellableProcessExecutor {
+	e.shutdown = ctx
+	return e
+}
+
+func (e CancellableProcessExecutor) shutdownRequested() bool {
+	return e.shutdown != nil && e.shutdown.Err() != nil
+}
+
+// shutdownOnlyTwin is this executor as it runs a ShutdownOnly command:
+// ignoring a person's cancellation and the operation deadline, sharing
+// everything else, SSH ownership included. False when it already is that.
+func (e CancellableProcessExecutor) shutdownOnlyTwin(command *CommandSpec) (CancellableProcessExecutor, bool) {
+	if !command.shutdownOnly || e.shutdownOnly {
+		return CancellableProcessExecutor{}, false
+	}
+	twin := e
+	twin.cancelled = new(atomic.Bool)
+	twin.token = nil
+	twin.shutdownOnly = true
+	twin.deadline = nil
+	return twin, true
+}
+
+// cleanupExecutor is the executor a cleanup of command bounds with its own
+// deadline.
+func (e CancellableProcessExecutor) cleanupExecutor(command *CommandSpec) CancellableProcessExecutor {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin
+	}
+	return e
+}
+
+// IsCancelled reports cancellation by shutdown, token, flag or deadline.
 func (e CancellableProcessExecutor) IsCancelled() bool {
 	if e.IsCancelledWithoutDeadline() {
 		return true
@@ -2241,7 +2391,7 @@ func (e CancellableProcessExecutor) IsCancelled() bool {
 // IsCancelledWithoutDeadline reports whether the supervisor, not the
 // deadline, has asked to stop.
 func (e CancellableProcessExecutor) IsCancelledWithoutDeadline() bool {
-	return (e.token != nil && e.token.Err() != nil) || e.cancelled.Load()
+	return e.shutdownRequested() || (e.token != nil && e.token.Err() != nil) || e.cancelled.Load()
 }
 
 // CancellableProcessExecutorWithTimeout builds an executor bounded by one
@@ -2258,7 +2408,7 @@ func (e CancellableProcessExecutor) WithDeadline(timeout time.Duration) Cancella
 }
 
 func (e CancellableProcessExecutor) cancellationMessage(purpose string) string {
-	if !e.cancelled.Load() && (e.token == nil || e.token.Err() == nil) && e.deadline != nil {
+	if !e.cancelled.Load() && !e.shutdownRequested() && (e.token == nil || e.token.Err() == nil) && e.deadline != nil {
 		e.deadline.mu.Lock()
 		expired := e.deadline.expired()
 		timeout := e.deadline.timeout
@@ -2659,6 +2809,9 @@ func (e CancellableProcessExecutor) runOnce(command *CommandSpec, gate *StartGat
 // cancellation, process-group, and SSH refusal/start-marker semantics.
 // Returned stdout is empty.
 func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.ExecuteToFile(command, output)
+	}
 	if command.KeepStdinOpen || command.sensitiveStdin != nil {
 		return CommandOutput{}, errors.New("file-output commands cannot carry buffered or retained stdin")
 	}
@@ -2843,14 +2996,16 @@ func (e CancellableProcessExecutor) CancellationRequestedWithoutDeadline() bool 
 }
 
 func (e CancellableProcessExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
-	return e.WithDeadline(15 * time.Second).Execute(command)
+	return e.cleanupExecutor(command).WithDeadline(15 * time.Second).Execute(command)
 }
 
 func (e CancellableProcessExecutor) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
-	return e.WithDeadline(timeout).Execute(command)
+	return e.cleanupExecutor(command).WithDeadline(timeout).Execute(command)
 }
 
 func (e CancellableProcessExecutor) CancellationRequested() bool { return e.IsCancelled() }
+
+func (e CancellableProcessExecutor) ShutdownInterrupted() bool { return e.shutdownRequested() }
 
 func (e CancellableProcessExecutor) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
 	e.deadline = nil
@@ -2863,6 +3018,9 @@ func (e CancellableProcessExecutor) ExecuteWithStdinWithoutDeadline(command *Com
 }
 
 func (e CancellableProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.Execute(command)
+	}
 	running := blockingOperationCommand(command)
 	defer running.End()
 	output, err := withSSHRefusalRetry(command, e, e.IsCancelled, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
