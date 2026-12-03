@@ -247,6 +247,34 @@ func TestVertexFindsTheHostsApplicationDefaultCredentialsAndAPIKeyProfilesGetNon
 	if _, ok := inherited["HOME"]; ok {
 		t.Fatal("the host HOME leaked")
 	}
+	if _, ok := inherited["AZURE_TENANT_ID"]; ok {
+		t.Fatal("a Vertex profile gets no Foundry variables")
+	}
+
+	// A profile with its own gcloud directory is not given the host's
+	// application default credentials; gcloud reads its own.
+	ownConfig := maps.Clone(vertex)
+	ownConfig["CLOUDSDK_CONFIG"] = "/profile/gcloud"
+	inherited = claudeInheritedEnvironment(host, ownConfig)
+	if _, ok := inherited["GOOGLE_APPLICATION_CREDENTIALS"]; ok {
+		t.Fatal("the host's credentials reached a profile with its own gcloud directory")
+	}
+	if _, ok := inherited["CLOUDSDK_CONFIG"]; ok {
+		t.Fatal("the profile's own CLOUDSDK_CONFIG was overridden")
+	}
+
+	// A Foundry profile gets the Azure variables and none of Google's.
+	foundry := map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "true"}
+	inherited = claudeInheritedEnvironment(host, foundry)
+	if inherited["AZURE_TENANT_ID"] != "tenant" {
+		t.Fatalf("AZURE_TENANT_ID %q", inherited["AZURE_TENANT_ID"])
+	}
+	if _, ok := inherited["GOOGLE_APPLICATION_CREDENTIALS"]; ok {
+		t.Fatal("a Foundry profile got Google credentials")
+	}
+	if _, ok := inherited["CLOUD_ML_REGION"]; ok {
+		t.Fatal("a Foundry profile got CLOUD_ML_REGION")
+	}
 
 	// An explicit variable on the host names the file, whatever exists.
 	explicit := maps.Clone(host)
@@ -312,6 +340,59 @@ func TestBedrockSSOTokensAreCopiedIntoTheSandboxAndTheHostsCacheIsLeftAlone(t *t
 	}
 	if _, err := os.Stat(filepath.Join(cache, "token.json")); err != nil {
 		t.Fatal(err)
+	}
+
+	// A profile with credentials of its own does not sign in through the
+	// cache.
+	keyed := claudeTestBedrock()
+	keyed["AWS_ACCESS_KEY_ID"] = "profile-key"
+	if _, ok := claudeSSOCacheSource(host, keyed); ok {
+		t.Fatal("a keyed profile gets the SSO cache")
+	}
+	named := claudeTestBedrock()
+	named["AWS_PROFILE"] = "sso-profile"
+	if got, ok := claudeSSOCacheSource(host, named); !ok || got != source {
+		t.Fatalf("named profile source %q %v", got, ok)
+	}
+
+	// A cache that cannot be read does not stop the request.
+	missing, err := claudeStageSandbox(claudeAuthEnvironment, filepath.Join(home, "missing-cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missing.remove()
+	if info, err := os.Stat(missing.directory("cwd")); err != nil || !info.IsDir() {
+		t.Fatalf("cwd: %v", err)
+	}
+}
+
+func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T) {
+	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, map[string]string{}, nil, nil)
+	candidate := claudeCandidate{
+		profileID: "profile",
+		environment: map[string]string{
+			"CLAUDE_CODE_USE_BEDROCK":        "1",
+			"AWS_SHARED_CREDENTIALS_FILE":    "relative/credentials",
+			"CLOUDSDK_CONFIG":                "relative/gcloud",
+			"GOOGLE_APPLICATION_CREDENTIALS": "/already/absolute.json",
+		},
+		auth:        claudeAuthEnvironment,
+		chooseModel: true,
+		pageBytes:   claudeDefaultPageBytes,
+	}
+
+	environment := backend.invocationEnvironment(&candidate, map[string]string{})
+
+	for _, name := range []string{"AWS_SHARED_CREDENTIALS_FILE", "CLOUDSDK_CONFIG"} {
+		if !filepath.IsAbs(environment[name]) {
+			t.Fatalf("%s = %q", name, environment[name])
+		}
+	}
+	if !strings.HasSuffix(environment["AWS_SHARED_CREDENTIALS_FILE"], "relative/credentials") {
+		t.Fatalf("AWS_SHARED_CREDENTIALS_FILE %q", environment["AWS_SHARED_CREDENTIALS_FILE"])
+	}
+	if environment["GOOGLE_APPLICATION_CREDENTIALS"] != "/already/absolute.json" {
+		t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS %q", environment["GOOGLE_APPLICATION_CREDENTIALS"])
 	}
 }
 

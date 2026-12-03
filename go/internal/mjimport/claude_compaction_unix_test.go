@@ -515,12 +515,7 @@ func TestThePinnedCLISummarizesThroughALocalAPIWithAKeyAndWithAStrippedLogin(t *
 		return
 	}
 	baseURL, requests := claudeFakeAnthropic(t)
-	host := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			host[name] = value
-		}
-	}
+	host := claudeHostEnvironment()
 	withKey := map[string]string{
 		"ANTHROPIC_BASE_URL": baseURL,
 		"ANTHROPIC_API_KEY":  "sk-ant-" + "test-synthetic",

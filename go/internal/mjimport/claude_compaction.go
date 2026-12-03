@@ -142,14 +142,19 @@ var claudeAWSSettingVariables = []string{
 	"AWS_STS_REGIONAL_ENDPOINTS",
 }
 
-// claudeExternalProviderVariables are the Vertex and Foundry settings taken
-// from the host unless the profile sets them.
-var claudeExternalProviderVariables = []string{
+// claudeVertexVariables are the Vertex settings taken from the host unless
+// the profile sets them.
+var claudeVertexVariables = []string{
 	"CLOUD_ML_REGION",
 	"ANTHROPIC_VERTEX_PROJECT_ID",
 	"GOOGLE_CLOUD_PROJECT",
 	"GOOGLE_CLOUD_QUOTA_PROJECT",
 	"CLOUDSDK_CONFIG",
+}
+
+// claudeFoundryVariables are the Foundry settings taken from the host
+// unless the profile sets them.
+var claudeFoundryVariables = []string{
 	"AZURE_TENANT_ID",
 	"AZURE_CLIENT_ID",
 	"AZURE_CLIENT_SECRET",
@@ -158,6 +163,28 @@ var claudeExternalProviderVariables = []string{
 	"ANTHROPIC_FOUNDRY_API_KEY",
 	"ANTHROPIC_FOUNDRY_RESOURCE",
 	"ANTHROPIC_FOUNDRY_BASE_URL",
+}
+
+// claudeStaticAWSCredentials are credentials a Bedrock profile sets itself
+// instead of signing in through the AWS SSO token cache.
+var claudeStaticAWSCredentials = []string{
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AWS_BEARER_TOKEN_BEDROCK",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+}
+
+// claudeCloudPathVariables hold a path the CLI resolves itself. The
+// request's working directory is an empty sandbox, so a relative one must be
+// made absolute.
+var claudeCloudPathVariables = []string{
+	"AWS_SHARED_CREDENTIALS_FILE",
+	"AWS_CONFIG_FILE",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"CLOUDSDK_CONFIG",
 }
 
 // claudeRequestTimeout is how long one request may run. This is the
@@ -272,6 +299,19 @@ func claudeStageableLogin(bytes []byte, nowMs int64) ([]byte, error) {
 		return nil, errors.New("the stored access token has expired and a staged copy cannot refresh it")
 	}
 	return slices.Clone(core.CredentialCopyForHarness(core.HarnessKindClaude, bytes)), nil
+}
+
+// claudeHostEnvironment is the daemon's environment, without entries that
+// are not UTF-8.
+func claudeHostEnvironment() map[string]string {
+	host := map[string]string{}
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok && utf8.ValidString(name) && utf8.ValidString(value) {
+			host[name] = value
+		}
+	}
+	return host
 }
 
 func claudeNowMs() int64 {
@@ -394,33 +434,54 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 			}
 		}
 	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
-		for _, name := range claudeExternalProviderVariables {
-			if value, set := host[name]; set {
-				forward(name, value)
+		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_VERTEX") {
+			for _, name := range claudeVertexVariables {
+				if value, set := host[name]; set {
+					forward(name, value)
+				}
+			}
+			// A profile that names its own gcloud directory or key file is
+			// not given the host's application default credentials.
+			_, ownCredentials := profile["GOOGLE_APPLICATION_CREDENTIALS"]
+			_, ownConfig := profile["CLOUDSDK_CONFIG"]
+			if !ownCredentials && !ownConfig {
+				adc, found := host["GOOGLE_APPLICATION_CREDENTIALS"]
+				if !found {
+					adc, found = claudeHostFile(host, "CLOUDSDK_CONFIG", "application_default_credentials.json")
+				}
+				if !found {
+					adc, found = claudeHostFile(host, "XDG_CONFIG_HOME", "gcloud/application_default_credentials.json")
+				}
+				if !found {
+					adc, found = claudeHostFile(host, "HOME", ".config/gcloud/application_default_credentials.json")
+				}
+				if found && claudeIsFile(adc) {
+					forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
+				}
 			}
 		}
-		adc, found := host["GOOGLE_APPLICATION_CREDENTIALS"]
-		if !found {
-			adc, found = claudeHostFile(host, "CLOUDSDK_CONFIG", "application_default_credentials.json")
-		}
-		if !found {
-			adc, found = claudeHostFile(host, "XDG_CONFIG_HOME", "gcloud/application_default_credentials.json")
-		}
-		if !found {
-			adc, found = claudeHostFile(host, "HOME", ".config/gcloud/application_default_credentials.json")
-		}
-		if found && claudeIsFile(adc) {
-			forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
+		if core.ClaudeEnvironmentFlag(profile, "CLAUDE_CODE_USE_FOUNDRY") {
+			for _, name := range claudeFoundryVariables {
+				if value, set := host[name]; set {
+					forward(name, value)
+				}
+			}
 		}
 	}
 	return forwarded
 }
 
 // claudeSSOCacheSource is the host's AWS SSO token cache, for a Bedrock
-// profile. The request's empty `HOME` hides it otherwise.
+// profile that signs in through it rather than with credentials of its own.
+// The request's empty `HOME` hides it otherwise.
 func claudeSSOCacheSource(host map[string]string, profile map[string]string) (string, bool) {
 	if auth, ok := core.ClaudeEnvironmentAuthFrom(profile); !ok || auth.Kind != core.ClaudeEnvironmentAuthBedrock {
 		return "", false
+	}
+	for _, name := range claudeStaticAWSCredentials {
+		if _, set := profile[name]; set {
+			return "", false
+		}
 	}
 	home := host["HOME"]
 	if home == "" {
@@ -561,12 +622,7 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	host := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			host[name] = value
-		}
-	}
+	host := claudeHostEnvironment()
 	cli, err := claudeLocatePinnedCLI(ctx, host)
 	if err != nil || cli == nil {
 		return nil, err
@@ -641,6 +697,13 @@ func (b *ClaudePrintCompactionBackend) invocationEnvironment(candidate *claudeCa
 			continue
 		}
 		environment[name] = value
+	}
+	for _, name := range claudeCloudPathVariables {
+		if value, ok := environment[name]; ok {
+			if absolute, err := core.AbsolutePath(value); err == nil {
+				environment[name] = absolute
+			}
+		}
 	}
 	for name, value := range sandbox {
 		environment[name] = value
@@ -801,9 +864,10 @@ func claudeStageSandbox(auth claudeAuth, ssoCache string) (*claudeSandbox, error
 		}
 	}
 	if ssoCache != "" {
+		// The profile may work without the cache, so a failure is reported
+		// and the request still runs.
 		if err := claudeCopySSOCache(ssoCache, core.Join(root, "home/.aws/sso/cache")); err != nil {
-			sandbox.remove()
-			return nil, fmt.Errorf("stage the AWS SSO token cache: %w", err)
+			slog.Warn("could not stage the AWS SSO token cache for Claude print-mode compaction", "error", err.Error())
 		}
 	}
 	return sandbox, nil
@@ -822,20 +886,24 @@ func claudeCopySSOCache(source string, destination string) error {
 		return fmt.Errorf("read %s: %w", source, err)
 	}
 	for _, entry := range entries {
-		// A symlink could point anywhere; only the cache's own files are
-		// copied.
-		if !entry.Type().IsRegular() {
-			continue
-		}
-		from := core.Join(source, entry.Name())
-		target := core.Join(destination, entry.Name())
-		if err := claudeCopyFile(from, target); err != nil {
-			return fmt.Errorf("copy %s: %w", from, err)
-		}
-		if runtime.GOOS != "windows" {
-			if err := os.Chmod(target, 0o600); err != nil {
-				return err
+		copied := func() error {
+			// A symlink could point anywhere; only the cache's own files are
+			// copied.
+			if !entry.Type().IsRegular() {
+				return nil
 			}
+			from := core.Join(source, entry.Name())
+			target := core.Join(destination, entry.Name())
+			if err := claudeCopyFile(from, target); err != nil {
+				return fmt.Errorf("copy %s: %w", from, err)
+			}
+			if runtime.GOOS != "windows" {
+				return os.Chmod(target, 0o600)
+			}
+			return nil
+		}()
+		if copied != nil {
+			slog.Warn("skipping an AWS SSO cache entry for Claude print-mode compaction", "error", copied.Error())
 		}
 	}
 	return nil
