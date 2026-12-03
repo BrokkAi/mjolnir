@@ -413,12 +413,9 @@ func rewriteMove(op *core.MoveOperation, spec *MigrationRewriteSpec, kinds map[s
 	}
 	for index := range op.GrantedKeys {
 		grant := &op.GrantedKeys[index]
-		if grant.PrivateKeyPath != nil {
-			core.RelocateSSHIdentityPath(grant.PrivateKeyPath, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
-		}
-		if grant.KnownHostsPath != nil {
-			core.RelocateEc2Path(grant.KnownHostsPath, spec.OldConfigRoot, spec.NewConfigRoot)
-		}
+		// `private_key_path` and `known_hosts_path` live on the move peer
+		// host where deferred cleanup runs `rm -f`; only the controller-side
+		// SSH arguments used to reach that peer move with the daemon.
 		if grant.SSHTarget != nil {
 			grant.SSHTarget.SSHArgs = slices.Clone(grant.SSHTarget.SSHArgs)
 			core.RelocateSSHArgs(grant.SSHTarget.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)

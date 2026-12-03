@@ -764,7 +764,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	}
 	var rewrittenOp core.MoveOperation
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT operation_json FROM session_moves WHERE session_id='one'")), &rewrittenOp))
-	if key := rewrittenOp.GrantedKeys[0].PrivateKeyPath; key == nil || !core.PathEqual(*key, filepath.Join(spec.NewHome, ".ssh/grant")) {
+	if key := rewrittenOp.GrantedKeys[0].PrivateKeyPath; key == nil || !core.PathEqual(*key, filepath.Join(spec.OldHome, ".ssh/grant")) {
 		t.Fatalf("%v", key)
 	}
 	if arg := rewrittenOp.GrantedKeys[0].SSHTarget.SSHArgs[0]; arg != "-i"+filepath.Join(spec.NewHome, ".ssh/grant-extra") {
