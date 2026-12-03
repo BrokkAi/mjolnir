@@ -659,7 +659,7 @@ func TestLinuxNodeArtifactRequiresItsProgramInterpreter(t *testing.T) {
 	}
 	platform["interpreter"] = "/definitely/missing/mjolnir-node-program-interpreter"
 	err := ensureNodeArtifactPlatform(platform)
-	if err == nil || !strings.Contains(err.Error(), "required program interpreter") || !strings.Contains(err.Error(), "Install Node.js 22 or newer") {
+	if err == nil || !strings.Contains(err.Error(), "required program interpreter") || !strings.Contains(err.Error(), "Install a supported Node.js") {
 		t.Fatal(err)
 	}
 }
@@ -978,6 +978,21 @@ func TestCompatibleSystemNodeIsReusedWithoutDownloading(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(temp, "cache/mjolnir/node")); err == nil {
 		t.Fatal("managed cache created")
+	}
+}
+
+func TestDshDoesNotReuseNode22ForItsPinnedNpmPackage(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	environment := harnessTestFakeNodeTools(t, temp, filepath.Join(temp, "unused"))
+	tools := filepath.Join(temp, "bin")
+	harnessTestExecutable(t, filepath.Join(tools, "node"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v22.22.0; fi\n")
+
+	if !systemNodeIsCompatible(context.Background(), environment, core.NodeMinimumVersion) {
+		t.Fatal("Node.js 22 serves the default floor")
+	}
+	if systemNodeIsCompatible(context.Background(), environment, core.HarnessNodeMinimumVersion(core.HarnessKindDsh)) {
+		t.Fatal("Node.js 22 serves DSH's pinned npm package")
 	}
 }
 

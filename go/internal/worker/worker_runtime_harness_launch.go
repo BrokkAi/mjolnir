@@ -25,7 +25,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -176,7 +175,7 @@ func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy 
 			return nil, err
 		}
 		if needed {
-			node, err := harnessinstall.EnsureNodeRuntime(ctx, environment)
+			node, err := harnessinstall.EnsureNodeRuntimeFor(ctx, harness, environment)
 			if err != nil {
 				return nil, fmt.Errorf("prepare Node.js for %s: %w", harness.DisplayName(), err)
 			}
@@ -380,31 +379,11 @@ func usesEnvNode(ctx context.Context, path string) (bool, error) {
 		bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
 }
 
-// needsNodeRuntime: DSH can launch its own native binary. Its npm fallback
-// is the only branch that needs Node.js. Other Node-using harnesses always
-// need the runtime, even when their adapter is already installed.
-func needsNodeRuntime(ctx context.Context, harness core.HarnessKind, environment map[string]string) (bool, error) {
-	dshIsNative := false
-	if harness == core.HarnessKindDsh {
-		if _, ok := environment["PATH"]; ok {
-			command, found, err := harnessinstall.FindCommandPath("dsh-acp", environment)
-			if err != nil {
-				return false, err
-			}
-			if found {
-				probe := exec.Command(command, "--version")
-				probe.Env = workerRuntimeEnvironmentList(environment)
-				output, err := core.RunBounded(ctx, probe, 4096, 5*time.Second)
-				switch {
-				case err != nil:
-					slog.Warn("could not read dsh-acp version; using the pinned Node.js fallback", "error", err)
-				case output.Status.Success():
-					dshIsNative = core.DshACPVersionSupportsNativeInstructions(fromUTF8Lossy(output.Stdout))
-				}
-			}
-		}
-	}
-	return core.HarnessUsesNodeRuntime(harness) && !dshIsNative, nil
+// needsNodeRuntime: every Node-using harness needs the runtime even when
+// its adapter is already installed. dsh-acp 0.8 always drives the
+// JavaScript DSH runtime.
+func needsNodeRuntime(_ context.Context, harness core.HarnessKind, _ map[string]string) (bool, error) {
+	return core.HarnessUsesNodeRuntime(harness), nil
 }
 
 // linkBuildCacheConfiguration: reviewer homes can be created after

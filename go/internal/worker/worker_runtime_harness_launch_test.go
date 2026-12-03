@@ -14,8 +14,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// Hard-won: 7da1ad2bc: a pre-native dsh-acp incorrectly skipped managed Node provisioning.
-func TestDshUsesTheManagedNodeRuntimeWithoutANativeLoader(t *testing.T) {
+// Hard-won: dsh-acp 0.8 always drives the JavaScript DSH runtime.
+func TestDshAlwaysPreparesACompatibleNodeRuntime(t *testing.T) {
 	ctx := context.Background()
 	needed, err := needsNodeRuntime(ctx, core.HarnessKindDsh, map[string]string{})
 	if err != nil {
@@ -33,17 +33,8 @@ func TestDshUsesTheManagedNodeRuntimeWithoutANativeLoader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if needed {
-		t.Fatal("a native dsh-acp needs no Node.js")
-	}
-
-	core.InstallFakeCommand(tools, "dsh-acp", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp 0.3.0'; fi\n")
-	needed, err = needsNodeRuntime(ctx, core.HarnessKindDsh, environment)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if !needed {
-		t.Fatal("a pre-native loader needs the pinned Node.js npx fallback")
+		t.Fatal("even a current ambient dsh-acp needs the JavaScript DSH runtime")
 	}
 }
 

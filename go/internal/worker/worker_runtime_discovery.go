@@ -41,7 +41,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 			return core.ProfileConfig{}, err
 		}
 		if needed {
-			managedNode, err = harnessinstall.EnsureNodeRuntime(ctx, environment)
+			managedNode, err = harnessinstall.EnsureNodeRuntimeFor(ctx, spec.Harness, environment)
 			if err != nil {
 				return core.ProfileConfig{}, fmt.Errorf("prepare Node.js for %s discovery: %w", spec.Harness.DisplayName(), err)
 			}
