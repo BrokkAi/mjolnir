@@ -197,9 +197,9 @@ processes, whether or not it keeps the environment.
 
 **Destroy session…** permanently removes the session record, environment, and
 recovery archive, without taking a new checkpoint. Mjolnir indexes the
-conversation in SessionWiki before removing the record. The archived
+conversation in the history index before removing the record. The archived
 conversation remains searchable and can seed a new session through
-`mj resume --wiki <id>`, but it cannot restore the deleted checkout or files
+`mj resume --history <id>`, but it cannot restore the deleted checkout or files
 that were never pushed or exported.
 
 An independent managed clone owns its own branches. Suspension verifies a

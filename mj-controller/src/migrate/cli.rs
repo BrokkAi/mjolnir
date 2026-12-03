@@ -57,15 +57,15 @@ pub struct MigrateArgs {
     /// Copy logs, diagnostics, backups, and other optional data.
     #[arg(long)]
     include_logs: bool,
-    /// Copy the SessionWiki index.
-    #[arg(long)]
-    include_sessionwiki: bool,
-    /// Leave the destination SessionWiki index untouched.
-    #[arg(long, conflicts_with = "include_sessionwiki")]
-    skip_sessionwiki: bool,
-    /// Replace an existing destination SessionWiki index.
-    #[arg(long)]
-    overwrite_sessionwiki: bool,
+    /// Copy the session history index.
+    #[arg(long = "include-history")]
+    include_history: bool,
+    /// Leave the destination session history index untouched.
+    #[arg(long = "skip-history", conflicts_with = "include_history")]
+    skip_history: bool,
+    /// Replace an existing destination session history index.
+    #[arg(long = "overwrite-history")]
+    overwrite_history: bool,
     /// Skip source-host connectivity checks when retiring this host.
     #[arg(long)]
     disconnect_local: bool,
@@ -91,9 +91,9 @@ impl From<MigrateArgs> for MigrateOptions {
             remote_command: args.remote_command,
             dry_run: args.dry_run,
             include_logs: args.include_logs,
-            include_sessionwiki: args.include_sessionwiki,
-            skip_sessionwiki: args.skip_sessionwiki,
-            overwrite_sessionwiki: args.overwrite_sessionwiki,
+            include_sessionwiki: args.include_history,
+            skip_sessionwiki: args.skip_history,
+            overwrite_sessionwiki: args.overwrite_history,
             disconnect_local: args.disconnect_local,
             no_aws_modify: args.no_aws_modify,
             no_start: args.no_start,

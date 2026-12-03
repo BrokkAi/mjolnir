@@ -1,27 +1,5 @@
 use super::*;
 
-fn archive_protects_owned_sessions(
-    state: &mj_core::state::State,
-    session_id: &str,
-) -> Result<bool> {
-    if state.owns_environment(session_id).is_none() {
-        return Ok(true);
-    }
-    if state.owns_environment(session_id) == Some(true)
-        && mj_controller::database::load_subagent(session_id)?
-            .is_some_and(|child| child.resume_with_parent)
-    {
-        return Ok(true);
-    }
-    let peers = mj_controller::database::bound_environment_member_ids(session_id)?;
-    // Any child outside this environment is not deleted by the parent's archive
-    // teardown, so its `subagent_sessions.parent_session_id` FK still requires
-    // the parent row to remain intact until that child is removed first.
-    Ok(mj_controller::database::list_subagents(session_id)?
-        .into_iter()
-        .any(|child| !peers.contains(&child.child_session_id)))
-}
-
 impl RuntimeState {
     /// Reserve the host resources a resume would create before its potentially
     /// long preflight begins. The lease lives until the daemon has published
@@ -551,62 +529,39 @@ impl RuntimeState {
             self.reload_controller().await?;
             self.publish_revision();
         }
-        let (candidates, children) = blocking(move || {
+        let selection = blocking(move || {
             let controller = Controller::load()?;
-            let mut candidates = mj_controller::sessionwiki::sessions_ready_to_archive_from_state(
+            mj_controller::sessionwiki::select_sessions_to_archive_from_state(
                 &controller.state,
                 chrono::Utc::now(),
                 older_than_days,
-            );
-            let mut eligible = Vec::new();
-            for id in candidates.drain(..) {
-                if !archive_protects_owned_sessions(&controller.state, &id)? {
-                    eligible.push(id);
-                }
-            }
-            let candidates = eligible;
-            let children: std::collections::BTreeSet<String> = candidates
-                .iter()
-                .filter(|id| controller.state.owns_environment(id) == Some(false))
-                .cloned()
-                .collect();
-            Ok((candidates, children))
+            )
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        let indexed = blocking({
-            let candidates = candidates
-                .iter()
-                .filter(|id| !children.contains(*id))
-                .cloned()
-                .collect::<Vec<_>>();
-            move || mj_controller::sessionwiki::indexed_with_messages(&candidates)
-        })
-        .await
-        .context("check the SessionWiki index before archiving")?;
         // Each archive takes its own admission after entering the lifecycle
         // queue. The batch must not hold admission while queued behind cleanup.
         drop(preparation);
+        for session_id in &selection.unindexed {
+            tracing::warn!(
+                %session_id,
+                "The history index holds no conversation for this stopped session; keeping it"
+            );
+        }
+        if selection.ready.is_empty() {
+            return Ok(0);
+        }
         let mut archived = 0;
-        for session_id in candidates {
-            if !children.contains(&session_id) && !indexed.contains(&session_id) {
-                tracing::warn!(
-                    %session_id,
-                    "SessionWiki holds no conversation for this stopped session; keeping it"
-                );
-                continue;
-            }
+        for session_id in selection.ready {
+            let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
                     archived += 1;
                     tracing::info!(
                         %session_id,
                         older_than_days,
-                        child = children.contains(&session_id),
-                        "archived a stopped session; top-level conversations are retained in SessionWiki"
+                        child,
+                        "archived a stopped session; top-level conversations are retained in session history"
                     );
                 }
                 Err(error) => tracing::warn!(
@@ -659,7 +614,10 @@ impl RuntimeState {
                 if kind == LifecycleKind::ArchiveStopped {
                     let controller = Controller::load()?;
                     ensure!(
-                        !archive_protects_owned_sessions(&controller.state, &session_id)?,
+                        !mj_controller::sessionwiki::archive_protects_owned_sessions(
+                            &controller.state,
+                            &session_id
+                        )?,
                         "stopped session has an owning child to preserve"
                     );
                     let peers = mj_controller::database::bound_environment_member_ids(&session_id)?;
@@ -696,7 +654,10 @@ impl RuntimeState {
                 let mut controller = Controller::load()?;
                 if kind == LifecycleKind::ArchiveStopped {
                     ensure!(
-                        !archive_protects_owned_sessions(&controller.state, &session_id)?,
+                        !mj_controller::sessionwiki::archive_protects_owned_sessions(
+                            &controller.state,
+                            &session_id
+                        )?,
                         "stopped session has an owning child to preserve"
                     );
                 }
@@ -759,7 +720,7 @@ impl RuntimeState {
             IndexedBeforeDestroy::Failed(reason) => tracing::warn!(
                 %session_id,
                 %reason,
-                "could not index a session in SessionWiki before destroying it"
+                "could not add a session to the history index before destroying it"
             ),
             outcome => tracing::debug!(
                 %session_id,

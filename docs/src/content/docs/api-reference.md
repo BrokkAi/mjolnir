@@ -881,10 +881,10 @@ suspension reports its error and preserves recoverable resources; it never
 silently switches to destruction.
 
 Destroy permanently removes the environment, recovery archive, and session
-record, including sub-agents, after indexing their conversations in SessionWiki.
+record, including sub-agents, after indexing their conversations in the history index.
 Once destruction completes,
 `GET /sessions/{id}` returns `404`. The indexed conversation remains available
-through the wiki routes and `mj sessions --session <id>`; restoring it starts
+through the history API routes and `mj sessions --session <id>`; restoring it starts
 a new session from conversation context, not from the deleted recovery archive.
 
 Interrupt turn keeps the environment and session available for further prompts.
@@ -1543,7 +1543,7 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `POST /sessions/{id}/read-receipt` | Terminal authentication required. JSON fields `client_id`, `workspace_id`, and `through`; returns `{"ordinal":N}`. See [notifications](/notifications/). |
 | `GET /profiles/login-errors` | Returns profile login errors. |
 | `GET /profiles/{id}/subagent-options` | Optional `model` query; returns sub-agent model and effort options for a profile. |
-| `GET /wiki/search` | Optional `q` and `limit`; returns a SessionWiki search page. |
+| `GET /wiki/search` | Optional `q` and `limit`; returns a history index search page. |
 | `POST /wiki/sync` | Requests index synchronization and returns sync status. |
 | `GET /wiki/sync/watch` | Required `epoch` and `after` query parameters; waits for and returns sync status. |
 | `GET /wiki/sessions/{id}` | Returns indexed session information, or 404. |

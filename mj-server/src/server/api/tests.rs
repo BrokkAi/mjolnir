@@ -73,17 +73,17 @@ async fn wiki_backend_failures_are_not_retryable_shutdowns() {
         (
             "GET",
             "/api/v1/wiki/search?q=needle",
-            "SessionWiki search failed: SessionWiki search is unavailable",
+            "session history search failed: session history search is unavailable",
         ),
         (
             "POST",
             "/api/v1/wiki/sync",
-            "SessionWiki sync failed: SessionWiki sync is unavailable",
+            "session history sync failed: session history sync is unavailable",
         ),
         (
             "GET",
             "/api/v1/wiki/sync/watch?epoch=fixture&after=0",
-            "SessionWiki sync watch failed: SessionWiki sync is unavailable",
+            "session history sync watch failed: session history sync is unavailable",
         ),
     ] {
         let response = app

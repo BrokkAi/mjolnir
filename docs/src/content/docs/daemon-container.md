@@ -12,7 +12,7 @@ its own filesystem, and one named data volume mounted at `/var/lib/mjolnir`.
 It does not mount your home directory, project checkouts, or the host's data
 directories unless you ask for them in `[daemon] mounts`. Everything Mjolnir
 owns — the session database, configuration, harness homes, caches,
-checkpoints, and SessionWiki index — lives in that volume.
+checkpoints, and history index — lives in that volume.
 
 ## Enable it
 

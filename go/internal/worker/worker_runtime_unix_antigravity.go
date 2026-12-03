@@ -280,6 +280,9 @@ func (m *AntigravityTaskMonitor) refresh(ctx context.Context, relay *RelayCell, 
 // flight, not before an error's backoff ends, and only every
 // antigravityTaskIdlePollInterval while the task state is settled idle.
 func (m *AntigravityTaskMonitor) startPeriodicPoll(relay *RelayCell) error {
+	// Every poll tick also closes the followers of abandoned scans that have
+	// finished, so they hold their connections at most one tick.
+	m.reapAbandoned()
 	if m.inFlight != nil {
 		return nil
 	}
@@ -361,7 +364,16 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 	hookEpoch := guard.AntigravityHookEpoch()
 	guard.Unlock()
 	task := core.SpawnBlocking(func() antigravityScan {
+		// A panic loses the follower to SpawnBlocking's recovery, so close
+		// its connections first, as Rust's unwinding drops it.
+		returned := false
+		defer func() {
+			if !returned {
+				follower.Close()
+			}
+		}()
 		snapshot, cursor, err := follower.RefreshPending()
+		returned = true
 		return antigravityScan{follower: follower, snapshot: snapshot, cursor: cursor, err: err}
 	})
 	m.inFlight = &inFlightAntigravityScan{

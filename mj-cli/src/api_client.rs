@@ -493,7 +493,7 @@ impl ApiClient {
     }
 
     /// One session, or `None` when the daemon knows no session with that id.
-    /// An id that names nothing here may still name a SessionWiki row.
+    /// An id that names nothing here may still name a session history row.
     pub(crate) async fn session_if_known(&self, session_id: &str) -> Result<Option<ApiSession>> {
         let request = self
             .http
@@ -505,7 +505,7 @@ impl ApiClient {
         }
     }
 
-    /// What the SessionWiki index knows about one row, or `None` when the
+    /// What the session history index knows about one row, or `None` when the
     /// index holds no session with that id.
     pub(crate) async fn wiki_session(
         &self,

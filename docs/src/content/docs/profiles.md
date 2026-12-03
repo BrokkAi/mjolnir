@@ -1338,7 +1338,7 @@ handoffs; see
   publishes no quota endpoint and its profile shows quota as unavailable. It
   reads permission rules from `opencode.json`; under configured approvals the
   Mjolnir guardian's hook also applies. Its sessions live in a SQLite
-  database, so native import and SessionWiki search do not list them, and it
+  database, so native import and history index search do not list them, and it
   never serves Mjolnir's delegation or utility inference.
 - DSH has no sandbox: commands run directly on the host, and only its file
   tools are confined to the workspace roots. Under configured approvals
@@ -1351,7 +1351,7 @@ handoffs; see
   roots and attached directories. Checkpoints keep the session's
   `sessions/<id>.json`, and a restore at a different workspace path rewrites
   the record's working directory so the session resumes. Native import and
-  SessionWiki search do not support DSH yet. A DSH session can use Mjolnir's
+  history index search do not support DSH yet. A DSH session can use Mjolnir's
   sub-agents, and a DSH profile can run them: it reads the delegation policy
   from its staged `AGENTS.md` and receives the `mj-agents` tools over ACP.
   DSH also has sub-agents of its own, so Native is offered. Mjolnir stages a

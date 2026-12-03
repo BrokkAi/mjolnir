@@ -412,7 +412,7 @@ After you verify the replacement, remove the failed session:
 mj destroy --session <old-id>
 ```
 
-Destroy indexes the conversation in SessionWiki before it removes the failed
+Destroy indexes the conversation in the history index before it removes the failed
 session's resources. See [What survives a failure](/durability/#what-survives-a-failure)
 for the surrounding guarantees.
 

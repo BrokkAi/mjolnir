@@ -310,7 +310,7 @@ pub fn label(key: &str) -> String {
         "daemon" => "Daemon",
         "mounts" => "Extra host directories",
         "runtime" => "Run in",
-        "sessionwiki" => "SessionWiki",
+        "sessionwiki" => "Session History",
         "archive_after_days" => "Archive after (days)",
         "subagents" => "Sub-agents",
         "primary" => "Primary and orchestrator",
@@ -1111,10 +1111,10 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
             "Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving."
         }
         "sessionwiki" => {
-            "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees."
+            "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts."
         }
         "archive_after_days" => {
-            "After this many days, indexed suspended sessions lose their checkpoint and attachments. Blank keeps all."
+            "Suspended sessions older than this are archived once indexed. Blank keeps every session."
         }
         "subagents" => {
             "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents."
