@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -143,6 +144,7 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "modules"),
 		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
@@ -192,6 +194,7 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "modules"),
 		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
@@ -204,6 +207,7 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
 		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "modules"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
 		filepath.Join(worktreeDir, "gitdir"),
@@ -382,6 +386,100 @@ func TestAPointerFileThatIsNotARegularFileIsSkippedWithoutBlocking(t *testing.T)
 	fifo(backlink)
 	if got := resolve([]string{repositories.worktree}); len(got) != 0 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestInitializedSubmodulesStayReadOnlyUnlessTheSessionWorksInOne(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	for _, name := range []string{"sub", "other", "libs/a", "libs/b"} {
+		source := filepath.Join(repositories.base, strings.ReplaceAll(name, "/", "-")+"-source")
+		if err := os.Mkdir(source, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		testSupportGit(source, "init", "-q", "-b", "main")
+		testSupportGit(source, "config", "user.name", "Sandbox Test")
+		testSupportGit(source, "config", "user.email", "sandbox@example.invalid")
+		testSupportGit(source, "commit", "-q", "--allow-empty", "-m", "base")
+		testSupportGit(repositories.clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, name)
+	}
+	modules := filepath.Join(gitDir, "modules")
+	stage := func(gitRoots []string) (map[string]any, []string) {
+		t.Helper()
+		sandbox := &gitHarnessSandbox{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
+		config := map[string]any{}
+		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+			t.Fatal(err)
+		}
+		codex := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
+		root := filepath.Join(repositories.base, "worker")
+		home := gitSandboxClaudeHome(t, root)
+		if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+			t.Fatal(err)
+		}
+		claude := gitSandboxClaudeDenials(t, home)
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatal(err)
+		}
+		return codex, claude
+	}
+	expectCodex := func(codex map[string]any, path, want string) {
+		t.Helper()
+		if codex[path] != want {
+			t.Fatalf("Codex %s: %v, want %s", path, codex[path], want)
+		}
+	}
+	expectClaude := func(claude []string, path string, denied bool) {
+		t.Helper()
+		if slices.Contains(claude, path) != denied {
+			t.Fatalf("Claude denyWrite %q: %s denied should be %v", claude, path, denied)
+		}
+	}
+
+	// The clone's submodules (initialized ones, and any a later `git
+	// submodule add` would create) cannot be reconfigured.
+	codex, claude := stage([]string{repositories.clone})
+	expectCodex(codex, modules, "read")
+	expectClaude(claude, modules, true)
+
+	// A session in one submodule works in its own directory only.
+	codex, claude = stage([]string{repositories.clone, filepath.Join(repositories.clone, "sub")})
+	expectCodex(codex, modules, "read")
+	expectCodex(codex, filepath.Join(modules, "sub"), "write")
+	expectCodex(codex, filepath.Join(modules, "sub/hooks"), "read")
+	expectCodex(codex, filepath.Join(modules, "sub/config"), "read")
+	expectClaude(claude, modules, false)
+	expectClaude(claude, filepath.Join(modules, "sub"), false)
+	expectClaude(claude, filepath.Join(modules, "other"), true)
+	expectClaude(claude, filepath.Join(modules, "sub/hooks"), true)
+	// A slash-named sibling (`libs/b`) is not hidden behind `libs`.
+	expectClaude(claude, filepath.Join(modules, "libs"), true)
+
+	codex, claude = stage([]string{repositories.clone, filepath.Join(repositories.clone, "libs/a")})
+	expectCodex(codex, filepath.Join(modules, "libs/a"), "write")
+	expectClaude(claude, filepath.Join(modules, "libs/b"), true)
+	expectClaude(claude, filepath.Join(modules, "sub"), true)
+	expectClaude(claude, filepath.Join(modules, "libs"), false)
+	expectClaude(claude, filepath.Join(modules, "libs/a"), false)
+	expectClaude(claude, filepath.Join(modules, "libs/a/hooks"), true)
+}
+
+func TestARootThatIsASymlinkIsResolvedWhereItLeads(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	alias := filepath.Join(repositories.base, "alias")
+	if err := os.Symlink(filepath.Join(repositories.worktree, "crates/foo"), alias); err != nil {
+		t.Fatal(err)
+	}
+
+	targets := resolveGitSandboxTargets([]string{alias}, []string{alias})
+
+	want := []gitSandboxTarget{{
+		gitDir:     filepath.Join(repositories.clone, ".git/worktrees/linked"),
+		commonDir:  filepath.Join(repositories.clone, ".git"),
+		isWorktree: true,
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("%+v, want %+v", targets, want)
 	}
 }
 

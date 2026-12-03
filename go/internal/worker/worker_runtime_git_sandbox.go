@@ -152,10 +152,13 @@ func (g *gitAccess) codex() map[string]string {
 	for _, commonDir := range g.commonDirs() {
 		// The common directory's `config.worktree` configures the primary
 		// working tree.
+		// `modules` holds initialized submodules' hooks and configuration;
+		// a submodule the session works in is granted back inside it.
 		read = append(read,
 			filepath.Join(commonDir, "hooks"),
 			filepath.Join(commonDir, "config"),
 			filepath.Join(commonDir, "config.worktree"),
+			filepath.Join(commonDir, "modules"),
 		)
 		present(filepath.Join(commonDir, "config.lock"))
 		if slices.Contains(g.clones, commonDir) {
@@ -180,6 +183,44 @@ func (g *gitAccess) codex() map[string]string {
 	return access
 }
 
+// gitSandboxStartsWith is Rust's Path::starts_with: base is a component
+// prefix of path.
+func gitSandboxStartsWith(path, base string) bool {
+	_, ok := workerRuntimeStripPrefix(path, base)
+	return ok
+}
+
+// denyModules denies `modules` whole, or, when the session works in a
+// submodule inside it, everything around that submodule, so the grant of
+// its own directory cannot reach another's hooks or configuration. A
+// submodule named with a slash (`libs/foo`) lives in `modules/libs/foo`, so
+// every directory on the way to the one in use is walked, siblings
+// included.
+func (g *gitAccess) denyModules(modules string, deny *[]string) {
+	if !slices.ContainsFunc(g.own, func(own string) bool { return gitSandboxStartsWith(own, modules) }) {
+		*deny = gitSandboxSetInsert(*deny, modules)
+		return
+	}
+	entries, err := os.ReadDir(modules)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		path := filepath.Join(modules, entry.Name())
+		isSymlink := entry.Type()&fs.ModeSymlink != 0
+		if isSymlink || !slices.ContainsFunc(g.own, func(own string) bool { return gitSandboxStartsWith(own, path) }) {
+			*deny = gitSandboxSetInsert(*deny, path)
+		} else if !slices.Contains(g.own, path) {
+			// On the way to the submodule in use: deny what is around it,
+			// and the configuration this directory may not have yet.
+			for _, name := range []string{"hooks", "config", "config.lock", "config.worktree"} {
+				*deny = gitSandboxSetInsert(*deny, filepath.Join(path, name))
+			}
+			g.denyModules(path, deny)
+		}
+	}
+}
+
 // claudeDenials is the Claude `denyWrite` entries: hooks and configuration
 // everywhere, and the siblings of a worktree-only session whole (Claude
 // grants the common directory, so its own children are carved back out).
@@ -189,6 +230,7 @@ func (g *gitAccess) claudeDenials() []string {
 		for _, name := range []string{"hooks", "config", "config.lock", "config.worktree"} {
 			deny = gitSandboxSetInsert(deny, filepath.Join(commonDir, name))
 		}
+		g.denyModules(filepath.Join(commonDir, "modules"), &deny)
 		for _, other := range siblingWorktrees(commonDir, g.own) {
 			if slices.Contains(g.clones, commonDir) {
 				for _, name := range []string{"config.worktree", "commondir", "gitdir"} {
@@ -272,8 +314,11 @@ func resolveGitSandboxTargets(roots, approvedRoots []string) []gitSandboxTarget 
 		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			continue
 		}
+		// A root that is a symlink works where it leads, so walk up from
+		// there.
+		physical := gitSandboxCanonical(root)
 		var dotgit, base string
-		for _, ancestor := range gitSandboxAncestors(root) {
+		for _, ancestor := range gitSandboxAncestors(physical) {
 			candidate := filepath.Join(ancestor, ".git")
 			if _, err := os.Stat(candidate); err == nil {
 				dotgit, base = candidate, ancestor
@@ -343,8 +388,7 @@ func isCommonDirectory(directory string) bool {
 // compared by component as Rust's Path::starts_with does.
 func gitSandboxInside(approved []string, directory string) bool {
 	return slices.ContainsFunc(approved, func(root string) bool {
-		_, ok := workerRuntimeStripPrefix(directory, root)
-		return ok
+		return gitSandboxStartsWith(directory, root)
 	})
 }
 
