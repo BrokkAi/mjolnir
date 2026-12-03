@@ -77,6 +77,10 @@ type SessionUsageDialog struct {
 	// hiddenHours is how many of the oldest hours the last frame had no room
 	// to draw.
 	hiddenHours int
+	// hourAnchor is where a Shift range starts; hourCursor is the bar the
+	// last hour selection went to.
+	hourAnchor  *int64
+	hourCursor  *int64
 	selectedKey *UsageRow
 	rowKeys     []UsageRow
 	selectedRow int
@@ -117,6 +121,10 @@ func usageCloneQuery(query core.SessionUsageQuery) core.SessionUsageQuery {
 		hour := *query.HourStartMs
 		query.HourStartMs = &hour
 	}
+	if query.HourStartsMs != nil {
+		hours := slices.Clone(*query.HourStartsMs)
+		query.HourStartsMs = &hours
+	}
 	return query
 }
 
@@ -152,9 +160,10 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 }
 
 func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog SessionUsageDialog) DashboardAction {
-	// Arrow keys at either end of the graph repeat the selected hour; only a
-	// click on the selected bar goes back to all hours.
-	_, clicked := event.(tea.MouseMsg)
+	var modifiers tea.KeyMod
+	if mouse, ok := event.(tea.MouseMsg); ok {
+		modifiers = mouse.Mouse().Mod
+	}
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action := dialog.combo.Route(result.Action)
@@ -179,8 +188,12 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		case UsageControlProfile:
 			dialog.combo.Open(UsageControlProfile, profileIndex())
 		case UsageControlHours:
-			reload = dialog.query.HourStartMs != nil
+			hadSelection := dialog.query.HourStartsMs != nil
+			hadLegacyHour := dialog.query.HourStartMs != nil
+			dialog.query.HourStartsMs = nil
 			dialog.query.HourStartMs = nil
+			reload = hadSelection || hadLegacyHour
+			dialog.hourAnchor = nil
 		case UsageControlRefresh:
 			reload = true
 		}
@@ -195,15 +208,58 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		}
 	case chat.InteractionSelect[UsageControl]:
 		switch action.ID {
-		// Clicking the hour that is already shown goes back to all hours.
 		case UsageControlHours:
 			if position := dialog.hiddenHours + action.Index; position >= 0 && position < len(dialog.hours) {
 				hour := dialog.hours[position].StartMs
-				if clicked && dialog.query.HourStartMs != nil && *dialog.query.HourStartMs == hour {
-					dialog.query.HourStartMs = nil
-				} else {
-					dialog.query.HourStartMs = &hour
+				shift := modifiers.Contains(tea.ModShift)
+				ctrl := modifiers.Contains(tea.ModCtrl)
+				// The current selection, or every hour the graph shows.
+				current := func() []int64 {
+					if dialog.query.HourStartsMs != nil {
+						return slices.Clone(*dialog.query.HourStartsMs)
+					}
+					var every []int64
+					for _, bar := range dialog.hours {
+						every = append(every, bar.StartMs)
+					}
+					return every
 				}
+				var selected core.UsageHours
+				switch {
+				case shift:
+					if dialog.hourAnchor == nil {
+						anchor := hour
+						dialog.hourAnchor = &anchor
+					}
+					anchor := *dialog.hourAnchor
+					var hours []int64
+					if ctrl {
+						hours = current()
+					}
+					for _, bar := range dialog.hours {
+						if min(anchor, hour) <= bar.StartMs && bar.StartMs <= max(anchor, hour) {
+							hours = append(hours, bar.StartMs)
+						}
+					}
+					selected = core.NewUsageHours(hours...)
+				case ctrl:
+					anchor := hour
+					dialog.hourAnchor = &anchor
+					hours := core.NewUsageHours(current()...)
+					if index := slices.Index(hours, hour); index >= 0 {
+						selected = slices.Delete(hours, index, index+1)
+					} else {
+						selected = core.NewUsageHours(append(hours, hour)...)
+					}
+				default:
+					anchor := hour
+					dialog.hourAnchor = &anchor
+					selected = core.NewUsageHours(hour)
+				}
+				cursor := hour
+				dialog.hourCursor = &cursor
+				dialog.query.HourStartMs = nil
+				dialog.query.HourStartsMs = &selected
 				reload = true
 			}
 		case UsageControlRows:
@@ -400,8 +456,14 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		UsageControlSuspended,
 	)
 	window := "last 24 clock hours"
-	if dialog.query.HourStartMs != nil {
-		ms := *dialog.query.HourStartMs
+	switch hours := dialog.query.HourStartsMs; {
+	case hours == nil:
+	case len(*hours) == 0:
+		window = "no hours selected"
+	case len(*hours) > 1:
+		window = fmt.Sprintf("%d hours selected", len(*hours))
+	default:
+		ms := (*hours)[0]
 		zone := func(ms int64) time.Time { return time.UnixMilli(ms).In(displayZone()) }
 		window = fmt.Sprintf("%s–%s", zone(ms).Format("Mon Jan 2 15:04"), zone(ms+core.HourMs).Format("15:04"))
 	}
@@ -418,8 +480,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	// gap.
 	rowGap := ifCompact(1, 2)
 	hints := []string{
-		"Click a bar or ←/→ for an hour, Enter for all 24 · ░ unpriced models",
-		"Sub-agents included · profile filters turns · + partial · base rates",
+		"Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all",
+		"Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates",
 	}
 	shownHints := hints[ifCompact(1, 0):]
 	footerHeight := len(shownHints) + 1
@@ -671,11 +733,13 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 	hidden := len(dialog.hours) - shown
 	dialog.hiddenHours = hidden
 	hours := dialog.hours[hidden:]
-	selected := -1
-	if dialog.query.HourStartMs != nil {
-		selected = slices.IndexFunc(hours, func(hour core.HourlyUsage) bool { return hour.StartMs == *dialog.query.HourStartMs })
+	selected := func(hour core.HourlyUsage) bool {
+		return dialog.query.HourStartsMs != nil && slices.Contains(*dialog.query.HourStartsMs, hour.StartMs)
 	}
-	cursor := selected
+	cursor := -1
+	if dialog.hourCursor != nil {
+		cursor = slices.IndexFunc(hours, func(hour core.HourlyUsage) bool { return hour.StartMs == *dialog.hourCursor })
+	}
 	if cursor < 0 {
 		cursor = max(len(hours)-1, 0)
 	}
@@ -715,7 +779,7 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		}
 		spans := []chat.Span{chat.StyledSpan(fmt.Sprintf("%*s ", gutter-1, label), chat.Muted())}
 		levelBelow := (barRows - 1 - row) * 8
-		for index, hour := range hours {
+		for _, hour := range hours {
 			level := min(max(eighths(hour)-levelBelow, 0), 8)
 			glyph := ' '
 			switch {
@@ -726,7 +790,7 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 				glyph = blocks[level-1]
 			}
 			style := chat.Actionable()
-			if selected == index {
+			if selected(hour) {
 				style = chat.ActiveControl()
 			}
 			spans = append(spans, chat.StyledSpan(strings.Repeat(string(glyph), barWidth), style))
@@ -748,7 +812,7 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		local := time.UnixMilli(hours[index].StartMs).In(displayZone())
 		covers := func(bar int) bool { return bar >= 0 && bar >= index && bar < index+stride }
 		style := chat.Muted()
-		if covers(selected) {
+		if slices.ContainsFunc(hours[index:min(index+stride, len(hours))], selected) {
 			style = chat.ActiveControl()
 		}
 		if focused && covers(cursor) {
