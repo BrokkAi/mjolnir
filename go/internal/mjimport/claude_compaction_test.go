@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -149,6 +150,168 @@ func TestBedrockKeepsItsAWSFilesOutOfTheEmptyHomeAndOtherAuthDoesNot(t *testing.
 	token := claudeInheritedEnvironment(host, map[string]string{"ANTHROPIC_API_KEY": "key"})
 	if want := map[string]string{"PATH": "/bin"}; !maps.Equal(token, want) {
 		t.Fatalf("token profile inherits %v", token)
+	}
+}
+
+func claudeTestBedrock() map[string]string {
+	return map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+}
+
+func TestBedrockTakesTheHostsAWSIdentityOnlyWhenTheProfileNamesNone(t *testing.T) {
+	host := map[string]string{
+		"AWS_PROFILE":           "host-sso",
+		"AWS_DEFAULT_PROFILE":   "host-default",
+		"AWS_ACCESS_KEY_ID":     "host-key",
+		"AWS_SECRET_ACCESS_KEY": "host-secret",
+		"AWS_REGION":            "us-west-2",
+		"AWS_CA_BUNDLE":         "/host/ca.pem",
+	}
+
+	inherited := claudeInheritedEnvironment(host, claudeTestBedrock())
+	for _, name := range []string{
+		"AWS_PROFILE",
+		"AWS_DEFAULT_PROFILE",
+		"AWS_ACCESS_KEY_ID",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_REGION",
+		"AWS_CA_BUNDLE",
+	} {
+		if got, ok := inherited[name]; !ok || got != host[name] {
+			t.Fatalf("%s = %q %v", name, got, ok)
+		}
+	}
+
+	// A profile that picks its own named profile is not given the host's
+	// profile, default profile, or static keys.
+	named := claudeTestBedrock()
+	named["AWS_DEFAULT_PROFILE"] = "profile-default"
+	inherited = claudeInheritedEnvironment(host, named)
+	for _, name := range []string{
+		"AWS_PROFILE",
+		"AWS_DEFAULT_PROFILE",
+		"AWS_ACCESS_KEY_ID",
+		"AWS_SECRET_ACCESS_KEY",
+	} {
+		if _, ok := inherited[name]; ok {
+			t.Fatalf("%s was mixed in", name)
+		}
+	}
+	if inherited["AWS_REGION"] != "us-west-2" {
+		t.Fatalf("AWS_REGION %q", inherited["AWS_REGION"])
+	}
+
+	// Static keys in the profile outrank the host's profile as well.
+	keyed := claudeTestBedrock()
+	keyed["AWS_BEARER_TOKEN_BEDROCK"] = "profile-token"
+	if _, ok := claudeInheritedEnvironment(host, keyed)["AWS_PROFILE"]; ok {
+		t.Fatal("AWS_PROFILE was mixed into a keyed profile")
+	}
+
+	// A profile that does not use Bedrock gets no AWS variable at all.
+	if inherited := claudeInheritedEnvironment(host, map[string]string{"ANTHROPIC_API_KEY": "key"}); len(inherited) != 0 {
+		t.Fatalf("an API-key profile inherits %v", inherited)
+	}
+}
+
+func TestVertexFindsTheHostsApplicationDefaultCredentialsAndAPIKeyProfilesGetNone(t *testing.T) {
+	home := t.TempDir()
+	gcloud := filepath.Join(home, ".config/gcloud")
+	if err := os.MkdirAll(gcloud, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gcloud, "application_default_credentials.json"), []byte("{}"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	host := map[string]string{
+		"HOME":                 home,
+		"CLOUD_ML_REGION":      "us-east5",
+		"GOOGLE_CLOUD_PROJECT": "host-project",
+		"AZURE_TENANT_ID":      "tenant",
+	}
+	vertex := map[string]string{
+		"CLAUDE_CODE_USE_VERTEX": "1",
+		"GOOGLE_CLOUD_PROJECT":   "profile-project",
+	}
+
+	inherited := claudeInheritedEnvironment(host, vertex)
+
+	if want := core.Join(gcloud, "application_default_credentials.json"); inherited["GOOGLE_APPLICATION_CREDENTIALS"] != want {
+		t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS %q, want %q", inherited["GOOGLE_APPLICATION_CREDENTIALS"], want)
+	}
+	if inherited["CLOUD_ML_REGION"] != "us-east5" {
+		t.Fatalf("CLOUD_ML_REGION %q", inherited["CLOUD_ML_REGION"])
+	}
+	if _, ok := inherited["GOOGLE_CLOUD_PROJECT"]; ok {
+		t.Fatal("the profile's own project wins")
+	}
+	if _, ok := inherited["HOME"]; ok {
+		t.Fatal("the host HOME leaked")
+	}
+
+	// An explicit variable on the host names the file, whatever exists.
+	explicit := maps.Clone(host)
+	explicit["GOOGLE_APPLICATION_CREDENTIALS"] = "/host/adc.json"
+	// A file that does not exist is not forwarded.
+	if _, ok := claudeInheritedEnvironment(explicit, vertex)["GOOGLE_APPLICATION_CREDENTIALS"]; ok {
+		t.Fatal("a missing credentials file was forwarded")
+	}
+
+	if inherited := claudeInheritedEnvironment(host, map[string]string{"ANTHROPIC_API_KEY": "key"}); len(inherited) != 0 {
+		t.Fatalf("an API-key profile inherits %v", inherited)
+	}
+}
+
+func TestBedrockSSOTokensAreCopiedIntoTheSandboxAndTheHostsCacheIsLeftAlone(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".aws/sso/cache")
+	if err := os.MkdirAll(cache, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "token.json"), []byte(`{"accessToken":"sso"}`), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("/etc/hostname", filepath.Join(cache, "link.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := map[string]string{"HOME": home}
+
+	source, ok := claudeSSOCacheSource(host, claudeTestBedrock())
+	if !ok || source != core.Join(core.Join(core.Join(home, ".aws"), "sso"), "cache") {
+		t.Fatalf("source %q %v", source, ok)
+	}
+	if _, ok := claudeSSOCacheSource(host, map[string]string{"ANTHROPIC_API_KEY": "key"}); ok {
+		t.Fatal("an API-key profile gets the SSO cache")
+	}
+
+	sandbox, err := claudeStageSandbox(claudeAuthEnvironment, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sandbox.remove()
+	staged := filepath.Join(sandbox.directory("home"), ".aws/sso/cache")
+	token, err := os.ReadFile(filepath.Join(staged, "token.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(token) != `{"accessToken":"sso"}` {
+		t.Fatalf("token %q", token)
+	}
+	if _, err := os.Stat(filepath.Join(staged, "link.json")); err == nil {
+		t.Fatal("symlinks are not followed")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(staged, "token.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("mode %o", mode)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cache, "token.json")); err != nil {
+		t.Fatal(err)
 	}
 }
 

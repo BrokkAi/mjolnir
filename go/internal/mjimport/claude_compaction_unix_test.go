@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -322,14 +323,105 @@ func TestCancellationStopsTheCLIProcessGroupAndReachesTheCallerAsAnError(t *test
 	case <-time.After(time.Until(deadline)):
 		t.Fatal("cancellation must not wait for the CLI's sleep")
 	}
+	claudeWaitUntilGone(t, pids)
+}
+
+// claudeProcessIsRunning is whether a process is still running. An orphan
+// in a PID namespace can stay a zombie for a while; it is gone for this
+// purpose.
+func claudeProcessIsRunning(pid int) bool {
+	if runtime.GOOS == "linux" {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		// The comm field can contain spaces and parentheses; the state is
+		// the first letter after the last ')'.
+		end := strings.LastIndexByte(string(stat), ')')
+		if end < 0 {
+			return false
+		}
+		fields := strings.Fields(string(stat[end+1:]))
+		return len(fields) != 0 && fields[0][0] != 'Z'
+	}
+	// Signal 0 is an existence probe that sends no signal.
+	return syscall.Kill(pid, 0) == nil
+}
+
+func claudeWaitUntilGone(t *testing.T, pids []int) {
+	t.Helper()
 	for _, pid := range pids {
-		processDeadline := time.Now().Add(10 * time.Second)
-		for syscall.Kill(pid, 0) == nil {
-			if time.Now().After(processDeadline) {
+		deadline := time.Now().Add(10 * time.Second)
+		for claudeProcessIsRunning(pid) {
+			if time.Now().After(deadline) {
 				t.Fatalf("process %d survived", pid)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+func claudeRecordedPids(t *testing.T, path string) []int {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids []int
+	for _, field := range strings.Fields(string(body)) {
+		if pid, err := strconv.Atoi(field); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func TestAStalledCLIIsKilledAtTheRequestTimeoutAndTheNextProfileAnswers(t *testing.T) {
+	fixture := newClaudeStubFixture(t)
+	backend := fixture.backend([]claudeCandidate{
+		fixture.candidate("stalled", "hang", claudeAuthEnvironment),
+		fixture.candidate("next", "echo", claudeAuthEnvironment),
+	}, context.Background())
+	// Long enough for the stub shell to start and record its pids.
+	backend.requestTimeout = 2 * time.Second
+
+	type outcome struct {
+		summary string
+		err     error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		summary, err := backend.Compact(context.Background(), "page")
+		result <- outcome{summary, err}
+	}()
+	var got outcome
+	select {
+	case got = <-result:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the timeout must end the stalled request")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+
+	if got.summary != "summary from next" {
+		t.Fatalf("summary %q", got.summary)
+	}
+	pids := claudeRecordedPids(t, filepath.Join(fixture.root, "records/hang_pids"))
+	if len(pids) != 2 {
+		t.Fatalf("pids %v", pids)
+	}
+	claudeWaitUntilGone(t, pids)
+	// The stalled profile is retired for the rest of the compaction.
+	summary, err := backend.Compact(context.Background(), "again")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary != "summary from next" {
+		t.Fatalf("summary %q", summary)
+	}
+	if runs := strings.Count(fixture.record("stalled", "runs"), "\n"); runs != 1 {
+		t.Fatalf("stalled ran %d times", runs)
 	}
 }
 

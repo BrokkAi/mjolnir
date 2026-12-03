@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -75,9 +77,94 @@ var claudeInheritedHostVariables = []string{
 	"WINDIR",
 }
 
-// claudeBedrockHostVariables are host variables only a Bedrock profile
-// reads, to find its AWS files.
-var claudeBedrockHostVariables = []string{"HOME", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"}
+// claudeCloudHostVariables are host variables a request reads only for a
+// cloud profile (see claudeCloudEnvironment); an OAuth or API-key profile
+// gets none of them.
+var claudeCloudHostVariables = []string{
+	"HOME",
+	"XDG_CONFIG_HOME",
+	"CLOUDSDK_CONFIG",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"CLOUD_ML_REGION",
+	"ANTHROPIC_VERTEX_PROJECT_ID",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_QUOTA_PROJECT",
+	"AWS_SHARED_CREDENTIALS_FILE",
+	"AWS_CONFIG_FILE",
+	"AWS_PROFILE",
+	"AWS_DEFAULT_PROFILE",
+	"AWS_REGION",
+	"AWS_DEFAULT_REGION",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AWS_BEARER_TOKEN_BEDROCK",
+	"AWS_ROLE_ARN",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+	"AWS_EC2_METADATA_DISABLED",
+	"AWS_CA_BUNDLE",
+	"AWS_STS_REGIONAL_ENDPOINTS",
+	"AZURE_TENANT_ID",
+	"AZURE_CLIENT_ID",
+	"AZURE_CLIENT_SECRET",
+	"AZURE_FEDERATED_TOKEN_FILE",
+	"AZURE_AUTHORITY_HOST",
+	"ANTHROPIC_FOUNDRY_API_KEY",
+	"ANTHROPIC_FOUNDRY_RESOURCE",
+	"ANTHROPIC_FOUNDRY_BASE_URL",
+}
+
+// claudeAWSIdentityVariables are the AWS variables that decide who a
+// request runs as. A profile that sets any of them keeps its own identity:
+// the host's are not mixed in.
+var claudeAWSIdentityVariables = []string{
+	"AWS_PROFILE",
+	"AWS_DEFAULT_PROFILE",
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AWS_BEARER_TOKEN_BEDROCK",
+	"AWS_ROLE_ARN",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+}
+
+// claudeAWSSettingVariables are the other AWS settings a Bedrock request
+// takes from the host unless the profile sets them.
+var claudeAWSSettingVariables = []string{
+	"AWS_REGION",
+	"AWS_DEFAULT_REGION",
+	"AWS_EC2_METADATA_DISABLED",
+	"AWS_CA_BUNDLE",
+	"AWS_STS_REGIONAL_ENDPOINTS",
+}
+
+// claudeExternalProviderVariables are the Vertex and Foundry settings taken
+// from the host unless the profile sets them.
+var claudeExternalProviderVariables = []string{
+	"CLOUD_ML_REGION",
+	"ANTHROPIC_VERTEX_PROJECT_ID",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_QUOTA_PROJECT",
+	"CLOUDSDK_CONFIG",
+	"AZURE_TENANT_ID",
+	"AZURE_CLIENT_ID",
+	"AZURE_CLIENT_SECRET",
+	"AZURE_FEDERATED_TOKEN_FILE",
+	"AZURE_AUTHORITY_HOST",
+	"ANTHROPIC_FOUNDRY_API_KEY",
+	"ANTHROPIC_FOUNDRY_RESOURCE",
+	"ANTHROPIC_FOUNDRY_BASE_URL",
+}
+
+// claudeRequestTimeout is how long one request may run. This is the
+// per-request progress timeout UtilityCompactionBackend already gets through
+// anvilclient, so a stalled CLI fails over like a stalled API call does
+// instead of holding a handoff.
+const claudeRequestTimeout = time.Duration(anvilclient.DefaultIdleChunkTimeoutSecs) * time.Second
 
 // claudeAuth is how a candidate profile authenticates the CLI: through the
 // profile's own environment (a key, token, or cloud credentials the CLI
@@ -119,7 +206,8 @@ type ClaudePrintCompactionBackend struct {
 	mu       sync.RWMutex
 	disabled map[int]struct{}
 	// ctx is the compaction's cancellation (Rust: its CancellationToken).
-	ctx context.Context
+	ctx            context.Context
+	requestTimeout time.Duration
 	// installation holds the install lease until the compaction ends
 	// (Close).
 	installation *harnessinstall.Located
@@ -234,8 +322,9 @@ func claudePrepareAuth(ctx context.Context, profile *core.HarnessProfile, enviro
 }
 
 // claudeInheritedEnvironment is the variables a request inherits from
-// host, with Bedrock's credential files named explicitly: the request runs
-// with an empty `HOME`, which would hide `~/.aws`.
+// host: the allowlisted ones, and for a cloud profile the credentials its
+// provider reads from the host, since the request runs with an empty `HOME`
+// that would hide `~/.aws` and `~/.config`.
 func claudeInheritedEnvironment(host map[string]string, profileEnvironment map[string]string) map[string]string {
 	inherited := map[string]string{}
 	for name, value := range host {
@@ -243,32 +332,103 @@ func claudeInheritedEnvironment(host map[string]string, profileEnvironment map[s
 			inherited[name] = value
 		}
 	}
-	if auth, ok := core.ClaudeEnvironmentAuthFrom(profileEnvironment); ok && auth.Kind == core.ClaudeEnvironmentAuthBedrock {
-		awsHome := ""
-		if home := host["HOME"]; home != "" {
-			awsHome = core.Join(home, ".aws")
+	for name, value := range claudeCloudEnvironment(host, profileEnvironment) {
+		inherited[name] = value
+	}
+	return inherited
+}
+
+// claudeHostFile is path under the directory the host variable relativeTo
+// names, when that variable is set and non-empty and the path is a file.
+func claudeHostFile(host map[string]string, relativeTo string, path string) (string, bool) {
+	base := host[relativeTo]
+	if base == "" {
+		return "", false
+	}
+	joined := core.Join(base, path)
+	return joined, claudeIsFile(joined)
+}
+
+// claudeCloudEnvironment is what a Bedrock, Vertex, or Foundry profile needs
+// from the host and does not set itself. Anything the profile sets wins,
+// and a profile that names an AWS identity keeps it whole.
+func claudeCloudEnvironment(host map[string]string, profile map[string]string) map[string]string {
+	forwarded := map[string]string{}
+	forward := func(name string, value string) {
+		if _, set := profile[name]; !set {
+			forwarded[name] = value
+		}
+	}
+	auth, ok := core.ClaudeEnvironmentAuthFrom(profile)
+	switch {
+	case ok && auth.Kind == core.ClaudeEnvironmentAuthBedrock:
+		ownIdentity := false
+		for _, name := range claudeAWSIdentityVariables {
+			if _, set := profile[name]; set {
+				ownIdentity = true
+			}
+		}
+		var names []string
+		if !ownIdentity {
+			names = append(names, claudeAWSIdentityVariables...)
+		}
+		names = append(names, claudeAWSSettingVariables...)
+		for _, name := range names {
+			if value, set := host[name]; set {
+				forward(name, value)
+			}
 		}
 		for _, entry := range [][2]string{
 			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
 			{"AWS_CONFIG_FILE", "config"},
 		} {
 			name, file := entry[0], entry[1]
-			if _, ok := profileEnvironment[name]; ok {
-				continue
-			}
-			path, ok := host[name]
-			if !ok {
-				if awsHome == "" {
+			path, set := host[name]
+			if !set {
+				if path, set = claudeHostFile(host, "HOME", ".aws/"+file); !set {
 					continue
 				}
-				path = core.Join(awsHome, file)
 			}
 			if claudeIsFile(path) {
-				inherited[name] = path
+				forward(name, path)
 			}
 		}
+	case ok && auth.Kind == core.ClaudeEnvironmentAuthExternalProvider:
+		for _, name := range claudeExternalProviderVariables {
+			if value, set := host[name]; set {
+				forward(name, value)
+			}
+		}
+		adc, found := host["GOOGLE_APPLICATION_CREDENTIALS"]
+		if !found {
+			adc, found = claudeHostFile(host, "CLOUDSDK_CONFIG", "application_default_credentials.json")
+		}
+		if !found {
+			adc, found = claudeHostFile(host, "XDG_CONFIG_HOME", "gcloud/application_default_credentials.json")
+		}
+		if !found {
+			adc, found = claudeHostFile(host, "HOME", ".config/gcloud/application_default_credentials.json")
+		}
+		if found && claudeIsFile(adc) {
+			forward("GOOGLE_APPLICATION_CREDENTIALS", adc)
+		}
 	}
-	return inherited
+	return forwarded
+}
+
+// claudeSSOCacheSource is the host's AWS SSO token cache, for a Bedrock
+// profile. The request's empty `HOME` hides it otherwise.
+func claudeSSOCacheSource(host map[string]string, profile map[string]string) (string, bool) {
+	if auth, ok := core.ClaudeEnvironmentAuthFrom(profile); !ok || auth.Kind != core.ClaudeEnvironmentAuthBedrock {
+		return "", false
+	}
+	home := host["HOME"]
+	if home == "" {
+		return "", false
+	}
+	cache := core.Join(core.Join(core.Join(home, ".aws"), "sso"), "cache")
+	info, err := os.Stat(cache)
+	return cache, err == nil && info.IsDir()
 }
 
 // claudeIsFile is Rust's Path::is_file: the path, links followed, is a
@@ -419,7 +579,7 @@ func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[s
 	// out of this object.
 	kept := map[string]string{}
 	for name, value := range host {
-		if slices.Contains(claudeInheritedHostVariables, name) || slices.Contains(claudeBedrockHostVariables, name) {
+		if slices.Contains(claudeInheritedHostVariables, name) || slices.Contains(claudeCloudHostVariables, name) {
 			kept[name] = value
 		}
 	}
@@ -430,6 +590,7 @@ func newClaudePrintCompactionBackend(ctx context.Context, cli string, host map[s
 		candidates:         candidates,
 		disabled:           map[int]struct{}{},
 		ctx:                ctx,
+		requestTimeout:     claudeRequestTimeout,
 		installation:       installation,
 	}
 }
@@ -490,7 +651,11 @@ func (b *ClaudePrintCompactionBackend) invocationEnvironment(candidate *claudeCa
 // run is one CLI run for one candidate, in a home and working directory
 // made for this request alone, so concurrent pages share nothing.
 func (b *ClaudePrintCompactionBackend) run(ctx context.Context, candidate *claudeCandidate, prompt string) (string, error) {
-	sandbox, err := claudeStageSandbox(candidate.auth)
+	ssoCache, hasSSOCache := claudeSSOCacheSource(b.host, candidate.environment)
+	if !hasSSOCache {
+		ssoCache = ""
+	}
+	sandbox, err := claudeStageSandbox(candidate.auth, ssoCache)
 	if err != nil {
 		return "", err
 	}
@@ -525,11 +690,18 @@ func (b *ClaudePrintCompactionBackend) run(ctx context.Context, candidate *claud
 	// environment only when Env is nil.
 	command.Env = claudeEnvironmentList(environment)
 	command.Dir = sandbox.directory("cwd")
-	output, err := core.CaptureWithInput(ctx, command, []byte(prompt))
-	if ctx.Err() != nil {
+	// Ending the capture on a timeout or cancellation kills the CLI's
+	// process group.
+	requestCtx, stop := context.WithTimeout(ctx, b.requestTimeout)
+	defer stop()
+	output, err := core.CaptureWithInput(requestCtx, command, []byte(prompt))
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
 		return "", errors.New("Claude print-mode compaction cancelled")
-	}
-	if err != nil {
+	case requestCtx.Err() != nil:
+		return "", fmt.Errorf("Claude Code did not finish within %s", anvilclient.DurationDebug(b.requestTimeout))
+	default:
 		return "", fmt.Errorf("run Claude Code in print mode: %w", err)
 	}
 	stdout := strings.TrimSpace(core.LossyUTF8(output.Stdout))
@@ -607,7 +779,9 @@ func (s *claudeSandbox) environment() map[string]string {
 	}
 }
 
-func claudeStageSandbox(auth claudeAuth) (*claudeSandbox, error) {
+// claudeStageSandbox makes one request's directories, with the login copy
+// and, when ssoCache names one, a copy of the host's AWS SSO token cache.
+func claudeStageSandbox(auth claudeAuth, ssoCache string) (*claudeSandbox, error) {
 	root, err := os.MkdirTemp("", "mj-claude-compaction-")
 	if err != nil {
 		return nil, fmt.Errorf("create the Claude print-mode sandbox: %w", err)
@@ -626,7 +800,71 @@ func claudeStageSandbox(auth claudeAuth) (*claudeSandbox, error) {
 			return nil, err
 		}
 	}
+	if ssoCache != "" {
+		if err := claudeCopySSOCache(ssoCache, core.Join(root, "home/.aws/sso/cache")); err != nil {
+			sandbox.remove()
+			return nil, fmt.Errorf("stage the AWS SSO token cache: %w", err)
+		}
+	}
 	return sandbox, nil
+}
+
+// claudeCopySSOCache copies the regular files of the host's SSO token cache,
+// so the AWS SDK finds them under the request's own `HOME`. The host's
+// cache is neither exposed nor written; a token the SDK refreshes is
+// refreshed in the copy.
+func claudeCopySSOCache(source string, destination string) error {
+	if err := os.MkdirAll(destination, 0o777); err != nil {
+		return fmt.Errorf("create %s: %w", destination, err)
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", source, err)
+	}
+	for _, entry := range entries {
+		// A symlink could point anywhere; only the cache's own files are
+		// copied.
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		from := core.Join(source, entry.Name())
+		target := core.Join(destination, entry.Name())
+		if err := claudeCopyFile(from, target); err != nil {
+			return fmt.Errorf("copy %s: %w", from, err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(target, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// claudeCopyFile is fs::copy: the contents and permissions of source,
+// written over destination.
+func claudeCopyFile(source string, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if err := output.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(destination, info.Mode().Perm())
 }
 
 func (b *ClaudePrintCompactionBackend) isDisabled(index int) bool {

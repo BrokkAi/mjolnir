@@ -156,7 +156,13 @@ func TestCaptureWithInputCancellationKillsItsProcessGroup(t *testing.T) {
 		t.Fatal("the cancelled capture did not return")
 	}
 	for _, pid := range pids {
-		for syscall.Kill(pid, 0) == nil {
+		// An orphan in a PID namespace can stay a zombie for a while; it is
+		// dead for this purpose.
+		for {
+			state, present := detachedTestProcessState(uint32(pid))
+			if !present || state == 'Z' {
+				break
+			}
 			if time.Now().After(deadline) {
 				t.Fatalf("process %d survived", pid)
 			}
