@@ -1421,7 +1421,7 @@ pub(crate) fn render(
         (inner.width / 2).min(31)
     };
     let profile_offset = if stacked { 0 } else { provider_width };
-    let filters = [
+    let mut filters = [
         (
             UsageControl::Provider,
             "Provider",
@@ -1815,7 +1815,8 @@ pub(crate) fn render(
         ],
         &mut form,
     );
-    // Dropdown popups draw last so they own the cells and pointer surface beneath them.
+    // Draw the open menu last, including over the other field when stacked.
+    filters.sort_by_key(|(_, _, _, _, _, _, expanded)| *expanded);
     for (control, label, field, options, value, selected, expanded) in filters {
         let options: Vec<_> = options.into_iter().map(Line::raw).collect();
         ComboBox::render(
