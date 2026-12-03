@@ -6307,6 +6307,104 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	}
 }
 
+// Hard-won: #1704: cross-harness Move left the old harness's model in the worker journal
+func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
+	temp := t.TempDir()
+	pair := func(model, effort *string) core.AcceptedSessionConfig {
+		return core.AcceptedSessionConfig{Model: model, Effort: effort}
+	}
+	record := func(relay *DurableRelay, key, value string) {
+		t.Helper()
+		_, err := relay.RecordObservation(core.RelayObservationConfigurationUpdated{Key: key, Value: value})
+		runtimeRelayMust(t, err)
+	}
+	shared := func(relay *DurableRelay) core.AcceptedSessionConfig {
+		value, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		return *value
+	}
+	setShared := func(relay *DurableRelay, value core.AcceptedSessionConfig) {
+		current, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		*current = value
+	}
+	expect := func(got, want core.AcceptedSessionConfig) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("accepted %s, want %s", runtimeRelayAcceptedText(got), runtimeRelayAcceptedText(want))
+		}
+	}
+	open := func() *DurableRelay { return runtimeRelayOpen(t, temp, "1.0.0") }
+	// Worker start: adopt the committed launch, then seed the shared view.
+	start := func(relay *DurableRelay, launch *core.WorkerLaunchConfig, thread string) core.AcceptedSessionConfig {
+		t.Helper()
+		runtimeRelayMust(t, relay.AdoptLaunch(launch))
+		accepted := acceptedConfigForBoot(launch, relay, &thread)
+		setShared(relay, accepted)
+		return accepted
+	}
+	text := runtimeRelayString
+
+	launch := launchConfig("/var/lib/hel/profiles/session")
+	launch.Harness = core.HarnessKindAntigravity
+	relay := open()
+	start(relay, &launch, "gemini-thread")
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	setShared(relay, pair(text("gemini-4-neon"), text("high")))
+
+	// A reload that names a new initial model supersedes only the model, in
+	// the journal and in the running worker's view.
+	launch.InitialModel = text("gemini-next")
+	runtimeRelayMust(t, relay.AdoptLaunch(&launch))
+	expect(shared(relay), pair(nil, text("high")))
+	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")), pair(nil, text("high")))
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	// A later launch that names no initial model keeps the accepted model.
+	launch.InitialModel = nil
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(text("gemini-4-neon"), text("high")))
+
+	// The live sequence: an in-place Move to Claude commits its launch, and
+	// the worker exits before adopting it. The next start settles it.
+	launch.Harness = core.HarnessKindClaude
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(nil, nil))
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "claude-thread"), pair(nil, nil))
+
+	// A parked Move that discards the native thread boots without the pair;
+	// committing the Move retires it for every later start too.
+	record(relay, "model", "opus")
+	record(relay, "effort", "xhigh")
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&core.ParkedMoveLaunch{
+		OperationID:            "parked-move",
+		DiscardNativeSessionID: text("claude-thread"),
+		PromptContext:          nil,
+		DiscardQueuedPrompts:   false,
+		QuotaContinuation:      nil,
+	}))
+	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "destination-thread"), pair(nil, nil))
+}
+
+// runtimeRelayAcceptedText renders an accepted pair for a failure message.
+func runtimeRelayAcceptedText(value core.AcceptedSessionConfig) string {
+	text := func(field *string) string {
+		if field == nil {
+			return "None"
+		}
+		return *field
+	}
+	return "model=" + text(value.Model) + " effort=" + text(value.Effort)
+}
+
 func TestAQueuedPromptKeepsTheUnusedCodexThreadEligibleForReplacement(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayOpen(t, temp, "1.0.0")

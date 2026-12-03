@@ -19,7 +19,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -860,7 +859,7 @@ func superviseGPU(ctx context.Context, inner *inner, root string, options prepar
 			if !ok {
 				return nil, nil
 			}
-			directory, err := prepare(preparationCtx, filepath.Join(root, "github-student"),
+			directory, err := prepare(preparationCtx, core.DataLayoutAt(root).GithubStudentDir(),
 				options.modelManifest.selected(device == StudentDeviceCoreML), options.modelBase, client)
 			if err != nil {
 				return nil, err
@@ -934,12 +933,12 @@ func supervisePrepare(ctx context.Context, inner *inner, root string, options pr
 			err := tryJoinAll(ctx, []func(ctx context.Context) error{
 				func(ctx context.Context) error {
 					var err error
-					directory, err = prepare(ctx, filepath.Join(root, "github-student"), options.modelManifest.selected(false), options.modelBase, client)
+					directory, err = prepare(ctx, core.DataLayoutAt(root).GithubStudentDir(), options.modelManifest.selected(false), options.modelBase, client)
 					return err
 				},
 				func(ctx context.Context) error {
 					var err error
-					runtimeLibrary, err = prepareSelected(ctx, filepath.Join(root, "github-student-native"), useGPU, inner.notice, client)
+					runtimeLibrary, err = prepareSelected(ctx, core.DataLayoutAt(root).GithubStudentNativeDir(), useGPU, inner.notice, client)
 					return err
 				},
 			})

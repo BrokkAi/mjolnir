@@ -1470,6 +1470,9 @@ func (d *DashboardState) markAllRead() DashboardAction {
 			receipts = append(receipts, client.DaemonPair[string, uint64]{First: sessionID, Second: *through})
 		}
 	}
+	if len(receipts) != 0 {
+		d.refreshNotificationCards()
+	}
 	if len(receipts) == 0 {
 		d.SetNotice("No unread sessions in this workspace.")
 		return DashboardActionNone{}

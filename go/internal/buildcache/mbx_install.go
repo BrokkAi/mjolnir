@@ -1119,11 +1119,11 @@ func PinnedLinuxBinary(triple string, executor core.CommandExecutor) (string, er
 	}
 	// Keep the original verified cache layout for offline retries and other
 	// hosts.
-	destination := pathJoin(pathJoin(pathJoin(pathJoin(core.DataDir(), "mbx"), MbxVersion), triple), "mbx")
+	destination := pathJoin(pathJoin(pathJoin(core.CurrentDataLayout().MbxDir(), MbxVersion), triple), "mbx")
 	if info, err := os.Stat(destination); err == nil && info.Mode().IsRegular() {
 		return destination, nil
 	}
-	root := pathJoin(core.DataDir(), "mbx-download")
+	root := core.CurrentDataLayout().MbxDownloadDir()
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return "", fmt.Errorf("create mbx download staging root: %w", err)
 	}

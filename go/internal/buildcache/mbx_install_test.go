@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -361,7 +362,8 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 		local.Env = map[string]string{}
 	}
 	local.Env["HOME"] = e.home
-	local.Env["PATH"] = "/usr/bin:/bin"
+	local.Env["SHELL"] = "/bin/sh"
+	local.Env["PATH"] = filepath.Join(e.home, "bin") + ":/usr/bin:/bin"
 	local.Env["XDG_DATA_HOME"] = filepath.Join(e.home, "data")
 	if command.SSHGzipStdin {
 		var compressed bytes.Buffer
@@ -385,6 +387,20 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 	home := filepath.Join(temp, "remote home with quotes '")
 	if err := os.MkdirAll(home, 0o777); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		tools := filepath.Join(home, "bin")
+		if err := os.Mkdir(tools, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		core.InstallFakeCommand(tools, "uname",
+			"#!/bin/sh\ncase $1 in -sm) echo 'Linux x86_64';; -m) echo x86_64;; *) exit 1;; esac\n")
+		if runtime.GOOS == "darwin" {
+			// The simulated Linux host has flock; retain the real fd lock
+			// when running its shell script on a Mac without that utility.
+			core.InstallFakeCommand(tools, "flock",
+				"#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -x ] && [ \"$2\" = 9 ] || exit 1\nexec /usr/bin/python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n")
+		}
 	}
 	binary := filepath.Join(temp, "downloaded-mbx")
 	content := []byte("#!/bin/sh\ncase $1 in --version) echo 'mbx " + MbxVersion + "';; setup) touch \"$HOME/setup-ran\";; esac\n")
@@ -490,7 +506,7 @@ func TestVerifiedDownloadCacheSurvivesStagingCleanupAndSupportsOfflineRetry(t *t
 			Run()
 		return
 	}
-	destination := pathJoin(pathJoin(pathJoin(pathJoin(core.DataDir(), "mbx"), MbxVersion), "x86_64"), "mbx")
+	destination := pathJoin(pathJoin(pathJoin(core.CurrentDataLayout().MbxDir(), MbxVersion), "x86_64"), "mbx")
 	contents := []byte("recorded verified mbx executable")
 	if _, err := retainVerifiedDownload(destination, contents); err != nil {
 		t.Fatal(err)

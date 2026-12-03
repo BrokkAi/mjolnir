@@ -374,7 +374,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 					remediation := unreachable.Remediation
 					rejectedRuntimes = append(rejectedRuntimes, client.RejectedRuntime{
 						Kind:        "",
-						Label:       probe.MachineID,
+						Label:       probe.MachineID.String(),
 						Detail:      unreachable.Detail,
 						Remediation: &remediation,
 					})
@@ -459,7 +459,7 @@ func machineWithoutRuntimeNote(dashboard *DashboardState, dialog *SetupDialog, i
 	}
 	saved := false
 	if machine, err := setupValueMachine(setupValuePath(dialog.draft, "machines", id)); err == nil {
-		if configured, ok := dashboard.config.Get().Machines[id]; ok && setupMachineEqual(configured, machine) {
+		if configured, ok := dashboard.config.Get().Machines[core.MachineID(id)]; ok && setupMachineEqual(configured, machine) {
 			saved = true
 		}
 	}

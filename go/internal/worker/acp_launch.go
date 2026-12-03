@@ -337,19 +337,6 @@ func (s *LaunchSpec) StartupModel() *string {
 	return &copied
 }
 
-// applyReloadAcceptedConfig forgets the accepted selectors a launch
-// configuration reload replaces: all of them for another harness, the model
-// alone when the reload names one.
-func (s *LaunchSpec) applyReloadAcceptedConfig(launchConfig *core.WorkerLaunchConfig) {
-	accepted, unlock := s.AcceptedConfig.Lock()
-	defer unlock()
-	if s.Harness != launchConfig.Harness {
-		*accepted = core.AcceptedSessionConfig{}
-	} else if launchConfig.InitialModel != nil {
-		accepted.Model = nil
-	}
-}
-
 // memoryMCPServer is the project-history server's name.
 const memoryMCPServer = "mj-memory"
 

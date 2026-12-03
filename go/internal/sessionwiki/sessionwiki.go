@@ -148,14 +148,14 @@ var (
 // MjolnirAdapterFromState is a fixed view of the given state, which is what
 // a caller with a state in hand wants.
 func MjolnirAdapterFromState(state *core.StateState) *MjolnirAdapter {
-	return &MjolnirAdapter{sessionsDir: core.SessionsDir(), sessions: indexedSessionsOf(state, nil)}
+	return &MjolnirAdapter{sessionsDir: core.CurrentDataLayout().SessionsDir(), sessions: indexedSessionsOf(state, nil)}
 }
 
 // MjolnirAdapterFromStateWithConfig is a fixed view that can resolve
 // bundle-backed session directories from the configuration snapshot paired
 // with the state.
 func MjolnirAdapterFromStateWithConfig(state *core.StateState, config *core.Config) *MjolnirAdapter {
-	return &MjolnirAdapter{sessionsDir: core.SessionsDir(), sessions: indexedSessionsOf(state, config)}
+	return &MjolnirAdapter{sessionsDir: core.CurrentDataLayout().SessionsDir(), sessions: indexedSessionsOf(state, config)}
 }
 
 // MjolnirAdapterReloading is the same, but re-reading controller state when

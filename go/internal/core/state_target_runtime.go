@@ -223,6 +223,76 @@ func unmarshalTargetConnection(data []byte) (TargetConnection, error) {
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
 }
 
+// FollowingMachine is these recorded settings as machine now configures
+// them, or nil when machine is not where these settings reach: not an SSH
+// machine, or another host, user or port. Non-nil means the machine answers
+// for this placement, whether or not its SSH options changed, so a caller
+// stops there instead of asking the target template.
+func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntimeSettings {
+	ssh, ok := machine.(MachineSsh)
+	if !ok {
+		return nil
+	}
+	recordedConnection, ok := s.Connection.(TargetConnectionSsh)
+	if !ok {
+		return nil
+	}
+	recorded := recordedConnection.SSH
+	if !sameSSHPlace(recorded, ssh.SSH) {
+		return nil
+	}
+	refreshed := *s
+	refreshed.Environment = maps.Clone(s.Environment)
+	connection := recorded
+	connection.IdentityFile = ssh.SSH.IdentityFile
+	connection.ExtraArgs = slices.Clone(ssh.SSH.ExtraArgs)
+	refreshed.Connection = TargetConnectionSsh{SSH: connection}
+	return &refreshed
+}
+
+// MachineHostsPlacement reports whether machine is where a stored placement
+// runs, judged from what the placement itself recorded: the locator's SSH
+// host and the frozen access settings. A template that was repointed since
+// the placement was made names a machine that fails this test, and the
+// placement stays unassigned rather than taking the wrong machine. A legacy
+// EC2 placement is never assigned: its frozen settings hold the AWS profile,
+// region and user but not the launch template, so they cannot tell two
+// machines in one account apart.
+func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *TargetRuntimeSettings) bool {
+	switch machine := machine.(type) {
+	case MachineLocal:
+		return false
+	case MachineSsh:
+		if locatorHost == nil || *locatorHost != machine.SSH.Host {
+			return false
+		}
+		// Without recorded access settings only the host name is known,
+		// which cannot tell users or ports on one host apart.
+		if runtime == nil {
+			return false
+		}
+		recorded, ok := runtime.Connection.(TargetConnectionSsh)
+		return ok && sameSSHPlace(recorded.SSH, machine.SSH)
+	case MachineAwsEc2:
+		return false
+	}
+	panic(fmt.Sprintf("unknown machine %T", machine))
+}
+
+// sameSSHPlace reports whether two SSH connections reach the same place: the
+// same host, login user and port. The other options say how to connect, not
+// where.
+func sameSSHPlace(recorded, now SshConnection) bool {
+	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
+		destination := ssh.Host
+		if ssh.User != nil {
+			destination = *ssh.User + "@" + ssh.Host
+		}
+		return ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
+	}
+	return location(&recorded).SameLocation(location(&now))
+}
+
 // WithCurrentSSHOptions is these recorded settings with the SSH options
 // current now gives the same target, or nil when there is nothing to take
 // from it.
@@ -245,14 +315,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 	if s.Kind != current.Kind || sshConnectionEqual(recorded, now) {
 		return nil
 	}
-	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
-		destination := ssh.Host
-		if ssh.User != nil {
-			destination = *ssh.User + "@" + ssh.Host
-		}
-		return ManagedWorktreeTargetSsh{Destination: destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
-	}
-	if !location(&recorded).SameLocation(location(&now)) {
+	if !sameSSHPlace(recorded, now) {
 		return nil
 	}
 	refreshed := *s

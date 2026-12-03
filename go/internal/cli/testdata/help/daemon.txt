@@ -8,6 +8,8 @@ Commands:
   status    Show daemon PID, version, start time, and client count
   stop      Stop the daemon. A graceful stop leaves detached workers running unless `--suspend-sessions` suspends them first
   restart   Gracefully replace the daemon with this Mjolnir build
+  fence     Stop the daemon and mark its store as moved to another machine, so no daemon starts on it and no client spawns one until `mj daemon unfence`. The mark travels with a copy of the database, so a copy refuses to start too until it is unfenced there. Fences only this instance's store: named instances (`--instance`) are separate stores and are not fenced
+  unfence   Remove the fence from this instance's store. Does not start a daemon
   help      Print this message or the help of the given subcommand(s)
 
 Options:

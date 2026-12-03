@@ -27,10 +27,9 @@ import (
 func InstallRustlsCryptoProvider() {}
 
 const CookieKeyBytes = 32
-const cookieKeyFile = "phone-cookie-key"
 
 func CookieKeyPath() string {
-	return filepath.Join(core.DataDir(), cookieKeyFile)
+	return core.CurrentDataLayout().PhoneCookieKey()
 }
 
 // LoadOrCreateCookieKey loads the phone cookie signing key, creating it on

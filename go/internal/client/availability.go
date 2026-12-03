@@ -11,7 +11,7 @@ import (
 
 // MachineRuntimeProbe is what probing one machine found.
 type MachineRuntimeProbe struct {
-	MachineID string `json:"machine_id"`
+	MachineID core.MachineID `json:"machine_id"`
 	// Machine is the machine as it was probed.
 	Machine core.Machine   `json:"machine"`
 	Finding MachineFinding `json:"finding"`

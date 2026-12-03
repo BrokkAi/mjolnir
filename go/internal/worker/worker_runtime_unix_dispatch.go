@@ -1311,6 +1311,15 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 				return nil, err
 			}
 		}
+		// Both paths have committed the launch. A crash before this line is
+		// settled when the next worker start adopts the same launch.
+		if err := func() error {
+			guard := relay.Lock()
+			defer guard.Unlock()
+			return guard.AdoptLaunch(&launchConfig)
+		}(); err != nil {
+			return nil, err
+		}
 		supervisorPath := filepath.Join(root, "acp-supervisor.json")
 		written, err := core.SpawnBlocking(func() error {
 			data, err := core.SerdeJSON(&supervisorSpec)

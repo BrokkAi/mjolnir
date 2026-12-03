@@ -30,9 +30,57 @@ import (
 // exists, whether or not the file has a [machines.local] table.
 const LocalMachineID = "local"
 
-func localMachineID() string { return LocalMachineID }
+// MachineID is the id of a machine: the key of a [machines.<id>] table, the
+// machine a runtime names, and the machine_id a stored placement records.
+//
+// Holding one proves the text passed ValidateID, so a machine id read from
+// the file, the database or the API is checked once, where it enters:
+// NewMachineID and the JSON and text decoders validate. Go cannot forbid the
+// conversion MachineID(text); other code converts unchecked text only to look
+// a machine up, which Rust does through Borrow<str>.
+type MachineID string
 
-func isLocalMachineID(id string) bool { return id == LocalMachineID }
+// NewMachineID is a machine id, or an error naming why id is not one.
+func NewMachineID(id string) (MachineID, error) {
+	if err := ValidateID("machine", id); err != nil {
+		return "", err
+	}
+	return MachineID(id), nil
+}
+
+// IsLocal reports whether id names the machine Mjolnir itself runs on.
+func (id MachineID) IsLocal() bool { return id == LocalMachineID }
+
+func (id MachineID) String() string { return string(id) }
+
+// UnmarshalJSON reads a machine id string and validates it (serde
+// try_from = "String").
+func (id *MachineID) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	parsed, err := NewMachineID(text)
+	if err != nil {
+		return err
+	}
+	*id = parsed
+	return nil
+}
+
+// UnmarshalText validates a machine id used as a map key.
+func (id *MachineID) UnmarshalText(text []byte) error {
+	parsed, err := NewMachineID(string(text))
+	if err != nil {
+		return err
+	}
+	*id = parsed
+	return nil
+}
+
+func localMachineID() MachineID { return LocalMachineID }
+
+func isLocalMachineID(id MachineID) bool { return id.IsLocal() }
 
 // Machine is one host that runtimes run on (tag = "kind", kebab-case). Fields
 // of this type are read with UnmarshalMachineJSON.
@@ -43,7 +91,7 @@ type Machine interface {
 	// BuildCache is the build cache every runtime on this machine shares,
 	// when it has overrides of its own.
 	BuildCache() *TargetBuildCache
-	validate(id string) error
+	validate(id MachineID) error
 	MarshalJSON() ([]byte, error)
 }
 
@@ -109,32 +157,29 @@ func machineSetBuildCache(machine *Machine, value *TargetBuildCache) {
 	}
 }
 
-func machineValidate(m Machine, id string) error {
-	if err := ValidateID("machine", id); err != nil {
-		return err
-	}
+func machineValidate(m Machine, id MachineID) error {
 	switch m := m.(type) {
 	case MachineLocal:
 		if !isLocalMachineID(id) {
 			return fmt.Errorf("machine %s is this machine, which is always called %s",
-				debugString(id), debugString(LocalMachineID))
+				debugString(string(id)), debugString(LocalMachineID))
 		}
 		if m.TargetBuildCache != nil {
-			return m.TargetBuildCache.validate(id)
+			return m.TargetBuildCache.validate(string(id))
 		}
 		return nil
 	case MachineSsh:
 		if isLocalMachineID(id) {
 			return fmt.Errorf("machine %s is reserved for this machine", debugString(LocalMachineID))
 		}
-		if err := m.SSH.validate(id); err != nil {
+		if err := m.SSH.validate(string(id)); err != nil {
 			return err
 		}
-		if err := validateWorkspacePrefix("machine "+id, m.WorkspacePrefix); err != nil {
+		if err := validateWorkspacePrefix("machine "+string(id), m.WorkspacePrefix); err != nil {
 			return err
 		}
 		if m.TargetBuildCache != nil {
-			return m.TargetBuildCache.validate(id)
+			return m.TargetBuildCache.validate(string(id))
 		}
 		return nil
 	case MachineAwsEc2:
@@ -142,11 +187,11 @@ func machineValidate(m Machine, id string) error {
 			return fmt.Errorf("machine %s is reserved for this machine", debugString(LocalMachineID))
 		}
 		if configBlank(m.Region) || configBlank(m.LaunchTemplate) || configBlank(m.SSHUser) {
-			return fmt.Errorf("AWS machine %s requires region, launch_template, and ssh_user", debugString(id))
+			return fmt.Errorf("AWS machine %s requires region, launch_template, and ssh_user", debugString(string(id)))
 		}
 		if m.AWSProfile != nil && *m.AWSProfile == "" ||
 			m.LaunchTemplateVersion != nil && *m.LaunchTemplateVersion == "" {
-			return fmt.Errorf("AWS machine %s contains an empty optional value", debugString(id))
+			return fmt.Errorf("AWS machine %s contains an empty optional value", debugString(string(id)))
 		}
 		return nil
 	}
@@ -223,7 +268,7 @@ func UnmarshalMachineJSON(data []byte) (Machine, error) {
 
 // validateMachines validates every machine in machines, plus the checks that
 // only make sense across the whole collection.
-func validateMachines(machines map[string]Machine) error {
+func validateMachines(machines map[MachineID]Machine) error {
 	ids := sortedKeys(machines)
 	for _, id := range ids {
 		if err := machines[id].validate(id); err != nil {
@@ -231,7 +276,7 @@ func validateMachines(machines map[string]Machine) error {
 		}
 	}
 	type sshMachine struct {
-		id         string
+		id         MachineID
 		connection SshConnection
 	}
 	var ssh []sshMachine
@@ -244,7 +289,7 @@ func validateMachines(machines map[string]Machine) error {
 		for _, other := range ssh[:index] {
 			if sshConnectionEqual(other.connection, current.connection) {
 				return fmt.Errorf("machines %s and %s describe the same host",
-					debugString(other.id), debugString(current.id))
+					debugString(string(other.id)), debugString(string(current.id)))
 			}
 		}
 	}
@@ -258,30 +303,30 @@ func validateMachines(machines map[string]Machine) error {
 type StoredTarget interface {
 	isStoredTarget()
 	// Machine is the machine this runtime runs on.
-	Machine() string
+	Machine() MachineID
 	container() *ContainerTemplate
 	MarshalJSON() ([]byte, error)
 }
 
 type StoredTargetBare struct {
-	MachineID string
+	MachineID MachineID
 	// Permissions is only meaningful on an SSH machine; a bare runtime on
 	// this machine always uses the configured approvals.
 	Permissions *PermissionMode
 }
 
 type StoredTargetPodman struct {
-	MachineID         string
+	MachineID         MachineID
 	ContainerTemplate ContainerTemplate
 }
 
 type StoredTargetDocker struct {
-	MachineID         string
+	MachineID         MachineID
 	ContainerTemplate ContainerTemplate
 }
 
 type StoredTargetAppleContainer struct {
-	MachineID         string
+	MachineID         MachineID
 	ContainerTemplate ContainerTemplate
 }
 
@@ -289,7 +334,7 @@ type StoredTargetAppleContainer struct {
 // host reached over SSH. Only an SSH machine can hold it, so the machine is
 // required.
 type StoredTargetNitro struct {
-	MachineID         string
+	MachineID         MachineID
 	ContainerTemplate ContainerTemplate
 }
 
@@ -297,7 +342,7 @@ type StoredTargetNitro struct {
 // name.
 var storedTargetKinds = [5]string{"bare", "podman", "docker", "apple-container", "nitro"}
 
-func storedTargetMachine(s StoredTarget) string {
+func storedTargetMachine(s StoredTarget) MachineID {
 	switch s := s.(type) {
 	case StoredTargetBare:
 		return s.MachineID
@@ -412,19 +457,19 @@ func UnmarshalStoredTargetJSON(data []byte) (StoredTarget, error) {
 
 // machineFor is the machine a runtime names, with `local` supplied even when
 // the file has no [machines.local] table.
-func machineFor(id, machineID string, machines map[string]Machine) (Machine, error) {
+func machineFor(id string, machineID MachineID, machines map[MachineID]Machine) (Machine, error) {
 	if machine, ok := machines[machineID]; ok {
 		return machine, nil
 	}
 	if isLocalMachineID(machineID) {
 		return MachineLocal{}, nil
 	}
-	return nil, fmt.Errorf("target %s names machine %s, which is not defined", debugString(id), debugString(machineID))
+	return nil, fmt.Errorf("target %s names machine %s, which is not defined", debugString(id), debugString(string(machineID)))
 }
 
 // ResolveTarget joins a stored runtime to its machine, producing the fused
 // target every other part of Mjolnir works with.
-func ResolveTarget(id string, target StoredTarget, machines map[string]Machine) (TargetTemplate, error) {
+func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machine) (TargetTemplate, error) {
 	machineID := target.Machine()
 	machine, err := machineFor(id, machineID, machines)
 	if err != nil {
@@ -512,21 +557,34 @@ func ResolveTarget(id string, target StoredTarget, machines map[string]Machine) 
 // machineIDFor is the id of the machine in machines equal to wanted,
 // inserting it under a collision-free id derived from base when it is not
 // there yet.
-func machineIDFor(machines map[string]Machine, wanted Machine, base string) string {
+func machineIDFor(machines map[MachineID]Machine, wanted Machine, base string) MachineID {
 	for _, id := range sortedKeys(machines) {
 		if machineEqual(machines[id], wanted) {
 			return id
 		}
 	}
-	id := UniqueConfigID(machines, base)
+	id := generatedMachineID(machines, base)
 	machines[id] = wanted
+	return id
+}
+
+// generatedMachineID is a machine id derived from base that no machine in
+// machines holds yet. A base that is not a valid id falls back to `machine`.
+func generatedMachineID(machines map[MachineID]Machine, base string) MachineID {
+	if ValidateID("machine", base) != nil {
+		base = "machine"
+	}
+	id, err := NewMachineID(UniqueConfigID(machines, base))
+	if err != nil {
+		panic("a derived machine id is a valid configuration id")
+	}
 	return id
 }
 
 // localMachineFor is the id of this machine, making sure machines holds it
 // and that it owns the build cache settings a local container runtime
 // carried.
-func localMachineFor(machines map[string]Machine, buildCache *TargetBuildCache, targetID string) string {
+func localMachineFor(machines map[MachineID]Machine, buildCache *TargetBuildCache, targetID string) MachineID {
 	entry, ok := machines[LocalMachineID]
 	if !ok {
 		entry = MachineLocal{}
@@ -539,14 +597,14 @@ func localMachineFor(machines map[string]Machine, buildCache *TargetBuildCache, 
 // sshMachineID is the id of the SSH machine in machines reaching ssh,
 // creating it when absent. At most one machine may hold a given connection,
 // so the connection alone identifies it.
-func sshMachineID(machines map[string]Machine, ssh SshConnection, workspacePrefix *string, buildCache *TargetBuildCache, targetID string) string {
+func sshMachineID(machines map[MachineID]Machine, ssh SshConnection, workspacePrefix *string, buildCache *TargetBuildCache, targetID string) MachineID {
 	id, found := findSSHMachine(machines, ssh)
 	if !found {
 		base := targetID
 		if ValidateID("machine", ssh.Host) == nil {
 			base = ssh.Host
 		}
-		id = UniqueConfigID(machines, base)
+		id = generatedMachineID(machines, base)
 		prefix := defaultNamedMachinePrefix()
 		if workspacePrefix != nil {
 			prefix = *workspacePrefix
@@ -557,9 +615,9 @@ func sshMachineID(machines map[string]Machine, ssh SshConnection, workspacePrefi
 	if current, ok := machine.(MachineSsh); ok && workspacePrefix != nil &&
 		current.WorkspacePrefix != *workspacePrefix {
 		slog.Warn("keeping the workspace directory already set for this machine and ignoring the one on this runtime",
-			"machine", id, "target", targetID)
+			"machine", string(id), "target", targetID)
 	}
-	foldBuildCache(&machine, buildCache, id, targetID)
+	foldBuildCache(&machine, buildCache, string(id), targetID)
 	machines[id] = machine
 	return id
 }
@@ -588,7 +646,7 @@ func foldBuildCache(machine *Machine, buildCache *TargetBuildCache, machineID, t
 // This is both what saving does and how a configuration written before
 // version 11 is migrated, because a legacy [targets.<id>] table parses into
 // exactly the same fused TargetTemplate.
-func StoredTargetOf(id string, target TargetTemplate, machines map[string]Machine) StoredTarget {
+func StoredTargetOf(id string, target TargetTemplate, machines map[MachineID]Machine) StoredTarget {
 	withoutCache := func(container ContainerTemplate) ContainerTemplate {
 		container.BuildCache = nil
 		return container
@@ -657,7 +715,7 @@ func awsMachine(target TargetTemplate) (Machine, bool) {
 
 // findSSHMachine is the id of the SSH machine reaching ssh. At most one
 // machine may hold a given connection, so the connection alone identifies it.
-func findSSHMachine(machines map[string]Machine, ssh SshConnection) (string, bool) {
+func findSSHMachine(machines map[MachineID]Machine, ssh SshConnection) (MachineID, bool) {
 	for _, id := range sortedKeys(machines) {
 		if machine, ok := machines[id].(MachineSsh); ok && sshConnectionEqual(machine.SSH, ssh) {
 			return id, true
@@ -670,7 +728,7 @@ func findSSHMachine(machines map[string]Machine, ssh SshConnection) (string, boo
 // on, matched the way saving matches it, or false when no machine there holds
 // it yet. Every local runtime runs on `local`, which exists whether or not
 // machines names it.
-func TargetMachineID(target TargetTemplate, machines map[string]Machine) (string, bool) {
+func TargetMachineID(target TargetTemplate, machines map[MachineID]Machine) (MachineID, bool) {
 	switch target := target.(type) {
 	case TargetTemplateLocalBare, TargetTemplateLocalPodman, TargetTemplateLocalDocker, TargetTemplateAppleContainer:
 		return LocalMachineID, true
@@ -745,17 +803,17 @@ func (MachineAwsEc2) isMachine() {}
 
 func (m MachineLocal) KindName() string              { return machineKindName(m) }
 func (m MachineLocal) BuildCache() *TargetBuildCache { return machineBuildCache(m) }
-func (m MachineLocal) validate(id string) error      { return machineValidate(m, id) }
+func (m MachineLocal) validate(id MachineID) error   { return machineValidate(m, id) }
 func (m MachineLocal) MarshalJSON() ([]byte, error)  { return marshalMachineJSON(m) }
 
 func (m MachineSsh) KindName() string              { return machineKindName(m) }
 func (m MachineSsh) BuildCache() *TargetBuildCache { return machineBuildCache(m) }
-func (m MachineSsh) validate(id string) error      { return machineValidate(m, id) }
+func (m MachineSsh) validate(id MachineID) error   { return machineValidate(m, id) }
 func (m MachineSsh) MarshalJSON() ([]byte, error)  { return marshalMachineJSON(m) }
 
 func (m MachineAwsEc2) KindName() string              { return machineKindName(m) }
 func (m MachineAwsEc2) BuildCache() *TargetBuildCache { return machineBuildCache(m) }
-func (m MachineAwsEc2) validate(id string) error      { return machineValidate(m, id) }
+func (m MachineAwsEc2) validate(id MachineID) error   { return machineValidate(m, id) }
 func (m MachineAwsEc2) MarshalJSON() ([]byte, error)  { return marshalMachineJSON(m) }
 
 func (StoredTargetBare) isStoredTarget()           {}
@@ -764,23 +822,23 @@ func (StoredTargetDocker) isStoredTarget()         {}
 func (StoredTargetAppleContainer) isStoredTarget() {}
 func (StoredTargetNitro) isStoredTarget()          {}
 
-func (s StoredTargetBare) Machine() string               { return storedTargetMachine(s) }
+func (s StoredTargetBare) Machine() MachineID            { return storedTargetMachine(s) }
 func (s StoredTargetBare) container() *ContainerTemplate { return storedTargetContainer(s) }
 func (s StoredTargetBare) MarshalJSON() ([]byte, error)  { return marshalStoredTargetJSON(s) }
 
-func (s StoredTargetPodman) Machine() string               { return storedTargetMachine(s) }
+func (s StoredTargetPodman) Machine() MachineID            { return storedTargetMachine(s) }
 func (s StoredTargetPodman) container() *ContainerTemplate { return storedTargetContainer(s) }
 func (s StoredTargetPodman) MarshalJSON() ([]byte, error)  { return marshalStoredTargetJSON(s) }
 
-func (s StoredTargetDocker) Machine() string               { return storedTargetMachine(s) }
+func (s StoredTargetDocker) Machine() MachineID            { return storedTargetMachine(s) }
 func (s StoredTargetDocker) container() *ContainerTemplate { return storedTargetContainer(s) }
 func (s StoredTargetDocker) MarshalJSON() ([]byte, error)  { return marshalStoredTargetJSON(s) }
 
-func (s StoredTargetAppleContainer) Machine() string               { return storedTargetMachine(s) }
+func (s StoredTargetAppleContainer) Machine() MachineID            { return storedTargetMachine(s) }
 func (s StoredTargetAppleContainer) container() *ContainerTemplate { return storedTargetContainer(s) }
 func (s StoredTargetAppleContainer) MarshalJSON() ([]byte, error)  { return marshalStoredTargetJSON(s) }
 
-func (s StoredTargetNitro) Machine() string               { return storedTargetMachine(s) }
+func (s StoredTargetNitro) Machine() MachineID            { return storedTargetMachine(s) }
 func (s StoredTargetNitro) container() *ContainerTemplate { return storedTargetContainer(s) }
 func (s StoredTargetNitro) MarshalJSON() ([]byte, error)  { return marshalStoredTargetJSON(s) }
 

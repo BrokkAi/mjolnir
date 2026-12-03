@@ -108,7 +108,7 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
              VALUES ('root','recent',1,?1)`, body)
-	usageMust(t, migrateSchema(connection))
+	usageMust(t, migrateSchema(connection, nil))
 	state, err := readSchemaState(connection)
 	usageMust(t, err)
 	usageMust(t, state.ensureSupportedBy(schemaVersion))
@@ -190,7 +190,7 @@ func TestUsageKindMigrationBackfillsLiveChildrenAndPreservesLegacyWrites(t *test
 	usageMust(t, err)
 	floor := initial.minimumCompatible
 	// Test revision 135's compatibility before the separate brief fence.
-	err = migrateSchema(connection)
+	err = migrateSchema(connection, nil)
 	if err == nil || !strings.Contains(err.Error(), "fixture boundary before brief fence") {
 		t.Fatalf("migration = %v", err)
 	}

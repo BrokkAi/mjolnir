@@ -264,7 +264,7 @@ func PowerRankingStoreOpen(cacheDir string, nowSeconds uint64) *PowerRankingStor
 // PowerRankingStoreWithURL is PowerRankingStoreOpen with an explicit fetch
 // URL, for tests that must not read the process environment.
 func PowerRankingStoreWithURL(cacheDir string, nowSeconds uint64, url string) *PowerRankingStore {
-	cachePath := filepath.Join(cacheDir, "power-ranking-cache.json")
+	cachePath := core.DataLayoutAt(cacheDir).PowerRankingCache()
 	return &PowerRankingStore{
 		state:     loadPowerRankingState(cachePath, nowSeconds),
 		cachePath: cachePath,

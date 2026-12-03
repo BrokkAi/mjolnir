@@ -105,7 +105,7 @@ func ExitStatusDisplay(state *os.ProcessState) string { return daemonExitStatus(
 
 // MetadataPath is where a running daemon publishes its endpoint.
 func MetadataPath() string {
-	return filepath.Join(core.DataDir(), "daemon.json")
+	return core.CurrentDataLayout().DaemonJSON()
 }
 
 // APIEndpointMetadata is the daemon's loopback HTTP API, published in
@@ -130,11 +130,11 @@ func (v *APIEndpointMetadata) UnmarshalJSON(data []byte) error {
 }
 
 func APIEndpointPath() string {
-	return APIEndpointPathIn(core.DataDir())
+	return core.CurrentDataLayout().APIEndpoint()
 }
 
 func APIEndpointPathIn(dir string) string {
-	return filepath.Join(dir, "api-endpoint.json")
+	return core.DataLayoutAt(dir).APIEndpoint()
 }
 
 // ReadAPIEndpoint reads the loopback API endpoint; nil when the daemon has
@@ -286,7 +286,7 @@ func (v ContainerDaemonRecord) Matches(metadata *DaemonMetadata) bool {
 }
 
 func ContainerOwnerPath() string {
-	return filepath.Join(core.DataDir(), "daemon-container.json")
+	return core.CurrentDataLayout().DaemonContainer()
 }
 
 // ReadContainerOwner is the recorded container daemon, nil when none is.

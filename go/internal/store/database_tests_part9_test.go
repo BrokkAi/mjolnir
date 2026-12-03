@@ -29,7 +29,7 @@ func registerTestSubagent(path string, session *core.SessionRecord, relation *co
 		return err
 	}
 	defer tx.Rollback()
-	if err := insertSessionWithParent(tx, session, &relation.ParentSessionID); err != nil {
+	if err := insertSessionWithParent(tx, session, &relation.ParentSessionID, configuredSessionsRoot()); err != nil {
 		return err
 	}
 	if err := recordChildAccounting(tx, relation, nil); err != nil {

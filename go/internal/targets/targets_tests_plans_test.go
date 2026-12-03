@@ -215,7 +215,7 @@ func TestPodmanInspectOrStartFailuresStopRecovery(t *testing.T) {
 func mustProvisionPlan(t *testing.T, template *core.TargetsTargetTemplate, mounts []core.AdditionalMount, workspace *string) core.CommandPlan {
 	t.Helper()
 	bundle := testBundle()
-	plan, err := ProvisionPlan(template, testSession, &bundle, mounts, workspace)
+	plan, err := ProvisionPlan(template, testSession, "test-instance", &bundle, mounts, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestPodmanPlanUsesOwnedNameLabelAndArgvClones(t *testing.T) {
 	if !containsWindow(plan.Commands[0].Args, "--name", name) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
-	identity := managedResourceIdentityArgs(managedResourceKindContainer, testSession)
+	identity := managedResourceIdentityArgs(managedResourceKindContainer, testSession, "test-instance")
 	if !containsWindow(plan.Commands[0].Args, identity...) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
@@ -586,7 +586,7 @@ func pullArgument(args []string) (string, bool) {
 
 func mustContainerRunArgs(t *testing.T, engine string, template core.TargetsContainerTemplate) []string {
 	t.Helper()
-	args, err := containerRunArgs(engine, &template, "container-name", testSession, nil, nil, "/workspace", true)
+	args, err := containerRunArgs(engine, &template, "container-name", testSession, "test-instance", nil, nil, "/workspace", true)
 	if err != nil {
 		t.Fatal(err)
 	}

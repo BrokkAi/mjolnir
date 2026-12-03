@@ -90,7 +90,7 @@ func ImagePullMutex(host *core.ImageHost, image string) *ImagePullLock {
 	// Fixture processes with an isolated store still use the cross-process
 	// lock. Other in-process tests must keep the live store untouched.
 	unisolatedFixture := core.TestFixturesEnabled() &&
-		core.EnsureMayControlStore(core.DataDir(), "lock an image download") != nil
+		core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "lock an image download") != nil
 	var file *string
 	if !cfgTest && !unisolatedFixture {
 		path := lockFilePath(key)
@@ -110,7 +110,7 @@ func ImagePullMutex(host *core.ImageHost, image string) *ImagePullLock {
 func lockFilePath(key string) string {
 	digest := sha256.Sum256([]byte(key))
 	name := hex.EncodeToString(digest[:12])
-	return filepath.Join(core.DataDir(), "image-pulls", name+".lock")
+	return filepath.Join(core.CurrentDataLayout().ImagePullsDir(), name+".lock")
 }
 
 // imagePullLockState is who holds one in-process ImagePullLock.
