@@ -84,6 +84,16 @@ pub struct SyncFile {
     pub delta: SyncFileDelta,
 }
 
+/// Outcome of capturing this worker's checkout. Failed captures inherit the
+/// previously published Git part; an initial owned capture must succeed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GitCapture {
+    Borrowed,
+    Captured,
+    Failed { error: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SyncFileDelta {
@@ -1226,6 +1236,7 @@ pub enum RelayResponsePayload {
         prepare_id: String,
         files: Vec<SyncFile>,
         worker_fields_ordinal: u64,
+        git: GitCapture,
     },
     SyncRange {
         data: String,
