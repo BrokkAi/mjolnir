@@ -378,7 +378,6 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 		"create managed harness preparation staging",
 		"remove stale private worker staging",
 		"link shared Mjolnir worker into session",
-		"collect unused Mjolnir worker binaries",
 		"stage managed harness launch configuration",
 		"prepare exact managed harness",
 		"remove managed harness preparation staging",

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -210,8 +211,38 @@ func script(class core.SshTrafficClass, locator *core.TargetsTargetLocator, body
 	return core.LocatorCommand(class, locator, scriptArgv(body, args)).WithPurpose(purpose)
 }
 
+// shellWords quotes each argument for a POSIX shell and joins them.
+func shellWords(args []string) string {
+	quoted := make([]string, len(args))
+	for index, arg := range args {
+		quoted[index] = core.PosixQuote(arg)
+	}
+	return strings.Join(quoted, " ")
+}
+
+// inlineCollection defines `collect_worker_store STORE [KEEP]`, which runs
+// collectScript on the target at most once an hour per store, recorded by
+// the store's `.collected` file, and only when the store holds more than the
+// kept build (or any build, without one).
+func inlineCollection() string {
+	return `collect_worker_store() (
+store=$1; keep=${2-}
+set -- "$store"/*/hel
+if [ -n "$keep" ]; then
+    [ "$#" -gt 1 ] || exit 0
+else
+    [ -e "$1" ] || exit 0
+fi
+if [ -e "$store/.collected" ] && [ -z "$(find "$store/.collected" -mmin +60 -print)" ]; then exit 0; fi
+set -- "$store" "$keep"
+` + collectScript + `
+touch -- "$store/.collected"
+)
+`
+}
+
 func scriptArgv(body string, args []string) []string {
-	argv := []string{"sh", "-c", PromoteWorkerBinary + "\n" + body, "mj-worker-store"}
+	argv := []string{"sh", "-c", PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + body, "mj-worker-store"}
 	return append(argv, args...)
 }
 
@@ -268,63 +299,6 @@ func collect(executor core.CommandExecutor, locator *core.TargetsTargetLocator, 
 	_, err := targets.ExecuteChecked(executor, script(core.SshTrafficClassControl, locator, collectScript,
 		[]string{root, keepArg}, "collect unused Mjolnir worker binaries"))
 	return err
-}
-
-// collectInterval: collection only retires entries older than a day, so one
-// run per store and interval is enough; running it for every install queued
-// hours of commands.
-const collectInterval = 60 * 60 * time.Second
-
-// claimCollection claims this daemon's collection for store; at most one
-// caller per interval wins and runs it inline, so the run has exactly one
-// owner.
-//
-// Why this cannot starve this daemon's own installs: one run retires an
-// entry at most once, and a republished entry has a fresh modification time
-// (the publish script touches each upload), so no later run within the day
-// retires it again. A run therefore forces at most one retry of an install,
-// and the install loop allows three. Entries pinned by a link are restored,
-// never removed.
-func claimCollection(locator *core.TargetsTargetLocator, store string) bool {
-	key := StoreKey(locator, store)
-	collections.mu.Lock()
-	defer collections.mu.Unlock()
-	if last, ok := collections.last[key]; ok && time.Since(last) < collectInterval {
-		return false
-	}
-	if collections.last == nil {
-		collections.last = map[string]time.Time{}
-	}
-	collections.last[key] = time.Now()
-	return true
-}
-
-// collections is Rust's `collections()` static: when each store was last
-// claimed for collection.
-var collections struct {
-	mu   sync.Mutex
-	last map[string]time.Time
-}
-
-// collectIfDue collects after a cached install, if this interval's run is
-// still unclaimed. A cached install never waits for the store: while a
-// publication owns it, the publication collects itself, so this skips
-// without claiming. A failed run is reported and not retried before the
-// next interval; an upload that needs space collects regardless, and the
-// next daemon starts unclaimed.
-func collectIfDue(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, store string, keep *string) {
-	if executor.CancellationRequested() {
-		return
-	}
-	gate := StoreGateFor(locator, store)
-	guard := gate.TryLock(sessionID, "collect unused worker binaries")
-	if guard == nil {
-		return
-	}
-	defer guard.Release()
-	if claimCollection(locator, store) {
-		collectReporting(executor, locator, store, keep)
-	}
 }
 
 func collectReporting(executor core.CommandExecutor, locator *core.TargetsTargetLocator, store string, keep *string) {
@@ -406,21 +380,20 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 		temporary = *sessionRoot + "/" + name
 	}
 	if source == nil {
-		plan, err := binaryUploadPlan(locator, sessionID, nil, destination, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := plan.Execute(executor); err != nil {
-			return err
-		}
 		// Switching to an image link can release the last session reference
 		// to a host-copied build. Image installs must collect that store too.
-		collectIfDue(executor, locator, sessionID, store, nil)
-		return nil
+		_, err := targets.ExecuteChecked(executor, script(core.SshTrafficClassControl, locator,
+			`set -eu; mkdir -p -- "${2%/*}"; ln -sfn -- "$1" "$2.next"; mv -f -- "$2.next" "$2"; case "$2" in */hel) rm -f -- "${2%/*}"/hel-control*;; esac; collect_worker_store "$3" || echo 'worker binary store collection failed' >&2`,
+			[]string{ImageWorker, destination, store}, "link image worker and collect store"))
+		return err
 	}
 	digest, err := core.WorkerExecutableDigest(*source)
 	if err != nil {
 		return err
+	}
+	switch locator.Kind {
+	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer:
+		return installSSHContainer(executor, locator, sessionID, *source, destination, temporary, store, digest)
 	}
 	directory := store + "/" + digest
 	cached := directory + "/hel"
@@ -464,8 +437,8 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 		}
 		switch linked.Status {
 		case 0:
-			// After the pin exists, so this install's own entry is linked.
-			collectIfDue(executor, locator, sessionID, store, &digest)
+			// The link script collected after the pin existed, so this
+			// install's own entry was linked.
 			return nil
 		case linkMissing, linkDigestMismatch:
 			publish = true
@@ -507,6 +480,7 @@ promote_worker_binary "$temporary" "$destination"
 # This build serves every control subcommand, so a staged control worker has
 # nothing left to do; its link would only pin a store entry.
 case "$destination" in */hel) rm -f -- "${destination%/*}"/hel-control* ;; esac
+collect_worker_store "${source%/*/*}" "$4" || echo 'worker binary store collection failed' >&2
 `
 
 // verifyUploadedWorkerScript checks an upload's digest before publication.
@@ -523,8 +497,10 @@ mkdir -p -- "$2"
 touch -- "$1"
 # Atomic creation converges independent uploaders on the winning inode.
 if [ ! -e "$2/hel" ]; then
-    if ! ln -- "$1" "$2/hel" 2>/dev/null; then
-        [ -f "$2/hel" ] || mv -n -- "$1" "$2/hel"
+    if ln -- "$1" "$2/hel" 2>/dev/null; then exit 0; fi
+    if [ ! -e "$2/hel" ]; then
+        mv -n -- "$1" "$2/hel"
+        [ -e "$1" ] || exit 0
     fi
 fi
 case $(uname -s) in Darwin) actual=$(shasum -a 256 -- "$2/hel");; *) actual=$(sha256sum -- "$2/hel");; esac
@@ -533,6 +509,158 @@ if [ "${actual%% *}" != "$3" ]; then
     mv -f -- "$1" "$2/hel"
 fi
 `
+
+// containerStoreScript runs inside an SSH container: in `hit` mode it pins
+// and verifies the container store's build, otherwise it verifies the
+// upload and publishes it into the store, then installs the pin.
+const containerStoreScript = `set -eu
+store=$1; digest=$2; temporary=$3; destination=$4; upload=$5; mode=$6
+trap 'rm -f -- "$temporary"; rm -rf -- "$upload"' EXIT
+cached="$store/$digest/hel"
+if [ "$mode" = hit ]; then
+    [ -f "$cached" ] || exit 75
+    if ! ln -- "$cached" "$temporary" 2>/dev/null; then
+        if ! cp -- "$cached" "$temporary"; then
+            [ -f "$cached" ] || exit 75
+            exit 1
+        fi
+    fi
+else
+    temporary_upload="$upload/hel"
+    ln -- "$temporary_upload" "$temporary" 2>/dev/null || cp -- "$temporary_upload" "$temporary"
+fi
+case $(uname -s) in Darwin) actual=$(shasum -a 256 -- "$temporary");; *) actual=$(sha256sum -- "$temporary");; esac
+[ "${actual%% *}" = "$digest" ] || { echo 'container worker digest mismatch' >&2; exit 77; }
+if [ "$mode" != hit ]; then
+    mkdir -p -- "$store/$digest"
+    touch -- "$temporary"
+    if ! ln -- "$temporary" "$cached" 2>/dev/null; then
+        if [ ! -e "$cached" ]; then mv -n -- "$upload/hel" "$cached"; fi
+        if [ -e "$upload/hel" ]; then
+        case $(uname -s) in Darwin) actual=$(shasum -a 256 -- "$cached");; *) actual=$(sha256sum -- "$cached");; esac
+        [ "${actual%% *}" = "$digest" ] || mv -f -- "$upload/hel" "$cached"
+        fi
+    fi
+fi
+chmod 700 -- "$temporary"
+promote_worker_binary "$temporary" "$destination"
+case "$destination" in */hel) rm -f -- "${destination%/*}"/hel-control* ;; esac
+collect_worker_store "$store" "$digest" || echo 'worker binary store collection failed' >&2
+`
+
+// installSSHContainer installs a worker into an SSH container with one host
+// script: it pins the container store's build when it is there and intact,
+// and otherwise copies the build from the host store into the container,
+// where it is verified once and published, cleaning up on exit or signal. A
+// build missing from the host store is published there first.
+func installSSHContainer(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, destination, temporary, store, digest string) error {
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		return errors.New("container endpoint")
+	}
+	if endpoint.SSH == nil {
+		return errors.New("SSH container host")
+	}
+	ssh := endpoint.SSH.Clone()
+	host := core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &ssh,
+		Workspace: ".local/share/hel/workspaces/" + sessionID,
+	}
+	hostRoot, err := StoreRoot(&host, sessionID)
+	if err != nil {
+		return err
+	}
+	hostStore := core.Text(hostRoot)
+	transportID, err := core.NewCommandID("container-upload")
+	if err != nil {
+		return err
+	}
+	transport := hostStore + "/.transport-" + transportID
+	uploadID, err := core.NewCommandID("container-upload")
+	if err != nil {
+		return err
+	}
+	upload := store + "/.upload-" + uploadID
+	gate := StoreGateFor(locator, store)
+	guard, err := LockGate(executor, gate, sessionID, "install container worker")
+	if err != nil {
+		return err
+	}
+	defer guard.Release()
+	if err := targets.EnsureRoomFor(locator, []string{upload},
+		func() (uint64, error) { return FileSize(source) }, "stage container worker"); err != nil {
+		return err
+	}
+	inner := PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + containerStoreScript
+	exec := shellWords(core.WithEngineArgv([]string{
+		endpoint.Engine, "exec", endpoint.ContainerID, "sh", "-c", inner, "mj-container-store",
+		store, digest, temporary, destination, upload,
+	}))
+	engineCommand := func(args []string) string {
+		return shellWords(core.WithEngineArgv(append([]string{endpoint.Engine}, args...)))
+	}
+	mkdir := engineCommand([]string{"exec", endpoint.ContainerID, "mkdir", "-p", "--", upload})
+	cleanup := engineCommand([]string{"exec", endpoint.ContainerID, "rm", "-rf", "--", upload})
+	copyCommand := engineCommand([]string{"cp"}) + ` "$transport_path/hel" ` +
+		core.PosixQuote(endpoint.ContainerID+":"+upload+"/hel")
+	destinationDirectory, ok := pathParent(destination)
+	if !ok {
+		return errors.New("worker destination directory")
+	}
+	ownership := engineCommand(ContainerUploadOwnershipArgs(endpoint.Engine, endpoint.ContainerID,
+		destinationDirectory, []string{upload + "/hel"}))
+	body := `set -eu
+rc=0
+` + exec + ` hit || rc=$?
+[ "$rc" -ne 0 ] || exit 0
+case $rc in 75|77) ;; *) exit "$rc";; esac
+[ -f "$1/$2/hel" ] || exit 75
+transport=$3
+need_upload_cleanup=0
+cleanup_upload() {
+    rc=$?
+    trap - EXIT
+    rm -rf -- "$transport" || echo 'host worker transport cleanup failed' >&2
+    if [ "$need_upload_cleanup" -eq 1 ]; then ` + cleanup + ` || echo 'container upload cleanup failed' >&2; fi
+    exit "$rc"
+}
+trap cleanup_upload EXIT
+trap 'exit 1' HUP INT TERM
+case "$transport" in /*) transport_path=$transport;; *) transport_path=$HOME/$transport;; esac
+mkdir -p -- "$transport"
+if ! ln -- "$1/$2/hel" "$transport/hel" 2>/dev/null; then
+    if ! cp -- "$1/$2/hel" "$transport/hel"; then
+        [ -f "$1/$2/hel" ] || exit 75
+        exit 1
+    fi
+fi
+need_upload_cleanup=1
+` + mkdir + `
+` + copyCommand + `
+` + ownership + `
+` + exec + ` publish
+need_upload_cleanup=0
+collect_worker_store "$1" "$2" || echo 'worker binary store collection failed' >&2
+`
+	command := script(core.SshTrafficClassControl, &host, body, []string{hostStore, digest, transport},
+		"install shared container worker")
+	for range 3 {
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return err
+		}
+		if output.Status == linkMissing || output.Status == linkDigestMismatch {
+			if err := ensurePublished(executor, &host, sessionID, source, hostStore, digest); err != nil {
+				return err
+			}
+			continue
+		}
+		_, err = core.CheckedCommandOutput(&command, output)
+		return err
+	}
+	return errors.New("shared container worker repeatedly retired during installation")
+}
 
 // ensurePublished makes `{store}/{digest}/hel` exist with the right bytes.
 // The lock is per build: the first holder uploads, verifies and publishes,
@@ -562,7 +690,6 @@ func ensurePublished(executor core.CommandExecutor, locator *core.TargetsTargetL
 	defer storeGuard.Release()
 	// Reclaim old builds before the capacity check below can refuse the
 	// upload, even when this interval's collection already ran.
-	claimCollection(locator, store)
 	collectReporting(executor, locator, store, &digest)
 	id, err := core.NewCommandID("worker-store")
 	if err != nil {
@@ -635,16 +762,23 @@ func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLo
 	switch locator.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		// This path already belongs to the private store upload. Stream the
-		// worker without the deadline reserved for the surrounding commands.
+		// worker, compressed, without the deadline reserved for the
+		// surrounding commands.
+		command := core.SSHCommand(core.SshTrafficClassBulk, locator.SSH, []string{
+			"sh", "-c", `umask 077; cat > "$1" && chmod 700 -- "$1"`, "mj-upload", destination,
+		}).GzipSSHStdin().WithPurpose("stage replacement Mjolnir worker")
+		input, err := os.Open(source)
+		if err != nil {
+			return rustIOError(err)
+		}
+		defer input.Close()
 		untimed := core.NewWithoutDeadline(executor)
-		err := UploadWorkerFile(untimed, locator.SSH, source, destination, "stage replacement Mjolnir worker")
+		output, err := untimed.ExecuteWithStdin(&command, input)
 		untimed.End()
 		if err != nil {
 			return err
 		}
-		_, err = targets.ExecuteChecked(executor,
-			core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"chmod", "700", destination}).
-				WithPurpose("make replaced Mjolnir worker executable"))
+		_, err = core.CheckedCommandOutput(&command, output)
 		return err
 	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker,
 		core.TargetsTargetLocatorSshAppleContainer, core.TargetsTargetLocatorSshNitro:

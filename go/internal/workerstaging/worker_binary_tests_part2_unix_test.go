@@ -168,7 +168,7 @@ func TestNodePreflightExplainsWhenTheTargetHasNoManagedRuntime(t *testing.T) {
 	profile := profileWithPath(core.HarnessKindCodex, directory, directory)
 	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
 	if err == nil || !strings.HasPrefix(err.Error(),
-		"Codex launch preflight failed on local host; provide Node.js 22+ with npm and npx on the target PATH") {
+		"Codex launch preflight failed on local host; provide Node.js 22.0.0+ with npm and npx on the target PATH") {
 		t.Fatalf("%v", err)
 	}
 	requireErrorContains(t, err, "managed Node.js has no artifact")

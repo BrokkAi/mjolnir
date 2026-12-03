@@ -11,6 +11,7 @@ package core
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -395,6 +396,11 @@ type CommandSpec struct {
 	// SSHSessionProbe: the session is a fail-fast probe: it is counted on a
 	// shard but never opens a master (see CommandSpec.SSHProbeSession).
 	SSHSessionProbe bool
+	// SSHGzipStdin and SSHGzipStdout compress stdin or stdout on the SSH
+	// wire (GzipSSHStdin, GzipSSHStdout). Always serialized, as serde writes
+	// them without a skip condition.
+	SSHGzipStdin  bool
+	SSHGzipStdout bool
 	// sshStartMarker: the remote command line starts by printing
 	// SSHStartMarker, so the reader of this command's stdout strips it and
 	// the command's start is known from it. Set only by OpenSSHSession, on
@@ -428,6 +434,8 @@ type commandSpecWire struct {
 	SSHDestination  *string            `json:"ssh_destination,omitempty"`
 	SSHSession      *SshSessionRequest `json:"ssh_session,omitempty"`
 	SSHSessionProbe bool               `json:"ssh_session_probe,omitempty"`
+	SSHGzipStdin    bool               `json:"ssh_gzip_stdin"`
+	SSHGzipStdout   bool               `json:"ssh_gzip_stdout"`
 	SSHStartMarker  bool               `json:"ssh_start_marker,omitempty"`
 	KeepStdinOpen   bool               `json:"keep_stdin_open,omitempty"`
 }
@@ -440,6 +448,7 @@ func (c CommandSpec) MarshalJSON() ([]byte, error) {
 		ParallelGroup: c.ParallelGroup, CreatesTarget: c.CreatesTarget,
 		Detaches: c.Detaches, SSHDestination: c.SSHDestination,
 		SSHSession: c.SSHSession, SSHSessionProbe: c.SSHSessionProbe,
+		SSHGzipStdin: c.SSHGzipStdin, SSHGzipStdout: c.SSHGzipStdout,
 		SSHStartMarker: c.sshStartMarker, KeepStdinOpen: c.KeepStdinOpen,
 	}
 	if wire.Args == nil {
@@ -463,6 +472,7 @@ func (c *CommandSpec) UnmarshalJSON(data []byte) error {
 		ParallelGroup: wire.ParallelGroup, CreatesTarget: wire.CreatesTarget,
 		Detaches: wire.Detaches, SSHDestination: wire.SSHDestination,
 		SSHSession: wire.SSHSession, SSHSessionProbe: wire.SSHSessionProbe,
+		SSHGzipStdin: wire.SSHGzipStdin, SSHGzipStdout: wire.SSHGzipStdout,
 		sshStartMarker: wire.SSHStartMarker, KeepStdinOpen: wire.KeepStdinOpen,
 	}
 	if c.Env == nil {
@@ -549,6 +559,19 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	return c
 }
 
+// GzipSSHStdin compresses stdin on the SSH wire using gzip, after remote
+// admission.
+func (c CommandSpec) GzipSSHStdin() CommandSpec {
+	c.SSHGzipStdin = true
+	return c
+}
+
+// GzipSSHStdout compresses remote stdout on the SSH wire using gzip.
+func (c CommandSpec) GzipSSHStdout() CommandSpec {
+	c.SSHGzipStdout = true
+	return c
+}
+
 // SSHBulkVariant is this Control-lane `ssh` command moved to the Bulk lane,
 // keeping its proxy command; false for a command on no session or already
 // off the Control lane. The variant is a deep copy, as Rust's clone is.
@@ -630,6 +653,12 @@ func (c *CommandSpec) OpenSSHSessionWithoutMarker(executor CommandExecutor, walk
 
 func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, marker bool) (*SessionCommand, error) {
 	if c.SSHSession == nil {
+		if c.SSHGzipStdin || c.SSHGzipStdout {
+			raw := c.Clone()
+			raw.SSHGzipStdin = false
+			raw.SSHGzipStdout = false
+			return &SessionCommand{command: &raw}, nil
+		}
 		return &SessionCommand{command: c}, nil
 	}
 	ssh := &c.SSHSession.Target
@@ -655,6 +684,13 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
 	if c.KeepStdinOpen && c.Program == "ssh" {
 		configureStdinLifetime(&command.Args)
+	}
+	if c.Program != "ssh" {
+		command.SSHGzipStdin = false
+		command.SSHGzipStdout = false
+	} else if len(command.Args) > 0 {
+		last := len(command.Args) - 1
+		command.Args[last] = gzipSSHLine(command.Args[last], command.SSHGzipStdin, command.SSHGzipStdout)
 	}
 	// The remote command line is the last argument of every `ssh` session
 	// the builders in targets_ssh.go make; `scp` has none.
@@ -1385,7 +1421,11 @@ func withSSHRefusalRetry(
 	run func(command *CommandSpec, gate *StartGate) (CommandOutput, error),
 ) (CommandOutput, error) {
 	if command.SSHDestination == nil {
-		return run(command, nil)
+		session, err := command.OpenSSHSession(executor, &SshWalk{})
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		return run(session.Command(), nil)
 	}
 	destination := *command.SSHDestination
 	if isCancelled == nil {
@@ -1403,7 +1443,7 @@ func withSSHRefusalRetry(
 		}
 		refusal, walksOn, refused := noteSessionRefusal(session, &output)
 		if !refused {
-			return output, nil
+			return decodeSSHOutput(session.Command(), output)
 		}
 		stderr := targetsLossyText(output.Stderr)
 		delay, err := retry.Next(refusal, walksOn, destination, command.Purpose, stderr)
@@ -1414,6 +1454,55 @@ func withSSHRefusalRetry(
 			return CommandOutput{}, fmt.Errorf("operation cancelled while %s", command.Purpose)
 		}
 	}
+}
+
+// gzipSSHLine wraps a remote command line so stdin arrives gzip-compressed
+// and is decompressed for it, or its stdout leaves compressed, or both. The
+// line's exit status wins; a failed gzip turns a success into a failure, so
+// a truncated stream never passes for a complete one.
+func gzipSSHLine(line string, stdin bool, stdout bool) string {
+	if stdin {
+		line = `_mj_rc=0; exec 3>&1; _mj_gz=$({ { gzip -d 3>&- 4>&-; printf '%s' "$?" >&4; } | ( ` + line + `
+) >&3 4>&-; } 4>&1) || _mj_rc=$?; exec 3>&-; [ "$_mj_rc" -eq 0 ] || exit "$_mj_rc"; [ "${_mj_gz:-1}" -eq 0 ] || exit "${_mj_gz:-1}"`
+	}
+	if stdout {
+		line = `_mj_gz=0; exec 3>&1; _mj_rc=$({ { ( ` + line + `
+) 3>&- 4>&-; printf '%s' "$?" >&4; } | gzip -c >&3 4>&-; } 4>&1) || _mj_gz=$?; exec 3>&-; [ "${_mj_rc:-1}" -eq 0 ] || exit "${_mj_rc:-1}"; [ "$_mj_gz" -eq 0 ] || exit "$_mj_gz"`
+	}
+	return line
+}
+
+// decodeSSHOutput decompresses the stdout of a command whose stdout left the
+// remote side compressed. A stream that does not decode is an error after a
+// successful exit, and is returned as it came after a failed one, whose
+// stdout may be a plain error.
+func decodeSSHOutput(command *CommandSpec, output CommandOutput) (CommandOutput, error) {
+	if command.SSHGzipStdout && len(output.Stdout) != 0 {
+		// Multi-member decoding also rejects trailing garbage rather than
+		// silently accepting a valid first member followed by corrupt bytes.
+		var decoded bytes.Buffer
+		err := gzipDecodeTo(bytes.NewReader(output.Stdout), &decoded)
+		switch {
+		case err == nil:
+			output.Stdout = decoded.Bytes()
+		case output.Status == 0:
+			return CommandOutput{}, fmt.Errorf("decode SSH gzip stdout: %w", err)
+		}
+	}
+	return output, nil
+}
+
+// gzipDecodeTo is flate2's MultiGzDecoder copied to its end: every member
+// is written to sink, and bytes after the last member that are not one are
+// an error.
+func gzipDecodeTo(compressed io.Reader, sink io.Writer) error {
+	reader, err := gzip.NewReader(compressed)
+	if err != nil {
+		return err
+	}
+	reader.Multistream(true)
+	_, err = io.Copy(sink, reader)
+	return err
 }
 
 // targetsLossyText is Rust's String::from_utf8_lossy for command output.
@@ -1714,13 +1803,22 @@ func streamCommandWithStdin(
 				command.observer.reportActivity(CommandActivity{Kind: CommandActivityStdinStarted})
 				progress = &ObservedStdin{observer: command.observer}
 			}
-			writer := &ProgressWriter{stdin: stdin, observer: command.observer}
+			var writer io.Writer = &ProgressWriter{stdin: stdin, observer: command.observer}
+			// Compression starts only now, after the remote admission, so a
+			// refused session reads nothing of input.
+			var encoder *gzip.Writer
+			if command.SSHGzipStdin {
+				encoder, _ = gzip.NewWriterLevel(writer, gzip.BestSpeed)
+				writer = encoder
+			}
 			buffer := make([]byte, 64*1024)
 			for {
 				// Checking before each chunk makes large checkpoint copies
 				// cooperatively cancellable without changing the executor
-				// interface.
+				// interface. Stdin stays open until the child is gone, so a
+				// length-less child never sees EOF after a partial stream.
 				if isCancelled() {
+					<-childDone
 					return inputResult{err: errors.New("operation cancelled")}
 				}
 				count, err := input.Read(buffer)
@@ -1736,6 +1834,11 @@ func streamCommandWithStdin(
 					inputFailed.Store(true)
 					<-childDone
 					return inputResult{err: fmt.Errorf("read command input: %w", err)}
+				}
+			}
+			if encoder != nil {
+				if err := encoder.Close(); err != nil {
+					return inputResult{err: fmt.Errorf("finish SSH gzip stdin: %w", err)}
 				}
 			}
 			if command.KeepStdinOpen {
@@ -1786,7 +1889,8 @@ func streamCommandWithStdin(
 				status = state
 			}
 			if isCancelled() {
-				closeStdinFirst := command.KeepStdinOpen && (gate == nil || gate.Phase() == StartPhaseStarted)
+				closeStdinFirst := command.KeepStdinOpen && !command.SSHGzipStdin &&
+					(gate == nil || gate.Phase() == StartPhaseStarted)
 				if !closeStdinFirst {
 					terminateCancellableChild(child, false)
 				}
@@ -2506,7 +2610,50 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 		if _, err := output.Seek(0, io.SeekStart); err != nil {
 			return CommandOutput{}, fmt.Errorf("rewind command output file: %w", err)
 		}
-		return e.runOnceOutput(command, gate, output)
+		if !command.SSHGzipStdout {
+			return e.runOnceOutput(command, gate, output)
+		}
+		// The compressed stream lands in a file of its own and is decoded
+		// into output once, after the command ends.
+		compressed, err := subprocessAnonymousFile()
+		if err != nil {
+			return CommandOutput{}, fmt.Errorf("create compressed SSH output: %w", err)
+		}
+		defer compressed.Close()
+		result, err := e.runOnceOutput(command, gate, compressed)
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		info, err := compressed.Stat()
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		if info.Size() == 0 {
+			return result, nil
+		}
+		if _, err := compressed.Seek(0, io.SeekStart); err != nil {
+			return CommandOutput{}, err
+		}
+		if decodeErr := gzipDecodeTo(compressed, output); decodeErr != nil {
+			if result.Status == 0 {
+				return CommandOutput{}, fmt.Errorf("decode SSH gzip file output: %w", decodeErr)
+			}
+			// A failed command's stdout may be a plain error: keep it as it
+			// came.
+			if err := output.Truncate(0); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := output.Seek(0, io.SeekStart); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := compressed.Seek(0, io.SeekStart); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := io.Copy(output, compressed); err != nil {
+				return CommandOutput{}, err
+			}
+		}
+		return result, nil
 	})
 	return result, e.describeCancellation(command, err)
 }

@@ -7,6 +7,7 @@ package core
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -853,12 +854,95 @@ func TestProcessExecutorStreamsStdoutLargerThanAPipeBuffer(t *testing.T) {
 	}
 }
 
+func TestSSHGzipRoundtripAndRefusalPreserveLargeInput(t *testing.T) {
+	sharingTestLock.Lock()
+	defer sharingTestLock.Unlock()
+	fast := newFastRetries()
+	defer fast.close()
+	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
+	defer SetSSHConnectionSharingForTest(nil)
+	fake := newFakeSSH(t, []string{"refuse-session", "refuse-auth"})
+	command := fake.command([]string{"cat"}).GzipSSHStdin().GzipSSHStdout()
+	input := bytes.Repeat([]byte{'x'}, 300*1024)
+	output, err := ProcessExecutor{}.ExecuteWithStdin(&command, bytes.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("status %d: %q", output.Status, output.Stderr)
+	}
+	if !bytes.Equal(output.Stdout, input) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if got := fake.attempts(t); got != 3 {
+		t.Fatalf("%d attempts", got)
+	}
+}
+
+func TestSSHGzipWrappersFailClosedOnTruncationAndInnerExit(t *testing.T) {
+	input := bytes.Repeat([]byte{'x'}, 300*1024)
+	var compressed bytes.Buffer
+	encoder, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := encoder.Write(input); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wire := compressed.Bytes()
+	if len(wire) >= len(input)/100 {
+		t.Fatalf("%d compressed bytes", len(wire))
+	}
+	trailing := append(slices.Clone(wire), []byte("corrupt trailing data")...)
+	gzipStdout := NewCommandSpec("ssh", nil).GzipSSHStdout()
+	if _, err := decodeSSHOutput(&gzipStdout, CommandOutput{Status: 0, Stdout: trailing, Stderr: []byte{}}); err == nil {
+		t.Fatal("trailing garbage was accepted")
+	}
+	errorOutput, err := decodeSSHOutput(&gzipStdout, CommandOutput{Status: 42, Stdout: []byte("remote error"), Stderr: []byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errorOutput.Status != 42 || string(errorOutput.Stdout) != "remote error" {
+		t.Fatalf("%d %q", errorOutput.Status, errorOutput.Stdout)
+	}
+	for _, line := range []string{
+		"cat",
+		"cat; exit 42",
+		"cat; exec false",
+		"set -e; cat; false",
+	} {
+		wrapped := gzipSSHLine(line, true, false)
+		command := NewCommandSpec("sh", []string{"-c", wrapped})
+		output, err := ProcessExecutor{}.ExecuteWithStdin(&command, bytes.NewReader(wire[:len(wire)-8]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status == 0 {
+			t.Fatalf("%s: a truncated stream succeeded", line)
+		}
+	}
+	for _, line := range []string{"exit 42", "exec false", "set -e; false"} {
+		wrapped := gzipSSHLine(line, false, true)
+		command := NewCommandSpec("sh", []string{"-c", wrapped})
+		output, err := ProcessExecutor{}.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status == 0 {
+			t.Fatalf("%s: the inner failure was lost", line)
+		}
+	}
+}
+
 func TestFileOutputPreservesLargeSshStdoutAcrossRefusalsAndCancels(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()
 	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
 	fake := newFakeSSH(t, []string{"refuse-session", "refuse-auth"})
-	command := fake.command([]string{"sh", "-c", "head -c 307200 /dev/zero; printf diagnostic >&2"})
+	command := fake.command([]string{"sh", "-c", "head -c 307200 /dev/zero; printf diagnostic >&2"}).GzipSSHStdout()
 	file, err := os.CreateTemp(t.TempDir(), "output")
 	if err != nil {
 		t.Fatal(err)
@@ -1142,7 +1226,13 @@ func TestStreamedStdinReadErrorTerminatesChildBeforeEOF(t *testing.T) {
 	published := filepath.Join(t.TempDir(), "published.bin")
 	// The child reads stdin to EOF and only creates published.bin if it
 	// sees EOF.
-	command := NewCommandSpec("sh", []string{"-c", fmt.Sprintf("cat >/dev/null && printf done > '%s'", published)})
+	script := fmt.Sprintf("cat >/dev/null && printf done > '%s'", published)
+	sharingTestLock.Lock()
+	defer sharingTestLock.Unlock()
+	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
+	defer SetSSHConnectionSharingForTest(nil)
+	fake := newFakeSSH(t, nil)
+	command := fake.command([]string{"sh", "-c", script}).GzipSSHStdin()
 	executor := NewCancellableProcessExecutor(new(atomic.Bool))
 	if _, err := executor.ExecuteWithStdin(&command, &failAfterReader{remaining: 128 * 1024}); err == nil {
 		t.Fatal("expected stdin read error to fail command")
