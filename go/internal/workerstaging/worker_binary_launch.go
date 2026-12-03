@@ -441,7 +441,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// told the process is already running in an isolated sandbox. Every
 		// container engine can run the session as root. Podman and Nitro
 		// always do. Docker and Apple container do when the image user is
-		// root, as on the default buildpack-deps image.
+		// root, as on the default session-base image.
 		environment["IS_SANDBOX"] = "1"
 	}
 	// Placement owns this directive; profile/target environment cannot

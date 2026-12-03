@@ -682,7 +682,7 @@ func TestAChildInARemoteContainerTakesItsLoginInItsOwnStagedHome(t *testing.T) {
 	child.ContainerWorkspace = &parentWorkspace
 	template := core.TargetTemplateSshPodman{
 		SSH:               core.SshConnection{Host: "morannon", ExtraArgs: []string{}},
-		ContainerTemplate: core.ContainerTemplate{Image: "ghcr.io/brokkai/mjolnir/agent-dev:latest"},
+		ContainerTemplate: core.ContainerTemplate{Image: "ghcr.io/brokkai/mjolnir/session-base:latest"},
 	}
 	borrowedFrom := parentID
 	settings := core.TargetRuntimeSettingsFromTemplate(template)

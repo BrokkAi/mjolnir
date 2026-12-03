@@ -663,11 +663,6 @@ func (r *RetainedContainer) ReplacesSettings() bool {
 	return r.selectedImageID != nil && trimSha256Prefixes(*r.selectedImageID) == trimSha256Prefixes(r.currentImageID)
 }
 
-// ImageChanged reports whether the prepared image differs from the source's.
-func (r *RetainedContainer) ImageChanged() bool {
-	return r.PreparedImage != nil && trimSha256Prefixes(*r.PreparedImage) != trimSha256Prefixes(r.currentImageID)
-}
-
 // ApplySettings turns this plan into a settings change on the current image:
 // applied are the attachments the running container has, change the ones
 // and the allocation the replacement gets. workspace is a target-side path.
@@ -1452,9 +1447,9 @@ func ContainerUpgradeTestPlan(sessionID string) RetainedContainer {
 		SourceID:         "source-container",
 		Name:             name,
 		BackupName:       name + "-upgrade-upgrade-test",
-		CurrentImage:     "agent-dev:2.51.0",
+		CurrentImage:     "session-base:2.51.0",
 		currentImageID:   "sha256:source",
-		TargetImage:      "agent-dev:2.52.0",
+		TargetImage:      "session-base:2.52.0",
 		PreparedImage:    &prepared,
 		ImagePinReserved: false,
 		selectedImageID:  &selected,

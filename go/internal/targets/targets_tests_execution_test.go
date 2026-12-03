@@ -666,7 +666,7 @@ func TestDockerAttachmentInitFailureStopsHelperAndRemovesBackingStorage(t *testi
 
 func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
 	skipOnWindows(t, "Unix only")
-	skipUnlessIgnoredTestsRequested(t, "requires a running Docker daemon and cached buildpack-deps:noble image")
+	skipUnlessIgnoredTestsRequested(t, "requires a running Docker daemon and cached session-base image")
 	source, err := dockerOverlaySmokeDirectory(runtime.GOOS == "darwin")
 	if err != nil {
 		t.Fatal(err)
@@ -1034,7 +1034,7 @@ func TestWorkerLivenessDoesNotReportDeathWhenTheProbeFails(t *testing.T) {
 
 func TestPodmanQuiesceAndRemoveSucceedWhenDeadExecConmonCausesStopTimeout(t *testing.T) {
 	skipOnWindows(t, "Unix only")
-	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and cached docker.io/library/buildpack-deps:noble image")
+	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and cached session-base image")
 	session, err := core.NewSessionID()
 	if err != nil {
 		t.Fatal(err)
@@ -1056,7 +1056,7 @@ func TestPodmanQuiesceAndRemoveSucceedWhenDeadExecConmonCausesStopTimeout(t *tes
 	started := run("podman", "run", "-d", "--name", name,
 		"--label", "dev.mj.managed=true",
 		"--label", "dev.mj.session="+session,
-		"docker.io/library/buildpack-deps:noble", "sleep", "300")
+		"ghcr.io/brokkai/mjolnir/session-base:latest", "sleep", "300")
 	if started.Status != 0 {
 		t.Fatalf("%s", started.Stderr)
 	}

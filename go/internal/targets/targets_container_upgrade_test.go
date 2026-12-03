@@ -367,7 +367,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	for index := range 20 {
 		largeEnvironment = append(largeEnvironment, fmt.Sprintf("MJ_UPGRADE_ENV_%d=%s", index, strings.Repeat("e", 4096)))
 	}
-	template := containerTemplate("ghcr.io/brokkai/mjolnir/agent-dev:2.51.0", core.ImagePullPolicyNever,
+	template := containerTemplate("ghcr.io/brokkai/mjolnir/session-base:2.51.0", core.ImagePullPolicyNever,
 		[]string{"--mount", fmt.Sprintf("type=volume,source=%s,target=/cache", cache)},
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
 	storage, err := core.PodmanWorkspaceLocatorNamed(&template, name)
@@ -418,7 +418,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	}) {
 		t.Fatalf("%q", source.HostConfig.CapAdd)
 	}
-	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "oversized environment") {
 		t.Fatalf("%v", err)
 	}
@@ -455,7 +455,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	script := fmt.Sprintf("set -eu; mkdir -p '%s/uncheckpointed-cache' '%s'; printf workspace >'%s/uncheckpointed-cache/marker'; printf cache >/cache/marker; printf journal >'%s/journal-marker'; printf manual >/manual-layer-marker",
 		workspace, root, workspace, root)
 	mustChecked(t, &host, "exec", name, "sh", "-c", script)
-	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}

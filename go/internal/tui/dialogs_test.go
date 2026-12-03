@@ -1872,10 +1872,10 @@ func TestGoldenTuiContainerEditorDetails(t *testing.T) {
 		SessionID:         "session-1",
 		SourceContainerID: "existing-container",
 		Warning:           core.ContainerUpgradeWarning,
-		CurrentImage:      "ghcr.io/brokkai/mjolnir/agent-dev:2.51.0",
+		CurrentImage:      "ghcr.io/brokkai/mjolnir/session-base:2.51.0",
 		CurrentImageID:    "sha256:previous",
 		TargetImageID:     &selectedImage,
-		TargetImage:       "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0",
+		TargetImage:       "ghcr.io/brokkai/mjolnir/session-base:2.52.0",
 		Available:         true,
 		RetainedMounts:    []string{"/workspace", "/cache", "/tmp"},
 	}

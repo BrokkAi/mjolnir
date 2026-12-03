@@ -392,21 +392,28 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	}
 }
 
-func TestLegacyDefaultContainerUpgradeKeepsItsImageFamily(t *testing.T) {
-	var settings ContainerSettings
-	if err := json.Unmarshal([]byte(`{"default_image":"ghcr.io/brokkai/mjolnir/agent-dev:2.51.0"}`), &settings); err != nil {
-		t.Fatal(err)
-	}
-	session := SessionRecord{TargetRuntime: &TargetRuntimeSettings{ContainerSettings: &settings}}
-	if got := ContainerSettingsUpgradeImage(&session, DefaultSessionImage); got != LegacyDefaultContainerImage {
-		t.Fatalf("default upgrade selected %q", got)
-	}
-	const customImage = "example.net/session:next"
-	if got := ContainerSettingsUpgradeImage(&session, customImage); got != customImage {
-		t.Fatalf("configured upgrade selected %q", got)
-	}
-	if ContainerSettingsDefaultMarker(ReleaseContainerImage) != nil {
-		t.Fatal("the daemon image was marked as a session default")
+// Stored rows from builds that recorded the creation image still load: the
+// field is gone, so it is ignored whether it holds an image or null.
+func TestContainerSettingsIgnoreTheRetiredDefaultImageField(t *testing.T) {
+	for _, recorded := range []string{`"ghcr.io/brokkai/mjolnir/session-base:latest"`, `null`} {
+		var settings ContainerSettings
+		if err := json.Unmarshal([]byte(`{"additional_mounts":[],"resource_allocation":null,"default_image":`+recorded+`}`), &settings); err != nil {
+			t.Fatal(err)
+		}
+		if len(settings.AdditionalMounts) != 0 || settings.ResourceAllocation != nil {
+			t.Fatalf("%+v", settings)
+		}
+		rewritten, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(rewritten, &members); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := members["default_image"]; ok {
+			t.Fatalf("rewritten %s", rewritten)
+		}
 	}
 }
 
