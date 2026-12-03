@@ -54,8 +54,10 @@ type ec2StoredRecord struct {
 // are required strings, aws_profile and instance_id may be absent or null,
 // state defaults to active, and other members are ignored.
 func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+	// serde refuses a field given twice; a repeated unknown member is
+	// ignored.
+	members, err := serdeObjectMembers(data, []string{"operation", "region", "aws_profile", "instance_id", "state"})
+	if err != nil || members == nil {
 		return ec2StoredRecord{}, false
 	}
 	required := func(name string) (string, bool) {
@@ -169,9 +171,9 @@ func ec2RecordForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
 		!slices.Equal(components[:len(components)-2], statePathComponents(recordsRoot)) {
 		return Ec2InstanceRef{}, false
 	}
-	// The record beside the key, without cleaning the path the key named.
-	directory := strings.TrimSuffix(strings.TrimRight(identity, string(filepath.Separator)), "id_ed25519")
-	data, err := os.ReadFile(directory + "resources.json")
+	// The record beside the key: the key's parent built from its
+	// components, as Path::parent and join do, without cleaning `..`.
+	data, err := os.ReadFile(ec2ComponentsPath(components[:len(components)-1]) + string(filepath.Separator) + "resources.json")
 	if err != nil {
 		return Ec2InstanceRef{}, false
 	}
@@ -183,4 +185,13 @@ func ec2RecordForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
 		return Ec2InstanceRef{}, false
 	}
 	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, AwsProfile: record.awsProfile}, true
+}
+
+// ec2ComponentsPath is the path whose Path::components are components (the
+// root as "/"), kept as written: `..` is not resolved.
+func ec2ComponentsPath(components []string) string {
+	if len(components) > 0 && components[0] == "/" {
+		return "/" + strings.Join(components[1:], string(filepath.Separator))
+	}
+	return strings.Join(components, string(filepath.Separator))
 }

@@ -146,3 +146,39 @@ func TestIdentityKeysOutsideTheRecordsRootNeverNameARecord(t *testing.T) {
 		t.Fatal("a nested record names a record")
 	}
 }
+
+// No Rust counterpart: serde's derived StoredRecord refuses a known field
+// given twice but skips a repeated unknown member, and Path::parent of a key
+// written `<op>/id_ed25519/.` is still `<op>`.
+func TestRecordDecodingRefusesDuplicateFieldsAndFindsTheRecordBesideAKeyWithTrailingDot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "ec2")
+	good := ec2Record(t, ec2RecordsOperation, ec2Ptr("active"), ec2Ptr("i-1"))
+	key := ec2WriteRecord(t, root, ec2RecordsOperation, good)
+	lookup := func(key string) bool {
+		_, ok := LookupEc2HostForLocatorIn(ec2RecordsPodman("-i", key), root)
+		return ok
+	}
+	if !lookup(key + "/.") {
+		t.Fatal("a key written with a trailing `.` names the record beside it")
+	}
+	const prefix = `{"operation":"` + ec2RecordsOperation + `","region":"eu-west-1","instance_id":"i-1"`
+	for name, body := range map[string]string{
+		"state twice":       prefix + `,"state":"cleaned_up","state":"active"}`,
+		"instance_id twice": prefix + `,"instance_id":"i-2"}`,
+		"operation twice":   prefix + `,"operation":"` + ec2RecordsOperation + `"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(key), "resources.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if lookup(key) {
+			t.Errorf("%s: a record with a repeated field was accepted", name)
+		}
+	}
+	unknownTwice := prefix + `,"target":"a","target":"b"}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(key), "resources.json"), []byte(unknownTwice), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !lookup(key) {
+		t.Error("a repeated unknown member is ignored by serde")
+	}
+}

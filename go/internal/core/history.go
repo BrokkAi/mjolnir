@@ -159,12 +159,13 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 }
 
 // historyStrictDecode is transcriptStrictDecode with what serde also
-// refuses in a derived struct: a member given twice ("duplicate field") and
+// refuses in a derived struct: a field given twice ("duplicate field") and
 // null for a field that is not an Option (a pointer here). A Go worker
 // queues what it decodes from agent arguments and a Rust daemon decodes
 // the whole reply, so a query serde would refuse must not get that far.
 func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) error {
-	members, err := historyObjectMembers(data)
+	known, _ := transcriptFields(reflect.TypeOf(v))
+	members, err := serdeObjectMembers(data, known)
 	if err != nil {
 		return err
 	}
@@ -174,10 +175,11 @@ func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) er
 	return transcriptStrictDecode(data, v, deny, extraKnown...)
 }
 
-// historyObjectMembers reads the members of a JSON object, failing on a
-// repeated name as serde's derived Deserialize does. A value that is not an
-// object is left to the decode that follows.
-func historyObjectMembers(data []byte) (map[string]json.RawMessage, error) {
+// serdeObjectMembers reads the members of a JSON object, failing on a
+// repeated name in known, the struct's fields, as serde's derived
+// Deserialize does; a repeated member it ignores is not an error. A value
+// that is not an object is left to the decode that follows.
+func serdeObjectMembers(data []byte, known []string) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil {
@@ -197,7 +199,7 @@ func historyObjectMembers(data []byte) (map[string]json.RawMessage, error) {
 			return nil, err
 		}
 		name := key.(string)
-		if _, repeated := members[name]; repeated {
+		if _, repeated := members[name]; repeated && slices.Contains(known, name) {
 			return nil, fmt.Errorf("duplicate field `%s`", name)
 		}
 		members[name] = value
