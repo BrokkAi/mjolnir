@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1273,6 +1274,38 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 }
 
 func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
+	// The target is POSIX even when the controller runs on Windows. Verify
+	// its cleanup boundary without using the controller's host filesystem.
+	targetRoot := "/var/lib/hel/workers/test-session"
+	target := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: targetRoot}
+	recorder := newMbxStagingRecorder("unused")
+	for _, unsafeID := range []string{"..", "/", "", "../worker", "a/b", "a\\b"} {
+		if err := RemoveReloadCandidate(recorder.executor(), &target, targetRoot, unsafeID); err == nil {
+			t.Fatalf("removed %q", unsafeID)
+		}
+	}
+	if len(recorder.commands) != 0 {
+		t.Fatalf("an unsafe candidate ran %v", recorder.commands)
+	}
+	if err := RemoveReloadCandidate(recorder.executor(), &target, targetRoot, "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	recorder.mu.Lock()
+	commands := slices.Clone(recorder.commands)
+	recorder.mu.Unlock()
+	if len(commands) != 1 || commands[0].Program != "rm" ||
+		!slices.Equal(commands[0].Args, []string{"-rf", "--", "/var/lib/hel/workers/test-session/reload-candidates/candidate"}) {
+		t.Fatalf("commands %v", commands)
+	}
+
+	// A real LocalBare worker runs POSIX commands and is not a Windows target.
+	if runtime.GOOS != "windows" {
+		checkLocalReloadCandidateFiles(t)
+	}
+}
+
+func checkLocalReloadCandidateFiles(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "test-session")
 	home := filepath.Join(dir, "home")
@@ -1315,11 +1348,6 @@ func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
 	}
 	if got := readFixture(t, filepath.Join(home, "config.toml")); got != "live profile" {
 		t.Fatal(got)
-	}
-	for _, unsafeID := range []string{"..", "/", "", "../worker", "a/b", "a\\b"} {
-		if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, unsafeID); err == nil {
-			t.Fatalf("removed %q", unsafeID)
-		}
 	}
 	if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, "candidate"); err != nil {
 		t.Fatal(err)

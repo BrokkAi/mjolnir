@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,10 @@ func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 
 func TestDshLaunchPrecedenceIsPathThenBakedThenNpx(t *testing.T) {
 	script := DshACPLaunchScript()
+	bakedEntry := fmt.Sprintf("%s/harnesses/%s/%s/%s", BakedHarnessRoot, HarnessKindDsh.ID(), Pin(HarnessKindDsh).InstallID, Pin(HarnessKindDsh).Entrypoint)
+	if !strings.Contains(script, fmt.Sprintf("[ -x '%s' ]", bakedEntry)) || !strings.Contains(script, fmt.Sprintf("set -- '%s'", bakedEntry)) {
+		t.Fatalf("the baked launcher %s is not in %s", bakedEntry, script)
+	}
 	path := strings.Index(script, "command -v dsh-acp")
 	baked := strings.Index(script, "/opt/mj-harnesses/")
 	npx := strings.Index(script, "set -- npx")

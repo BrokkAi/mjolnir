@@ -888,7 +888,7 @@ func parseNativeProbeOutput(stdout []byte) (NativeMbx, error) {
 	if len(fields) == 0 {
 		return NativeMbx{}, errors.New("mbx version probe gave an empty version")
 	}
-	if !filepath.IsAbs(program) {
+	if !core.IsAbsolute(program) {
 		return NativeMbx{}, fmt.Errorf("mbx version probe returned a non-absolute executable path %s", core.RustDebugString(program))
 	}
 	return NativeMbx{Program: program, Version: fields[len(fields)-1]}, nil
@@ -1209,10 +1209,13 @@ func EffectiveTargetRoot(configFile string, directory string) string {
 	} else {
 		configured = config.targetRoot
 	}
+	var path string
 	if configured != nil {
-		return core.Normalize(core.Join(directory, *configured))
+		path = core.Normalize(core.Join(directory, *configured))
+	} else {
+		path = core.Normalize(pathJoin(directory, "targets"))
 	}
-	return core.Normalize(pathJoin(directory, "targets"))
+	return core.Text(path)
 }
 
 const nearestAncestorScript = `d=$1
@@ -1242,7 +1245,7 @@ func nearestExistingAncestor(host CacheHost, directory string, executor core.Com
 	if err != nil {
 		return "", fmt.Errorf("decode cache ancestor: %w", err)
 	}
-	if !filepath.IsAbs(path) {
+	if !core.IsAbsolute(path) {
 		return "", fmt.Errorf("build cache volume %s is not absolute", path)
 	}
 	return path, nil

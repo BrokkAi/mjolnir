@@ -486,8 +486,15 @@ func TestATargetRootInsideTheCacheIsRecordedWithoutASecondMount(t *testing.T) {
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	var mounts []core.AdditionalMount
+	// A Windows controller can share a Linux SSH host's cache, but not its
+	// own local host cache with a Linux container.
+	target := &core.TargetsTargetTemplate{
+		Kind:      core.TargetsTargetTemplateSshPodman,
+		SSH:       &core.SshTarget{Destination: "builder@linux.test", SSHArgs: []string{}},
+		Container: mbxContainer(nil),
+	}
 	session := mbxSession(stringPointer("/workspace/session-1"))
-	buildCache := MbxPrepare(podman(nil), &session, &mounts, probes.executor())
+	buildCache := MbxPrepare(target, &session, &mounts, probes.executor())
 	if buildCache == nil {
 		t.Fatal("a container session uses the build cache")
 	}

@@ -2778,6 +2778,9 @@ func pipeCollectorSpawnObserved(pipe *os.File, gate *StartGate, output *os.File,
 				if pollable && pipe.SetReadDeadline(time.Now().Add(pipePollInterval)) != nil {
 					pollable = false
 				}
+				if !pollable && !pipeReadable(pipe, pipePollInterval) {
+					continue
+				}
 				count, err := pipe.Read(chunk)
 				if count > 0 {
 					data := chunk[:count]
