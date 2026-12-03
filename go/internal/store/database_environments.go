@@ -133,9 +133,10 @@ func (d *EnvironmentPreparedDestination) UnmarshalJSON(data []byte) error {
 
 func EnvironmentPlacementFromSession(session *core.SessionRecord) EnvironmentPlacement {
 	placement := EnvironmentPlacement{
-		Target:             session.Target,
-		TargetTemplateID:   session.TargetTemplateID,
-		ProjectDirectory:   session.ProjectDirectory,
+		Target:           session.Target,
+		TargetTemplateID: session.TargetTemplateID,
+		// A managed checkout's path derives from its descriptor; keeping a
+		// second copy here would let the two disagree.
 		ContainerWorkspace: session.ContainerWorkspace,
 		BundleID:           session.BundleID,
 	}
@@ -150,6 +151,8 @@ func EnvironmentPlacementFromSession(session *core.SessionRecord) EnvironmentPla
 	if session.ManagedWorktree != nil {
 		worktree := *session.ManagedWorktree
 		placement.ManagedWorktree = &worktree
+	} else {
+		placement.ProjectDirectory = session.ProjectDirectory
 	}
 	if session.Project != nil {
 		repositories := make([]string, 0, len(session.Project.Bundle.Repositories))

@@ -476,7 +476,10 @@ func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 			if executor.CancellationRequested() {
 				return nil, errProjectDiscoveryCancelled
 			}
-			discoveredDirectory := change.Directory
+			discoveredDirectory := ""
+			if change.Directory != nil {
+				discoveredDirectory = *change.Directory
+			}
 			result := discoverChange(&config, &change, executor, &discoveredDirectory)
 			if executor.CancellationRequested() {
 				return nil, errProjectDiscoveryCancelled
@@ -510,15 +513,19 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 		return err
 	}
 	known, hasKnown := storedState.Sessions.Get(change.SessionID)
-	path := change.Directory
+	found := change.Directory
 	if checkout, err := storedState.Checkout(change.SessionID); err == nil {
 		switch checkout := checkout.(type) {
 		case core.CheckoutManagedWorktree:
-			path = checkout.Worktree.SourceProjectDirectory
+			found = &checkout.Worktree.SourceProjectDirectory
 		case core.CheckoutAttached:
-			path = checkout.Path
+			found = &checkout.Path
 		}
 	}
+	if found == nil {
+		return errors.New("session records no project directory to discover")
+	}
+	path := *found
 	*discoveredDirectory = path
 	var recorded core.TargetTemplate
 	if hasKnown && known.TargetRuntime != nil {
@@ -604,7 +611,7 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 		legacy = append(legacy, key)
 	}
 	for _, session := range sessions {
-		identity, err := core.ProjectMemoryIdentityForLegacySession(session, bundle, nil)
+		identity, err := core.ProjectMemoryIdentityForLegacySession(session, session.RecordCheckout(), bundle, nil)
 		if err != nil {
 			return err
 		}

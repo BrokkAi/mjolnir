@@ -1109,7 +1109,7 @@ func (p RowPresentation) height() int {
 
 func rowPresentation(dashboard *DashboardState, session *core.SessionRecord, expanded bool, minimized bool, heading bool) RowPresentation {
 	var form SessionRowForm
-	if _, issue := session.ConfigurationIssue(dashboard.config.Get()); issue {
+	if _, issue := dashboard.state.Get().ConfigurationIssue(session, dashboard.config.Get()); issue {
 		form = SessionRowFormRepair{Hint: expanded && !minimized}
 	} else if kind := dashboard.TransitionKind(session.ID); kind != nil {
 		form = SessionRowFormTransition{Kind: *kind, Failed: false}

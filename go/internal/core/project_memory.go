@@ -860,8 +860,10 @@ func projectMemoryMarshalJSON(v any) ([]byte, error) {
 // accepted project snapshots were stored. Discovery and worker launch share
 // this calculation so raw directories cannot borrow memory from an unrelated
 // configured project.
-func ProjectMemoryIdentityForLegacySession(session *SessionRecord, bundle *ProjectBundle, parentWorktree *ManagedWorktree) (ProjectMemoryIdentity, error) {
-	checkout := session.RecordCheckout()
+//
+// checkout is the one State resolved for session: a sub-agent's own record
+// names no checkout, because it works in its owner's.
+func ProjectMemoryIdentityForLegacySession(session *SessionRecord, checkout Checkout, bundle *ProjectBundle, parentWorktree *ManagedWorktree) (ProjectMemoryIdentity, error) {
 	worktree := parentWorktree
 	if managed, ok := checkout.Effective().(CheckoutManagedWorktree); ok {
 		worktree = managed.Worktree

@@ -265,7 +265,10 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		facts = append(facts, fact("Disk", condition+": "+filesystem.View.Explanation(filesystem.Filesystem)))
 	}
 
-	checkout := session.RecordCheckout()
+	checkout, err := dashboard.state.Get().Checkout(session.ID)
+	if err != nil {
+		checkout = session.RecordCheckout()
+	}
 	if worktree := checkout.ManagedWorktree(); worktree != nil {
 		kind := "Worktree"
 		if worktree.Kind == core.ManagedCheckoutKindClone {

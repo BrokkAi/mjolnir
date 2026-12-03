@@ -17,17 +17,17 @@ const ClaudeDisableAutoMemoryEnv = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 // ProjectMemoryLaunch is the project memory configuration of a launch whose
 // workspace is primary plus additional repository paths (Rust's
 // `&(String, Vec<String>)`). bundle and parentWorktree are nil when absent.
-func ProjectMemoryLaunch(session *core.SessionRecord, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, parentWorktree *core.ManagedWorktree) (core.ProjectMemoryLaunchConfig, error) {
-	// A sub-agent records its parent's checkout as its project directory.
-	// For an isolated parent that is the parent's own clone, not the
-	// project, so the child takes the parent's checkout for its identity and
-	// shares the parent's memory (R10-4).
+func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, parentWorktree *core.ManagedWorktree) (core.ProjectMemoryLaunchConfig, error) {
+	// A sub-agent works in its owner's checkout. For an isolated owner that
+	// is the owner's own clone, not the project, so the child takes the
+	// owner's checkout for its identity and shares the owner's memory
+	// (R10-4).
 	var identity core.ProjectMemoryIdentity
 	var err error
 	if session.Project != nil {
 		identity, err = session.Project.MemoryIdentity()
 	} else {
-		identity, err = core.ProjectMemoryIdentityForLegacySession(session, bundle, parentWorktree)
+		identity, err = core.ProjectMemoryIdentityForLegacySession(session, checkout, bundle, parentWorktree)
 	}
 	if err != nil {
 		return core.ProjectMemoryLaunchConfig{}, err

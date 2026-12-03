@@ -746,10 +746,13 @@ func TestCheckoutDerivationCoversAttachedManagedBundleAndBorrowedRecords(t *test
 	state.Sessions.Insert(sshRaw.ID, sshRaw)
 
 	rawWorktreePath := "/srv/project/.mj/worktrees/managed-worktree/packages/app"
+	// The record stores no path: the checkout derives it from the descriptor.
 	managedWorktree := stateManagedCheckoutRecord("managed-worktree", ManagedCheckoutKindWorktree,
-		stateStr(rawWorktreePath), ManagedWorktreeTargetLocal{})
+		nil, ManagedWorktreeTargetLocal{})
 	state.Sessions.Insert(managedWorktree.ID, managedWorktree)
 
+	// Records written before the path became derivable carry a copy, which
+	// is still honored.
 	rawClonePath := "/srv/project/.mj/clones/managed-clone/packages/app"
 	managedClone := stateManagedCheckoutRecord("managed-clone", ManagedCheckoutKindClone, stateStr(rawClonePath),
 		ManagedWorktreeTargetSsh{Destination: "dev@example.test", SSHArgs: []string{"-p", "2222"}})
@@ -774,10 +777,11 @@ func TestCheckoutDerivationCoversAttachedManagedBundleAndBorrowedRecords(t *test
 	legacyWorkspace.Project = nil
 	state.Sessions.Insert(legacyWorkspace.ID, legacyWorkspace)
 
-	// Incomplete managed legacy data keeps managed ownership; its actual
-	// project directory is unknown instead of being silently treated as
-	// user-owned.
+	// A descriptor whose source project lies outside its repository cannot
+	// derive a path: it keeps managed ownership, and its project directory
+	// is unknown instead of being silently treated as user-owned.
 	incompleteManaged := stateManagedCheckoutRecord("incomplete-managed", ManagedCheckoutKindWorktree, nil, ManagedWorktreeTargetLocal{})
+	incompleteManaged.ManagedWorktree.SourceProjectDirectory = "/elsewhere/app"
 	state.Sessions.Insert(incompleteManaged.ID, incompleteManaged)
 
 	// Invalid legacy data with a managed descriptor and unrelated raw path
@@ -792,8 +796,9 @@ func TestCheckoutDerivationCoversAttachedManagedBundleAndBorrowedRecords(t *test
 		state.EnvironmentOwners.Insert(id, id)
 	}
 	addChild := func(id string, parent *SessionRecord) {
+		// A borrowed child records no checkout of its own.
 		child := stateCheckoutSession(id)
-		child.ProjectDirectory = cloneStringPointer(parent.ProjectDirectory)
+		child.ProjectDirectory = nil
 		child.ManagedWorktree = nil
 		state.Sessions.Insert(child.ID, child)
 		state.EnvironmentOwners.Insert(child.ID, parent.ID)
@@ -2019,5 +2024,94 @@ func TestApplyLaunchPreferencesReportsChangesAndKeepsTheSavedOracleChoice(t *tes
 	}
 	if !draftOracle(&state) {
 		t.Fatal("the cleared choice must default to enabled")
+	}
+}
+
+// A secret-sourced target environment entry is recorded as its reference and
+// resolved only when a launch asks, so the record never holds the secret, and
+// a rotated or removed secret applies at the next launch.
+func TestTargetRuntimeRecordsSecretReferencesAndResolvesThemOnlyPerLaunch(t *testing.T) {
+	resolver := func(secret *string) SecretResolver {
+		secrets := map[string]string{}
+		if secret != nil {
+			secrets["stored"] = *secret
+		}
+		return SecretResolverFixed(map[string]string{}, secrets)
+	}
+	decoded, err := UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman","image":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, ok := decoded.(TargetTemplateLocalPodman)
+	if !ok {
+		t.Fatalf("decoded %#v", decoded)
+	}
+	first := "sk-first"
+	template.ContainerTemplate.Environment = WithSecretResolver(resolver(&first), func() Environment {
+		return EnvironmentFromSources(map[string]EnvironmentValue{
+			"API_KEY": EnvironmentValueFromSecret{Value: "stored"},
+			"MODE":    EnvironmentValueLiteral{Value: "fast"},
+		})
+	})
+	runtime := TargetRuntimeSettingsFromTemplate(template)
+	encoded, err := json.Marshal(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := string(encoded)
+	if strings.Contains(stored, "sk-first") {
+		t.Fatal(stored)
+	}
+	if want := map[string]string{"MODE": "fast"}; !maps.Equal(runtime.Environment, want) {
+		t.Fatalf("environment %v, want %v", runtime.Environment, want)
+	}
+	// A record read back from the store resolves the same way.
+	var read TargetRuntimeSettings
+	if err := json.Unmarshal([]byte(stored), &read); err != nil {
+		t.Fatal(err)
+	}
+	launch := func(secret *string) (map[string]string, error) {
+		type result struct {
+			environment map[string]string
+			err         error
+		}
+		got := WithSecretResolver(resolver(secret), func() result {
+			environment, err := read.LaunchEnvironment()
+			return result{environment, err}
+		})
+		return got.environment, got.err
+	}
+	mustLaunch := func(secret string) map[string]string {
+		t.Helper()
+		environment, err := launch(&secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return environment
+	}
+	if got := mustLaunch("sk-first")["API_KEY"]; got != "sk-first" {
+		t.Fatalf("API_KEY = %q", got)
+	}
+	if got := mustLaunch("sk-rotated")["API_KEY"]; got != "sk-rotated" {
+		t.Fatalf("API_KEY = %q", got)
+	}
+	if got := mustLaunch("sk-rotated")["MODE"]; got != "fast" {
+		t.Fatalf("MODE = %q", got)
+	}
+	_, err = launch(nil)
+	if err == nil {
+		t.Fatal("a removed secret resolved")
+	}
+	if message := err.Error(); !strings.Contains(message, "API_KEY") || !strings.Contains(message, "stored") {
+		t.Fatal(message)
+	}
+	// A record written before references were recorded has no such field.
+	legacyText := strings.ReplaceAll(stored, `"environment_references"`, `"unrelated"`)
+	var legacy TargetRuntimeSettings
+	if err := json.Unmarshal([]byte(legacyText), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.EnvironmentReferences) != 0 {
+		t.Fatalf("%v", legacy.EnvironmentReferences)
 	}
 }

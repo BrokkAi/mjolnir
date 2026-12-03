@@ -17,7 +17,9 @@ import (
 type ProjectDiscoveryChange struct {
 	Sequence  int64
 	SessionID string
-	Directory string
+	// Directory is the path the session record stores. Nil for a managed
+	// checkout, whose path derives from its descriptor.
+	Directory *string
 	TargetID  string
 }
 
@@ -223,7 +225,7 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 	// Capture the old accepted definition before rebinding its context.
 	// Active workers retain their own replica and repository IDs across this
 	// update.
-	if _, err := tx.Exec(`UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL
+	if _, err := tx.Exec(`UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL
         AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)`, bundleID, snapshot); err != nil {
 		return "", err
 	}
@@ -271,7 +273,7 @@ func retireChangedProject(tx *Transaction, id, newKey string) error {
 		args  []any
 	}{
 		{"INSERT INTO project_catalog(bundle_id,project_key,snapshot_json,hidden) VALUES(?1,?2,?3,1)", []any{retired, "retiring:" + retired, snapshot}},
-		{"UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)", []any{id, snapshot}},
+		{"UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)", []any{id, snapshot}},
 		{"INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=?1", []any{id}},
 		{"UPDATE session_contexts SET bundle_id=?2 WHERE bundle_id=?1", []any{id, retired}},
 		{"UPDATE project_aliases SET canonical_id=?2 WHERE canonical_id=?1", []any{id, retired}},
@@ -397,7 +399,10 @@ func ProjectDiscoveryChanges(retry bool) ([]ProjectDiscoveryChange, error) {
 			if err := rows.Scan(&change.Sequence, &change.SessionID, &directory, &change.TargetID); err != nil {
 				return ProjectDiscoveryChange{}, err
 			}
-			change.Directory = blobToPath(directory)
+			if directory != nil {
+				path := blobToPath(directory)
+				change.Directory = &path
+			}
 			return change, nil
 		})
 	if err != nil {

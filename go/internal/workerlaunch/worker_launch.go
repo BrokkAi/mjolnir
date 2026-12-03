@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -86,7 +85,11 @@ func AwsSessionInputs(config *core.Config, state *core.StateState, sessionID str
 	if err != nil {
 		return fail(err)
 	}
-	return &profile, backend, maps.Clone(runtime.Environment), nil
+	environment, err := runtime.LaunchEnvironment()
+	if err != nil {
+		return fail(err)
+	}
+	return &profile, backend, environment, nil
 }
 
 // WorkerPlacement is where this session's worker lives: its backend locator
@@ -203,8 +206,10 @@ func SessionLaunchConfig(config *core.Config, state *core.StateState, sessionID 
 }
 
 // sessionLaunchConfigWithSource is SessionLaunchConfig with the AWS
-// credential source already resolved (nil when the session receives none).
-func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+// credential source already resolved (nil when the session receives none)
+// and targetEnvironment, the target environment resolved once for this
+// launch.
+func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	panic("unported: mj-worker-launch/src/worker_launch.rs session_launch_config_with_source")
 }
 

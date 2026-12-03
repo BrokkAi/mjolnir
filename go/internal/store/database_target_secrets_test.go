@@ -1,0 +1,161 @@
+// Port of the tests in mj-store/src/database/target_secrets.rs.
+
+package store
+
+import (
+	"encoding/json"
+	"maps"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func targetSecretsRuntime(environment ...[2]string) core.TargetRuntimeSettings {
+	values := map[string]string{}
+	for _, entry := range environment {
+		values[entry[0]] = entry[1]
+	}
+	return core.TargetRuntimeSettings{
+		Kind:            "local-podman",
+		Connection:      core.TargetConnectionLocal{},
+		ExecutionPolicy: core.ExecutionPolicyConfiguredApprovals,
+		Environment:     values,
+	}
+}
+
+// Rows written before secrets were recorded as references hold the resolved
+// value in every copy of the runtime; the scrub must reach them all, leave
+// literals and other targets alone, and be a no-op the second time.
+func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	session := TestSession("scrubbed", "project")
+	session.TargetTemplateID = "sandbox"
+	sessionRuntime := targetSecretsRuntime([2]string{"API_KEY", "sk-secret-value"}, [2]string{"MODE", "fast"})
+	session.TargetRuntime = &sessionRuntime
+	other := TestSession("other-target", "project")
+	other.TargetTemplateID = "elsewhere"
+	otherRuntime := targetSecretsRuntime([2]string{"API_KEY", "literal-here"})
+	other.TargetRuntime = &otherRuntime
+	if err := SaveSessionTo(path, &session); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSessionTo(path, &other); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	// Saving a session records its physical environment, with a copy of the
+	// runtime, and a Move in flight records a prepared destination whose
+	// target is not named beside it.
+	var placementText string
+	if err := connection.QueryRow("SELECT placement_json FROM environments WHERE owner_session_id='scrubbed'").Scan(&placementText); err != nil {
+		t.Fatal(err)
+	}
+	placement, err := jsonvalue.Parse([]byte(placementText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedRuntime, err := json.Marshal(targetSecretsRuntime([2]string{"API_KEY", "sk-secret-value"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	destinationRuntime, err := jsonvalue.Parse(encodedRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placementObject := placement.(jsonvalue.Object)
+	placementObject.Set("prepared_destination", jsonvalue.Object{
+		{Key: "operation_id", Value: "move-1"},
+		{Key: "destination", Value: jsonvalue.Object{{Key: "runtime", Value: destinationRuntime}}},
+	})
+	encodedPlacement, err := jsonvalue.Marshal(placementObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("UPDATE environments SET placement_json=?1 WHERE owner_session_id='scrubbed'", string(encodedPlacement)); err != nil {
+		t.Fatal(err)
+	}
+	templates := TargetEnvironmentReferences{
+		byTarget: map[string]map[string]core.EnvironmentValue{
+			"sandbox": {"API_KEY": core.EnvironmentValueFromSecret{Value: "stored"}},
+		},
+		literalKeys: map[string]struct{}{},
+	}
+	changed, err := scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The session row, its environment, and its worker lease.
+	if changed != 3 {
+		t.Fatalf("changed %d rows", changed)
+	}
+	var reference core.EnvironmentValue = core.EnvironmentValueFromSecret{Value: "stored"}
+	scrubbed, err := loadSessionWith(connection, "scrubbed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scrubbed == nil {
+		t.Fatal("scrubbed session is missing")
+	}
+	recorded := scrubbed.TargetRuntime
+	if want := map[string]string{"MODE": "fast"}; !maps.Equal(recorded.Environment, want) {
+		t.Fatalf("environment %v, want %v", recorded.Environment, want)
+	}
+	if want := map[string]core.EnvironmentValue{"API_KEY": reference}; !maps.Equal(recorded.EnvironmentReferences, want) {
+		t.Fatalf("environment references %v, want %v", recorded.EnvironmentReferences, want)
+	}
+	untouched, err := loadSessionWith(connection, "other-target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched == nil {
+		t.Fatal("other session is missing")
+	}
+	if value := untouched.TargetRuntime.Environment["API_KEY"]; value != "literal-here" {
+		t.Fatalf("other target's literal became %q", value)
+	}
+	var stored string
+	if err := connection.QueryRow("SELECT group_concat(target_runtime_json) FROM sessions").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stored, "sk-secret-value") {
+		t.Fatal(stored)
+	}
+	if err := connection.QueryRow("SELECT placement_json FROM environments WHERE owner_session_id='scrubbed'").Scan(&placementText); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(placementText, "sk-secret-value") {
+		t.Fatal(placementText)
+	}
+	if count := strings.Count(placementText, "environment_references"); count != 2 {
+		t.Fatalf("%d references in %s", count, placementText)
+	}
+	var leases string
+	if err := connection.QueryRow("SELECT group_concat(runtime_json) FROM environment_workers").Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(leases, "environment_references") || strings.Contains(leases, "sk-secret-value") {
+		t.Fatal(leases)
+	}
+	again, err := scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != 0 {
+		t.Fatalf("a second scrub changed %d rows", again)
+	}
+	// A key another target gives a plain value is never guessed at for a
+	// runtime that does not name its target.
+	templates.literalKeys["API_KEY"] = struct{}{}
+	if without := templates.withoutATarget(); len(without) != 0 {
+		t.Fatalf("%v", without)
+	}
+}

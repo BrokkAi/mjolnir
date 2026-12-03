@@ -4479,6 +4479,55 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 157 is breaking, for two reasons that ship together.
+	// Recorded target runtimes keep secret-sourced environment entries as
+	// `environment_references`: an older daemon rewrites `target_runtime_json`
+	// without the field, silently dropping those variables at the next launch.
+	// And a managed checkout's path derives from its descriptor, so its
+	// `project_directory` is NULL: an older daemon rejects such a record, and
+	// reads NULL as a bundle workspace.
+	// Work is O(rows of `subagent_sessions`) and two triggers; no large blob
+	// table is touched. Existing `sessions.project_directory` values stay: a
+	// legacy sub-agent whose parent is gone has no other record of its path.
+	if version < 157 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			// Reviewer launches recorded the profile's resolved environment,
+			// which the launch now takes from the live profile.
+			if _, err := transaction.Exec(`UPDATE subagent_sessions
+                SET record_json = json_remove(record_json, '$.reviewer_launch.environment')
+              WHERE json_type(record_json, '$.reviewer_launch.environment') IS NOT NULL;
+             DROP TRIGGER IF EXISTS project_discovery_insert;
+             DROP TRIGGER IF EXISTS project_discovery_update;
+             CREATE TRIGGER project_discovery_insert AFTER INSERT ON sessions
+                WHEN NEW.project_directory IS NOT NULL OR NEW.managed_worktree IS NOT NULL BEGIN
+                    INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                    VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                END;
+             CREATE TRIGGER project_discovery_update AFTER UPDATE OF project_directory,managed_worktree,target_template_id ON sessions
+                WHEN (NEW.project_directory IS NOT NULL OR NEW.managed_worktree IS NOT NULL) AND
+                    (NEW.project_directory IS NOT OLD.project_directory
+                    OR NEW.managed_worktree IS NOT OLD.managed_worktree
+                    OR NEW.target_template_id IS NOT OLD.target_template_id) BEGIN
+                    INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                    VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                END;
+             UPDATE schema_compatibility
+                 SET minimum_compatible_version = 157 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (157, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=157;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

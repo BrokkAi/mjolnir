@@ -791,8 +791,9 @@ type ReviewerLaunchConfig struct {
 	Harness       HarnessKind `json:"harness"`
 	BridgeCommand string      `json:"bridge_command"`
 	BridgeArgs    []string    `json:"bridge_args"`
-	// Environment is the harness environment without its home variable: the
-	// worker fills that in from the staged reviewer directory it owns.
+	// Environment is read only, for records written before the launch took
+	// the profile's environment from the live profile. It is never written
+	// again: the values were resolved secrets that the record outlived.
 	Environment map[string]string `json:"environment"`
 	// ExcludedEnvironment is the variables the worker removes from the
 	// reviewer's environment after it adds the target's login environment;
@@ -813,12 +814,16 @@ type ReviewerLaunchConfig struct {
 	MCPServers []ReviewMcpServer `json:"mcp_servers,omitempty"`
 }
 
+// MarshalJSON never writes Environment (serde's skip_serializing).
 func (c ReviewerLaunchConfig) MarshalJSON() ([]byte, error) {
 	type plain ReviewerLaunchConfig
 	value := plain(c)
 	value.BridgeArgs = workerLaunchNonNilSlice(value.BridgeArgs)
-	value.Environment = workerLaunchNonNilMap(value.Environment)
-	return json.Marshal(value)
+	return json.Marshal(struct {
+		plain
+		// Shadows plain's environment member, which is never written.
+		Environment *struct{} `json:"environment,omitempty"`
+	}{plain: value})
 }
 
 func (c *ReviewerLaunchConfig) UnmarshalJSON(data []byte) error {

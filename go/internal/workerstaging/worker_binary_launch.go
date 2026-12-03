@@ -219,17 +219,24 @@ func ApplyAwsLaunchEnvironment(environment map[string]string, targetProfileHome 
 // project memory configuration (nil when the session has none), and the
 // target profile home.
 func WorkerLaunchConfig(session *core.SessionRecord, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, config *core.Config) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
-	awsSource, err := targets.SourceForStagedProfile(profile, backend, target.Environment, session.StagedAwsProfile)
+	// One resolution per launch: the AWS decision and the worker's
+	// environment must see the same secret values.
+	targetEnvironment, err := target.LaunchEnvironment()
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
-	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, config, awsSource)
+	awsSource, err := targets.SourceForStagedProfile(profile, backend, targetEnvironment, session.StagedAwsProfile)
+	if err != nil {
+		return core.WorkerLaunchConfig{}, nil, "", err
+	}
+	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource)
 }
 
 // WorkerLaunchConfigWithCheckout is WorkerLaunchConfig for checkout, with
 // the AWS credential source already resolved (nil when the session receives
-// none).
-func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, config *core.Config, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+// none). targetEnvironment is target.LaunchEnvironment(), resolved once by
+// the caller; this function takes ownership of it.
+func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -260,7 +267,6 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 			profile.Kind.DisplayName()))
 	}
 	bridgeCommand, bridgeArgs := BridgeLaunch(profile.Kind, executionPolicy)
-	targetEnvironment := maps.Clone(target.Environment)
 	if targetEnvironment == nil {
 		targetEnvironment = map[string]string{}
 	}
@@ -368,7 +374,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree)
 	if err != nil {
 		return fail(err)
 	}

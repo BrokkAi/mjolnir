@@ -442,7 +442,9 @@ func environmentWorkspaceRoot(sessionID string, placement *store.EnvironmentPlac
 		// The root is released with `mbx clean --under`, so it must be this
 		// session's alone: a shared directory would release every session
 		// in it.
-		if placement.ProjectDirectory == nil && core.VerifySessionWorkspace(backend.Workspace, sessionID) == nil {
+		if placement.ProjectDirectory == nil &&
+			placement.ManagedWorktree == nil &&
+			core.VerifySessionWorkspace(backend.Workspace, sessionID) == nil {
 			ssh := backend.SSH.Clone()
 			return CacheHost{SSH: &ssh}, backend.Workspace, true
 		}

@@ -122,7 +122,7 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 	record.ProjectDirectory = &checkout
 	record.TargetTemplateID = "localhost"
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "workers", record.ID)}
-	rawIdentity, err := core.ProjectMemoryIdentityForLegacySession(&record, &legacyBundle, nil)
+	rawIdentity, err := core.ProjectMemoryIdentityForLegacySession(&record, record.RecordCheckout(), &legacyBundle, nil)
 	rawRoot := memoryRoot(mustMemoryKey(t, rawIdentity, err))
 	memory := core.ProjectMemorySnapshot{Files: map[string]string{"/notes.md": "Keep this raw-session memory"}}
 	rawStore := core.NewProjectMemoryStore(rawRoot)

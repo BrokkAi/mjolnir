@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 156
+const minimumCompatibleVersion int64 = 157
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1627,6 +1627,123 @@ func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *te
 	schemaTestMust(t, upgraded.QueryRow("SELECT security_group_id, region, aws_profile FROM ec2_move_grants").Scan(&group, &region, &profile))
 	if group != "sg-old" || region != nil || profile != nil {
 		t.Fatalf("preserved (%q, %v, %v)", group, region, profile)
+	}
+}
+
+func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefusesRevision156(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	_, child := subagentPair(t, path)
+	discoveries := func(connection Queryer) int64 {
+		t.Helper()
+		return schemaTestInt(t, connection, "SELECT count(*) FROM project_discovery_changes")
+	}
+	// A reviewer launch as revision 156 recorded it: with the profile's
+	// resolved environment, which may hold a secret.
+	connection := schemaTestOpen(t, path)
+	stored := schemaTestText(t, connection, "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID)
+	var record core.SubagentRecord
+	schemaTestMust(t, json.Unmarshal([]byte(stored), &record))
+	record.ReviewerLaunch = &core.ReviewerLaunchConfig{
+		Role:                core.ReviewChildRoleReviewer,
+		ProfileID:           "reviewer",
+		Harness:             core.HarnessKindCodex,
+		BridgeCommand:       "review-bridge",
+		BridgeArgs:          []string{},
+		Environment:         map[string]string{},
+		ExcludedEnvironment: []string{},
+		ExecutionPolicy:     core.ExecutionPolicyConfiguredApprovals,
+		Generation:          0,
+		MCPServers:          []core.ReviewMcpServer{},
+	}
+	schemaTestExec(t, connection, `UPDATE subagent_sessions
+                    SET record_json=json_insert(?2,'$.reviewer_launch.environment',
+                                                json('{"API_KEY":"sk-secret-value"}'))
+                  WHERE child_session_id=?1`, child.ID, schemaTestJSON(t, record))
+	schemaTestMust(t, connection.Close())
+	stampSchemaVersion(t, path, 156)
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, `DROP TRIGGER project_discovery_insert;
+                 DROP TRIGGER project_discovery_update;
+                 CREATE TRIGGER project_discovery_insert AFTER INSERT ON sessions
+                    WHEN NEW.project_directory IS NOT NULL BEGIN
+                        INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                        VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                    END;
+                 CREATE TRIGGER project_discovery_update AFTER UPDATE OF project_directory,managed_worktree,target_template_id ON sessions
+                    WHEN NEW.project_directory IS NOT NULL AND
+                        (NEW.project_directory IS NOT OLD.project_directory
+                        OR NEW.managed_worktree IS NOT OLD.managed_worktree
+                        OR NEW.target_template_id IS NOT OLD.target_template_id) BEGIN
+                        INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                        VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                    END;`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(156))
+	// Revision 156 ignores a managed checkout that records no path.
+	before := discoveries(previous)
+	schemaTestExec(t, previous, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)
+	if got := discoveries(previous); got != before {
+		t.Fatalf("revision 156 queued %d discoveries, want %d", got, before)
+	}
+	schemaTestExec(t, previous, "UPDATE sessions SET managed_worktree=NULL WHERE session_id=?1", child.ID)
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(156), minimumCompatibleVersion)
+	var environment sql.NullString
+	var profile string
+	schemaTestRow(t, upgraded, `SELECT json_type(record_json,'$.reviewer_launch.environment'),
+                        json_extract(record_json,'$.reviewer_launch.profile_id')
+                   FROM subagent_sessions WHERE child_session_id=?1`, []any{child.ID}, &environment, &profile)
+	if environment.Valid || profile != "reviewer" {
+		t.Fatalf("(%v, %q), want (None, \"reviewer\")", environment, profile)
+	}
+	if !schemaTestLoadState(t, path).Subagents.ContainsKey(child.ID) {
+		t.Fatal("the reviewer's record no longer loads")
+	}
+
+	// A managed checkout stores no project directory: its path derives from
+	// the descriptor, and the new triggers still queue it.
+	managed := session("managed", "project")
+	source := "/srv/project"
+	managed.ProjectDirectory = nil
+	managed.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: filepath.Join(source, "app"),
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/clones/managed"),
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             nil,
+	}
+	queued := discoveries(upgraded)
+	schemaTestSaveSession(t, path, managed)
+	if got := discoveries(upgraded); got != queued+1 {
+		t.Fatalf("%d discoveries, want %d", got, queued+1)
+	}
+	var queuedDirectory []byte
+	schemaTestRow(t, upgraded, "SELECT directory FROM project_discovery_changes ORDER BY sequence DESC LIMIT 1", nil, &queuedDirectory)
+	if queuedDirectory != nil {
+		t.Fatalf("queued directory %q, want None", queuedDirectory)
+	}
+	loaded, err := loadSessionWith(upgraded, "managed")
+	schemaTestMust(t, err)
+	if loaded == nil {
+		t.Fatal("the managed session is missing")
+	}
+	if loaded.ProjectDirectory != nil {
+		t.Fatalf("project directory %q, want None", *loaded.ProjectDirectory)
+	}
+	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != filepath.Join(source, ".mj/clones/managed/app") {
+		t.Fatalf("checkout directory (%q, %v)", got, ok)
+	}
+	schemaTestExec(t, upgraded, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)
+	if got := discoveries(upgraded); got != queued+2 {
+		t.Fatalf("%d discoveries, want %d", got, queued+2)
 	}
 }
 

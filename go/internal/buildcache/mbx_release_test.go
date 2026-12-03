@@ -698,4 +698,27 @@ func TestBorrowedAndUnmanagedTargetsHaveNoReleaseRoot(t *testing.T) {
 	if release := buildStateReleaseForTarget(&unmanaged, &bareBackend, &config); release != nil {
 		t.Fatalf("%#v", release)
 	}
+
+	// A managed checkout records no project directory either, but it is not
+	// a bundle workspace: its root is the checkout, not the bare target's
+	// per-session workspace.
+	managed := store.CheckpointTestSession(id)
+	managed.ProjectDirectory = nil
+	managed.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: "/home/user/project",
+		SourceRepository:       "/home/user/project",
+		WorktreeRoot:           "/home/user/project/.mj/clones/" + id,
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             nil,
+	}
+	workspaceBackend := core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "builder.test", SSHArgs: []string{}},
+		Workspace: ".local/share/hel/workspaces/" + id,
+	}
+	if release := buildStateReleaseForTarget(&managed, &workspaceBackend, &config); release != nil {
+		t.Fatalf("%#v", release)
+	}
 }
