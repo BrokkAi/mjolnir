@@ -5586,8 +5586,8 @@ func TestARestoredNeverPromptedSessionMayReplaceItsNativeSession(t *testing.T) {
 			ReplacedUnusedNativeSessionID: nil,
 		})
 		runtimeRelayMust(t, err)
-		if got := relay.NativeSessionMayHaveHistory(); got != !nativeSessionUnused {
-			t.Fatalf("the replacement opened here and has not been used: unused=%v, may have history = %v", nativeSessionUnused, got)
+		if relay.NativeSessionMayHaveHistory() {
+			t.Fatalf("the replacement opened here and has not been used (unused=%v)", nativeSessionUnused)
 		}
 	}
 }

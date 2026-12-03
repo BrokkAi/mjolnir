@@ -514,7 +514,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 						{"mcp  mj-review  set baseline", offersReview},
 						{"mcp  mj-review_  request review", false},
 						{"mcp  mj-agents  handback", offers("handback")},
-						{"mcp  mj-memory  trace file src/lib.rs", true},
+						{"mcp  mj-memory  read session abc123", true},
 						// A configured reviewer server is not Mjolnir's,
 						// whatever its name.
 						{"mcp  mj-tools  run", false},
@@ -549,7 +549,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 					if got := dshAnswer(&approvals, "mcp  mj-review  request review"); got != nil {
 						t.Fatalf("request review answered %v", got)
 					}
-					if got := dshAnswer(&approvals, "mcp  mj-memory  search sessions"); (got != nil) != guardian {
+					if got := dshAnswer(&approvals, "mcp  mj-memory  search history"); (got != nil) != guardian {
 						t.Fatalf("search sessions answered %v under %v", got, policy)
 					}
 				}
