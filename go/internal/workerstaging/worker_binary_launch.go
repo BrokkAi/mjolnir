@@ -164,7 +164,7 @@ func WorkerWorkspaceForRecovery(backend *core.TargetsTargetLocator, directory st
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		target = core.ManagedWorktreeTargetLocal{}
-	case core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		target = core.ManagedWorktreeTargetSsh{
 			Destination: backend.SSH.Destination,
 			SSHArgs:     slices.Clone(backend.SSH.SSHArgs),
@@ -563,7 +563,7 @@ func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntim
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		return core.LocalHarnessRuntime()
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return core.HarnessRuntimePolicyManaged
 	default:
 		return core.HarnessRuntimePolicyAmbient

@@ -1034,6 +1034,37 @@ func bareLocatorOnTheContainerHost(session string) core.TargetsTargetLocator {
 	}
 }
 
+func TestHostBareStagingChecksTheProfileLinkAndUsesSSH(t *testing.T) {
+	fixture := NewPodmanInstallFixture()
+	defer fixture.Close()
+	executor := newSSHHostExecutor()
+	const session = "0123456789abcdef0123456789abcdef"
+	locator := core.TargetsTargetLocator{
+		Kind:     core.TargetsTargetLocatorSshHostBare,
+		SSH:      &core.SshTarget{Destination: "user@example.test", SSHArgs: []string{}},
+		DataRoot: "/old",
+	}
+	if err := ClearProfileConfiguration(executor, &locator, session, "/old/workers/"+session+"/profile", core.HarnessKindCodex); err != nil {
+		t.Fatal(err)
+	}
+	if rendered := renderedCommands(executor.recorder.take()); !slices.ContainsFunc(rendered, func(line string) bool {
+		return strings.Contains(line, "shared profile home")
+	}) {
+		t.Fatalf("%q", rendered)
+	}
+	lines := installOnSSHHost(t, executor, fixture, &locator, session)
+	check := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "rm -f --") })
+	upload := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "mj-upload") })
+	if check < 0 || upload < 0 || check >= upload {
+		t.Fatalf("the profile link is not checked before the upload: %q", lines)
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "ssh ") && strings.Contains(line, "/old/workers/"+session)
+	}) {
+		t.Fatalf("%q", lines)
+	}
+}
+
 // R3-4 (J-16): every SSH-bare session uploaded its own 139 MB worker, so ten
 // parallel creates on one host each held a daemon action slot for minutes.
 // The binary now crosses the network once per build and host; each session

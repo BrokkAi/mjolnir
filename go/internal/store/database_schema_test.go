@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 162
+const minimumCompatibleVersion int64 = 163
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -462,7 +462,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	// This fixture saves sessions with current code, which writes the
 	// placement column revision 161 adds. Revision 152 never reaches 161.
 	for _, table := range []string{"session_targets", "environment_workers"} {
-		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT;")
+		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}
 	mjolnir := `{"mode":"mjolnir","subtle":{"model":"preserved","effort":"high"}}`
 	native := `{"mode":"native"}`
@@ -639,6 +639,136 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
 	}
 }
 
+func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "upgrade.sqlite3")
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON;")
+	schemaTestMust(t, createBaselineSchema(connection))
+	schemaTestExec(t, connection, "CREATE TRIGGER stop_before_163 BEFORE INSERT ON schema_migrations WHEN NEW.version=163 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
+	if state := schemaTestState(t, connection); state.revision != 162 {
+		t.Fatalf("revision %d", state.revision)
+	}
+	foreignKeys := func() int64 {
+		t.Helper()
+		var enabled int64
+		schemaTestRow(t, connection, "PRAGMA foreign_keys", nil, &enabled)
+		return enabled
+	}
+	for _, table := range []string{"session_targets", "environment_workers"} {
+		present, err := tableHasColumn(connection, table, "data_root")
+		schemaTestMust(t, err)
+		if present {
+			t.Fatalf("%s already has data_root", table)
+		}
+		var definition string
+		schemaTestRow(t, connection, "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1", []any{table}, &definition)
+		if !strings.Contains(definition, "CHECK(kind IN") {
+			t.Fatal(definition)
+		}
+	}
+	if enabled := foreignKeys(); enabled != 1 {
+		t.Fatalf("foreign_keys %d", enabled)
+	}
+	schemaTestExec(t, connection, `DROP TRIGGER stop_before_163;
+            INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old','project','now'),('new','project','now');
+            INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at) VALUES ('old','old','codex','codex','target','stopped','now'),('new','new','codex','codex','target','stopped','now');
+            INSERT INTO session_targets(session_id,kind,workspace) VALUES ('old','local-bare',X'2F746D702F6F6C64');
+            INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('environment','old','active','{}');
+            INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('lease','environment','old','local-bare',X'2F746D702F6F6C64','target');
+            UPDATE environments SET target_lease_id='lease' WHERE environment_id='environment';`)
+	schemaTestMust(t, migrateSchema(connection, nil))
+	if floor := schemaTestFloor(schemaTestState(t, connection)); floor != 163 {
+		t.Fatalf("floor %d", floor)
+	}
+	if enabled := foreignKeys(); enabled != 1 {
+		t.Fatalf("foreign_keys %d", enabled)
+	}
+	violated, err := hasForeignKeyViolationForTables(connection, []string{"session_targets", "environment_workers", "environments"})
+	schemaTestMust(t, err)
+	if violated {
+		t.Fatal("a foreign key is violated")
+	}
+	if lease := schemaTestOptionalText(t, connection, "SELECT target_lease_id FROM environments WHERE environment_id='environment'"); lease == nil || *lease != "lease" {
+		t.Fatalf("lease %v", lease)
+	}
+	for _, index := range []string{"environment_worker_identity", "environment_workers_environment"} {
+		var count int64
+		schemaTestRow(t, connection, "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name=?1", []any{index}, &count)
+		if count != 1 {
+			t.Fatalf("index %s: %d", index, count)
+		}
+	}
+	names := func(query string, column int, width int) []string {
+		t.Helper()
+		rows, err := connection.Query(query)
+		schemaTestMust(t, err)
+		defer rows.Close()
+		var names []string
+		for rows.Next() {
+			row, err := scanSQLRow(rows, width)
+			schemaTestMust(t, err)
+			name, err := sqlRowText(row, column)
+			schemaTestMust(t, err)
+			names = append(names, name)
+		}
+		schemaTestMust(t, rows.Err())
+		return names
+	}
+	if columns := names("PRAGMA index_info(environment_workers_environment)", 2, 3); !slices.Equal(columns, []string{"environment_id", "worker_session_id", "lease_id"}) {
+		t.Fatalf("%q", columns)
+	}
+	if columns := names("PRAGMA table_info(environment_workers)", 1, 6); len(columns) == 0 || columns[len(columns)-1] != "runtime_json" {
+		t.Fatalf("%q", columns)
+	}
+	target := core.TargetLocatorSshHostBare{Host: "source", DataRoot: "/old"}
+	tx, err := connection.Begin()
+	schemaTestMust(t, err)
+	invalid := core.TargetLocatorSshHostBare{Host: "source", DataRoot: "/"}
+	if err := insertTarget(tx, "new", invalid, nil); err == nil {
+		t.Fatal("a host-bare target rooted at / was stored")
+	}
+	schemaTestMust(t, insertTarget(tx, "new", target, nil))
+	fields, err := storedTargetValues(target)
+	schemaTestMust(t, err)
+	if _, err := tx.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,kind,host,data_root) VALUES ('new-lease','environment','new','target',?1,?2,?3)",
+		fields.Kind, fields.Host, blobColumn(fields.DataRoot)); err != nil {
+		t.Fatal(err)
+	}
+	schemaTestMust(t, tx.Commit())
+	newID := "new"
+	read, err := readTargets(connection, &newID)
+	schemaTestMust(t, err)
+	if got, ok := read["new"].(core.TargetLocatorSshHostBare); !ok || got != target {
+		t.Fatalf("read %#v", read["new"])
+	}
+	rows, err := connection.Query("SELECT kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,data_root FROM environment_workers WHERE lease_id='new-lease'")
+	schemaTestMust(t, err)
+	if !rows.Next() {
+		t.Fatal("the new lease is missing")
+	}
+	row, err := scanSQLRow(rows, 9)
+	schemaTestMust(t, err)
+	schemaTestMust(t, rows.Close())
+	loaded, err := decodeTarget(row, 0, "new")
+	schemaTestMust(t, err)
+	if got, ok := loaded.(core.TargetLocatorSshHostBare); !ok || got != target {
+		t.Fatalf("loaded %#v", loaded)
+	}
+	for _, update := range []string{
+		"UPDATE session_targets SET kind='unknown' WHERE session_id='new'",
+		"UPDATE session_targets SET kind='ssh-host-bare',data_root=NULL WHERE session_id='new'",
+		"UPDATE session_targets SET data_root=X'2f6f6c64',resource_id='unexpected' WHERE session_id='new'",
+	} {
+		schemaTestExec(t, connection, update)
+		_, err := readTargets(connection, &newID)
+		if err == nil || !strings.Contains(err.Error(), "new") {
+			t.Fatalf("%s: %v", update, err)
+		}
+	}
+}
+
 func TestNitroTargetKindMigrationKeepsRowsAdmitsTheKindAndRaisesTheFloor(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
@@ -690,11 +820,11 @@ func TestNitroTargetKindMigrationKeepsRowsAdmitsTheKindAndRaisesTheFloor(t *test
 	}
 	schemaTestExec(t, connection, `INSERT INTO environment_workers(lease_id, environment_id, worker_session_id, kind, host, resource_id, target_template_id)
                  VALUES ('nitro-lease', 'environment', 'nitro', 'ssh-nitro', 'ec2.example.test', 'mj-nitro', 'target')`)
-	// The shape constraint still holds for the new kind: a sandbox names
-	// its host and resource, and carries no workspace path.
-	if _, err := connection.Exec(`INSERT INTO session_targets(session_id, kind, resource_id)
-                     VALUES ('no-host', 'ssh-nitro', 'mj-nitro')`); err == nil {
-		t.Fatal("a sandbox without a host was admitted")
+	// Revision 163 moves kind-shape validation into the Rust reader.
+	schemaTestExec(t, connection, `INSERT INTO session_targets(session_id, kind, resource_id) VALUES ('no-host', 'ssh-nitro', 'mj-nitro')`)
+	noHost := "no-host"
+	if _, err := readTargets(connection, &noHost); err == nil {
+		t.Fatal("a sandbox without a host was read back")
 	}
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
@@ -2291,6 +2421,42 @@ func TestRevision154OnlyRetiresExactDuplicateLegacyDrafts(t *testing.T) {
 	}
 }
 
+func restoreV162Targets(t testing.TB, connection *Connection) {
+	t.Helper()
+	present, err := tableHasColumn(connection, "session_targets", "data_root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !present {
+		return
+	}
+	schemaTestExec(t, connection, `PRAGMA foreign_keys=OFF;
+            CREATE TABLE session_targets_old (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK(kind IN ('local-bare','local-podman','local-docker','apple-container','aws-ec2','ssh-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro')),
+                host TEXT,resource_id TEXT,address TEXT,workspace BLOB,worker_id TEXT,workspace_storage TEXT,borrowed_from TEXT,machine_id TEXT,
+                CHECK((kind='local-bare' AND workspace IS NOT NULL AND host IS NULL AND resource_id IS NULL AND address IS NULL AND worker_id IS NULL)
+                OR (kind IN ('local-podman','local-docker','apple-container') AND resource_id IS NOT NULL AND host IS NULL AND address IS NULL AND workspace IS NULL AND worker_id IS NULL)
+                OR (kind='aws-ec2' AND resource_id IS NOT NULL AND host IS NULL AND workspace IS NULL AND worker_id IS NULL)
+                OR (kind='ssh-bare' AND host IS NOT NULL AND workspace IS NOT NULL AND resource_id IS NULL AND address IS NULL)
+                OR (kind IN ('ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro') AND host IS NOT NULL AND resource_id IS NOT NULL AND address IS NULL AND workspace IS NULL AND worker_id IS NULL))) STRICT;
+            INSERT INTO session_targets_old SELECT session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id FROM session_targets;
+            DROP TABLE session_targets; ALTER TABLE session_targets_old RENAME TO session_targets;
+            CREATE TABLE environment_workers_old (
+                lease_id TEXT PRIMARY KEY,environment_id TEXT NOT NULL REFERENCES environments(environment_id) ON DELETE CASCADE,
+                worker_session_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('local-bare','local-podman','local-docker','apple-container','aws-ec2','ssh-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro')),
+                host TEXT,resource_id TEXT,address TEXT,workspace BLOB,worker_id TEXT,workspace_storage TEXT,borrowed_from TEXT,
+                target_template_id TEXT NOT NULL,runtime_json TEXT CHECK(runtime_json IS NULL OR json_valid(runtime_json)),machine_id TEXT,
+                CHECK((kind='local-bare' AND workspace IS NOT NULL) OR (kind='ssh-bare' AND host IS NOT NULL AND workspace IS NOT NULL)
+                OR (kind IN ('local-podman','local-docker','apple-container','aws-ec2') AND resource_id IS NOT NULL)
+                OR (kind IN ('ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro') AND host IS NOT NULL AND resource_id IS NOT NULL))) STRICT;
+            INSERT INTO environment_workers_old SELECT lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id FROM environment_workers;
+            DROP TABLE environment_workers; ALTER TABLE environment_workers_old RENAME TO environment_workers;
+            CREATE INDEX environment_worker_identity ON environment_workers(worker_session_id);
+            CREATE INDEX environment_workers_environment ON environment_workers(environment_id, worker_session_id, lease_id);
+            PRAGMA foreign_keys=ON;`)
+}
+
 // stampSchemaVersion rewrites a store's recorded schema version the way
 // another build's migration ladder would, and forgets that this process
 // verified it.
@@ -2301,6 +2467,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 163 {
+		restoreV162Targets(t, connection)
+	}
 	if version < 162 {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS store_fence;")
 	}

@@ -1130,6 +1130,11 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			}
 		}
 		return nil
+	case core.TargetsTargetLocatorSshHostBare:
+		if err := UnlinkHostBareProfileHome(executor, locator, sessionID, profileHome); err != nil {
+			return err
+		}
+		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	}
@@ -1271,6 +1276,26 @@ func workerFilesArchive(files []workerFile) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
+// UnlinkHostBareProfileHome replaces a whole-home link without traversing
+// its personal-home target.
+func UnlinkHostBareProfileHome(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, home string) error {
+	if locator.Kind != core.TargetsTargetLocatorSshHostBare {
+		return nil
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, []string{
+		"sh",
+		"-c",
+		`if [ -L "$1" ]; then rm -f -- "$1"; fi`,
+		"mj-unlink-profile",
+		home,
+	}, "unlink a shared host-bare profile home")
+	if err != nil {
+		return err
+	}
+	_, err = targets.ExecuteChecked(executor, command)
+	return err
+}
+
 // ClearProfileConfiguration refreshes configuration without removing native
 // history or skills the harness maintains itself. Absent destination
 // settings must not inherit the source's.
@@ -1278,6 +1303,9 @@ func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.Targ
 	paths, protectedPaths := ProfileClearSpec(harness)
 	var script strings.Builder
 	script.WriteString("set -eu\n")
+	if locator.Kind == core.TargetsTargetLocatorSshHostBare {
+		fmt.Fprintf(&script, "if [ -L %s ]; then echo 'shared profile home' >&2; exit 1; fi\n", core.PosixQuote(home))
+	}
 	for _, relative := range paths {
 		path := core.Join(home, relative)
 		quoted := core.PosixQuote(core.Text(path))

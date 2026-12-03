@@ -41,10 +41,12 @@ package workerlaunch
 
 import (
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // LinkedProfileHome is a session whose staged home was linked to the profile
@@ -80,6 +82,9 @@ func linkProfileHome(workerRoot string) (profileHome string, ok bool, err error)
 // home is a link to a profile home, or missing because an earlier release
 // started its worker from a profile home that could not be linked.
 func SessionHasAStagedHomeOfItsOwn(session *core.SessionRecord) bool {
+	if _, hostBare := session.Target.(core.TargetLocatorSshHostBare); hostBare {
+		return session.HarnessKind.NestedHome()
+	}
 	locator, ok := session.Target.(core.TargetLocatorLocalBare)
 	if !ok {
 		return true
@@ -89,6 +94,47 @@ func SessionHasAStagedHomeOfItsOwn(session *core.SessionRecord) bool {
 	}
 	info, err := os.Lstat(filepath.Join(locator.WorkerRoot, "profile"))
 	return err == nil && info.IsDir()
+}
+
+// SessionHasAStagedHomeOnTarget checks ownership on the machine holding the
+// profile, failing closed when it cannot be reached. Call from supervised
+// background work.
+func SessionHasAStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) bool {
+	locator, ok := session.Target.(core.TargetLocatorSshHostBare)
+	if !ok {
+		return SessionHasAStagedHomeOfItsOwn(session)
+	}
+	if session.HarnessKind.NestedHome() {
+		return true
+	}
+	backend, err := targets.BackendLocator(locator, session, config)
+	if err != nil {
+		return false
+	}
+	home := filepath.Join(core.DataLayoutAt(locator.DataRoot).WorkerRoot(session.ID), "profile")
+	command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID, []string{
+		"sh",
+		"-c",
+		`test ! -L "$1" && test -d "$1"`,
+		"mj-profile-ownership",
+		core.Text(home),
+	}, "check remote profile ownership")
+	if err != nil {
+		return false
+	}
+	output, err := executor.Execute(&command)
+	switch {
+	case err != nil:
+		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
+		return false
+	case output.Status == 0:
+		return true
+	case output.Status == 1:
+		return false
+	default:
+		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "status", output.Status)
+		return false
+	}
 }
 
 // SessionSharesProfileLogin is whether a local session's login file is a link

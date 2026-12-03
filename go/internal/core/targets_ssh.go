@@ -812,6 +812,18 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 			return errors.New("refusing cleanup: invalid EC2 instance ID")
 		}
 		return VerifySessionWorkspace(locator.Workspace, sessionID)
+	case TargetsTargetLocatorSshHostBare:
+		if err := ValidateSSH(locator.SSH); err != nil {
+			return err
+		}
+		if err := ValidateHostBare(locator.DataRoot, sessionID); err != nil {
+			return err
+		}
+		// Rust refuses a PathBuf that is not UTF-8; a Go string decoded
+		// from JSON always is, but one built in memory may not be.
+		if !utf8.ValidString(locator.DataRoot) {
+			return errors.New("host-bare data root cannot be represented by the SSH transport")
+		}
 	case TargetsTargetLocatorSshBare:
 		if workerID := locator.WorkerID; workerID != nil {
 			if err := ValidateSessionID(*workerID); err != nil {
@@ -836,7 +848,7 @@ func IsBorrowed(locator *TargetsTargetLocator) bool {
 	switch locator.Kind {
 	case TargetsTargetLocatorSshBare:
 		return locator.WorkerID != nil
-	case TargetsTargetLocatorLocalBare, TargetsTargetLocatorAwsEc2:
+	case TargetsTargetLocatorLocalBare, TargetsTargetLocatorSshHostBare, TargetsTargetLocatorAwsEc2:
 		return false
 	default:
 		return locator.BorrowedFrom != nil

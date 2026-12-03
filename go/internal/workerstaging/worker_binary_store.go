@@ -134,7 +134,7 @@ func gateTarget(locator *core.TargetsTargetLocator) string {
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker,
 		core.TargetsTargetLocatorAppleContainer:
 		return "local container " + locator.ContainerID
-	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorAwsEc2:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
 		return "host " + locator.SSH.Destination
 	default:
 		return "this host"
@@ -834,7 +834,7 @@ func cleanupResult(output core.CommandOutput, err error) string {
 // bytes during engine cp.
 func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
 	switch locator.Kind {
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		// This path already belongs to the private store upload. Stream the
 		// worker, compressed, without the deadline reserved for the
 		// surrounding commands.

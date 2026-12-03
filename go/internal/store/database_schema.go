@@ -4772,6 +4772,13 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 			return err
 		}
 	}
+	// Revision 163 is breaking: older readers cannot decode host-bare
+	// placements, and older writers would discard their additional fields.
+	if version < 163 {
+		if err := migrateHostBareTargetKind(connection); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
@@ -4938,6 +4945,61 @@ func schemaWithoutForeignKeys(connection *Connection, migrationContext string, r
 func schemaForeignKeysHold(transaction *Transaction, rebuiltTables ...string) (bool, error) {
 	violated, err := hasForeignKeyViolationForTables(transaction, rebuiltTables)
 	return !violated, err
+}
+
+// migrateHostBareTargetKind is revision 163: it moves evolving target-kind
+// checks into Rust decoding.
+func migrateHostBareTargetKind(connection *Connection) (err error) {
+	if _, err := connection.Exec("PRAGMA foreign_keys = OFF;"); err != nil {
+		return err
+	}
+	defer func() {
+		if _, restoreErr := connection.Exec("PRAGMA foreign_keys = ON;"); restoreErr != nil {
+			slog.Error("failed to restore foreign key enforcement", "error", restoreErr)
+		}
+	}()
+	transaction, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	if _, err := transaction.Exec(`CREATE TABLE session_targets_v163 (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+             kind TEXT NOT NULL, host TEXT, resource_id TEXT, address TEXT, workspace BLOB,
+             worker_id TEXT, workspace_storage TEXT, borrowed_from TEXT, machine_id TEXT,
+             data_root BLOB
+         ) STRICT;
+         INSERT INTO session_targets_v163(session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id)
+             SELECT session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id FROM session_targets;
+         DROP TABLE session_targets;
+         ALTER TABLE session_targets_v163 RENAME TO session_targets;
+         CREATE TABLE environment_workers_v163 (
+             lease_id TEXT PRIMARY KEY,
+             environment_id TEXT NOT NULL REFERENCES environments(environment_id) ON DELETE CASCADE,
+             worker_session_id TEXT NOT NULL, kind TEXT NOT NULL, host TEXT, resource_id TEXT,
+             address TEXT, workspace BLOB, worker_id TEXT, workspace_storage TEXT, borrowed_from TEXT,
+             target_template_id TEXT NOT NULL, machine_id TEXT, data_root BLOB,
+             runtime_json TEXT CHECK(runtime_json IS NULL OR json_valid(runtime_json))
+         ) STRICT;
+         INSERT INTO environment_workers_v163(lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id)
+             SELECT lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id FROM environment_workers;
+         DROP TABLE environment_workers;
+         ALTER TABLE environment_workers_v163 RENAME TO environment_workers;
+         CREATE INDEX environment_worker_identity ON environment_workers(worker_session_id);
+         CREATE INDEX environment_workers_environment ON environment_workers(environment_id, worker_session_id, lease_id);`); err != nil {
+		return err
+	}
+	if hold, err := schemaForeignKeysHold(transaction, "session_targets", "environment_workers"); err != nil {
+		return err
+	} else if !hold {
+		return errors.New("foreign key violation in host-bare migration")
+	}
+	if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 163 WHERE singleton = 1;
+         INSERT INTO schema_migrations(version, applied_at) VALUES (163, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+         PRAGMA user_version=163;`); err != nil {
+		return err
+	}
+	return transaction.Commit()
 }
 
 // migrateNitroTargetKind is migration 124: admit `'ssh-nitro'` in the

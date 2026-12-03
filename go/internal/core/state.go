@@ -1343,6 +1343,13 @@ type TargetLocatorAwsEc2 struct {
 	Address    *string `json:"address,omitempty"`
 }
 
+// TargetLocatorSshHostBare is a bare worker on an SSH host whose data
+// layout is rooted at DataRoot.
+type TargetLocatorSshHostBare struct {
+	Host     string `json:"host"`
+	DataRoot string `json:"data_root"`
+}
+
 type TargetLocatorSshBare struct {
 	Host      string  `json:"host"`
 	Workspace string  `json:"workspace"`
@@ -1388,6 +1395,7 @@ func (TargetLocatorLocalPodman) isTargetLocator()       {}
 func (TargetLocatorLocalDocker) isTargetLocator()       {}
 func (TargetLocatorAppleContainer) isTargetLocator()    {}
 func (TargetLocatorAwsEc2) isTargetLocator()            {}
+func (TargetLocatorSshHostBare) isTargetLocator()       {}
 func (TargetLocatorSshBare) isTargetLocator()           {}
 func (TargetLocatorSshPodman) isTargetLocator()         {}
 func (TargetLocatorSshDocker) isTargetLocator()         {}
@@ -1420,6 +1428,11 @@ func (v TargetLocatorAppleContainer) MarshalJSON() ([]byte, error) {
 func (v TargetLocatorAwsEc2) MarshalJSON() ([]byte, error) {
 	type plain TargetLocatorAwsEc2
 	return stateMarshalTagged("kind", "aws-ec2", plain(v))
+}
+
+func (v TargetLocatorSshHostBare) MarshalJSON() ([]byte, error) {
+	type plain TargetLocatorSshHostBare
+	return stateMarshalTagged("kind", "ssh-host-bare", plain(v))
 }
 
 func (v TargetLocatorSshBare) MarshalJSON() ([]byte, error) {
@@ -1494,6 +1507,8 @@ func unmarshalTargetLocator(data []byte) (TargetLocator, error) {
 		return stateVariant[TargetLocatorAppleContainer, TargetLocator](data)
 	case "aws-ec2":
 		return stateVariant[TargetLocatorAwsEc2, TargetLocator](data)
+	case "ssh-host-bare":
+		return stateVariant[TargetLocatorSshHostBare, TargetLocator](data)
 	case "ssh-bare":
 		return stateVariant[TargetLocatorSshBare, TargetLocator](data)
 	case "ssh-podman":
@@ -1600,6 +1615,13 @@ func targetLocatorValidate(l TargetLocator, sessionID string) error {
 	case TargetLocatorAwsEc2:
 		if blank(v.InstanceID) {
 			return errors.New("target locator has an empty AWS instance id")
+		}
+	case TargetLocatorSshHostBare:
+		if blank(v.Host) || strings.HasPrefix(v.Host, "-") {
+			return errors.New("host-bare SSH target locator has an invalid host")
+		}
+		if err := ValidateHostBare(v.DataRoot, sessionID); err != nil {
+			return err
 		}
 	case TargetLocatorSshBare:
 		if blank(v.Host) {
@@ -1714,6 +1736,9 @@ func targetLocatorSameResource(l, other TargetLocator) bool {
 	case TargetLocatorAwsEc2:
 		right, ok := other.(TargetLocatorAwsEc2)
 		return ok && left.InstanceID == right.InstanceID
+	case TargetLocatorSshHostBare:
+		right, ok := other.(TargetLocatorSshHostBare)
+		return ok && left.Host == right.Host && statePathEqual(left.DataRoot, right.DataRoot)
 	case TargetLocatorSshBare:
 		right, ok := other.(TargetLocatorSshBare)
 		return ok && left.Host == right.Host && statePathEqual(left.Workspace, right.Workspace)
@@ -1743,6 +1768,9 @@ func (v TargetLocatorAppleContainer) CpuContainerScope() (string, *string, strin
 	return targetLocatorCpuContainerScope(v)
 }
 func (v TargetLocatorAwsEc2) CpuContainerScope() (string, *string, string, bool) {
+	return targetLocatorCpuContainerScope(v)
+}
+func (v TargetLocatorSshHostBare) CpuContainerScope() (string, *string, string, bool) {
 	return targetLocatorCpuContainerScope(v)
 }
 func (v TargetLocatorSshBare) CpuContainerScope() (string, *string, string, bool) {
@@ -1776,6 +1804,9 @@ func (v TargetLocatorAppleContainer) SharesCpuContainer(o TargetLocator) bool {
 func (v TargetLocatorAwsEc2) SharesCpuContainer(o TargetLocator) bool {
 	return targetLocatorSharesCpuContainer(v, o)
 }
+func (v TargetLocatorSshHostBare) SharesCpuContainer(o TargetLocator) bool {
+	return targetLocatorSharesCpuContainer(v, o)
+}
 func (v TargetLocatorSshBare) SharesCpuContainer(o TargetLocator) bool {
 	return targetLocatorSharesCpuContainer(v, o)
 }
@@ -1805,6 +1836,9 @@ func (v TargetLocatorAppleContainer) CpuAccounting() CpuAccountingMode {
 	return targetLocatorCpuAccounting(v)
 }
 func (v TargetLocatorAwsEc2) CpuAccounting() CpuAccountingMode { return targetLocatorCpuAccounting(v) }
+func (v TargetLocatorSshHostBare) CpuAccounting() CpuAccountingMode {
+	return targetLocatorCpuAccounting(v)
+}
 func (v TargetLocatorSshBare) CpuAccounting() CpuAccountingMode {
 	return targetLocatorCpuAccounting(v)
 }
@@ -1826,6 +1860,7 @@ func (v TargetLocatorLocalPodman) OwnsContainer() bool       { return targetLoca
 func (v TargetLocatorLocalDocker) OwnsContainer() bool       { return targetLocatorOwnsContainer(v) }
 func (v TargetLocatorAppleContainer) OwnsContainer() bool    { return targetLocatorOwnsContainer(v) }
 func (v TargetLocatorAwsEc2) OwnsContainer() bool            { return targetLocatorOwnsContainer(v) }
+func (v TargetLocatorSshHostBare) OwnsContainer() bool       { return targetLocatorOwnsContainer(v) }
 func (v TargetLocatorSshBare) OwnsContainer() bool           { return targetLocatorOwnsContainer(v) }
 func (v TargetLocatorSshPodman) OwnsContainer() bool         { return targetLocatorOwnsContainer(v) }
 func (v TargetLocatorSshDocker) OwnsContainer() bool         { return targetLocatorOwnsContainer(v) }
@@ -1837,6 +1872,7 @@ func (v TargetLocatorLocalPodman) SkillsScope() SkillsScope       { return targe
 func (v TargetLocatorLocalDocker) SkillsScope() SkillsScope       { return targetLocatorSkillsScope(v) }
 func (v TargetLocatorAppleContainer) SkillsScope() SkillsScope    { return targetLocatorSkillsScope(v) }
 func (v TargetLocatorAwsEc2) SkillsScope() SkillsScope            { return targetLocatorSkillsScope(v) }
+func (v TargetLocatorSshHostBare) SkillsScope() SkillsScope       { return targetLocatorSkillsScope(v) }
 func (v TargetLocatorSshBare) SkillsScope() SkillsScope           { return targetLocatorSkillsScope(v) }
 func (v TargetLocatorSshPodman) SkillsScope() SkillsScope         { return targetLocatorSkillsScope(v) }
 func (v TargetLocatorSshDocker) SkillsScope() SkillsScope         { return targetLocatorSkillsScope(v) }
@@ -1856,6 +1892,9 @@ func (v TargetLocatorAppleContainer) SameResource(o TargetLocator) bool {
 	return targetLocatorSameResource(v, o)
 }
 func (v TargetLocatorAwsEc2) SameResource(o TargetLocator) bool {
+	return targetLocatorSameResource(v, o)
+}
+func (v TargetLocatorSshHostBare) SameResource(o TargetLocator) bool {
 	return targetLocatorSameResource(v, o)
 }
 func (v TargetLocatorSshBare) SameResource(o TargetLocator) bool {
@@ -1879,6 +1918,7 @@ func (v TargetLocatorLocalPodman) validate(id string) error    { return targetLo
 func (v TargetLocatorLocalDocker) validate(id string) error    { return targetLocatorValidate(v, id) }
 func (v TargetLocatorAppleContainer) validate(id string) error { return targetLocatorValidate(v, id) }
 func (v TargetLocatorAwsEc2) validate(id string) error         { return targetLocatorValidate(v, id) }
+func (v TargetLocatorSshHostBare) validate(id string) error    { return targetLocatorValidate(v, id) }
 func (v TargetLocatorSshBare) validate(id string) error        { return targetLocatorValidate(v, id) }
 func (v TargetLocatorSshPodman) validate(id string) error      { return targetLocatorValidate(v, id) }
 func (v TargetLocatorSshDocker) validate(id string) error      { return targetLocatorValidate(v, id) }
@@ -3418,8 +3458,12 @@ func (r *SessionRecord) ProjectSource(config *Config) ProjectSourceIdentity {
 		return ProjectSourceIdentityPath(checkout.Worktree.SourceRepository, nil)
 	case CheckoutAttached:
 		var remote *string
-		if bare, ok := r.Target.(TargetLocatorSshBare); ok {
-			host := bare.Host
+		switch target := r.Target.(type) {
+		case TargetLocatorSshBare:
+			host := target.Host
+			remote = &host
+		case TargetLocatorSshHostBare:
+			host := target.Host
 			remote = &host
 		}
 		return ProjectSourceIdentityPath(checkout.Path, remote)
