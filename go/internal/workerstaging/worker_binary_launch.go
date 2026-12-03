@@ -247,10 +247,17 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	if err != nil {
 		return fail(err)
 	}
-	cwd := primary
+	// A borrowed child's working directory moves cwd below (or away from)
+	// its owner's checkout. Every directory the fold leaves, the owner's root
+	// included, stays writable so the repository the child works in keeps a
+	// writable Git directory. They are not additional directories: review
+	// discovery and Muse's single-repository check read that list.
+	visited := []string{primary}
 	for _, directory := range workerWorkspace.WorkingDirectories {
-		cwd = core.Join(cwd, directory)
+		visited = append(visited, core.Join(visited[len(visited)-1], directory))
 	}
+	cwd := visited[len(visited)-1]
+	visited = visited[:len(visited)-1]
 	additionalDirectories := slices.Clone(additional)
 	if additionalDirectories == nil {
 		additionalDirectories = []string{}
@@ -261,6 +268,15 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	}
 	for _, resource := range core.AppliedContainerSettingsOf(owner).AdditionalMounts {
 		additionalDirectories = append(additionalDirectories, resource.Destination)
+	}
+	writableDirectories := []string{}
+	contains := func(list []string, path string) bool {
+		return slices.ContainsFunc(list, func(entry string) bool { return core.PathEqual(entry, path) })
+	}
+	for _, directory := range visited {
+		if !core.PathEqual(directory, cwd) && !contains(additionalDirectories, directory) && !contains(writableDirectories, directory) {
+			writableDirectories = append(writableDirectories, directory)
+		}
 	}
 	if profile.Kind == core.HarnessKindMuse && len(additionalDirectories) != 0 {
 		return fail(fmt.Errorf("%s ACP does not support multiple workspace roots; use a single-repository bundle",
@@ -478,6 +494,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		ExcludedEnvironment:   excludedEnvironment,
 		Cwd:                   cwd,
 		AdditionalDirectories: additionalDirectories,
+		WritableDirectories:   writableDirectories,
 		NativeSessionID:       session.NativeSessionID,
 		ProjectMemory:         launchMemory,
 		ExecutionPolicy:       executionPolicy,

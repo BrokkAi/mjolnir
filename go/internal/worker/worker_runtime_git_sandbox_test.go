@@ -1,0 +1,359 @@
+// Port of the tests in mj-worker/src/worker_runtime/git_sandbox.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+type gitSandboxRepositories struct {
+	base     string
+	clone    string
+	worktree string
+}
+
+// gitSandboxTestRepositories is a clone with a subdirectory and a linked
+// worktree, built by real Git.
+func gitSandboxTestRepositories(t *testing.T) gitSandboxRepositories {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(base, "clone")
+	if err := os.MkdirAll(filepath.Join(clone, "crates/foo"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(clone, "init", "-q", "-b", "main")
+	testSupportGit(clone, "config", "user.name", "Sandbox Test")
+	testSupportGit(clone, "config", "user.email", "sandbox@example.invalid")
+	if err := os.WriteFile(filepath.Join(clone, "crates/foo/lib.rs"), []byte("\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(clone, "add", ".")
+	testSupportGit(clone, "commit", "-qm", "base")
+	worktree := filepath.Join(base, "linked")
+	testSupportGit(clone, "worktree", "add", "-qb", "feature", worktree)
+	return gitSandboxRepositories{base: base, clone: clone, worktree: worktree}
+}
+
+func gitSandboxTestSandbox(gitRoots, directories []string) *gitHarnessSandbox {
+	return &gitHarnessSandbox{directories: directories, gitRoots: gitRoots}
+}
+
+func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	plain := filepath.Join(repositories.base, "plain")
+	if err := os.Mkdir(plain, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(repositories.clone, ".git")
+	worktreeDir := filepath.Join(gitDir, "worktrees/linked")
+
+	targets := resolveGitSandboxTargets([]string{
+		filepath.Join(repositories.clone, "crates/foo"),
+		repositories.clone,
+		repositories.worktree,
+		filepath.Join(repositories.worktree, "crates"),
+		plain,
+		filepath.Join(repositories.base, "missing"),
+		"relative",
+	})
+	// The scratch directory may itself sit inside a repository; the plain
+	// directory resolves to that one, which is not under test.
+	targets = slices.DeleteFunc(targets, func(target gitSandboxTarget) bool {
+		_, inside := workerRuntimeStripPrefix(target.gitDir, repositories.clone)
+		return !inside
+	})
+
+	want := []gitSandboxTarget{
+		{gitDir: gitDir, commonDir: gitDir, isWorktree: false},
+		{gitDir: worktreeDir, commonDir: gitDir, isWorktree: true},
+	}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("%+v, want %+v", targets, want)
+	}
+}
+
+func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	worktreeDir := filepath.Join(gitDir, "worktrees/linked")
+	memory := filepath.Join(repositories.base, "memory")
+	inherited := filepath.Join(repositories.base, "inherited")
+	config, err := core.TOMLTableFromStr(fmt.Sprintf("[sandbox_workspace_write]\nwritable_roots = [%q, \"relative\"]\n", inherited))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := gitSandboxTestSandbox([]string{repositories.worktree}, []string{repositories.clone, memory})
+
+	changed, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("the first staging changed nothing")
+	}
+	changed, err = configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Fatal("staging the same session twice is a no-op")
+	}
+
+	if config["default_permissions"] != codexSandboxProfile {
+		t.Fatalf("default_permissions = %v", config["default_permissions"])
+	}
+	profile := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)
+	if profile["extends"] != ":workspace" {
+		t.Fatalf("extends = %v", profile["extends"])
+	}
+	if profile["network"].(map[string]any)["enabled"] != true {
+		t.Fatalf("network = %v", profile["network"])
+	}
+	filesystem := map[string]string{}
+	for path, access := range profile["filesystem"].(map[string]any) {
+		filesystem[path] = access.(string)
+	}
+	expected := map[string]string{}
+	for _, writable := range []string{repositories.clone, memory, inherited, gitDir, worktreeDir} {
+		expected[writable] = "write"
+	}
+	// A clone and a worktree both have hooks and configuration to protect.
+	// Missing paths (`config.lock`, `config.worktree`) are not listed: Codex
+	// would mount an empty file there, and an empty `commondir` breaks Git.
+	for _, protected := range []string{
+		filepath.Join(gitDir, "hooks"),
+		filepath.Join(gitDir, "config"),
+		filepath.Join(worktreeDir, "commondir"),
+	} {
+		expected[protected] = "read"
+	}
+	if !maps.Equal(filesystem, expected) {
+		t.Fatalf("filesystem %v, want %v", filesystem, expected)
+	}
+	// A gitfile is not a directory Codex can mount over.
+	if _, ok := filesystem[filepath.Join(repositories.worktree, ".git")]; ok {
+		t.Fatal("the gitfile was granted")
+	}
+}
+
+func TestCodexProfileYieldsToThePersonsPermissionsAndIsRemovedWhenUnconstrained(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
+	parse := func(text string) map[string]any {
+		t.Helper()
+		config, err := core.TOMLTableFromStr(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	stage := func(config map[string]any, policy core.ExecutionPolicy) bool {
+		t.Helper()
+		changed, err := configureCodexPermissions(config, "config.toml", policy, sandbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed
+	}
+
+	for _, person := range []string{
+		"default_permissions = \":read-only\"\n",
+		"default_permissions = \"team\"\n[permissions.team]\nextends = \":workspace\"\n",
+		"default_permissions = \"custom\"\n",
+		"sandbox_mode = \"read-only\"\n",
+	} {
+		config := parse(person)
+		if stage(config, core.ExecutionPolicyConfiguredApprovals) {
+			t.Fatalf("%s: changed", person)
+		}
+		if !reflect.DeepEqual(config, parse(person)) {
+			t.Fatalf("%s: %v", person, config)
+		}
+	}
+
+	// codex-acp clamps these to workspace-write, so they give way.
+	for _, clamped := range []string{
+		"sandbox_mode = \"danger-full-access\"\n",
+		"default_permissions = \":danger-full-access\"\n",
+	} {
+		config := parse(clamped)
+		if !stage(config, core.ExecutionPolicyConfiguredApprovals) {
+			t.Fatalf("%s: unchanged", clamped)
+		}
+		if config["default_permissions"] != codexSandboxProfile {
+			t.Fatalf("%s: default_permissions = %v", clamped, config["default_permissions"])
+		}
+	}
+
+	config := parse("sandbox_mode = \"workspace-write\"\n[tui]\nstatus = true\n")
+	if !stage(config, core.ExecutionPolicyConfiguredApprovals) {
+		t.Fatal("the profile was not staged")
+	}
+	if _, ok := config["permissions"]; !ok {
+		t.Fatal("no permissions table")
+	}
+	// Moving the session to unconstrained removes only what this staged.
+	if !stage(config, core.ExecutionPolicyUnconstrained) {
+		t.Fatal("unconstrained removed nothing")
+	}
+	if !reflect.DeepEqual(config, parse("sandbox_mode = \"workspace-write\"\n[tui]\nstatus = true\n")) {
+		t.Fatalf("%v", config)
+	}
+	team := parse("default_permissions = \"team\"\n[permissions.team]\nextends = \":workspace\"\n")
+	if stage(team, core.ExecutionPolicyUnconstrained) {
+		t.Fatal("the person's profile changed")
+	}
+	if !reflect.DeepEqual(team, parse("default_permissions = \"team\"\n[permissions.team]\nextends = \":workspace\"\n")) {
+		t.Fatalf("%v", team)
+	}
+}
+
+func gitSandboxClaudeHome(t *testing.T, root string) string {
+	t.Helper()
+	home := filepath.Join(root, "profile")
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func gitSandboxClaudeSettings(t *testing.T, home string) map[string]any {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(home, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(body, &settings); err != nil {
+		t.Fatal(err)
+	}
+	return settings
+}
+
+func TestClaudeWorktreeGrantsFollowTheWorkspaceAndNeverTouchThePersonsEntries(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	root := filepath.Join(repositories.base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	common := gitDir
+	hooks := filepath.Join(gitDir, "hooks")
+	worktreeDir := filepath.Join(gitDir, "worktrees/linked")
+	ownDeny := filepath.Join(gitDir, "config")
+	initial, err := json.Marshal(map[string]any{
+		"sandbox": map[string]any{
+			"enabled": true,
+			"filesystem": map[string]any{
+				"allowWrite": []string{"/person/cache"},
+				// The person already denies this path themselves.
+				"denyWrite": []string{ownDeny, "/person/secret"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), initial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stage := func(policy core.ExecutionPolicy, roots []string) {
+		t.Helper()
+		if err := configureClaudeGitSandbox(root, "session", home, policy, gitSandboxTestSandbox(roots, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	texts := func(value any) []string {
+		var out []string
+		for _, entry := range value.([]any) {
+			out = append(out, entry.(string))
+		}
+		return out
+	}
+
+	stage(core.ExecutionPolicyConfiguredApprovals, []string{repositories.worktree})
+	settings := gitSandboxClaudeSettings(t, home)
+	sandbox := settings["sandbox"].(map[string]any)
+	if sandbox["enabled"] != true {
+		t.Fatalf("enabled = %v", sandbox["enabled"])
+	}
+	filesystem := sandbox["filesystem"].(map[string]any)
+	if got := texts(filesystem["allowWrite"]); !slices.Equal(got, []string{"/person/cache", common}) {
+		t.Fatalf("allowWrite %q", got)
+	}
+	deny := texts(filesystem["denyWrite"])
+	for _, protected := range []string{hooks, filepath.Join(worktreeDir, "commondir"), "/person/secret"} {
+		if !slices.Contains(deny, protected) {
+			t.Fatalf("denyWrite %q lacks %s", deny, protected)
+		}
+	}
+	count := 0
+	for _, entry := range deny {
+		if entry == ownDeny {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("an entry the person already had is not duplicated: %q", deny)
+	}
+	// Staging again changes nothing.
+	before, err := os.ReadFile(filepath.Join(home, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage(core.ExecutionPolicyConfiguredApprovals, []string{repositories.worktree})
+	if after, err := os.ReadFile(filepath.Join(home, "settings.json")); err != nil || string(after) != string(before) {
+		t.Fatalf("restaging changed the settings (%v)", err)
+	}
+
+	// The session moves to a workspace with no repository: what was staged
+	// goes, the person's entries (including the shared one) stay.
+	stage(core.ExecutionPolicyConfiguredApprovals, nil)
+	settings = gitSandboxClaudeSettings(t, home)
+	want := map[string]any{
+		"enabled": true,
+		"filesystem": map[string]any{
+			"allowWrite": []any{"/person/cache"},
+			"denyWrite":  []any{ownDeny, "/person/secret"},
+		},
+	}
+	if !reflect.DeepEqual(settings["sandbox"], want) {
+		t.Fatalf("sandbox %v, want %v", settings["sandbox"], want)
+	}
+	if _, err := os.Stat(filepath.Join(home, claudeGrantsFile)); !os.IsNotExist(err) {
+		t.Fatalf("the grant record survived: %v", err)
+	}
+
+	// Unconstrained removes the grants of a launch that had them, and a
+	// session that never had any leaves no sandbox keys behind.
+	stage(core.ExecutionPolicyConfiguredApprovals, []string{repositories.worktree})
+	stage(core.ExecutionPolicyUnconstrained, []string{repositories.worktree})
+	allow := gitSandboxClaudeSettings(t, home)["sandbox"].(map[string]any)["filesystem"].(map[string]any)["allowWrite"]
+	if got := texts(allow); !slices.Equal(got, []string{"/person/cache"}) {
+		t.Fatalf("allowWrite %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, claudeGrantsFile)); !os.IsNotExist(err) {
+		t.Fatalf("the grant record survived: %v", err)
+	}
+
+	bareRoot := filepath.Join(repositories.base, "bare-worker")
+	bare := gitSandboxClaudeHome(t, bareRoot)
+	if err := configureClaudeGitSandbox(bareRoot, "session", bare, core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(bare, "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("settings were written for a session without grants: %v", err)
+	}
+}

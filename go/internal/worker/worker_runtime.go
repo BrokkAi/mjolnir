@@ -476,6 +476,11 @@ func resolveRelativeHarnessHome(config *core.WorkerLaunchConfig, base string) {
 			config.Environment[key] = filepath.Join(base, value)
 		}
 	}
+	for index, directory := range config.WritableDirectories {
+		if !filepath.IsAbs(directory) {
+			config.WritableDirectories[index] = filepath.Join(base, directory)
+		}
+	}
 	if memory := config.ProjectMemory; memory != nil {
 		if memory.HistorySocket != nil && !filepath.IsAbs(*memory.HistorySocket) {
 			socket := filepath.Join(base, *memory.HistorySocket)
@@ -513,8 +518,20 @@ func reviewerWorkspaceDirectories(config *core.WorkerLaunchConfig) []string {
 	return directories
 }
 
+// acpAdditionalDirectories is the directories one ACP session may write, as
+// the bridge receives them: the launch's workspace roots, a borrowed child's
+// preserved owner roots (WritableDirectories, absent for Muse, which takes a
+// single root), and the project-memory replica.
 func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 	directories := slices.Clone(config.AdditionalDirectories)
+	if config.Harness != core.HarnessKindMuse {
+		for _, directory := range config.WritableDirectories {
+			if !workerRuntimePathEqual(directory, config.Cwd) &&
+				!slices.ContainsFunc(directories, func(existing string) bool { return workerRuntimePathEqual(existing, directory) }) {
+				directories = append(directories, directory)
+			}
+		}
+	}
 	if config.Harness != core.HarnessKindClaude && config.Harness != core.HarnessKindMuse &&
 		config.ProjectMemory != nil && !slices.Contains(directories, config.ProjectMemory.Root) {
 		directories = append(directories, config.ProjectMemory.Root)

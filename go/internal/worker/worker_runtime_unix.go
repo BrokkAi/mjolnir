@@ -518,8 +518,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 			return err
 		},
 	})
-	additionalDirectories := acpAdditionalDirectories(&config)
-	extendWritableDirectories(config.Harness, setup.sessionEnvironment, &additionalDirectories)
+	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
 	terminalOwner := weak.Make(relay)
 	acpSpec := LaunchSpec{
 		OperatorAway:  operatorAway,
@@ -2189,6 +2188,33 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 
 // preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
 // launch.
+// harnessSandbox is what the harness's own sandbox profile is built from:
+// the directories the ACP session is given, and the roots whose Git
+// directories it needs.
+func harnessSandbox(config *core.WorkerLaunchConfig, baseEnvironment map[string]string) gitHarnessSandbox {
+	environment := maps.Clone(baseEnvironment)
+	if environment == nil {
+		environment = map[string]string{}
+	}
+	maps.Copy(environment, config.Environment)
+	roots := append([]string{config.Cwd}, config.AdditionalDirectories...)
+	roots = append(roots, config.WritableDirectories...)
+	return gitHarnessSandbox{
+		directories: acpSessionDirectories(config, environment),
+		gitRoots:    roots,
+	}
+}
+
+// acpSessionDirectories is acpAdditionalDirectories plus the tool-cache
+// directories the session environment names. The ACP launch and the
+// harness's own sandbox profile both start from this one list, so they
+// cannot disagree.
+func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) []string {
+	directories := acpAdditionalDirectories(config)
+	extendWritableDirectories(config.Harness, environment, &directories)
+	return directories
+}
+
 type preparedHarnessEnvironment struct {
 	launch *PreparedHarnessLaunch
 	// gitSetup is the launch's Git setup generation, which the holder
@@ -2286,6 +2312,7 @@ func applyProfileConfiguration(
 		environment := maps.Clone(config.Environment)
 		policy := config.ExecutionPolicy
 		subtleSubagents := config.SubtleSubagents
+		sandbox := harnessSandbox(config, baseEnvironment)
 		type codexProfile struct {
 			registered  bool
 			environment map[string]string
@@ -2295,7 +2322,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return codexProfile{}, errors.New("preparation cancelled before configuring the Codex profile")
 			}
-			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent)
+			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent, &sandbox)
 			if err != nil {
 				return codexProfile{}, err
 			}
@@ -2326,6 +2353,8 @@ func applyProfileConfiguration(
 		sessionID := config.SessionID
 		oracle, orchestratorsEnabled := config.Oracle, config.OrchestratorsEnabled
 		subtleSubagents := config.SubtleSubagents
+		policy := config.ExecutionPolicy
+		sandbox := harnessSandbox(config, baseEnvironment)
 		if managedSubagent {
 			// Marketplace refreshes on every child start fetch from Git or
 			// HTTP sources; the child's staged plugins are copied from the
@@ -2375,6 +2404,9 @@ func applyProfileConfiguration(
 					return claudeProfile{}, err
 				}
 			}
+			if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
+				return claudeProfile{}, err
+			}
 			return claudeProfile{registered, mailboxHookAvailable}, nil
 		})
 		if err != nil {
@@ -2420,6 +2452,7 @@ func applyProfileConfiguration(
 		var guardianRoots []string
 		if config.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
 			guardianRoots = append([]string{config.Cwd}, config.AdditionalDirectories...)
+			guardianRoots = append(guardianRoots, config.WritableDirectories...)
 		}
 		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
 			if stepCtx.Err() != nil {
@@ -4389,8 +4422,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		}
 	}
 	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
-	additionalDirectories := acpAdditionalDirectories(&launchConfig)
-	extendWritableDirectories(launchConfig.Harness, prepared.environment, &additionalDirectories)
+	additionalDirectories := acpSessionDirectories(&launchConfig, prepared.environment)
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness

@@ -6708,6 +6708,44 @@ func TestAcpWorkspaceRootsAddTheMemoryReplicaOutsideControllerAttachments(t *tes
 	}
 }
 
+func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(t *testing.T) {
+	owner := "/workspace/owner"
+	workspace := "/workspace/api"
+	cwd := "/workspace/owner/crates/foo"
+	toolCache := "/cache/tools"
+	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
+		config := launchConfig("/profile")
+		config.Harness = harness
+		config.Cwd = cwd
+		config.AdditionalDirectories = []string{workspace}
+		// The working directory and a root already attached are not
+		// repeated.
+		config.WritableDirectories = []string{owner, cwd, workspace}
+
+		expected := []string{workspace, owner}
+		if harness == core.HarnessKindMuse {
+			expected = []string{workspace}
+		}
+		if got := acpAdditionalDirectories(&config); !slices.Equal(got, expected) {
+			t.Fatalf("%s: %q, want %q", harness, got, expected)
+		}
+		if got := reviewerWorkspaceDirectories(&config); !slices.Equal(got, []string{workspace}) {
+			t.Fatalf("%s reviews only the repositories it was launched with: %q", harness, got)
+		}
+
+		// The harness sandbox profile starts from the same list as the ACP
+		// launch, tool caches included.
+		environment := map[string]string{"MJ_TOOL_CACHE_DIR": toolCache}
+		withCache := slices.Clone(expected)
+		if harness != core.HarnessKindMuse {
+			withCache = append(withCache, toolCache)
+		}
+		if got := acpSessionDirectories(&config, environment); !slices.Equal(got, withCache) {
+			t.Fatalf("%s: %q, want %q", harness, got, withCache)
+		}
+	}
+}
+
 // Hard-won: #1305: one file over 100 KiB blocked every memory snapshot and checkpoint.
 func TestProjectMemoryConnectionRequestsRoundTripReplicaAndBaseline(t *testing.T) {
 	directory := t.TempDir()
