@@ -59,17 +59,6 @@ func clearGithubSubscriptionsWith(conn Queryer, sessionID string) error {
 	if _, err := conn.Exec("UPDATE github_watch_classifications SET interested=0, created=0 WHERE session_id=?1", sessionID); err != nil {
 		return err
 	}
-	// GitHub assigns increasing issue/PR numbers within each repository.
-	// Capture one cutoff per watched repository, using its indexed maximum;
-	// reset storage grows with repositories, not the retained item feed.
-	if _, err := conn.Exec(`INSERT INTO github_session_reset_frontiers(session_id, owner, repo, through_number)
-         SELECT ?1, c.owner, c.repo,
-                COALESCE((SELECT MAX(i.number) FROM github_seen_items i
-                          WHERE i.owner=c.owner AND i.repo=c.repo), 0)
-         FROM github_watch_cursors c WHERE true
-         ON CONFLICT(session_id, owner, repo) DO UPDATE SET through_number=MAX(github_session_reset_frontiers.through_number, excluded.through_number)`, sessionID); err != nil {
-		return err
-	}
 	_, err := conn.Exec("DELETE FROM github_watch_classification_failures WHERE session_id=?1", sessionID)
 	return err
 }
@@ -208,13 +197,20 @@ func LoadGithubClassificationFailures(owner string, repo string) (map[GithubClas
 	return failures, rows.Err()
 }
 
-func RecordGithubClassificationFailure(owner string, repo string, number int64, sessionID string) error {
+func RecordGithubClassificationFailure(owner string, repo string, number int64, sessionID string, clearOrdinal uint64) error {
 	_, err := submitDatabaseWrite("record_github_classification_failure", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
+		frontier, err := githubClassificationFrontierWith(tx, sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if frontier == nil || *frontier != clearOrdinal {
+			return struct{}{}, nil
+		}
 		var classified bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM github_watch_classifications WHERE owner=?1 AND repo=?2 AND number=?3 AND session_id=?4)",
 			owner, repo, number, sessionID).Scan(&classified); err != nil {
@@ -373,8 +369,7 @@ func LoadGithubItemClassifiedSessions(owner string, repo string, number int64) (
 	defer connection.Close()
 	sessions, err := queryTextColumn(connection, `SELECT session_id FROM github_watch_classifications
          WHERE owner=?1 AND repo=?2 AND number=?3
-         UNION SELECT session_id FROM github_session_reset_frontiers
-         WHERE owner=?1 AND repo=?2 AND through_number >= ?3`, owner, repo, number)
+`, owner, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -416,15 +411,6 @@ func CommitGithubItemClassification(classification GithubItemClassification, eve
 		// SQLite serializes this decision with /clear. Evidence from an older
 		// conversation cannot restore a watch or deliver a notification.
 		if *clearOrdinal != classification.ClearOrdinal {
-			return outcome{}, nil
-		}
-		var cutOff bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM github_session_reset_frontiers
-                 WHERE session_id=?1 AND owner=?2 AND repo=?3 AND through_number >= ?4)`,
-			classification.SessionID, classification.Owner, classification.Repo, classification.Number).Scan(&cutOff); err != nil {
-			return outcome{}, err
-		}
-		if cutOff {
 			return outcome{}, nil
 		}
 		enqueuedLifecycle := false

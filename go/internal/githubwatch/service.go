@@ -838,6 +838,7 @@ func classifyPreparedPair(ctx context.Context, owner, repo string, slot classifi
 	}
 	number := slot.item.Number
 	sessionID := slot.session.id
+	clearOrdinal := slot.session.clearOrdinal
 	err := slot.outcome.err
 	if err == nil {
 		err = classifyForSession(ctx, owner, repo, slot.item, slot.session, slot.outcome.evidence, classifier, control)
@@ -860,7 +861,7 @@ func classifyPreparedPair(ctx context.Context, owner, repo string, slot classifi
 	slog.Warn("GitHub classification failed; retrying with backoff", "owner", owner, "repo", repo, "number", number,
 		"session_id", sessionID, "attempt", attempt, "error", err.Error())
 	_, err = blockingDB(func() (struct{}, error) {
-		return struct{}{}, store.RecordGithubClassificationFailure(owner, repo, number, sessionID)
+		return struct{}{}, store.RecordGithubClassificationFailure(owner, repo, number, sessionID, clearOrdinal)
 	})
 	return err
 }

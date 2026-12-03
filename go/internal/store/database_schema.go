@@ -4620,32 +4620,6 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
-	// Revision 160 is compatible: an independent GitHub reset table; older
-	// readers ignore it and ordinary session updates preserve its rows.
-	// O(1) DDL only: no retained feed or transcript rows are copied.
-	if version < 160 {
-		if err := func() error {
-			transaction, err := connection.BeginWith(TransactionImmediate)
-			if err != nil {
-				return err
-			}
-			defer transaction.Rollback()
-			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS github_session_reset_frontiers (
-                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
-                 owner TEXT NOT NULL, repo TEXT NOT NULL,
-                 through_number INTEGER NOT NULL,
-                 PRIMARY KEY(session_id, owner, repo)
-             ) STRICT;
-             INSERT INTO schema_migrations(version, applied_at)
-                 VALUES (160, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-             PRAGMA user_version=160;`); err != nil {
-				return err
-			}
-			return transaction.Commit()
-		}(); err != nil {
-			return err
-		}
-	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
