@@ -135,7 +135,7 @@ fn read_goal(connection: &Connection, thread_id: &str) -> Result<Option<Goal>> {
         [thread_id], |r| Ok(Goal { goal_id: r.get(0)?, objective: r.get(1)?, status: r.get(2)?, token_budget: r.get(3)?, tokens_used: r.get(4)?, time_used_seconds: r.get(5)?, created_at_ms: r.get(6)?, updated_at_ms: r.get(7)? })).optional()?)
 }
 
-pub(super) fn collect(home: &Path, thread_id: &str) -> Result<Option<NativeArtifact>> {
+pub(crate) fn collect(home: &Path, thread_id: &str) -> Result<Option<NativeArtifact>> {
     validate_component(thread_id, "native goal thread ID")?;
     if !home.join(DATABASE).try_exists()? {
         return Ok(None);

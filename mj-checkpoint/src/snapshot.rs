@@ -2584,10 +2584,15 @@ pub fn capture_live_workspace_snapshot(
     checkout: &Path,
     pack_path: &Path,
     origin_override: Option<String>,
+    session_id: Option<&str>,
 ) -> Result<WorkspaceSnapshot> {
     let capture = CaptureGit::new(runner);
     let runner: &dyn GitCommandRunner = &capture;
-    let ownership = CheckoutOwnership::Raw { launch: None };
+    let launch = session_id
+        .map(|id| LaunchRecord::read(runner, checkout, id))
+        .transpose()?
+        .flatten();
+    let ownership = CheckoutOwnership::Raw { launch };
     let configured = config_values(runner, checkout, "remote.origin.url")?
         .into_iter()
         .next();
@@ -5270,6 +5275,7 @@ mod tests {
             &r.checkout,
             &r.temp.path().join("live"),
             None,
+            None,
         )
         .unwrap();
         assert_eq!(index, fs::read(r.checkout.join(".git/index")).unwrap());
@@ -5294,6 +5300,33 @@ mod tests {
         assert!(!restored.join("secret").exists());
     }
     #[test]
+    fn live_capture_excludes_unchanged_raw_launch_branches() {
+        let r = Repo::new();
+        git(&r.checkout, &["checkout", "-b", "unrelated"]);
+        r.commit("unrelated history");
+        let unrelated = git(&r.checkout, &["rev-parse", "HEAD"]);
+        git(&r.checkout, &["checkout", "main"]);
+        record_launch_if_absent(&FileGit, &r.checkout, "session-a").unwrap();
+        r.commit("session work");
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("live"),
+            None,
+            Some("session-a"),
+        )
+        .unwrap();
+        assert!(!snap.refs.contains_key("refs/heads/unrelated"));
+        let restored = r.provision("launch-baseline");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+        assert_ne!(
+            run_git(&FileGit, &restored, ["cat-file", "-e", &unrelated], &[])
+                .unwrap()
+                .status,
+            0
+        );
+    }
+    #[test]
     fn live_capture_rebase_preserves_operation() {
         let r = Repo::new();
         r.conflict();
@@ -5306,6 +5339,7 @@ mod tests {
             &FileGit,
             &r.checkout,
             &r.temp.path().join("live"),
+            None,
             None,
         )
         .unwrap();
@@ -5338,6 +5372,7 @@ mod tests {
             &r.checkout,
             &r.temp.path().join("live"),
             None,
+            None,
         )
         .unwrap();
         assert!(!snap.prerequisites.contains(&old));
@@ -5351,6 +5386,7 @@ mod tests {
             &FileGit,
             &r.checkout,
             &r.temp.path().join("offline"),
+            None,
             None,
         )
         .unwrap();
@@ -5389,6 +5425,7 @@ mod tests {
             &Writer(std::sync::atomic::AtomicBool::new(false)),
             &r.checkout,
             &r.temp.path().join("live"),
+            None,
             None,
         )
         .unwrap();

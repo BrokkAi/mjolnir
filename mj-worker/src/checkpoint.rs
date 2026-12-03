@@ -1,5 +1,5 @@
 //! Target checkpoint command entrypoints.
-mod codex_goal;
+pub(crate) mod codex_goal;
 use anyhow::{Context, Result, ensure};
 use mj_checkpoint::archive::SystemGit;
 use mj_checkpoint::archive::{NativeArtifact, SessionManifest};

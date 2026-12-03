@@ -3,6 +3,7 @@ mod antigravity;
 mod dispatch;
 pub(super) mod git_env;
 mod kimi;
+mod live_sync;
 mod requests;
 mod supervisor;
 use antigravity::*;
@@ -2072,6 +2073,14 @@ pub(super) fn write_worker_pidfile(root: &std::path::Path, pid: u32) -> Result<(
         .with_context(|| format!("write worker pidfile {}", path.display()))
 }
 
+fn clear_sync_staging(root: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(root.join("sync-staging")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("clear stale live-sync staging"),
+    }
+}
+
 pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()> {
     let owner = super::WorkerRootOwner::acquire(&root)?;
     run_daemon_owned(&owner, config).await
@@ -2130,12 +2139,7 @@ pub async fn run_daemon_owned(
     }
     // A crashed worker cannot have a live sync reader. Discard its private
     // staging only after excluding another worker that owns this root.
-    let sync_staging = root.join("sync-staging");
-    match std::fs::remove_dir_all(&sync_staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("clear stale live-sync staging"),
-    }
+    clear_sync_staging(&root)?;
     // A dead daemon can leave its socket inode behind. Remove it before
     // journal recovery so controller liveness can distinguish a worker
     // that is still starting from one that has published its endpoint.
@@ -4399,6 +4403,7 @@ pub(super) async fn serve_client_with_shared_credentials(
     let mut git_ref_generation = 0;
     let mut project_memory_transfer = ConnectionProjectMemoryTransfer::default();
     let mut live_baseline_download = None;
+    let mut live_sync: Option<live_sync::PreparedSync> = None;
     let serving_result = async {
         while let Some(line) =
             read_bounded_line(&mut reader, mj_core::relay::MAX_FRAME_BYTES).await?
@@ -4441,6 +4446,12 @@ pub(super) async fn serve_client_with_shared_credentials(
                     body,
                 };
                 write_logged_response(&mut writer, &response, &session_id, "incompatible").await?;
+                continue;
+            }
+            if matches!(envelope.request, RelayRequest::PrepareSync { .. } | RelayRequest::ReadSyncRange { .. } | RelayRequest::ReleaseSync { .. }) {
+                let operation = envelope.request.method_name();
+                let response = live_sync_response(&relay, envelope, &mut live_sync).await;
+                write_logged_response(&mut writer, &response, &session_id, operation).await?;
                 continue;
             }
             let prep_snapshot = preparation
@@ -5217,6 +5228,11 @@ pub(super) async fn serve_client_with_shared_credentials(
     }
     .await;
 
+    if let Some(prepared) = live_sync.take() {
+        mj_core::runtime::spawn_blocking(move || drop(prepared))
+            .await
+            .context("live sync cleanup task stopped")?;
+    }
     let cleanup_result = release_checkpoint_barriers(&relay, &dispatch_wake, checkpoint_barriers);
     let outcome = match (serving_result, cleanup_result) {
         (Ok(()), cleanup_result) => cleanup_result,

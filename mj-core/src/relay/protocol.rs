@@ -17,6 +17,9 @@ use super::{
     RELAY_PROTOCOL_VERSION,
 };
 
+/// Mirror namespace for checkpoint NativeArtifact paths.
+pub const LIVE_SYNC_NATIVE_PREFIX: &str = "native/";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayVersionRange {

@@ -1,6 +1,118 @@
 use super::*;
 use tracing::{Instrument, instrument::WithSubscriber};
 
+pub(super) async fn live_sync_response(
+    relay: &Arc<RelayCell>,
+    envelope: RelayRequestEnvelope,
+    active: &mut Option<super::live_sync::PreparedSync>,
+) -> RelayResponseEnvelope {
+    let code = if matches!(envelope.request, RelayRequest::PrepareSync { .. }) {
+        RelayErrorCode::InvalidState
+    } else {
+        RelayErrorCode::InvalidRequest
+    };
+    let rejection = relay
+        .observe()
+        .expect("relay state lock poisoned")
+        .envelope_rejection(&envelope);
+    let body = if let Some(body) = rejection {
+        body
+    } else {
+        let result = match envelope.request {
+            RelayRequest::PrepareSync { known } => match relay.live_sync.clone().try_lock_owned() {
+                Err(_) => Err(anyhow::anyhow!("a live sync is already prepared")),
+                Ok(permit) => {
+                    let capture = {
+                        let guard = relay.observe().expect("relay state lock poisoned");
+                        guard.live_sync_fields().map(|fields| {
+                            (
+                                guard.root().to_owned(),
+                                guard.operational_state().native_session_id,
+                                fields,
+                            )
+                        })
+                    };
+                    match capture {
+                        Err(error) => Err(error),
+                        Ok((root, native_id, fields)) => {
+                            match mj_core::runtime::spawn_blocking(move || {
+                                super::live_sync::prepare(&root, known, fields, native_id, permit)
+                            })
+                            .await
+                            {
+                                Ok(Ok((prepared, response))) => {
+                                    *active = Some(prepared);
+                                    Ok(response)
+                                }
+                                Ok(Err(error)) => Err(error),
+                                Err(error) => Err(error.into()),
+                            }
+                        }
+                    }
+                }
+            },
+            RelayRequest::ReadSyncRange {
+                prepare_id,
+                file,
+                offset,
+                len,
+            } => {
+                if let Some(prepared) = active.take() {
+                    match mj_core::runtime::spawn_blocking(move || {
+                        let result =
+                            super::live_sync::read(&prepared, &prepare_id, &file, offset, len);
+                        (prepared, result)
+                    })
+                    .await
+                    {
+                        Ok((prepared, result)) => {
+                            *active = Some(prepared);
+                            result
+                        }
+                        Err(error) => Err(error.into()),
+                    }
+                } else {
+                    Err(anyhow::anyhow!("unknown prepare id"))
+                }
+            }
+            RelayRequest::ReleaseSync { prepare_id } => {
+                if let Some(prepared) = active.take() {
+                    match mj_core::runtime::spawn_blocking(move || {
+                        let result = super::live_sync::release(&prepared, &prepare_id);
+                        let retained = if result.is_err() {
+                            Some(prepared)
+                        } else {
+                            drop(prepared);
+                            None
+                        };
+                        (retained, result)
+                    })
+                    .await
+                    {
+                        Ok((retained, result)) => {
+                            *active = retained;
+                            result
+                        }
+                        Err(error) => Err(error.into()),
+                    }
+                } else {
+                    Err(anyhow::anyhow!("unknown prepare id"))
+                }
+            }
+            _ => unreachable!(),
+        };
+        match result {
+            Ok(payload) => RelayResponseBody::Ok { payload },
+            Err(error) => compaction_error(code, &format!("{error:#}")),
+        }
+    };
+    RelayResponseEnvelope {
+        request_id: envelope.request_id,
+        protocol_version: envelope.protocol_version,
+        body,
+    }
+}
+
 /// Answer one relay request, keeping the relay lock for exactly as long as
 /// the request needs it.
 ///
