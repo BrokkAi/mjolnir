@@ -1460,10 +1460,10 @@ impl DashboardState {
         let dialog_animates = match &self.mode {
             Mode::Importing(_) => true,
             Mode::TargetActions(dialog) => dialog.testing.is_some(),
-            // The scan notice lives on the Import tab, so it animates only
-            // while that tab is the one on screen.
+            // The Import tab label carries a scan spinner whichever tab is
+            // on screen.
             Mode::ResumeDialog(dialog) => {
-                (dialog.is_scanning() && dialog.tab == ResumeTab::Import)
+                dialog.is_scanning()
                     || dialog.sync.scanning()
                     || matches!(
                         dialog.wiki_search,
