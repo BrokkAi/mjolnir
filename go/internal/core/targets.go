@@ -1095,6 +1095,38 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
+// CommandFileExecutor is an executor that streams a command's stdout into
+// a file itself. Executors without it get the Rust trait's default
+// execute_to_file through ExecuteCommandToFile.
+type CommandFileExecutor interface {
+	ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error)
+}
+
+// ExecuteCommandToFile writes command's stdout to output and returns its
+// status and stderr (Rust's CommandExecutor::execute_to_file). An executor
+// that streams implements CommandFileExecutor; any other runs Execute and
+// writes the buffered stdout.
+func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output *os.File) (CommandOutput, error) {
+	if streaming, ok := executor.(CommandFileExecutor); ok {
+		return streaming.ExecuteToFile(command, output)
+	}
+	result, err := executor.Execute(command)
+	if err != nil {
+		return result, err
+	}
+	if err := output.Truncate(0); err != nil {
+		return CommandOutput{}, fmt.Errorf("reset command output file: %w", err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		return CommandOutput{}, fmt.Errorf("rewind command output file: %w", err)
+	}
+	if _, err := output.Write(result.Stdout); err != nil {
+		return CommandOutput{}, fmt.Errorf("write command output file: %w", err)
+	}
+	result.Stdout = []byte{}
+	return result, nil
+}
+
 // CommandExecutorDefaults provides the Rust trait's default methods that do
 // not call back into the implementer. Embed it in an executor.
 type CommandExecutorDefaults struct{}
@@ -1120,6 +1152,10 @@ type SshStageReporter struct {
 	CommandExecutorDefaults
 	executor CommandExecutor
 	observer *CommandObserver
+}
+
+func (r *SshStageReporter) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(r.executor, command, output)
 }
 
 func (r *SshStageReporter) Execute(command *CommandSpec) (CommandOutput, error) {
@@ -1205,6 +1241,11 @@ func (w *WithoutDeadline) ExecuteWithStdinWithoutDeadline(command *CommandSpec, 
 
 func (w *WithoutDeadline) Execute(command *CommandSpec) (CommandOutput, error) {
 	return w.executor.ExecuteWithoutDeadline(command)
+}
+
+func (w *WithoutDeadline) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	// The lifetime pause also covers streamed output.
+	return ExecuteCommandToFile(w.executor, command, output)
 }
 
 func (w *WithoutDeadline) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
@@ -1436,6 +1477,10 @@ func (e ProcessExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, er
 
 func (e ProcessExecutor) ExecuteCleanupWithTimeout(command *CommandSpec, _ time.Duration) (CommandOutput, error) {
 	return e.ExecuteCleanup(command)
+}
+
+func (e ProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return NewCancellableProcessExecutor(new(atomic.Bool)).ExecuteToFile(command, output)
 }
 
 func (e ProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
@@ -2613,13 +2658,25 @@ func (e BoundedProcessExecutor) ExecuteWithStdinWithoutDeadline(command *Command
 	return ProcessExecutor{}.ExecuteWithStdin(command, input)
 }
 
-func (e BoundedProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+func (e BoundedProcessExecutor) withProbeTimeout(command *CommandSpec, run func(executor CancellableProcessExecutor) (CommandOutput, error)) (CommandOutput, error) {
 	executor := CancellableProcessExecutorWithTimeout(e.timeout)
-	output, err := executor.Execute(command)
+	output, err := run(executor)
 	if err != nil && executor.IsCancelled() {
 		return output, &CommandTimedOut{Program: command.Program, Purpose: command.Purpose, Timeout: e.timeout}
 	}
 	return output, err
+}
+
+func (e BoundedProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return e.withProbeTimeout(command, func(executor CancellableProcessExecutor) (CommandOutput, error) {
+		return executor.ExecuteToFile(command, output)
+	})
+}
+
+func (e BoundedProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	return e.withProbeTimeout(command, func(executor CancellableProcessExecutor) (CommandOutput, error) {
+		return executor.Execute(command)
+	})
 }
 
 func (e BoundedProcessExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {

@@ -15,22 +15,66 @@ package mjimport
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// NativePriorFromArchive: checkpoint native history is optional evidence
-// for a cross-harness handoff. A missing or unusable native summary leaves
-// the canonical handoff intact (nil, nil); only a cancellation (ctx) is an
-// error once reading has started.
-func NativePriorFromArchive(ctx context.Context, sessionID string, archivePath string, manifest *core.ArchiveManifest, snapshot *core.CanonicalSessionSnapshot) (*PriorCompaction, error) {
-	if manifest.Session.HarnessKind != core.HarnessKindClaude {
+// NativePriorSource is where Claude's native compaction evidence is read
+// from. One of NativePriorSourceArchive, NativePriorSourceClaudeHome or
+// NativePriorSourceClaudeFile.
+type NativePriorSource interface {
+	isNativePriorSource()
+}
+
+// NativePriorSourceArchive is a verified checkpoint's primary native
+// transcript. The archive source owns its manifest.
+type NativePriorSourceArchive struct {
+	ArchivePath string
+	Manifest    core.ArchiveManifest
+}
+
+// NativePriorSourceClaudeHome is the session's transcript under a Claude
+// harness home.
+type NativePriorSourceClaudeHome struct {
+	HarnessHome     string
+	NativeSessionID string
+}
+
+// NativePriorSourceClaudeFile is an open Claude transcript. NativePrior
+// reads it to the end; the caller closes it.
+type NativePriorSourceClaudeFile struct {
+	File *os.File
+}
+
+func (NativePriorSourceArchive) isNativePriorSource()    {}
+func (NativePriorSourceClaudeHome) isNativePriorSource() {}
+func (NativePriorSourceClaudeFile) isNativePriorSource() {}
+
+// NativePrior reads optional Claude compaction evidence for a canonical
+// handoff. A missing or unusable native summary leaves the canonical
+// handoff intact (nil, nil); only a cancellation (ctx) is an error once
+// reading has started.
+func NativePrior(ctx context.Context, sessionID string, source NativePriorSource, snapshot *core.CanonicalSessionSnapshot) (*PriorCompaction, error) {
+	if archive, ok := source.(NativePriorSourceArchive); ok && archive.Manifest.Session.HarnessKind != core.HarnessKindClaude {
 		return nil, nil
 	}
 	// Rust moves this blocking read onto a blocking thread. The calling
 	// goroutine is already off any event loop, so it reads here.
-	prior, err := priorCompaction(ctx, archivePath, manifest, snapshot)
+	var prior *PriorCompaction
+	var err error
+	switch source := source.(type) {
+	case NativePriorSourceArchive:
+		prior, err = priorCompactionFromArchive(ctx, source.ArchivePath, &source.Manifest, snapshot)
+	case NativePriorSourceClaudeHome:
+		prior, err = priorCompactionFromHome(ctx, source.HarnessHome, source.NativeSessionID, snapshot)
+	case NativePriorSourceClaudeFile:
+		prior, err = priorCompactionFromReader(ctx, source.File, snapshot)
+	default:
+		panic(fmt.Sprintf("unknown native prior source %T", source))
+	}
 	switch {
 	case err == nil:
 		return prior, nil

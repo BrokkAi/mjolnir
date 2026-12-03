@@ -9,9 +9,13 @@ import (
 )
 
 func TargetProfileHome(locator *core.TargetsTargetLocator, sessionID string, profile *core.HarnessProfile) string {
-	root := RemovableProfileRoot(locator, sessionID, profile)
-	if profile.Kind.NestedHome() {
-		return core.Text(core.Join(root, profile.Kind.ID()))
+	return TargetProfileHomeForKind(locator, sessionID, profile.Kind)
+}
+
+func TargetProfileHomeForKind(locator *core.TargetsTargetLocator, sessionID string, kind core.HarnessKind) string {
+	root := removableProfileRootForKind(locator, sessionID, kind)
+	if kind.NestedHome() {
+		return core.Text(core.Join(root, kind.ID()))
 	}
 	return root
 }
@@ -25,7 +29,11 @@ func TargetProfileHome(locator *core.TargetsTargetLocator, sessionID string, pro
 // subdirectory of a per-session root under the data directory, and the whole
 // root is what belongs to the session.
 func RemovableProfileRoot(locator *core.TargetsTargetLocator, sessionID string, profile *core.HarnessProfile) string {
-	if locator.Kind == core.TargetsTargetLocatorLocalBare && !profile.Kind.NestedHome() {
+	return removableProfileRootForKind(locator, sessionID, profile.Kind)
+}
+
+func removableProfileRootForKind(locator *core.TargetsTargetLocator, sessionID string, kind core.HarnessKind) string {
+	if locator.Kind == core.TargetsTargetLocatorLocalBare && !kind.NestedHome() {
 		return core.Text(core.Join(locator.WorkerRoot, "profile"))
 	}
 	return sessionProfileRoot(locator, sessionID)

@@ -862,6 +862,129 @@ func TestIndependentPagesRunAtTheCompactionConcurrencyLimit(t *testing.T) {
 	}
 }
 
+// compactionRefillBackend holds the first page until a request beyond the
+// initial window starts, and records the one reduction it is asked for.
+type compactionRefillBackend struct {
+	CompactionBackendDefaults
+	laterPageStarted chan struct{}
+	mu               sync.Mutex
+	reductions       []string
+}
+
+func (b *compactionRefillBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	if strings.Contains(prompt, "<historical_transcript>") {
+		page := -1
+		for candidate := range CompactionConcurrency + 2 {
+			if strings.Contains(prompt, fmt.Sprintf("page-marker-%02d", candidate)) {
+				page = candidate
+				break
+			}
+		}
+		if page < 0 {
+			panic("each page has a marker")
+		}
+		if page == 0 {
+			select {
+			case <-b.laterPageStarted:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		} else if page == CompactionConcurrency {
+			close(b.laterPageStarted)
+		}
+		return fmt.Sprintf("summary-%02d", page), nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reductions = append(b.reductions, prompt)
+	return "merged", nil
+}
+
+func TestStalledFirstPageDoesNotBlockRefillOrReorderReduction(t *testing.T) {
+	backend := &compactionRefillBackend{laterPageStarted: make(chan struct{})}
+	pages := []string{}
+	for page := range CompactionConcurrency + 2 {
+		pages = append(pages, fmt.Sprintf("page-marker-%02d", page))
+	}
+	requests := newRequests(backend)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	summaries, err := summarizePages(ctx, pages, requests)
+	if err != nil {
+		t.Fatalf("the first page cannot finish until a request beyond the initial window starts: %v", err)
+	}
+	if _, err := reduceSummaries(ctx, summaries, MinContextBytes, requests); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := []string{}
+	for page := range CompactionConcurrency + 2 {
+		expected = append(expected, fmt.Sprintf("summary-%02d", page))
+	}
+	if len(backend.reductions) != 1 {
+		t.Fatalf("%d reductions, want one", len(backend.reductions))
+	}
+	if want := reductionPrompt(expected); backend.reductions[0] != want {
+		t.Fatalf("reduction prompt\n%s\nwant\n%s", backend.reductions[0], want)
+	}
+}
+
+// compactionPairBackend refuses to merge more than two summaries, as an
+// oversized prompt fails, and merges a pair by joining it with "+".
+type compactionPairBackend struct {
+	CompactionBackendDefaults
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (b *compactionPairBackend) Compact(_ context.Context, prompt string) (string, error) {
+	parts := []string{}
+	for _, part := range strings.Split(prompt, "</snapshot>") {
+		if _, summary, found := strings.Cut(part, "\">\n"); found {
+			parts = append(parts, strings.TrimSpace(summary))
+		}
+	}
+	var result string
+	var err error
+	if len(parts) > 2 {
+		err = errors.New("maximum context length exceeded")
+	} else {
+		if len(parts) != 2 {
+			panic(fmt.Sprintf("%d parts", len(parts)))
+		}
+		result = strings.Join(parts, "+")
+	}
+	b.mu.Lock()
+	b.prompts = append(b.prompts, prompt)
+	b.mu.Unlock()
+	return result, err
+}
+
+func TestOversizeReductionSplitsIntoOrderedPairsThenMerges(t *testing.T) {
+	backend := &compactionPairBackend{}
+	summaries := []string{"a", "b", "c", "d"}
+	full := reductionPrompt(summaries)
+	if len(full) >= MinContextBytes {
+		t.Fatalf("the full prompt is %d bytes", len(full))
+	}
+	merged, err := reduceSummaries(context.Background(), slices.Clone(summaries), MinContextBytes, newRequests(backend))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged != "a+b+c+d" {
+		t.Fatalf("merged %q", merged)
+	}
+	want := []string{
+		full,
+		reductionPrompt(summaries[:2]),
+		reductionPrompt(summaries[2:]),
+		reductionPrompt([]string{"a+b", "c+d"}),
+	}
+	if !slices.Equal(backend.prompts, want) {
+		t.Fatalf("prompts\n%q\nwant\n%q", backend.prompts, want)
+	}
+}
+
 // Merging two summaries at a time cost one request per pair and a round per
 // level of the tree: 33 pages became 32 further requests, run two at a time.
 // Packing a whole round into one prompt is the fix.
