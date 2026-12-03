@@ -2616,6 +2616,14 @@ fn fresh_native_resume_for_each_harness(
         ))
         .env(FRESH_NATIVE_RESUME_CHILD, harness)
         .env(
+            "MJ_TEST_LIVE_SYNC_RESTORE",
+            if test.starts_with("live_sync_") {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "MJ_WORKER_BINARY",
             mj_core::test_hooks::fake_worker_dispatcher(),
         )
@@ -2834,31 +2842,57 @@ exit 0
         .unwrap();
     let restored = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
         session_id,
-        controller.restore_into_target(
-            session_id,
-            RestoreIntoTarget {
-                profile: &profile,
-                archive: &verified,
-                restored_archive: &verified.archive_path,
-                resumed_project_directory: Some(checkout.clone()),
-                resumed_container_workspace: None,
-                restore_repositories: false,
-                native_continuity: opening != FreshNativeOpening::CrossHarness,
-                discard_queued_prompts: opening == FreshNativeOpening::CrossHarness,
-                replay_queue: opening != FreshNativeOpening::CrossHarness,
-                queue_policy_override: QueuePolicy::Import,
-                move_transfer: None,
-                utility_handoff: (opening == FreshNativeOpening::CrossHarness)
-                    .then(|| new_handoff.clone()),
-                projection_build: None,
-                resume_notices: Vec::new(),
-                include_in_place_subagents: false,
-                install_attached_resources: true,
-                worker_root_reset: WorkerRootReset::FreshTarget,
-                retire_after_ready: None,
-            },
-            &ProcessExecutor,
-        ),
+        async {
+            let restore = controller.restore_into_target(
+                session_id,
+                RestoreIntoTarget {
+                    profile: &profile,
+                    archive: &verified,
+                    restored_archive: &verified.archive_path,
+                    resumed_project_directory: Some(checkout.clone()),
+                    resumed_container_workspace: None,
+                    restore_repositories: false,
+                    native_continuity: opening != FreshNativeOpening::CrossHarness,
+                    discard_queued_prompts: opening == FreshNativeOpening::CrossHarness,
+                    replay_queue: opening != FreshNativeOpening::CrossHarness,
+                    queue_policy_override: QueuePolicy::Import,
+                    move_transfer: None,
+                    utility_handoff: (opening == FreshNativeOpening::CrossHarness)
+                        .then(|| new_handoff.clone()),
+                    projection_build: None,
+                    resume_notices: Vec::new(),
+                    include_in_place_subagents: false,
+                    install_attached_resources: true,
+                    worker_root_reset: WorkerRootReset::FreshTarget,
+                    retire_after_ready: None,
+                },
+                &ProcessExecutor,
+            );
+            if std::env::var_os("MJ_TEST_LIVE_SYNC_RESTORE").is_some_and(|value| value == "1") {
+                let owner = crate::worker_lifecycle::require(session_id).unwrap();
+                let (gate, _) = owner.admission().gate_and_session();
+                let slot = gate.project_memory_sync_slot(session_id);
+                let (guard, cancel) = slot.start_turn().unwrap();
+                let writer = mj_core::runtime::spawn({
+                    let slot = slot.clone();
+                    async move {
+                        cancel.cancelled().await;
+                        assert!(
+                            slot.start_turn().is_none(),
+                            "restore must exclude a new sync"
+                        );
+                        drop(guard);
+                    }
+                });
+                let result = tokio::time::timeout(std::time::Duration::from_secs(30), restore)
+                    .await
+                    .unwrap();
+                writer.await.unwrap();
+                result
+            } else {
+                restore.await
+            }
+        },
     ));
     assert!(
         restore_spec.exists(),
@@ -3041,6 +3075,16 @@ exit 0
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn live_sync_nonroute_restore_cancels_and_excludes_writer() {
+    fresh_native_resume_for_each_harness(
+        "live_sync_nonroute_restore_cancels_and_excludes_writer",
+        FreshNativeOpening::NothingToLoad,
+        StoppedSubagents::None,
+    );
 }
 
 // Hard-won: a second harness switch after suspend lost the pending handoff.

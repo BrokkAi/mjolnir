@@ -68,6 +68,18 @@ pub struct ManagedSessionHandle {
 }
 
 impl SessionManagerControl {
+    /// Exclude mirror work even when the session currently has no actor.
+    pub async fn hold_live_sync(
+        &self,
+        session_id: &str,
+    ) -> Result<mj_core::recovery_gate::ProjectMemorySyncGuard> {
+        Ok(self
+            .session_gate
+            .project_memory_sync_slot(session_id)
+            .checkpoint()
+            .await)
+    }
+
     pub fn install_guardian_stats_recorder(&self, recorder: GuardianStatsRecorder) {
         assert!(
             self.guardian_stats.set(recorder).is_ok(),

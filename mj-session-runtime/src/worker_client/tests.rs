@@ -7014,6 +7014,7 @@ async fn readiness_long_poll_keeps_the_worker_hold_in_its_deadline() {
                     state_digest: "same".into(),
                     subagent_queue_changed: false,
                     guardian_queue_changed: false,
+                    git_refs_changed: false,
                 },
             },
         })
@@ -7055,4 +7056,199 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
         .unwrap();
     let paths: Vec<_> = archive.entries().iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["skills/one/file", "skills/two/file"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
+    const CHILD: &str = "MJ_TEST_LIVE_SYNC_REAL_WORKER";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "live-sync-real-worker")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("worker");
+    let repo = temp.path().join("repo");
+    let origin = temp.path().join("origin.git");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(temp.path(), &["init", "--bare", origin.to_str().unwrap()]);
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.org"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    std::fs::write(repo.join("file"), vec![b'x'; 128 * 1024]).unwrap();
+    git(&repo, &["add", "file"]);
+    git(&repo, &["commit", "-m", "initial"]);
+    git(&repo, &["push", "origin", "main"]);
+    // Keep the delta incompressible so this exercises more than one pipe buffer.
+    let mut random = 0x1234_5678_u32;
+    let bytes: Vec<u8> = (0..128 * 1024)
+        .map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        })
+        .collect();
+    std::fs::write(repo.join("file"), bytes).unwrap();
+    let mut durable = DurableRelay::open(&root, SESSION_ID, "test").unwrap();
+    durable
+        .record_observation(RelayObservation::Closed)
+        .unwrap();
+    drop(durable);
+    let launch = serde_json::json!({
+        "session_id": SESSION_ID, "harness": "codex", "harness_home": temp.path(),
+        "bridge_command": "/usr/bin/false", "bridge_args": [], "environment": {},
+        "cwd": repo, "execution_policy": true
+    });
+    std::fs::write(
+        root.join("launch.json"),
+        serde_json::to_vec(&launch).unwrap(),
+    )
+    .unwrap();
+    let config: mj_core::worker_launch::WorkerLaunchConfig =
+        serde_json::from_value(launch).unwrap();
+    let daemon =
+        mj_core::runtime::spawn(mj_worker::worker_runtime::run_daemon(root.clone(), config));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !root.join("control.sock").exists() {
+            assert!(!daemon.is_finished(), "real worker exited before accepting");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let proxy = r#"import os,select,socket,sys
+s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1])
+while True:
+    ready,_,_=select.select([0,s],[],[])
+    for source in ready:
+        data=os.read(0,65536) if source==0 else s.recv(65536)
+        if not data: sys.exit(0)
+        if source==0: s.sendall(data)
+        else:
+            while data:
+                n=os.write(1,data);data=data[n:]
+"#;
+    let spec = CommandSpec::new(
+        "python3",
+        [
+            "-u".to_owned(),
+            "-c".to_owned(),
+            proxy.to_owned(),
+            root.join("control.sock").to_string_lossy().into_owned(),
+        ],
+    );
+    let target = crate::session_manager::RelaySessionTarget {
+        session_id: SESSION_ID.into(),
+        spec: spec.clone(),
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    crate::session_manager::run_live_sync(
+        &target,
+        &guard,
+        "test".into(),
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
+    assert!(
+        manifest
+            .files
+            .iter()
+            .any(|file| file.path == "git/metadata.json")
+    );
+    assert!(
+        manifest
+            .files
+            .iter()
+            .any(|file| file.path == "git/pack" && file.len > 64 * 1024)
+    );
+    let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
+    let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
+        .call(RelayRequest::PrepareSync { known: vec![] })
+        .await
+        .unwrap()
+    else {
+        panic!("prepare response")
+    };
+    let envelope = RelayRequestEnvelope {
+        request_id: "disconnecting-read".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::ReadSyncRange {
+            prepare_id,
+            file: "fields.json".into(),
+            offset: 0,
+            len: 1,
+        },
+    };
+    let mut request = serde_json::to_vec(&envelope).unwrap();
+    request.push(b'\n');
+    client
+        .input
+        .as_mut()
+        .unwrap()
+        .write_all(&request)
+        .await
+        .unwrap();
+    client.input.as_mut().unwrap().flush().await.unwrap();
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
+            match next.call(RelayRequest::PrepareSync { known: vec![] }).await {
+                Ok(RelayResponsePayload::SyncPrepared { prepare_id, .. }) => {
+                    assert!(matches!(
+                        next.call(RelayRequest::ReleaseSync { prepare_id })
+                            .await
+                            .unwrap(),
+                        RelayResponsePayload::SyncReleased
+                    ));
+                    break;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(guard);
+    daemon.abort();
+    assert!(daemon.await.unwrap_err().is_cancelled());
 }

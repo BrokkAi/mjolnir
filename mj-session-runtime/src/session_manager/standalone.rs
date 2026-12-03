@@ -59,6 +59,20 @@ const ACK_GC_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 /// a returned or re-synced connection.
 static NEXT_CONNECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+fn turn_settled_in_page(events: &[mj_core::relay::RelayEvent], applied_ordinal: u64) -> bool {
+    events.iter().any(|event| {
+        event.ordinal > applied_ordinal
+            && matches!(
+                &event.observation,
+                mj_core::relay::RelayObservation::HarnessTurnSettled { .. }
+                    | mj_core::relay::RelayObservation::CommandCompleted {
+                        outcome: mj_core::relay::RelayCommandOutcome::Prompt { .. },
+                        ..
+                    }
+            )
+    })
+}
+
 fn next_connection_generation() -> u64 {
     NEXT_CONNECTION_GENERATION
         .fetch_add(1, Ordering::Relaxed)
@@ -78,6 +92,7 @@ pub struct StandaloneSession {
     pub latest_credential_sync_signal: Option<CredentialSyncSignal>,
     pub project_memory: Option<ProjectMemorySyncTarget>,
     pub(super) memory_sync_trigger: bool,
+    pub(super) live_sync_trigger: Option<&'static str>,
     pub subagent_requests:
         mj_core::snapshot_map::SharedSnapshot<Vec<mj_core::subagent::SubagentToolRequest>>,
     pub subagent_completions:
@@ -95,7 +110,7 @@ pub struct StandaloneSession {
 }
 
 pub(super) enum ConnectionActivity {
-    RelayChanged { guardian: bool },
+    RelayChanged { guardian: bool, refs: bool },
     GuardianCompleted(std::result::Result<GuardianReviewResult, JoinError>),
 }
 
@@ -149,6 +164,7 @@ impl StandaloneSession {
             latest_credential_sync_signal: None,
             project_memory: target.project_memory.clone(),
             memory_sync_trigger: true,
+            live_sync_trigger: Some("attach"),
             subagent_requests: Default::default(),
             subagent_completions: Default::default(),
             subagent_peer_accepted: Default::default(),
@@ -455,12 +471,12 @@ impl StandaloneSession {
     pub(super) async fn wait_for_activity(&mut self) -> ConnectionActivity {
         tokio::select! {
             Some(result) = self.guardian_jobs.join_next(), if !self.guardian_jobs.is_empty() => ConnectionActivity::GuardianCompleted(result),
-            guardian = async {
+            (guardian, refs) = async {
                 match self.subagent_queue.as_mut() {
                     Some(queue) => queue.relay_changed().await,
                     None => std::future::pending().await,
                 }
-            } => ConnectionActivity::RelayChanged { guardian },
+            } => ConnectionActivity::RelayChanged { guardian, refs },
         }
     }
 
@@ -1120,17 +1136,11 @@ impl StandaloneSession {
             through_ordinal,
             through_digest,
         } = page;
-        self.memory_sync_trigger |= events.iter().any(|event| {
-            event.ordinal > self.materialized.applied_event_ordinal
-                && matches!(
-                    &event.observation,
-                    mj_core::relay::RelayObservation::HarnessTurnSettled { .. }
-                        | mj_core::relay::RelayObservation::CommandCompleted {
-                            outcome: mj_core::relay::RelayCommandOutcome::Prompt { .. },
-                            ..
-                        }
-                )
-        });
+        let turn_settled = turn_settled_in_page(&events, self.materialized.applied_event_ordinal);
+        self.memory_sync_trigger |= turn_settled;
+        if turn_settled {
+            self.live_sync_trigger = Some("turn_settled");
+        }
         let event_count = events.len();
         let transaction_count = event_count.div_ceil(PROJECTION_TRANSACTION_EVENT_BUDGET);
         let started = Instant::now();

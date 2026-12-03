@@ -837,6 +837,11 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<MaterializedSession> {
         crate::worker_lifecycle::run(session_id, "restore into target", executor, async {
+            let owner = crate::worker_lifecycle::require(session_id)?;
+            // Lifecycle admission precedes sync exclusion throughout restore.
+            let (gate, _) = owner.admission().gate_and_session();
+            let slot = gate.project_memory_sync_slot(session_id);
+            let _sync_exclusion = slot.checkpoint().await;
             let RestoreIntoTarget {
                 profile,
                 archive,

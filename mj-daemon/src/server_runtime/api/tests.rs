@@ -4,6 +4,39 @@ use mj_controller::profile_catalog::{ProfileCatalog, counting_probe, test_config
 use mj_core::config::HarnessKind;
 use mj_core::state::SessionRecord;
 
+#[tokio::test]
+async fn live_sync_detail_reads_published_store_time() {
+    if !isolated_parked_test("live_sync_detail_reads_published_store_time") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let backend = child_backend(
+        "child-1",
+        mj_core::state::MaterializedSession::empty("child-1"),
+        vec![],
+        vec![],
+    );
+    assert_eq!(
+        backend
+            .live_checkpoint_published_at("child-1".into())
+            .await
+            .unwrap(),
+        None
+    );
+    mj_controller::database::publish_generation("child-1", 1, 1, "build-test", "{}").unwrap();
+    let row = mj_controller::database::load_published_generation("child-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        backend
+            .live_checkpoint_published_at("child-1".into())
+            .await
+            .unwrap(),
+        Some(row.published_at)
+    );
+}
+
 // Hard-won: #1450 review: autonomous outcomes must preserve turn identity and queued work.
 #[test]
 fn child_progress_uses_the_published_turn_and_report_together() {

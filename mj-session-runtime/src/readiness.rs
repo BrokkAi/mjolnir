@@ -2354,6 +2354,7 @@ mod tests {
                             state_digest: expected_digest.clone(),
                             subagent_queue_changed: false,
                             guardian_queue_changed: false,
+                            git_refs_changed: false,
                         }
                     } else {
                         assert!(matches!(request.request, RelayRequest::Status));
@@ -2446,6 +2447,7 @@ mod tests {
                             state_digest: digest.clone(),
                             subagent_queue_changed: true,
                             guardian_queue_changed: false,
+                            git_refs_changed: false,
                         }
                     }
                     request => panic!("unexpected request {request:?}"),

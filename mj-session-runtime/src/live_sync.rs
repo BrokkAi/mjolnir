@@ -1,5 +1,4 @@
 //! Materialization of an unpublished mirror generation.
-#![allow(dead_code)] // Consumed by the session actor in the next integration change.
 
 use anyhow::{Context, Result, ensure};
 #[cfg(test)]
@@ -25,7 +24,6 @@ pub(crate) trait SyncByteSource: Send {
 }
 
 pub(crate) struct PrepareSyncAnswer {
-    pub prepare_id: String,
     pub files: Vec<SyncFile>,
     pub worker_fields_ordinal: u64,
     pub git: GitCapture,
@@ -175,8 +173,35 @@ async fn retain_sqlite_files(
     Ok((base, patches))
 }
 async fn sync_dir(path: PathBuf) -> Result<()> {
-    mj_core::runtime::spawn_blocking(move || std::fs::File::open(path)?.sync_all()).await??;
+    mj_core::runtime::spawn_blocking(move || mj_core::config::sync_directory(&path)).await??;
     Ok(())
+}
+
+async fn create_private_dir(path: PathBuf) -> Result<()> {
+    mj_core::runtime::spawn_blocking(move || {
+        mj_core::config::create_owner_only_directory(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let metadata = std::fs::symlink_metadata(&path)?;
+            ensure!(
+                metadata.file_type().is_dir(),
+                "mirror path is not a directory"
+            );
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn create_private_file(path: impl AsRef<Path>) -> Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    Ok(options.open(path).await?)
 }
 
 pub(crate) async fn materialize_generation(
@@ -187,7 +212,11 @@ pub(crate) async fn materialize_generation(
     source: &mut dyn SyncByteSource,
     cancel: &CancellationToken,
 ) -> Result<BuiltGeneration> {
-    tokio::fs::create_dir_all(session_dir).await?;
+    let mirror_root = session_dir
+        .parent()
+        .context("mirror session has no parent")?;
+    create_private_dir(mirror_root.to_owned()).await?;
+    create_private_dir(session_dir.to_owned()).await?;
     let build = tempfile::Builder::new()
         .prefix("build-")
         .tempdir_in(session_dir)?
@@ -197,7 +226,7 @@ pub(crate) async fn materialize_generation(
         .context("build directory name")?
         .to_owned();
     let live = session_dir.join(mj_core::config::SESSION_MIRROR_LIVE_DIR);
-    tokio::fs::create_dir_all(&live).await?;
+    create_private_dir(live.clone()).await?;
     // A prior failed writer may have left an unpublished tail. The actor owns
     // the exclusive sync slot, and readers are limited to the published prefix.
     for old in published.into_iter().flat_map(|m| &m.files) {
@@ -306,7 +335,7 @@ pub(crate) async fn materialize_generation(
                     {
                         let mut input =
                             tokio::fs::File::open(session_dir.join(&old.storage)).await?;
-                        let mut output = tokio::fs::File::create(&destination).await?;
+                        let mut output = create_private_file(&destination).await?;
                         copy_chunks(&mut input, &mut output, cancel).await?;
                     }
                     tokio::fs::File::open(&destination)
@@ -335,7 +364,7 @@ pub(crate) async fn materialize_generation(
                     "invalid hash"
                 );
                 let path = session_dir.join(&relative);
-                let mut output = tokio::fs::File::create(&path).await?;
+                let mut output = create_private_file(&path).await?;
                 ensure!(
                     transfer(source, &item.path, 0, *len, &mut output, cancel).await? == *sha256,
                     "hash mismatch for {}",
@@ -378,7 +407,7 @@ pub(crate) async fn materialize_generation(
                     "live log length differs from published length"
                 );
                 let staging = build.join(format!("append-{index}"));
-                let mut tmp = tokio::fs::File::create(&staging).await?;
+                let mut tmp = create_private_file(&staging).await?;
                 ensure!(
                     transfer(source, &item.path, *from, to - from, &mut tmp, cancel).await?
                         == *range_sha256,
@@ -422,7 +451,7 @@ pub(crate) async fn materialize_generation(
                     retain_sqlite_files(session_dir, &build_name, index, old).await?
                 } else {
                     let base = PathBuf::from(&build_name).join(format!("db-{index}-base"));
-                    tokio::fs::File::create(session_dir.join(&base))
+                    create_private_file(session_dir.join(&base))
                         .await?
                         .sync_all()
                         .await?;
@@ -432,7 +461,7 @@ pub(crate) async fn materialize_generation(
                 hashes.resize(*page_count as usize, String::new());
                 let storage =
                     PathBuf::from(&build_name).join(format!("db-{index}-patch-{}", patches.len()));
-                let mut out = tokio::fs::File::create(session_dir.join(&storage)).await?;
+                let mut out = create_private_file(session_dir.join(&storage)).await?;
                 let mut header = serde_json::to_vec(
                     &serde_json::json!({ "page_count": page_count, "pages": changed }),
                 )?;
@@ -484,7 +513,7 @@ pub(crate) async fn materialize_generation(
                 if patch_size > base_size {
                     let compact = PathBuf::from(&build_name).join(format!("db-{index}-compact"));
                     let mut input = open_published_file(session_dir, &f).await?;
-                    let mut output = tokio::fs::File::create(session_dir.join(&compact)).await?;
+                    let mut output = create_private_file(session_dir.join(&compact)).await?;
                     copy_chunks(&mut *input, &mut output, cancel).await?;
                     output.sync_all().await?;
                     drop(input);
@@ -520,7 +549,7 @@ pub(crate) async fn materialize_generation(
     sync_dir(build.clone()).await?;
     sync_dir(session_dir.to_owned()).await?;
     ensure!(!cancel.is_cancelled(), "sync cancelled");
-    let mut manifest_file = tokio::fs::File::create(build.join("manifest.json")).await?;
+    let mut manifest_file = create_private_file(build.join("manifest.json")).await?;
     manifest_file
         .write_all(&serde_json::to_vec(&manifest)?)
         .await?;
@@ -564,6 +593,21 @@ pub(crate) async fn materialize_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct MirrorDir {
+        _temp: tempfile::TempDir,
+        path: PathBuf,
+    }
+    impl MirrorDir {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+    fn mirror_dir() -> MirrorDir {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session-mirrors").join("session");
+        std::fs::create_dir_all(&path).unwrap();
+        MirrorDir { _temp: temp, path }
+    }
     struct Source(Vec<u8>);
     impl SyncByteSource for Source {
         fn read<'a>(
@@ -577,7 +621,6 @@ mod tests {
     }
     fn answer(delta: SyncFileDelta, sync_type: SyncType) -> PrepareSyncAnswer {
         PrepareSyncAnswer {
-            prepare_id: "p".into(),
             files: vec![SyncFile {
                 path: "native/test".into(),
                 sync_type,
@@ -611,8 +654,36 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_append_and_fallback() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let live = dir.path().join(mj_core::config::SESSION_MIRROR_LIVE_DIR);
+            std::fs::create_dir_all(&live).unwrap();
+            for path in [dir.path().parent().unwrap(), dir.path(), live.as_path()] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).unwrap();
+            }
+        }
         let old = whole(dir.path(), b"before", None).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let live = dir.path().join(mj_core::config::SESSION_MIRROR_LIVE_DIR);
+            for path in [dir.path().parent().unwrap(), dir.path(), live.as_path()] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+            assert_eq!(
+                std::fs::metadata(dir.path().join(&old.manifest.files[0].storage))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
         let append = answer(
             SyncFileDelta::Append {
                 from: 6,
@@ -656,7 +727,7 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_append_reads_only_changed_chunks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let mut data = vec![42; CHUNK as usize * 8 + 12_345];
         let old = whole(dir.path(), &data, None).await;
         let offset = data.len();
@@ -698,7 +769,7 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_tail_crosses_chunk_boundary() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let mut data = vec![5; CHUNK as usize * 2];
         let old = whole(dir.path(), &data, None).await;
         data.extend_from_slice(b"new");
@@ -731,7 +802,7 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_hash_mismatch_and_large_append() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let old = whole(dir.path(), b"start", None).await;
         let bytes = vec![b'x'; 2_500_000];
         let mut data = b"start".to_vec();
@@ -800,7 +871,7 @@ mod tests {
                 })
             }
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let token = CancellationToken::new();
         let data = vec![0; CHUNK as usize + 1];
         let request = answer(
@@ -825,7 +896,7 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_recovers_unpublished_tail() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let old = whole(dir.path(), b"start", None).await;
         let path = dir.path().join(&old.manifest.files[0].storage);
         let mut file = tokio::fs::OpenOptions::new()
@@ -863,7 +934,7 @@ mod tests {
     }
     #[tokio::test]
     async fn live_sync_materialize_sqlite_pages() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mirror_dir();
         let db = dir.path().join("source.db");
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch("CREATE TABLE items(value TEXT); INSERT INTO items VALUES ('first'); CREATE TABLE pad(value BLOB); INSERT INTO pad VALUES (zeroblob(100000));")

@@ -3348,6 +3348,7 @@ impl Controller {
                         ))?;
                         WorkerPermit::acquire(&id, &admission)?
                     };
+                    let _sync_exclusion = hold_live_sync_on_blocking_thread(&permit)?;
                     permit
                         .scope_blocking(|| -> Result<()> {
                             let Some(retired) = crate::database::load_retired_harness_session(&id)? else {
@@ -3395,6 +3396,8 @@ impl Controller {
     ) -> Result<()> {
         let id = &retired.session_id;
         crate::worker_lifecycle::run_blocking(id, "stop retired sub-agent", executor, || {
+            let owner = crate::worker_lifecycle::require(id)?;
+            let _sync_exclusion = hold_live_sync_on_blocking_thread(&owner)?;
             let environments = crate::database::worker_environments(id)?;
             super::environment::stop_workers_in_environments(
                 id,
@@ -3604,7 +3607,9 @@ impl Controller {
             "force destroy session steps",
             executor,
             || {
-                crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
+                let owner = crate::worker_lifecycle::require(session_id)?;
+                let _sync_exclusion = hold_live_sync_on_blocking_thread(&owner)?;
+                owner.verify_cached_target(&self.state)?;
                 let session = self
                     .state
                     .sessions
@@ -3867,6 +3872,19 @@ pub fn has_nothing_to_checkpoint(session: &SessionRecord) -> bool {
         | SessionState::Stopped
         | SessionState::DestroyedWithDataLoss => false,
     }
+}
+
+fn hold_live_sync_on_blocking_thread(
+    owner: &crate::worker_lifecycle::WorkerPermit,
+) -> Result<mj_core::recovery_gate::ProjectMemorySyncGuard> {
+    let (gate, session_id) = owner.admission().gate_and_session();
+    let slot = gate.project_memory_sync_slot(session_id);
+    // Force-destroy runs on the daemon's blocking pool, after lifecycle
+    // admission. Synchronous controller fixtures may run without a runtime.
+    Ok(match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.block_on(slot.checkpoint()),
+        Err(_) => futures::executor::block_on(slot.checkpoint()),
+    })
 }
 
 fn remove_session_mirror_data(session_id: &str) -> Result<()> {

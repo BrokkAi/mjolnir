@@ -20182,3 +20182,67 @@ async fn preferred_profile_mutations_persist_and_publish_to_the_runtime_feed() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn live_sync_destroy_cancels_writer_before_removing_mirrors() {
+    const CHILD: &str = "MJ_TEST_LIVE_SYNC_DESTROY";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "live_sync_destroy_cancels_writer_before_removing_mirrors",
+            ),
+        )
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "live-sync-destroy")
+        .isolated_store(directory.path())
+        .env("HOME", directory.path())
+        .env(
+            mj_core::config::SESSION_INDEX_ENV,
+            directory.path().join("sessionwiki"),
+        )
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    for (id, state_value, stopped) in [
+        (
+            "0123456789abcdef0123456789abcdef",
+            SessionState::Running,
+            false,
+        ),
+        (
+            "abcdef0123456789abcdef0123456789",
+            SessionState::Stopped,
+            true,
+        ),
+    ] {
+        let session =
+            runtime_test_session(id, mj_core::workspace::DEFAULT_WORKSPACE_ID, state_value);
+        mj_controller::database::save_session(&session).unwrap();
+        let state = test_runtime_state_loading_the_store();
+        let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(id, "build-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("incomplete"), b"partial").unwrap();
+        let slot = state
+            .session_manager
+            .session_gate
+            .project_memory_sync_slot(id);
+        let (guard, cancel) = slot.start_turn().unwrap();
+        let writer = mj_core::runtime::spawn(async move {
+            cancel.cancelled().await;
+            drop(guard);
+        });
+        if stopped {
+            state.archive_stopped_session(id.to_owned()).await.unwrap();
+        } else {
+            state
+                .force_destroy_session(id.to_owned(), BranchDisposition::Keep)
+                .await
+                .unwrap();
+        }
+        writer.await.unwrap();
+        assert!(!dir.parent().unwrap().exists());
+    }
+}

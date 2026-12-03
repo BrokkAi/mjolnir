@@ -195,11 +195,13 @@ impl RelayClient {
                 state_digest,
                 subagent_queue_changed,
                 guardian_queue_changed,
+                git_refs_changed,
             } => Ok(ObservedChange {
                 latest_ordinal,
                 state_digest,
                 subagent_queue_changed,
                 guardian_queue_changed,
+                git_refs_changed,
             }),
             _ => bail!("relay returned an unexpected change-wait response"),
         }
@@ -558,4 +560,5 @@ pub struct ObservedChange {
     pub state_digest: String,
     pub subagent_queue_changed: bool,
     pub guardian_queue_changed: bool,
+    pub git_refs_changed: bool,
 }
