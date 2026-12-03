@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -465,11 +466,25 @@ func DshACPVersionSupportedScript() string {
 // pinned DSH runtime — so this one script is the whole launch path for bare
 // and container targets alike, and for the model discovery probe.
 func DshACPLaunchScript() string {
+	return dshACPLaunchScriptWithBaked(true)
+}
+
+// LegacyDshACPLaunchScript recognizes persisted launch descriptions written
+// before baked harness images.
+func LegacyDshACPLaunchScript() string {
+	return dshACPLaunchScriptWithBaked(false)
+}
+
+func dshACPLaunchScriptWithBaked(includeBaked bool) string {
 	nodeCheck := NodeVersionCheckScript(DshACPMinimumNodeVersion)
-	baked := filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint)
+	bakedCheck := ""
+	if includeBaked {
+		baked := filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint)
+		bakedCheck = "elif [ -x '" + baked + "' ] && command -v node >/dev/null 2>&1 && " + nodeCheck + "; then set -- '" + baked + "'; "
+	}
 	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + DshACPVersionSupportedScript() + "; then " +
 		"set -- dsh-acp; " +
-		"elif [ -x '" + baked + "' ] && command -v node >/dev/null 2>&1 && " + nodeCheck + "; then set -- '" + baked + "'; " +
+		bakedCheck +
 		"elif command -v node >/dev/null 2>&1 && " + nodeCheck + " && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
 		"set -- npx -y " + DshACPPackage + "@" + DshACPVersion + "; " +
 		"else echo 'Mjolnir requires dsh-acp " + DshACPVersion + " or newer with Node.js " + DshACPMinimumNodeVersion + "+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; " +
@@ -509,15 +524,10 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 // caller.
 func IsFallbackLaunch(harness HarnessKind, policy ExecutionPolicy, command string, args []string) bool {
 	expectedCommand, expectedArgs := FallbackLaunch(harness, policy)
-	if command != expectedCommand || len(args) != len(expectedArgs) {
-		return false
+	if command == expectedCommand && slices.Equal(args, expectedArgs) {
+		return true
 	}
-	for i := range args {
-		if args[i] != expectedArgs[i] {
-			return false
-		}
-	}
-	return true
+	return harness == HarnessKindDsh && command == "sh" && slices.Equal(args, []string{"-c", LegacyDshACPLaunchScript()})
 }
 
 // NpmBridge is the built-in npm launcher, selected on the worker before ACP

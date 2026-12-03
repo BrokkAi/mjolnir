@@ -268,6 +268,10 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 		return locatedUnchosen(command, args), nil
 	// DSH has no managed installation: its launch script resolves a
 	// compatible target `dsh-acp` or fetches the pinned package through npx.
+	// A built-in launch, an older one included, runs the current script.
+	case harness == core.HarnessKindDsh && builtIn:
+		fallbackCommand, fallbackArgs := core.FallbackLaunch(harness, executionPolicy)
+		return locatedUnchosen(fallbackCommand, fallbackArgs), nil
 	case harness == core.HarnessKindDsh:
 		return locatedUnchosen(command, args), nil
 	case policy == core.HarnessRuntimePolicyManaged:
@@ -701,19 +705,12 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 	if !cachedComplete {
-		if bakedRoot, ok := bakedHarnessStoreRoot(environment); ok {
-			baked := core.BakedHarnessInstallDir(bakedRoot, harness)
-			complete, err := completeInstall(baked, harness, selected)
-			if err != nil {
-				return nil, err
-			}
-			if complete {
-				managed, err := buildManagedHarness(baked, harness, executionPolicy, environment, managedNode, nil, nil, nil)
-				if err == nil {
-					keepNode = true
-				}
-				return managed, err
-			}
+		baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
+		if err != nil {
+			return nil, err
+		}
+		if baked != nil {
+			return baked, nil
 		}
 	}
 	harnessRoot := filepath.Join(root, harness.ID())
@@ -738,6 +735,14 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 	if !complete {
+		baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
+		if err != nil {
+			return nil, err
+		}
+		if baked != nil {
+			installLock.Drop()
+			return baked, nil
+		}
 		if _, err := os.Lstat(install); err == nil {
 			if err := repairLocked(install, harnessRoot, "managed harness", func() error {
 				return fmt.Errorf("managed harness repair deferred: %s is still in use", install)
@@ -770,6 +775,26 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 		return nil, err
 	}
 	keepNode = true
+	return managed, nil
+}
+
+// tryBakedHarness is the launch of the image's complete baked install of
+// harness, nil when there is none. On success it takes managedNode.
+func tryBakedHarness(harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string, managedNode **ManagedNodeRuntime) (*ManagedHarness, error) {
+	root, ok := bakedHarnessStoreRoot(environment)
+	if !ok {
+		return nil, nil
+	}
+	baked := core.BakedHarnessInstallDir(root, harness)
+	complete, err := completeInstall(baked, harness, core.Pin(harness))
+	if err != nil || !complete {
+		return nil, err
+	}
+	managed, err := buildManagedHarness(baked, harness, executionPolicy, environment, *managedNode, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	*managedNode = nil
 	return managed, nil
 }
 
@@ -1821,7 +1846,7 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 			}
 		}
 	}
-	return installManagedNode(ctx, root, environment, metadata)
+	return installManagedNode(ctx, root, environment, metadata, minimumVersion)
 }
 
 // ensureNodeRuntimeFromMetadata is Rust's test-only
@@ -1830,10 +1855,10 @@ func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment
 	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
 		return nil, nil
 	}
-	return installManagedNode(ctx, root, environment, metadata)
+	return installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
 }
 
-func installManagedNode(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
+func installManagedNode(ctx context.Context, root string, environment map[string]string, metadata any, minimumVersion string) (*ManagedNodeRuntime, error) {
 	if !harnessMetadataString(metadata, "version", core.NodeVersion) {
 		return nil, errors.New("Node.js download metadata does not match the managed runtime pin")
 	}
@@ -1872,6 +1897,19 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 	if cached.Kind != ManagedNodeHealthUsable {
+		if baked, ok := bakedNodeDir(environment, metadata); ok {
+			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
+			if err != nil {
+				return nil, err
+			}
+			if usable {
+				installLock.Drop()
+				if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
+					return nil, err
+				}
+				return &ManagedNodeRuntime{path: baked}, nil
+			}
+		}
 		if _, err := os.Lstat(install); err == nil {
 			reason, unusable := cached.unusableReason()
 			if !unusable {

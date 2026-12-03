@@ -1026,7 +1026,7 @@ func TestMissingNodeIsDownloadedVerifiedAndPrependedOnce(t *testing.T) {
 	runtime.Release()
 
 	firstPath := environment["PATH"]
-	runtime, err = installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err = installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1074,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
 	go func() {
-		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata)
+		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
@@ -1101,7 +1101,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 		t.Fatal("cancelled install published")
 	}
 
-	runtime, err := installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1135,7 @@ func TestCancellingTheCachedNodeProbeKeepsTheCache(t *testing.T) {
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
 	go func() {
-		runtime, err := installManagedNode(ctx, root, environment, metadata)
+		runtime, err := installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
@@ -1209,7 +1209,7 @@ func TestCorruptCachedNodeIsRepairedFromTheVerifiedArchive(t *testing.T) {
 	}
 	lease.Close()
 
-	runtime, err := installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1235,7 +1235,7 @@ func TestManagedNodeChecksumFailureNeverPublishesAnInstall(t *testing.T) {
 	harnessTestPlatform(t, metadata)["sha256"] = strings.Repeat("0", 64)
 	root := filepath.Join(temp, "node")
 
-	_, err := installManagedNode(context.Background(), root, environment, metadata)
+	_, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatal(err)
@@ -1267,7 +1267,7 @@ func TestConcurrentFirstUsePublishesOneManagedNodeInstall(t *testing.T) {
 			defer done.Done()
 			environment := maps2Clone(environment)
 			start.Wait()
-			runtimes[index], errs[index] = installManagedNode(context.Background(), root, environment, metadata)
+			runtimes[index], errs[index] = installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 		}()
 	}
 	start.Done()
@@ -1991,6 +1991,85 @@ func TestMuseRealInstallIsVerifiedConcurrentAndReusable(t *testing.T) {
 	}
 }
 
+func TestLegacyDshLaunchUpgradesUnderAmbientAndManagedPolicies(t *testing.T) {
+	policy := core.ExecutionPolicyConfiguredApprovals
+	legacy := []string{"-c", core.LegacyDshACPLaunchScript()}
+	currentCommand, currentArgs := core.FallbackLaunch(core.HarnessKindDsh, policy)
+	for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyManaged} {
+		for _, args := range [][]string{legacy, currentArgs} {
+			located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", args, map[string]string{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if located.Command != currentCommand || !slices.Equal(located.Args, currentArgs) || located.Managed != nil {
+				t.Fatalf("%v: %s %q", runtimePolicy, located.Command, located.Args)
+			}
+		}
+		custom := []string{"-c", "exec custom-dsh"}
+		located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", custom, map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(located.Args, custom) {
+			t.Fatalf("%q", located.Args)
+		}
+	}
+}
+
+func TestCollectedWritableHarnessUsesBakedAfterWaitingForInstallerLock(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	baked := filepath.Join(root, "baked")
+	kind := core.HarnessKindOpenCode
+	selected := core.Pin(kind)
+	for _, parent := range []string{cache, filepath.Join(baked, "harnesses")} {
+		harnessTestCompleteFake(t, filepath.Join(parent, kind.ID()), kind, selected.InstallID, selected.Entrypoint)
+	}
+	install := core.ManagedHarnessInstallDir(cache, kind)
+	lockHandle, err := openLock(filepath.Join(cache, kind.ID(), installLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFile(context.Background(), lockHandle, false, "test installer lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{"MJ_TEST_BAKED_HARNESS_ROOT": baked}
+	type result struct {
+		managed *ManagedHarness
+		err     error
+	}
+	resolving := make(chan result, 1)
+	go func() {
+		managed, err := resolveAtAsync(context.Background(), cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		resolving <- result{managed, err}
+	}()
+	// The resolver checked the complete writable cache and waits on the
+	// held installer lock.
+	select {
+	case got := <-resolving:
+		t.Fatalf("the resolver did not wait for the installer lock: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.RemoveAll(install); err != nil {
+		t.Fatal(err)
+	}
+	lock.Drop()
+	got := <-resolving
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.managed.Release()
+	if got.managed.Entrypoint != filepath.Join(core.BakedHarnessInstallDir(baked, kind), selected.Entrypoint) ||
+		got.managed.LeasePath != nil || got.managed.CacheRoot != nil {
+		t.Fatalf("%+v", got.managed)
+	}
+	if _, err := os.Stat(install); !os.IsNotExist(err) {
+		t.Fatal("the collected cache was reinstalled")
+	}
+}
+
 func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	root := t.TempDir()
@@ -2244,6 +2323,39 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(cached, leftover)); !os.IsNotExist(err) {
 			t.Fatalf("the unusable cache was written: %s", leftover)
 		}
+	}
+	lockHandle, err := openLock(filepath.Join(cachedRoot, installLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFile(ctx, lockHandle, false, "test installer lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type installed struct {
+		node *ManagedNodeRuntime
+		err  error
+	}
+	installing := make(chan installed, 1)
+	go func() {
+		node, err := installManagedNode(ctx, cachedRoot, environment, metadata, core.NodeMinimumVersion)
+		installing <- installed{node, err}
+	}()
+	select {
+	case got := <-installing:
+		t.Fatalf("the installer did not wait for its lock: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.RemoveAll(cached); err != nil {
+		t.Fatal(err)
+	}
+	lock.Drop()
+	node := <-installing
+	if node.err != nil || node.node.Path() != baked || node.node.LeasePath() != nil {
+		t.Fatalf("%+v", node)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Fatal("the cache was reinstalled")
 	}
 	if usable, err := bakedNodeIsUsable(baked, "99.0.0", metadata); err != nil || usable {
 		t.Fatalf("%v %v", usable, err)

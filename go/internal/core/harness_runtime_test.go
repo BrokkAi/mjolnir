@@ -10,6 +10,25 @@ import (
 	"testing"
 )
 
+func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
+	legacy := LegacyDshACPLaunchScript()
+	if strings.Contains(legacy, BakedHarnessRoot) || legacy == DshACPLaunchScript() {
+		t.Fatal(legacy)
+	}
+	for _, policy := range []ExecutionPolicy{ExecutionPolicyConfiguredApprovals, ExecutionPolicyUnconstrained} {
+		command, args := FallbackLaunch(HarnessKindDsh, policy)
+		if !IsFallbackLaunch(HarnessKindDsh, policy, command, args) {
+			t.Fatal("the current launch is not the fallback")
+		}
+		if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", legacy}) {
+			t.Fatal("a launch persisted before baked images is not the fallback")
+		}
+		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "exec custom-dsh"}) {
+			t.Fatal("a custom launch was taken for the fallback")
+		}
+	}
+}
+
 func TestDshLaunchPrecedenceIsPathThenBakedThenNpx(t *testing.T) {
 	script := DshACPLaunchScript()
 	path := strings.Index(script, "command -v dsh-acp")
