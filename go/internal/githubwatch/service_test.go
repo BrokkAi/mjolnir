@@ -448,16 +448,17 @@ func saveCreatorSession(t *testing.T) {
 
 func watchClassification(number int64, createdAt string) store.GithubItemClassification {
 	return store.GithubItemClassification{
-		Owner:      "acme",
-		Repo:       "repo",
-		Number:     number,
-		SessionID:  "creator",
-		Kind:       "pull_request",
-		Title:      "synthetic PR",
-		URL:        "https://github.com/acme/repo/pull/1",
-		CreatedAt:  createdAt,
-		Interested: true,
-		Created:    true,
+		Owner:        "acme",
+		Repo:         "repo",
+		Number:       number,
+		SessionID:    "creator",
+		ClearOrdinal: 0,
+		Kind:         "pull_request",
+		Title:        "synthetic PR",
+		URL:          "https://github.com/acme/repo/pull/1",
+		CreatedAt:    createdAt,
+		Interested:   true,
+		Created:      true,
 	}
 }
 
@@ -1545,6 +1546,111 @@ func TestClassificationBuildsHistoryEvidenceForEverySession(t *testing.T) {
 	assertEqual(t, len(must(store.LoadGithubClassificationFailures("acme", "repo"))), 0)
 }
 
+// clearingClassifier clears the "cleared" session's context during its
+// first classification, then finds every item interesting.
+type clearingClassifier struct {
+	clearNext *atomic.Bool
+	calls     *atomic.Int64
+}
+
+func (c clearingClassifier) Classify(_ context.Context, _ *core.GithubItemEvidence) (core.GithubItemVerdict, error) {
+	c.calls.Add(1)
+	if c.clearNext.Swap(false) {
+		_, err := blockingDB(func() (struct{}, error) {
+			current, err := store.LoadMaterializedSession("cleared")
+			if err != nil {
+				return struct{}{}, err
+			}
+			if current == nil {
+				panic("the cleared session has a projection")
+			}
+			command := core.RelayCommandKindClearContext
+			event := core.RelayEvent{
+				Format:         core.RelayEventFormatV1,
+				Ordinal:        current.AppliedEventOrdinal + 1,
+				PreviousDigest: current.AppliedEventDigest,
+				RecordedAtMs:   core.EpochMillis(),
+				CommandID:      ptr("clear"),
+				Observation: core.RelayObservationCommandCompleted{
+					CommandID: "clear",
+					Command:   &command,
+					Outcome:   core.RelayCommandOutcomeContextCleared{NativeSessionID: "fresh"},
+				},
+			}
+			event.Digest, err = core.RelayEventDigest(&event)
+			if err != nil {
+				return struct{}{}, err
+			}
+			projected, err := transcript.ProjectRelayEvent(current, &event)
+			if err != nil {
+				return struct{}{}, err
+			}
+			_, err = store.ApplyProjectionPage("cleared", func(page *store.ProjectionPage) (core.ProjectionApplyOutcome, error) {
+				return page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation)
+			})
+			return struct{}{}, err
+		})
+		if err != nil {
+			return core.GithubItemVerdict{}, err
+		}
+	}
+	return core.GithubItemVerdict{Interested: true}, nil
+}
+
+func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	now := time.Now().UTC()
+	at := func(seconds int64) string {
+		return core.FormatChronoRFC3339(now.Add(time.Duration(seconds) * time.Second))
+	}
+	session := store.TestSession("cleared", "project")
+	session.CreatedAt = at(-120)
+	mustNil(t, store.SaveSession(&session))
+	recordItems := func(first, last uint64, created string) {
+		t.Helper()
+		var items []store.GithubSeenItem
+		for number := first; number <= last; number++ {
+			items = append(items, parsedGithubItem(t, githubItem(number, number, "interesting item", created, true)))
+		}
+		mustNil(t, store.RecordGithubPage("acme", "repo", items, store.GithubFeedProgressMain{Through: created}))
+	}
+	recordItems(1, 2, at(-60))
+	mustNil(t, store.RecordGithubClassificationFailure("acme", "repo", 2, "cleared"))
+	mustNil(t, store.SeedGithubRetryDue("acme", "repo", 2, "cleared"))
+	classifier := clearingClassifier{clearNext: new(atomic.Bool), calls: new(atomic.Int64)}
+	classifier.clearNext.Store(true)
+	api := must(newGithubAPI("http://127.0.0.1:1", nil))
+	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
+	assertEqual(t, classifier.calls.Load(), int64(2))
+	assertEqual(t, len(githubWatches(t)), 0)
+	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
+
+	// Generation fencing also rejects an old verdict for an item whose
+	// timestamp is later than the clear (clock skew cannot bypass it).
+	stale := watchClassification(100, at(60))
+	stale.SessionID = "cleared"
+	assertTrue(t, !must(store.CommitGithubItemClassification(stale, nil)))
+
+	// More old pairs than the per-poll batch must not crowd out new work.
+	fresh := uint64(maxClassificationsPerPoll) + 4
+	recordItems(3, fresh-1, at(-60))
+	recordItems(fresh, fresh, at(60))
+	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
+	assertEqual(t, classifier.calls.Load(), int64(3))
+	watches := githubWatches(t)
+	numbers := make([]int64, 0, len(watches))
+	for _, watch := range watches {
+		numbers = append(numbers, watch.Number)
+	}
+	assertTrue(t, slices.Equal(numbers, []int64{int64(fresh)}), "watches ", numbers)
+	mail := pendingMailboxEvents(t, 100)
+	assertEqual(t, len(mail), 1)
+	assertTrue(t, strings.Contains(mail[0].EventKey, fmt.Sprintf("#%d:interest:", fresh)), "event key ", mail[0].EventKey)
+}
+
 // Hard-won: review 7fb8c222b: queued creator watches bypassed the enablement recheck.
 func TestPreparedCreatorWatchRechecksEnablementBeforeCommit(t *testing.T) {
 	if !runIsolatedChild(t) {
@@ -1554,7 +1660,7 @@ func TestPreparedCreatorWatchRechecksEnablementBeforeCommit(t *testing.T) {
 	session := store.TestSession("creator", "project")
 	mustNil(t, store.SaveSession(&session))
 	item := parsedGithubItem(t, githubItem(1, 1, "created item", "2026-11-18T00:00:00Z", true))
-	err := classifyForSession(context.Background(), "acme", "repo", item, session, nil, newFakeClassifier(),
+	err := classifyForSession(context.Background(), "acme", "repo", item, classificationTarget{id: session.ID, clearOrdinal: 0}, nil, newFakeClassifier(),
 		newPollControl(func() bool { return false }))
 	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error ", err)
 	assertEqual(t, len(githubWatches(t)), 0)
