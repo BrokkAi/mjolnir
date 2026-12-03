@@ -253,59 +253,50 @@ func antigravityPriorCompactionFromTranscript(ctx context.Context, parsed *antig
 			canonicalAgents[text] = &position
 		}
 	}
-	var prior *PriorCompaction
+	// A reply anchors a checkpoint only when it occurs once in the native
+	// transcript (unique before the checkpoint and absent after it) and
+	// matches exactly one canonical agent item.
+	replyCounts := map[string]int{}
+	for _, reply := range parsed.replies {
+		replyCounts[reply]++
+	}
+	latestAnchor := make([]*uint64, 0, len(parsed.replies)+1)
+	var currentAnchor *uint64
+	latestAnchor = append(latestAnchor, currentAnchor)
+	for _, reply := range parsed.replies {
+		if position := canonicalAgents[reply]; replyCounts[reply] == 1 && position != nil {
+			currentAnchor = position
+		}
+		latestAnchor = append(latestAnchor, currentAnchor)
+	}
 	for index := len(parsed.checkpoints) - 1; index >= 0; index-- {
 		if err := checkCancel(ctx); err != nil {
 			return nil, err
 		}
 		checkpoint := parsed.checkpoints[index]
-		preceding, following := parsed.replies[:checkpoint.beforeReply], parsed.replies[checkpoint.beforeReply:]
-		prior = antigravityMapCheckpoint(checkpoint.summary, preceding, following, canonicalAgents, snapshot, lineageStart)
-		if prior != nil {
-			break
+		anchor := latestAnchor[checkpoint.beforeReply]
+		if anchor == nil || *anchor == 0 {
+			continue
 		}
+		anchorPosition := *anchor
+		cutoff := anchorPosition - 1
+		if cutoff <= lineageStart {
+			continue
+		}
+		retainedPositions := collectRetainedPositions(snapshot, lineageStart, anchorPosition, antigravityCoveredTool)
+		if err := checkCancel(ctx); err != nil {
+			return nil, err
+		}
+		return &PriorCompaction{
+			ThroughPosition:   cutoff,
+			Summary:           checkpoint.summary,
+			RetainedPositions: retainedPositions,
+		}, nil
 	}
 	if err := checkCancel(ctx); err != nil {
 		return nil, err
 	}
-	return prior, nil
-}
-
-func antigravityMapCheckpoint(summary string, preceding, following []string, canonicalAgents map[string]*uint64, snapshot *core.CanonicalSessionSnapshot, lineageStart uint64) *PriorCompaction {
-	followingSet := make(map[string]struct{}, len(following))
-	for _, reply := range following {
-		followingSet[reply] = struct{}{}
-	}
-	precedingCounts := map[string]int{}
-	for _, reply := range preceding {
-		precedingCounts[reply]++
-	}
-	var anchorPosition uint64
-	found := false
-	for index := len(preceding) - 1; index >= 0; index-- {
-		reply := preceding[index]
-		if _, recurs := followingSet[reply]; precedingCounts[reply] != 1 || recurs {
-			continue
-		}
-		if position := canonicalAgents[reply]; position != nil {
-			anchorPosition = *position
-			found = true
-			break
-		}
-	}
-	if !found || anchorPosition == 0 {
-		return nil
-	}
-	cutoff := anchorPosition - 1
-	if cutoff <= lineageStart {
-		return nil
-	}
-	retainedPositions := collectRetainedPositions(snapshot, lineageStart, anchorPosition, antigravityCoveredTool)
-	return &PriorCompaction{
-		ThroughPosition:   cutoff,
-		Summary:           summary,
-		RetainedPositions: retainedPositions,
-	}
+	return nil, nil
 }
 
 // antigravityCoveredTool is whether a native summary covers a canonical tool
