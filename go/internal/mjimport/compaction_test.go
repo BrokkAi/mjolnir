@@ -800,16 +800,16 @@ func TestAFatalBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	}
 }
 
-// Rust asserts exactly one attempt here. That count holds only on Rust's
-// current-thread test runtime, whose ordered buffered stream polls the first
-// page's future to its immediate failure before it polls the second; in
-// production the pages run concurrently (an initial window of
-// CompactionConcurrency, since b3f1262ee) and both reach a backend that does
-// real I/O. Go runs the pages on goroutines, so both reach even this
-// immediately failing fake. The test therefore asserts what holds in
-// production in both builds: no page prompt is sent twice, and no attempt
-// goes beyond the two top-level pages, so an unnamed failure earns no
-// smaller retry.
+// Rust asserts exactly one attempt here. Its buffer_unordered polls all its
+// futures inside one task, in the order they were added, and this fake fails
+// without ever yielding, so the first page's error ends the stream before the
+// second page is polled, on any runtime. A backend that does real I/O yields
+// first, and then the second page is sent too (the pages run concurrently,
+// an initial window of CompactionConcurrency, since b3f1262ee). Go starts the
+// requests on separate goroutines, so both reach even this fake. The test
+// therefore asserts what holds in production in both builds: no page prompt
+// is sent twice, and no attempt goes beyond the two top-level pages, so an
+// unnamed failure earns no smaller retry.
 func TestAnUnrecognizedBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	large := strings.Repeat("x", 200*1024)
 	input := compactionExchanges(t, [][2]string{{"first", large}, {"second", large}, {"latest", "answer"}})
@@ -894,10 +894,36 @@ func TestIndependentPagesRunAtTheCompactionConcurrencyLimit(t *testing.T) {
 	}
 }
 
+// compactionFakeChecks records a check a fake backend made on a request
+// goroutine and found broken. A fake runs on the goroutines
+// compactionMapConcurrentOrdered starts, where t.Fatal and panic cannot
+// fail the test, so it fails the request and the test reports the check.
+type compactionFakeChecks struct {
+	mu     sync.Mutex
+	broken []string
+}
+
+func (c *compactionFakeChecks) fail(message string) error {
+	c.mu.Lock()
+	c.broken = append(c.broken, message)
+	c.mu.Unlock()
+	return errors.New("fake backend check failed: " + message)
+}
+
+func (c *compactionFakeChecks) report(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.broken) > 0 {
+		t.Fatalf("fake backend checks failed: %q", c.broken)
+	}
+}
+
 // compactionRefillBackend holds the first page until a request beyond the
 // initial window starts, and records the one reduction it is asked for.
 type compactionRefillBackend struct {
 	CompactionBackendDefaults
+	compactionFakeChecks
 	laterPageStarted chan struct{}
 	mu               sync.Mutex
 	reductions       []string
@@ -913,7 +939,7 @@ func (b *compactionRefillBackend) Compact(ctx context.Context, prompt string) (s
 			}
 		}
 		if page < 0 {
-			panic("each page has a marker")
+			return "", b.fail("each page has a marker")
 		}
 		if page == 0 {
 			select {
@@ -942,10 +968,13 @@ func TestStalledFirstPageDoesNotBlockRefillOrReorderReduction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	summaries, err := summarizePages(ctx, pages, requests)
+	backend.report(t)
 	if err != nil {
 		t.Fatalf("the first page cannot finish until a request beyond the initial window starts: %v", err)
 	}
-	if _, err := reduceSummaries(ctx, summaries, MinContextBytes, requests); err != nil {
+	_, err = reduceSummaries(ctx, summaries, MinContextBytes, requests)
+	backend.report(t)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -967,6 +996,7 @@ func TestStalledFirstPageDoesNotBlockRefillOrReorderReduction(t *testing.T) {
 // run concurrently can do.
 type compactionPairBackend struct {
 	CompactionBackendDefaults
+	compactionFakeChecks
 	splitBarrier *compactionBarrier
 	mu           sync.Mutex
 	prompts      []string
@@ -1016,7 +1046,7 @@ func (b *compactionPairBackend) Compact(ctx context.Context, prompt string) (str
 		err = errors.New("maximum context length exceeded")
 	} else {
 		if len(parts) != 2 {
-			panic(fmt.Sprintf("%d parts", len(parts)))
+			return "", b.fail(fmt.Sprintf("%d parts", len(parts)))
 		}
 		if !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, "+") }) {
 			// Proves the split halves run concurrently rather than
@@ -1043,6 +1073,7 @@ func TestOversizeReductionSplitsIntoOrderedPairsThenMerges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	merged, err := reduceSummaries(ctx, slices.Clone(summaries), MinContextBytes, newRequests(backend))
+	backend.report(t)
 	if err != nil {
 		t.Fatalf("split reduction halves must run concurrently: %v", err)
 	}
