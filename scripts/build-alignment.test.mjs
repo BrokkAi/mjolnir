@@ -50,13 +50,14 @@ console.log(JSON.stringify({ reason: 'compiler-artifact', target: { name: binary
 }
 `, { mode: 0o755 });
 
+  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
   const record = (script, args) => {
     const log = path.join(root, `${script}.jsonl`);
     writeFileSync(log, '');
     const result = spawnSync('/bin/bash', [path.join(scripts, `${script}.sh`), ...args], {
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...baseEnv,
         PATH: `${bin}:${process.env.PATH}`,
         BUILD_LOG: log,
         CARGO_INSTALL_ROOT: path.join(root, 'install-root'),

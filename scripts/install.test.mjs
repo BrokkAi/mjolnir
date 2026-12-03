@@ -89,9 +89,10 @@ echo aarch64-unknown-linux-musl
     done
   `);
   const installRoot = path.join(root, 'cargo-root');
+  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
   const run = (env = {}, args = []) => spawnSync('/bin/bash', [path.join(scripts, 'install.sh'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CARGO_INSTALL_ROOT: installRoot, ...env },
+    env: { ...baseEnv, PATH: `${bin}:${process.env.PATH}`, CARGO_INSTALL_ROOT: installRoot, ...env },
   });
   return { root, installed: (name) => path.join(installRoot, 'bin', name), run };
 }
