@@ -77,7 +77,7 @@ pub(crate) enum ResumeTab {
     Live,
     Hel,
     Import,
-    /// Sessions SessionWiki kept after the tool that ran them deleted its own
+    /// Sessions the history index kept after the tool that ran them deleted its own
     /// copy. They have no checkpoint; Enter restores one into a new session.
     Archive,
 }
@@ -126,8 +126,8 @@ pub(crate) enum ResumeRowKey {
     Hel(String),
     /// A native session with no Hel record, keyed by harness and native id.
     Native(HarnessKind, String),
-    /// An archived session that lives only in the SessionWiki index, keyed by
-    /// its SessionWiki id.
+    /// An archived session that lives only in the history index, keyed by
+    /// its history index id.
     Archive(String),
 }
 
@@ -140,7 +140,7 @@ pub(crate) enum ResumeRowStatus {
     Resumable,
     /// A native session Hel has never adopted: Enter imports it.
     Importable,
-    /// Only SessionWiki's copy is left: Enter restores it into a new session
+    /// Only the history index's copy is left: Enter restores it into a new session
     /// carrying a summary of the old transcript.
     Restorable,
     /// The target vanished without a verified checkpoint. The controller
@@ -205,7 +205,7 @@ pub(crate) struct ResumeRow {
     /// A retained failed/cancelled Move for this record, when recovery is
     /// possible. The dialog turns Enter into an explicit recovery choice.
     pub(crate) move_recovery: Option<MoveOperation>,
-    /// The SessionWiki session a search matched to this live row, so the
+    /// The history index session a search matched to this live row, so the
     /// preview can show the same transcript the hit came from.
     pub(crate) wiki_match: Option<String>,
     /// Where the matching hit sat in the index's answer. A query lists only
@@ -228,7 +228,7 @@ impl ResumeRow {
         }
     }
 
-    /// The SessionWiki session this row previews, which an archived row always
+    /// The history index session this row previews, which an archived row always
     /// has and a live row has when a search matched it.
     pub(crate) fn wiki_id(&self) -> Option<&str> {
         match &self.key {
@@ -269,11 +269,11 @@ pub(crate) struct ResumeDialog {
     /// The live conversation answer for the same query generation. It is
     /// independent of the limited history page and its failures.
     pub(crate) live_search: LiveSearchState,
-    /// Briefings already fetched, by SessionWiki id, for the dialog's life.
+    /// Briefings already fetched, by history index id, for the dialog's life.
     pub(crate) previews: Arc<BTreeMap<String, String>>,
     /// The briefing being fetched now, so one selection asks only once.
     pub(crate) preview_pending: Option<String>,
-    /// Matching passages already fetched, by SessionWiki id and query. A
+    /// Matching passages already fetched, by history index id and query. A
     /// different query over the same session is a different answer.
     pub(crate) hits: Arc<BTreeMap<PreviewKey, WikiHitTranscript>>,
     /// The passages being fetched now, so one selection asks only once.
@@ -285,7 +285,7 @@ pub(crate) struct ResumeDialog {
     /// Which hit of the shown transcript the pane is sitting on, so `n` and
     /// `N` move from where the reader is.
     pub(crate) preview_hit: usize,
-    /// The SessionWiki session and query the scroll offset belongs to. Either
+    /// The history index session and query the scroll offset belongs to. Either
     /// one changing starts the pane at the top, or at the new query's first
     /// hit.
     pub(crate) preview_key: Option<PreviewKey>,
@@ -391,7 +391,7 @@ pub(crate) fn resume_dialog_mut(mode: &mut Mode) -> Option<&mut ResumeDialog> {
     }
 }
 
-/// What the preview pane is showing: a SessionWiki session, and the query
+/// What the preview pane is showing: a history index session, and the query
 /// whose passages are shown in it. The query is empty when the pane is
 /// showing the briefing instead.
 pub(crate) type PreviewKey = (String, String);
@@ -476,7 +476,7 @@ impl ResumeDialog {
         }
         self.wiki_search.status().and_then(|status| {
             (status.state == WikiIndexState::VersionMismatch)
-                .then_some("SessionWiki index is from a newer version")
+                .then_some("History index is from a newer version")
         })
     }
 
@@ -516,7 +516,7 @@ impl ResumeDialog {
             )
     }
 
-    /// The SessionWiki session the preview pane is showing, which is the one
+    /// The history index session the preview pane is showing, which is the one
     /// behind the selected row. `None` when the row has none, and the pane is
     /// then not drawn at all.
     pub(crate) fn preview_wiki_id<'rows>(&self, rows: &'rows [ResumeRow]) -> Option<&'rows str> {
@@ -591,7 +591,7 @@ impl ResumeDialog {
     }
 }
 
-/// The briefing's metadata line with its date moved to `zone`. SessionWiki
+/// The briefing's metadata line with its date moved to `zone`. The history index
 /// writes `- Tool: … | Date: YYYY-MM-DD HH:MM` in UTC, while every other time
 /// on screen is local. Any other line comes back unchanged.
 fn localize_brief_date<Tz: chrono::TimeZone>(line: &str, zone: &Tz) -> String
@@ -861,7 +861,7 @@ pub(crate) fn merged_resume_rows(
             });
         }
     }
-    // SessionWiki rows either annotate a row already here or become archived
+    // History index rows either annotate a row already here or become archived
     // rows of their own. A row is archived only when nothing on this machine
     // still holds the session: no Mjolnir record, and no native file an import
     // could adopt.
@@ -930,7 +930,7 @@ pub(crate) fn merged_resume_rows(
 }
 
 /// The matching text a search returned, on one line and without the markers
-/// SessionWiki wraps a hit in.
+/// the history index wraps a hit in.
 fn snippet_text(hit: &WikiRow) -> Option<String> {
     let snippet = hit.snippet.as_deref()?;
     let text = snippet
@@ -1000,7 +1000,7 @@ fn archive_details(hit: &WikiRow) -> String {
 /// The dialog has two search paths, and this is the index's. With an empty
 /// query a tab lists everything it owns, newest first. With a query it lists
 /// only the rows the index returned, in the order the index ranked them, so
-/// what the dialog shows and what SessionWiki found are the same thing. The
+/// what the dialog shows and what the history index found are the same thing. The
 /// Live tab takes the other path, [`DashboardState::live_resume_rows`], so
 /// metadata matches appear immediately and conversation matches are not
 /// restricted to the history page.
@@ -2782,7 +2782,7 @@ fn resume_list_title(
             spans.push(Span::raw(format!(" · Search failed: {error}")));
         }
         WikiSearchState::Answered(status) if status.state == WikiIndexState::VersionMismatch => {
-            spans.push(Span::raw(" · index from a newer SessionWiki"));
+            spans.push(Span::raw(" · history index from a newer version"));
         }
         _ => {}
     }

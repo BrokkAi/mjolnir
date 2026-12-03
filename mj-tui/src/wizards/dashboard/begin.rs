@@ -288,7 +288,7 @@ impl DashboardState {
         DashboardAction::None
     }
 
-    /// Open the resume wizard for an archived SessionWiki session.
+    /// Open the resume wizard for an archived history index session.
     ///
     /// The Mjolnir record is gone, but the index carries the profile and target
     /// the session ran under, so the wizard opens on them. An id the

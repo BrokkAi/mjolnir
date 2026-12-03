@@ -2733,6 +2733,43 @@ fn checkpoint_may_be_origin_delta(checkpoint: &mj_core::state::CheckpointMetadat
     }
 }
 
+pub fn archive_protects_owned_sessions(
+    state: &mj_core::state::State,
+    session_id: &str,
+) -> Result<bool> {
+    if state.owns_environment(session_id).is_none() {
+        return Ok(true);
+    }
+    if state.owns_environment(session_id) == Some(true)
+        && mj_store::database::load_subagent(session_id)?
+            .is_some_and(|child| child.resume_with_parent)
+    {
+        return Ok(true);
+    }
+    let peers = mj_store::database::bound_environment_member_ids(session_id)?;
+    // Any child outside this environment is not deleted by the parent's archive
+    // teardown, so its `subagent_sessions.parent_session_id` FK still requires
+    // the parent row to remain intact until that child is removed first.
+    Ok(mj_store::database::list_subagents(session_id)?
+        .into_iter()
+        .any(|child| !peers.contains(&child.child_session_id)))
+}
+
+/// Apply the archive job's ownership protections to the age-based candidates.
+pub fn eligible_sessions_to_archive_from_state(
+    state: &mj_core::state::State,
+    now: DateTime<Utc>,
+    older_than_days: u32,
+) -> Result<Vec<String>> {
+    let mut eligible = Vec::new();
+    for id in sessions_ready_to_archive_from_state(state, now, older_than_days) {
+        if !archive_protects_owned_sessions(state, &id)? {
+            eligible.push(id);
+        }
+    }
+    Ok(eligible)
+}
+
 pub fn sessions_ready_to_archive_from_state(
     state: &mj_core::state::State,
     now: DateTime<Utc>,
@@ -2844,12 +2881,12 @@ pub use mj_core::state::ArchiveSpacePreview;
 pub fn archive_space_preview(older_than_days: Option<u32>) -> Result<ArchiveSpacePreview> {
     let (_, state) =
         load_config_and_state().context("load the session records to size their storage")?;
-    Ok(archive_space_over_state(
+    archive_space_over_state(
         &mj_core::config::DataLayout::current().sessions_dir(),
         &state,
         Utc::now(),
         older_than_days,
-    ))
+    )
 }
 
 /// Size archives using a State view so borrowed checkout owners remain visible.
@@ -2858,7 +2895,23 @@ fn archive_space_over_state(
     state: &mj_core::state::State,
     now: DateTime<Utc>,
     older_than_days: Option<u32>,
-) -> ArchiveSpacePreview {
+) -> Result<ArchiveSpacePreview> {
+    archive_space_over_state_with(
+        sessions_root,
+        state,
+        now,
+        older_than_days,
+        eligible_sessions_to_archive_from_state,
+    )
+}
+
+fn archive_space_over_state_with(
+    sessions_root: &Path,
+    state: &mj_core::state::State,
+    now: DateTime<Utc>,
+    older_than_days: Option<u32>,
+    eligible: impl FnOnce(&mj_core::state::State, DateTime<Utc>, u32) -> Result<Vec<String>>,
+) -> Result<ArchiveSpacePreview> {
     let sessions = &state.sessions;
     let mut preview = ArchiveSpacePreview {
         sessions: sessions.len(),
@@ -2870,7 +2923,7 @@ fn archive_space_over_state(
         reclaimable_bytes: 0,
     };
     if let Some(days) = older_than_days {
-        let aged = sessions_ready_to_archive_from_state(state, now, days);
+        let aged = eligible(state, now, days)?;
         preview.reclaimable_sessions = aged.len();
         preview.reclaimable_bytes = aged
             .iter()
@@ -2881,7 +2934,7 @@ fn archive_space_over_state(
             })
             .sum();
     }
-    preview
+    Ok(preview)
 }
 
 /// The sizing itself, over given records and a sessions directory.
@@ -2899,7 +2952,14 @@ fn archive_space_over(
         environment_owners: sessions.keys().map(|id| (id.clone(), id.clone())).collect(),
         ..mj_core::state::State::default()
     };
-    archive_space_over_state(sessions_root, &state, now, older_than_days)
+    archive_space_over_state_with(
+        sessions_root,
+        &state,
+        now,
+        older_than_days,
+        |state, now, days| Ok(sessions_ready_to_archive_from_state(state, now, days)),
+    )
+    .unwrap()
 }
 
 /// What archiving one session would free: its checkpoint archive and its
@@ -4899,6 +4959,34 @@ mod tests {
             (aged.reclaimable_sessions, aged.reclaimable_bytes),
             (2, 1030),
             "only the sessions the job would archive count, attachments included"
+        );
+    }
+
+    #[test]
+    fn preview_excludes_sessions_with_unknown_environment_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let record = sized_session(
+            directory.path(),
+            "protected",
+            "2026-09-01T00:00:00Z",
+            1000,
+            &[10],
+        );
+        let state = mj_core::state::State {
+            sessions: [(record.id.clone(), record)].into_iter().collect(),
+            ..Default::default()
+        };
+        let preview = archive_space_over_state(
+            directory.path(),
+            &state,
+            parse_time("2026-09-10T00:00:00Z").unwrap(),
+            Some(3),
+        )
+        .unwrap();
+        assert_eq!((preview.sessions, preview.bytes), (1, 1010));
+        assert_eq!(
+            (preview.reclaimable_sessions, preview.reclaimable_bytes),
+            (0, 0)
         );
     }
 

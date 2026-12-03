@@ -189,6 +189,13 @@ impl DashboardState {
         }
     }
 
+    pub(crate) fn refresh_saved_archive_policy(&mut self) {
+        if let Some(dialog) = setup_dialog_mut(&mut self.mode) {
+            let (_, saved) = mj_client::settings::draft::open(&self.config);
+            dialog.saved_archive_after_days = draft::archive_after_days_from_draft(&saved);
+        }
+    }
+
     /// Take the request to read saved-profile sign-in status off the loop.
     pub fn take_profile_login_refresh(&mut self) -> Option<u64> {
         if !std::mem::take(&mut self.profile_login_refresh) {

@@ -60,11 +60,11 @@ profile, target, and available actions. Open a live or suspended conversation,
 rename it, review its diff, suspend or resume it, or destroy it after the
 confirmation.
 
-**Resume** searches available suspended sessions, including records a provider
-previously archived. It can also search the SessionWiki index, read a saved
-briefing, and restore that context into a new session. Index search lists only
+**Resume & History** searches available suspended sessions, including records a provider
+previously archived. Its **Session history** tab searches the history index, reads a saved
+briefing, and restores that context into a new session. Index search lists only
 its ranked matches and remains unavailable until the first index build
-finishes; see [Search and restore archived sessions](/sessions/#search-and-restore-archived-sessions).
+finishes; see [Session history](/sessions/#session-history).
 
 ### Inbox and Web Push
 
@@ -115,7 +115,7 @@ targets let you size CPU and memory; supported targets let you attach host
 directories and select read-only, copy-on-write, or read-write access. Advanced
 options include session title, Git start point, delegation, review, and opt-outs.
 Configured Mjolnir sub-agent and Oracle choices can include model and effort
-selectors. A Wiki restore can select the model and effort for the restored
+selectors. A Session History restore can select the model and effort for the restored
 session. The daemon does not launch anything until you confirm.
 
 ### Conversations and session tools
@@ -188,7 +188,7 @@ state.
 ## Change settings
 
 Choose **Menu → Settings** to edit agent profiles, projects, runtimes, machines,
-code review, sub-agents, SessionWiki, web access, display, privacy, and other
+code review, sub-agents, Session History, web access, display, privacy, and other
 supported configuration directly in the Web UI. Each page names its fields;
 edit values and save, or discard to reload the current file. If another client
 changed a setting since you opened it, the conflicting save is refused and the
@@ -285,6 +285,6 @@ environment, warning about the current turn and any sub-agents still at work,
 which suspending stops. Accepted work remains visible until it completes or
 reports a failure. **Destroy session…** permanently removes the session record,
 environment, and recovery archive after indexing the conversation in
-SessionWiki. The archived conversation can seed a new session, but cannot
+the history index. The archived conversation can seed a new session, but cannot
 recover deleted workspace files. Closing a browser pane or tab leaves sessions
 running.

@@ -533,7 +533,7 @@ where
     } else if args.include_sessionwiki {
         ensure!(
             preflight.sessionwiki_db.exists(),
-            "SessionWiki index does not exist: {}",
+            "session history index does not exist: {}",
             preflight.sessionwiki_db.display()
         );
         true
@@ -552,7 +552,7 @@ where
             || resuming_publication
             || hello.sessionwiki_status != SessionWikiStatus::Existing
             || args.overwrite_sessionwiki,
-        "destination SessionWiki already exists; use --overwrite-sessionwiki or --skip-sessionwiki"
+        "destination session history index already exists; use --overwrite-history or --skip-history"
     );
     let (source_user, source_name) = source_host
         .rsplit_once('@')
@@ -736,7 +736,7 @@ where
     if migrate_wiki {
         let size = std::fs::metadata(&preflight.sessionwiki_db)?.len();
         check_migration_space(
-            "SessionWiki",
+            "Session history index",
             hello.available_bytes_sessionwiki,
             hello.staged_bytes_sessionwiki,
             size,
@@ -744,7 +744,7 @@ where
         )?;
     }
     eprintln!(
-        "Destination data: {}\nDestination config: {}\nDestination home: {}\nSessionWiki: {}",
+        "Destination data: {}\nDestination config: {}\nDestination home: {}\nSession history index: {}",
         hello.data_dir.display(),
         hello.config_dir.display(),
         hello.home_dir.display(),
@@ -819,7 +819,7 @@ where
     let outcome = sender.phase2(phase, &mut hooks).await?;
     let summary = &outcome.summary;
     eprintln!(
-        "Migration activated: {} sessions, {} environments, {} targets, {} environment workers, {} moves and {} pinned memory keys rewritten; {} home paths and {} data entries copied; SessionWiki {}; destination daemon {}",
+        "Migration activated: {} sessions, {} environments, {} targets, {} environment workers, {} moves and {} pinned memory keys rewritten; {} home paths and {} data entries copied; session history index {}; destination daemon {}",
         summary.store.sessions,
         summary.store.environments,
         summary.store.session_targets,

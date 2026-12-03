@@ -282,7 +282,7 @@ pub(crate) enum DashboardIoUpdate {
         result:
             Box<std::result::Result<Option<mj_client::daemon::SessionRecordWithVerdict>, String>>,
     },
-    /// One SessionWiki search result. The request id is the dialog's; an
+    /// One session history search result. The request id is the dialog's; an
     /// answer for an older one is dropped there.
     WikiSync {
         dialog: bool,
