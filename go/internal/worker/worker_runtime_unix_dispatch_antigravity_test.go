@@ -1993,3 +1993,46 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 	}
 	connection.finish(t)
 }
+
+// Go-only, no Rust counterpart: Rust drops the monitor an in-place reload
+// replaces, and the blocking scan it abandoned drops its follower when it
+// ends. Go has no drop, so the reload must close the replaced monitor,
+// joining that scan and closing its follower's connections.
+func TestInPlaceReloadClosesTheReplacedAntigravityMonitorAndJoinsItsScan(t *testing.T) {
+	temp := antigravityDispatchTempDir(t)
+	createAntigravityDispatchDatabases(t, temp)
+	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
+	monitors := &taskMonitors{antigravity: antigravityDispatchAttachMonitor(t, temp, relay)}
+	defer monitors.close()
+	reply := make(chan *uint64, 1)
+	if err := monitors.antigravity.requestIdleReservationRefresh(relay, reply); err != nil {
+		t.Fatal(err)
+	}
+	scan := monitors.antigravity.inFlight.task
+	restarting := core.RuntimeEvent(core.RuntimeEventHarnessRestarting{Message: "switch harness"})
+	if err := monitors.prepareEvent(context.Background(), relay, &restarting); err != nil {
+		t.Fatal(err)
+	}
+	if epoch := antigravityDispatchReceive(t, reply); epoch != nil {
+		t.Fatalf("the detached scan answered %d", *epoch)
+	}
+	if err := applyHarnessReloadTransition(relay, monitors, &HarnessReloadTransition{
+		harness:           core.HarnessKindClaude,
+		credentials:       antigravityDispatchCredentialEndpoint(core.HarnessKindClaude, filepath.Join(temp, "claude")),
+		sharedCredentials: newSharedCredentials(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, temp)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-scan.Done():
+	default:
+		t.Fatal("the reload returned before the replaced monitor's scan finished")
+	}
+	result, err := scan.Join(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.follower.tasks != nil || result.follower.summary != nil {
+		t.Fatal("the replaced monitor's scan left its SQLite connections open")
+	}
+}
