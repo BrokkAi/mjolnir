@@ -234,9 +234,16 @@ func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rust's accept.abort() means the server is never polled again; here that
+	// is the abort and its join, which returns once every served connection
+	// has stopped writing the relay. Cleanups run last first, so the root's
+	// TempDir is removed after this.
 	t.Cleanup(func() {
 		abort()
 		_ = conn.Close()
+		if _, err := accept.Join(context.Background()); err != nil {
+			t.Error(err)
+		}
 	})
 	return preparationControlServer{accept: accept, abort: abort, reader: bufio.NewReader(conn), conn: conn}
 }
