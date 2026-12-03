@@ -56,11 +56,22 @@ type compactionFailingBackend struct {
 	CompactionBackendDefaults
 	message  string
 	attempts atomic.Int64
+	mu       sync.Mutex
+	prompts  []string
 }
 
-func (b *compactionFailingBackend) Compact(context.Context, string) (string, error) {
+func (b *compactionFailingBackend) Compact(_ context.Context, prompt string) (string, error) {
 	b.attempts.Add(1)
+	b.mu.Lock()
+	b.prompts = append(b.prompts, prompt)
+	b.mu.Unlock()
 	return "", errors.New(b.message)
+}
+
+func (b *compactionFailingBackend) recorded() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.prompts...)
 }
 
 // compactionOversizeRejectingBackend rejects an oversize prompt the way a
@@ -789,6 +800,16 @@ func TestAFatalBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	}
 }
 
+// Rust asserts exactly one attempt here. That count holds only on Rust's
+// current-thread test runtime, whose ordered buffered stream polls the first
+// page's future to its immediate failure before it polls the second; in
+// production the pages run concurrently (an initial window of
+// CompactionConcurrency, since b3f1262ee) and both reach a backend that does
+// real I/O. Go runs the pages on goroutines, so both reach even this
+// immediately failing fake. The test therefore asserts what holds in
+// production in both builds: no page prompt is sent twice, and no attempt
+// goes beyond the two top-level pages, so an unnamed failure earns no
+// smaller retry.
 func TestAnUnrecognizedBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	large := strings.Repeat("x", 200*1024)
 	input := compactionExchanges(t, [][2]string{{"first", large}, {"second", large}, {"latest", "answer"}})
@@ -799,7 +820,18 @@ func TestAnUnrecognizedBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 
-	if attempts := backend.attempts.Load(); attempts != 1 {
+	const topLevelPages = 2
+	prompts := backend.recorded()
+	seen := map[string]int{}
+	for _, prompt := range prompts {
+		seen[prompt]++
+	}
+	for prompt, count := range seen {
+		if count != 1 {
+			t.Fatalf("only a named size problem earns a smaller retry: a page prompt was sent %d times (%d bytes)", count, len(prompt))
+		}
+	}
+	if attempts := backend.attempts.Load(); attempts < 1 || attempts > topLevelPages || int(attempts) != len(prompts) {
 		t.Fatalf("only a named size problem earns a smaller retry: %d attempts", attempts)
 	}
 	if !strings.Contains(err.Error(), "backend exploded") {
