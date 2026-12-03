@@ -34,7 +34,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) Advisor review of the first draft. It replaced the mirrored-journal restore with seed restore and corrected ownership, Git, migration and rsync details (Decision Log).
 - [x] (2026-12-03) Prototype A (seed restore from a Running projection plus stale worker fields): works end to end through attach at F, with three gaps that need restore-time steps. Commit fcc467d9d in worktree `.worktrees/proto-journal`; test `live_ckpt_seed` (1 passed).
 - [ ] Prototype B: per-harness resume from a live copy, the JSONL trim, and per-turn change classes and bytes, which decide between append-offset and rsync (in progress, worktree `.worktrees/proto-native`).
-- [ ] Milestone 1: live Git capture.
+- [x] (2026-12-03) Milestone 1: live Git capture, `capture_live_workspace_snapshot(runner, checkout, pack_path, origin_override)` in `mj-checkpoint/src/snapshot.rs`; 4 `live_capture` and 55 `snapshot::` tests pass. An in-progress operation records HEAD and refs only (no tracked edits), with a notice; external worktrees and submodule commits are reported as omitted.
 - [ ] Milestone 2: session mirror (store table, compatible), sync through the session actor, transport, triggers.
 - [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
@@ -93,6 +93,12 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - Observation: DSH's session log is zstd-compressed (`.jsonl.zstd`), so "trim to the last complete line" doesn't apply as written. The equivalent rule for a compressed log is to trim to the last complete frame. DSH resumed from an untrimmed live copy in Prototype B.
   Evidence: as above.
 
+- Observation (Prototype B): Codex recovers from a live copy with a fresh worker. It also recovers from a copy whose last JSONL line is cut off, and from the trimmed copy. Its records end with a newline. Append-offset sends 47,134, 26,125 and 17,744 bytes per turn, against totals of 175,461, 201,586 and 219,330.
+  Evidence: `.mj/agents/694b966e1bdcd30cb5a1d60c9feb3293/codex-validation-3/trace.jsonl`.
+
+- Observation: Antigravity's per-conversation SQLite database is the conversation itself: `steps` (13,346 rows of blob payloads in one sample), `gen_metadata`, `executor_metadata` and more. On this host such databases are typically 5–35 MB, with 150 MB, 493 MB and 531 MB at the top (plus a 34 MB WAL on the 493 MB one). OpenCode keeps all sessions of its data directory in one database. Codex's goal store and mcode's metadata are small. Sending the online backup whole per turn is therefore not viable.
+  Evidence: `du` and read-only `sqlite3` queries on this host.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume and recovery after target loss all use it, and bundle export uses its Git part. No separate snapshot path exists.
@@ -142,6 +148,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - Decision (provisional, pending Prototype B's measurement): native files are transferred by "ship what's appended". The worker sends the bytes past the last synced offset, after confirming that a hash of the previously synced prefix (or its tail) is unchanged. It sends the whole file when the file was replaced (new inode), truncated or rewritten. SQLite stores go through their online backup and are sent whole when changed. On the daemon, append-only files are appended in place, and the generation manifest records each file's synced length and hash, so a published generation stays valid while later appends land beyond its recorded lengths. Whole-file replacements are stored under content-addressed names. rsync is chosen instead only if the measurement shows large native files replaced or rewritten every turn.
   Rationale: the rsync evidence was not validated. Append-offset reads and writes only new bytes, needs nothing on targets, and works for native Windows daemons, where rsync would need a hard-to-reach system binary and rewrite whole changed files per generation.
   Date/Author: 2026-12-03, user and plan author.
+
+- Decision: SQLite native stores are synced by page delta, not whole backups. Inside one read transaction (a consistent snapshot, no copy), the worker reads the database's pages (page size from the header, typically 4 KiB), hashes each one, compares the hashes with those recorded at the last sync, and sends only changed and appended pages. The daemon applies them to its copy copy-on-write per generation, so the published copy stays valid while the next is built. Tailing the WAL (Litestream's approach) is rejected, because it requires stopping the harness's own checkpoints. Prototype B measures pages changed per turn for Antigravity and OpenCode.
+  Rationale: Antigravity conversation databases reach 500 MB. A page delta sends roughly the changed bytes and costs one sequential read per sync on the target, mostly from page cache. rsync would read the whole file on both ends and rewrite it on the daemon.
+  Date/Author: 2026-12-03, plan author (after the user asked how large SQLite backups get).
 
 - Decision (conditional; applies only if the measurement selects rsync): rsync reaches session containers through an mj-owned mise layer placed on mise's global-config path, containing `[bootstrap.packages] "apt:rsync"`. `mj image build` bakes it in, and the post-clone "Install project tools" step (`mj-worker/src/worker_runtime/project_tools.rs`) installs it in containers whose image lacks it. Bare SSH hosts and the daemon's host get nothing installed; `mj doctor` and a session notice report a missing rsync. Existing running containers predate the layer, so they get a one-time root-exec install at first sync before the session is reported as lacking checkpoints. Other details:
   - The daemon runs the client, and the target runs `rsync --server` through an `--rsh` helper that receives a resolved argv and lease from the daemon (`mj-targets` container.rs around lines 987–1009, ssh.rs around lines 103–112; the old Move wrapper is in the parent of 75da0c2b).
@@ -335,3 +345,5 @@ No new external dependencies, unless the measurement selects rsync. The worker u
 Revision note (2026-12-03, advisor review and Prototype A): rewrote the plan around seed restore with three restore-time steps; made the store row the publication point and the session actor the sync owner; made the Git part inheritance explicit; split the migration into compatible and breaking steps; made append-offset the provisional transfer, with rsync conditional; replaced the S3 instance role with daemon-presigned URLs; brought AWS-terminated classification into scope. Earlier drafts are in git history (commits a56d57cba through eacdb95dc).
 
 Revision note (2026-12-03, old workers): reworded the old-worker step to say it reuses today's suspend-time upgrade, after the user asked why it is needed.
+
+Revision note (2026-12-03, SQLite): Antigravity databases reach 500 MB, so SQLite stores move by page delta; recorded Milestone 1 and Codex's Prototype B result.
