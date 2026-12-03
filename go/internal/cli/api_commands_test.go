@@ -1108,6 +1108,33 @@ func TestAFailedTurnReportsTheReasonTheWorkerRecorded(t *testing.T) {
 	}
 }
 
+func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
+	session := waitResponse(t, "finished", map[string]any{}).Session
+	session.Attention = core.SessionAttentionWorking
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (idle, 1 subagent working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 1 working (session worker is idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.IsIdle = false
+	session.WorkingSubagents = 2
+	if got := listedState(&session); got != "running (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is busy)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.Attention = core.SessionAttentionNeedsInput
+	if got := listedState(&session); got != "running (needs input)" {
+		t.Fatalf("state = %q", got)
+	}
+}
+
 // precision-3260: sessions on a full disk read as "unreachable" with nothing
 // saying why. The list marks them and the report says why.
 // Hard-won: 540c9202: a real full filesystem stopped workers while users saw only unreachable.

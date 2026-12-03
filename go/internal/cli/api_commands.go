@@ -2382,6 +2382,13 @@ func waitReportLines(response *server.WaitResponse) []string {
 // one line per entry.
 func sessionReportLines(session *server.ApiSession, nowMS int64) []string {
 	lines := []string{fmt.Sprintf("%s  %s  %s", session.ID, listedState(session), session.Title)}
+	if session.WorkingSubagents > 0 {
+		workerState := "busy"
+		if session.IsIdle {
+			workerState = "idle"
+		}
+		lines = append(lines, fmt.Sprintf("subagents: %d working (session worker is %s)", session.WorkingSubagents, workerState))
+	}
 	if operation := session.Operation; operation != nil {
 		kind := map[server.ViewerOperationKind]string{
 			server.ViewerOperationKindCreate:     "create",
@@ -2813,6 +2820,14 @@ func listedState(session *server.ApiSession) string {
 		state += " (failed)"
 	case core.SessionAttentionUnreachable:
 		state += " (unreachable)"
+	default:
+		if session.WorkingSubagents > 0 {
+			workerState := "working"
+			if session.IsIdle {
+				workerState = "idle"
+			}
+			state += fmt.Sprintf(" (%s, %s working)", workerState, core.Counted(session.WorkingSubagents, "subagent", "subagents"))
+		}
 	}
 	if session.StorageProblem != nil {
 		state += " (disk full)"

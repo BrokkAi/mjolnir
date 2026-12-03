@@ -1010,6 +1010,22 @@ func (s *RelayOperationalState) ActivityState() ActivityState {
 	return Classify(&facts)
 }
 
+// IsComputing reports whether the worker's work can make progress while the
+// foreground waits for input.
+func (s *RelayOperationalState) IsComputing(waitingForInput bool) bool {
+	state := s.ActivityState()
+	return state.IsComputing(waitingForInput, len(s.BackgroundCommands) > 0 || len(s.ActiveUserShells) > 0)
+}
+
+// HasRunningTurnOrRetry reports whether a turn is open or a retry is armed.
+func (s *RelayOperationalState) HasRunningTurnOrRetry() bool {
+	return s.ActivePrompt != nil ||
+		s.HarnessTurn != nil ||
+		s.Goal.Running() ||
+		(s.CapacityRetry != nil && !s.CapacityRetry.Submitted) ||
+		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted)
+}
+
 // IsQuiet reports whether nothing the worker owns would be destroyed by
 // killing it now.
 //

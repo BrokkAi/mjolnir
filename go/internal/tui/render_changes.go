@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -391,17 +390,9 @@ func (d *DashboardState) visibleAnimationActive() bool {
 		if !d.sessionRowIsVisibleAt(index) {
 			continue
 		}
-		reviews := d.sessionReviews(session.ID)
 		primary := d.sessionIsWorking(session.ID)
 		transition := d.TransitionKind(session.ID) != nil && session.LastError == nil
-		reviewing := client.AnyWorking(func(yield func(*client.RuntimeReviewView) bool) {
-			for index := range reviews {
-				if !yield(&reviews[index]) {
-					return
-				}
-			}
-		})
-		if primary || transition || reviewing {
+		if primary || transition {
 			sessions = true
 			break
 		}
