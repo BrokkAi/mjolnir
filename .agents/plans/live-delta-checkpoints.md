@@ -108,7 +108,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the user asked whether creating roles is standard practice for a tool that uses EC2. It is AWS's recommended credential mechanism for instances, and comparable tools create their own instance roles (SkyPilot's `skypilot-v1`, Ray's `ray-autoscaler-v1`, EKS node-group and Batch instance roles). The override covers organizations that forbid `iam:CreateRole` or `iam:PassRole`.
   Date/Author: 2026-12-03, user and plan author.
 
-- Decision: the default works with no configuration. On first use, mj creates one bucket per AWS account and region, named `mj-keep-<account-id>-<region>`: public access blocked, default encryption on, a lifecycle rule that aborts incomplete multipart uploads, and versioning off. The layout is one prefix per session, deleted when the session is destroyed. Overrides on the EC2 target: `keep_bucket = "s3://bucket/prefix"` uses the user's own bucket; `keep_bucket = "off"` disables keep sync, so the keep directory travels only on Move, as today.
+- Decision: the default works with no configuration. On first use, mj creates one bucket per AWS account and region, named `mj-keep-<account-id>-<region>`: public access blocked, default encryption on, a lifecycle rule that aborts incomplete multipart uploads, and versioning off. The layout is one prefix per session, deleted when the session is destroyed or suspended. Suspend is the existing point at which the keep directory disappears, so a suspended session resumes without it, as today. The S3 copy exists to carry the keep directory across loss or replacement of a running instance (a spot interruption, a lost host) and across Move. Overrides on the EC2 target: `keep_bucket = "s3://bucket/prefix"` uses the user's own bucket; `keep_bucket = "off"` disables keep sync, so the keep directory travels only on Move, as today.
   Rationale: user ruling: "a reasonable default for almost everyone, can override if necessary". Account and region make the name globally unique, and same-region placement avoids transfer charges.
   Date/Author: 2026-12-03, user and plan author.
 
@@ -203,7 +203,7 @@ Milestone 5, keep directory on EC2:
 - **Configuration:** add `keep_bucket` and `instance_profile` to the EC2 target configuration and `mj ec2`.
 - **Default resources:** on first use, idempotently create the default bucket `mj-keep-<account-id>-<region>` (public access blocked, default encryption, an abort-incomplete-multipart lifecycle rule, versioning off), and the `mj-ec2-instance` role and instance profile with a policy limited to that bucket and prefix. Attach the profile to launched instances.
 - **Sync:** at each sync trigger, the worker runs `aws s3 sync <keep dir> s3://<bucket>/<prefix>/<session-id>/ --delete` using the instance profile's credentials. Install AWS CLI v2 at instance bootstrap if the AMI lacks it. On restore to an EC2 target, it syncs back down.
-- **Destroy:** deletes the session's prefix.
+- **Destroy and suspend:** both delete the session's prefix. Suspend deletes it after its final sync and teardown, keeping today's rule that the keep directory does not survive suspend.
 - **Spot notice:** the worker polls IMDSv2 `/latest/meta-data/spot/instance-action` every 5 seconds, the interval AWS documents for interruption notices, and on a notice triggers the final sync of the checkpoint and the keep directory.
 - **Overrides:** `keep_bucket = "s3://bucket/prefix"`, `keep_bucket = "off"`, and `instance_profile = "<existing>"`, which creates nothing.
 
@@ -285,3 +285,5 @@ Checkpoint (`mj-checkpoint`): the live capture mode in `snapshot.rs`, and restor
 Revision note (2026-12-03): added the EC2 spot goal, the keep directory in S3 (managed default bucket and instance profile, overrides), and the interruption-notice trigger, at the user's direction.
 
 Revision note (2026-12-03, transfer): the harness check ruled out append-only everywhere, so rsync was chosen as a pinned managed binary; completed Context, Plan of Work, Validation and Interfaces.
+
+Revision note (2026-12-03, keep lifetime): the keep prefix is also deleted on suspend, at the user's direction, matching the existing rule that the keep directory disappears at suspend.
