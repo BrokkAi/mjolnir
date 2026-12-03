@@ -624,7 +624,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const provider = autoProvider ?? ownEntry(providers, profileId);
   // The preference maps share a namespace with legacy profile IDs.
   const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
-  const oracleScope = providerKey || profileId;
+  const oracleScope = autoProvider ? providerKey : profileId;
   const oracleOverride = oracleEdit?.scope === oracleScope ? oracleEdit.enabled : null;
   const rememberedOracle =
     ownEntry(meta?.last_oracle_choices, providerKey) ??

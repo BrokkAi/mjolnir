@@ -650,19 +650,22 @@ impl RuntimeState {
             "session launch admission started");
         let parent = request.profile_id.clone();
         let use_remembered_policy = request.remember_launch_choices && request.subagents.is_none();
-        let (config, kind, remembered) = blocking(move || {
+        let resolve_provider = request.remember_launch_choices || request.oracle.is_none();
+        let (config, kind, provider_key, remembered) = blocking(move || {
             let controller = Controller::load()?;
             let profile = controller.config.named_profile(&parent)?;
             let kind = profile.kind;
+            let provider_key = resolve_provider
+                .then(|| profile.quota_provider().launch_preference_key())
+                .flatten();
             let remembered = if use_remembered_policy && kind.supports_delegation_tools() {
-                let key = profile.quota_provider().launch_preference_key();
                 controller
                     .state
-                    .remembered_subagent_policy_for(&parent, key.as_deref())
+                    .remembered_subagent_policy_for(&parent, provider_key.as_deref())
             } else {
                 None
             };
-            Ok((controller.config, kind, remembered))
+            Ok((controller.config, kind, provider_key, remembered))
         })
         .await?;
         let explicit_policy = request.subagents.is_some();
@@ -770,6 +773,7 @@ impl RuntimeState {
                 &request.target_template_id,
                 request.title,
                 SessionLaunchOptions {
+                    provider_key,
                     remember_launch_choices: request.remember_launch_choices,
                     subagent_preference,
                     remember_container_size: request.remember_container_size,

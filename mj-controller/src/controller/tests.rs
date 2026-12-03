@@ -832,6 +832,7 @@ fn launch_options(additional_mounts: Vec<AdditionalMount>) -> SessionLaunchOptio
         oracle: None,
         oracle_choice: None,
         remember_launch_choices: true,
+        provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
         subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
         remember_container_size: true,
         review: None,
@@ -987,6 +988,7 @@ fn registration_turns_unavailable_explicit_oracle_off_with_a_notice() {
     assert!(!crate::database::load_state().unwrap().sessions[&registration.id].oracle);
     controller.config.profiles.get_mut("codex").unwrap().kind = HarnessKind::Muse;
     let mut muse_oracle = launch_options(Vec::new());
+    muse_oracle.provider_key = mj_core::config::QuotaProvider::Meta.launch_preference_key();
     muse_oracle.oracle = Some(true);
     muse_oracle.oracle_choice = Some(mj_core::config::SubagentChoice {
         model: "advisor".into(),

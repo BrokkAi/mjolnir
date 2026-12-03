@@ -200,6 +200,9 @@ describe('new session wizard', () => {
 
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {
     let requests = 0;
+    useSessionStore.setState(state => ({
+      meta: state.meta && { ...state.meta, last_oracle_choices: { 'provider:"Anthropic"': true } },
+    }));
     mockFetch({
       '/api/v1/options': () => jsonResponse({ ...LAUNCH_OPTIONS, primary_configured: true, default: { target_id: 't1' } }),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
@@ -214,9 +217,11 @@ describe('new session wizard', () => {
     expect(screen.queryByRole('button', { name: /Auto \(Anthropic\)/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
     expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Oracle preference' }), { target: { value: 'off' } });
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic)' });
     expect(requests).toBe(2);
+    expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeChecked();
     expect(await screen.findByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
   });
 

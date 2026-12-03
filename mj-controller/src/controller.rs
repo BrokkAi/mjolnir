@@ -766,6 +766,8 @@ pub struct SessionRegistration {
 }
 
 pub struct SessionLaunchOptions {
+    /// The provider preference key resolved alongside the admitted profile.
+    pub provider_key: Option<String>,
     /// Allow this interactive launch to seed later new-session forms.
     pub remember_launch_choices: bool,
     /// How an interactive launch may update the provider's delegation default.
@@ -1065,6 +1067,7 @@ impl Controller {
     ) -> Result<SessionRegistration> {
         let options_oracle_explicit = options.oracle_choice.is_some();
         let SessionLaunchOptions {
+            provider_key,
             remember_launch_choices,
             subagent_preference,
             remember_container_size,
@@ -1226,9 +1229,6 @@ impl Controller {
         let now = now();
         let subagents = subagents
             .unwrap_or_else(|| mj_core::subagent::SubagentPolicy::default_for(profile.kind));
-        let provider_key = (remember_launch_choices || oracle.is_none())
-            .then(|| profile.quota_provider().launch_preference_key())
-            .flatten();
         let mut oracle_enabled = oracle.unwrap_or_else(|| {
             oracle_choice.is_some()
                 || self
