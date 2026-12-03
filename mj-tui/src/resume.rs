@@ -3123,7 +3123,13 @@ fn resume_list_title(
             dashboard.config.spinner,
             dialog.opened_at.elapsed().as_millis(),
         ));
-        spans.push(Span::raw(format!(" scanning {scanned}/{total}")));
+        // Counts only while they show work left. Before a profile or its next
+        // native home reports a total, n/n would look finished.
+        spans.push(Span::raw(if scanned < total {
+            format!(" scanning {scanned}/{total}")
+        } else {
+            " scanning…".to_owned()
+        }));
     }
     if dashboard.resume_build_in_flight.is_some() || dashboard.resume_build_dirty {
         spans.push(Span::raw(" · Updating…"));
