@@ -696,7 +696,11 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	}()
 	selected := core.Pin(harness)
 	install := core.ManagedHarnessInstallDir(root, harness)
-	if _, err := os.Stat(install); err != nil {
+	cachedComplete, err := completeInstall(install, harness, selected)
+	if err != nil {
+		return nil, err
+	}
+	if !cachedComplete {
 		if bakedRoot, ok := bakedHarnessStoreRoot(environment); ok {
 			baked := core.BakedHarnessInstallDir(bakedRoot, harness)
 			complete, err := completeInstall(baked, harness, selected)
@@ -1800,7 +1804,11 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 		return nil, err
 	}
 	if hasBaked {
-		if _, err := os.Stat(filepath.Join(root, filepath.Base(baked))); err != nil {
+		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment)
+		if err != nil {
+			return nil, err
+		}
+		if cached.Kind != ManagedNodeHealthUsable {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
 			if err != nil {
 				return nil, err

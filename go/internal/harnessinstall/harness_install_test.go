@@ -2069,6 +2069,21 @@ func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
 			t.Fatalf("%s: the writable cache did not win: %s", kind, writable.Entrypoint)
 		}
 		writable.Release()
+		cached := core.ManagedHarnessInstallDir(cache, kind)
+		if err := os.Remove(filepath.Join(cached, core.ManifestFile)); err != nil {
+			t.Fatal(err)
+		}
+		incomplete, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if incomplete.Entrypoint != filepath.Join(dir, selected.Entrypoint) || incomplete.LeasePath != nil || incomplete.CacheRoot != nil {
+			t.Fatalf("%s: an incomplete cache won over the baked install: %s", kind, incomplete.Entrypoint)
+		}
+		if exists(filepath.Join(cached, core.ManifestFile)) {
+			t.Fatalf("%s: the incomplete cache was repaired", kind)
+		}
+		incomplete.Release()
 		if err := os.RemoveAll(cache); err != nil {
 			t.Fatal(err)
 		}
@@ -2210,6 +2225,25 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(baked, core.LeaseFile)); !os.IsNotExist(err) {
 		t.Fatal("the baked runtime took a lease")
+	}
+	environment["XDG_CACHE_HOME"] = filepath.Join(root, "writable")
+	cachedRoot, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := filepath.Join(cachedRoot, filepath.Base(baked))
+	if err := os.MkdirAll(cached, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	environment["PATH"] = filepath.Join(root, "missing")
+	fallback, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+	if err != nil || fallback == nil || fallback.Path() != baked || fallback.LeasePath() != nil {
+		t.Fatalf("an unusable cache won over the baked runtime: %v %v", fallback, err)
+	}
+	for _, leftover := range []string{"bin", core.LeaseFile} {
+		if _, err := os.Stat(filepath.Join(cached, leftover)); !os.IsNotExist(err) {
+			t.Fatalf("the unusable cache was written: %s", leftover)
+		}
 	}
 	if usable, err := bakedNodeIsUsable(baked, "99.0.0", metadata); err != nil || usable {
 		t.Fatalf("%v %v", usable, err)
