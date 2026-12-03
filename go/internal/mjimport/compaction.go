@@ -793,36 +793,21 @@ func packReductionGroups(summaries []string, pageBytes int) ([][]string, error) 
 	return groups, nil
 }
 
-func reduceGroupAdaptively(ctx context.Context, group []string, requests requests) ([]string, error) {
-	pending := [][]string{group}
-	summaries := []string{}
-	for len(pending) > 0 {
-		group := pending[0]
-		pending = pending[1:]
-		if len(group) == 1 {
-			summaries = append(summaries, group...)
-			continue
-		}
-		outcome, err := requests.run(ctx, reductionPrompt(group))
-		if err != nil {
-			return nil, err
-		}
-		switch outcome := outcome.(type) {
-		case requestOutcomeSummary:
-			summaries = append(summaries, string(outcome))
-		case requestOutcomeSplittable:
-			if len(group) <= 2 {
-				return nil, outcome.err
-			}
-			middle := len(group) / 2
-			left, right := slices.Clone(group[:middle]), slices.Clone(group[middle:])
-			pending = append([][]string{left, right}, pending...)
-		default:
-			panic(fmt.Sprintf("unknown request outcome %T", outcome))
-		}
-	}
-	return summaries, nil
+// reductionOutcome is one group's reduction: its summary, or the two halves
+// an oversize group splits into. One of reductionOutcomeSummary or
+// reductionOutcomeSplit.
+type reductionOutcome interface {
+	isReductionOutcome()
 }
+
+type reductionOutcomeSummary string
+
+type reductionOutcomeSplit struct {
+	left, right []string
+}
+
+func (reductionOutcomeSummary) isReductionOutcome() {}
+func (reductionOutcomeSplit) isReductionOutcome()   {}
 
 func reduceSummaries(ctx context.Context, summaries []string, pageBytes int, requests requests) (string, error) {
 	for len(summaries) > 1 {
@@ -830,16 +815,60 @@ func reduceSummaries(ctx context.Context, summaries []string, pageBytes int, req
 		if err != nil {
 			return "", err
 		}
-		previousLen := len(summaries)
-		nested, err := compactionMapConcurrentOrdered(ctx, len(groups), func(ctx context.Context, index int) ([]string, error) {
-			return reduceGroupAdaptively(ctx, groups[index], requests)
-		})
-		if err != nil {
-			return "", err
+		// Every group of one passes through untouched, so a round that
+		// groups nothing would repeat forever.
+		if len(groups) >= len(summaries) {
+			return "", errors.New("compaction cannot merge these snapshots within the page byte budget")
 		}
-		summaries = []string{}
-		for _, group := range nested {
-			summaries = append(summaries, group...)
+		previousLen := len(summaries)
+		for {
+			outcomes, err := compactionMapConcurrentOrdered(ctx, len(groups), func(ctx context.Context, index int) (reductionOutcome, error) {
+				group := groups[index]
+				if len(group) == 1 {
+					return reductionOutcomeSummary(group[0]), nil
+				}
+				outcome, err := requests.run(ctx, reductionPrompt(group))
+				if err != nil {
+					return nil, err
+				}
+				switch outcome := outcome.(type) {
+				case requestOutcomeSummary:
+					return reductionOutcomeSummary(outcome), nil
+				case requestOutcomeSplittable:
+					if len(group) <= 2 {
+						return nil, outcome.err
+					}
+					middle := len(group) / 2
+					return reductionOutcomeSplit{left: slices.Clone(group[:middle]), right: slices.Clone(group[middle:])}, nil
+				}
+				panic(fmt.Sprintf("unknown request outcome %T", outcome))
+			})
+			if err != nil {
+				return "", err
+			}
+			allSummaries := true
+			for _, outcome := range outcomes {
+				if _, ok := outcome.(reductionOutcomeSummary); !ok {
+					allSummaries = false
+					break
+				}
+			}
+			if allSummaries {
+				summaries = make([]string, 0, len(outcomes))
+				for _, outcome := range outcomes {
+					summaries = append(summaries, string(outcome.(reductionOutcomeSummary)))
+				}
+				break
+			}
+			groups = [][]string{}
+			for _, outcome := range outcomes {
+				switch outcome := outcome.(type) {
+				case reductionOutcomeSummary:
+					groups = append(groups, []string{string(outcome)})
+				case reductionOutcomeSplit:
+					groups = append(groups, outcome.left, outcome.right)
+				}
+			}
 		}
 		if len(summaries) >= previousLen {
 			return "", errors.New("compaction cannot merge these snapshots within the page byte budget")
