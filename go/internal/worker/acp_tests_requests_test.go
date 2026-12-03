@@ -876,7 +876,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 						t.Fatalf("request review answered %v", got)
 					}
 					if got := dshAnswer(&approvals, "mcp  mj-memory  search history"); (got != nil) != guardian {
-						t.Fatalf("search sessions answered %v under %v", got, policy)
+						t.Fatalf("search history answered %v under %v", got, policy)
 					}
 				}
 				spec.ExtraMCPServers = nil

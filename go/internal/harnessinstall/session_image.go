@@ -107,8 +107,6 @@ func RecipeHash(files map[string]string) (string, error) {
 	return core.LowerHex(digest[:]), nil
 }
 
-// Containerfile is the complete build input: no source checkout or build
-// context is required.
 // imageFallbackBinDir is a directory of `exec` wrappers for every baked
 // tool, after the mise shims on PATH. A shim resolves versions from the
 // working directory's mise configuration and fails ("No version is set for
@@ -133,6 +131,8 @@ func fallbackWrappersCommand(binDir string) string {
 	return strings.ReplaceAll(`rm -rf '{bin_dir}' && mkdir -p '{bin_dir}' && dirs=$(mise bin-paths) && printf '%s\n' "$dirs" | while IFS= read -r dir; do [ -d "$dir" ] || continue; for bin in "$dir"/*; do [ -f "$bin" ] && [ -x "$bin" ] || continue; name=${bin##*/}; [ -e '{bin_dir}'"/$name" ] && continue; escaped=$(printf '%s' "$bin" | sed "s/'/'\\\\''/g"); printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$escaped" > '{bin_dir}'"/$name" && chmod 0755 '{bin_dir}'"/$name" || exit 1; done; done`, "{bin_dir}", binDir)
 }
 
+// Containerfile is the complete build input: no source checkout or build
+// context is required.
 func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files map[string]string) (string, error) {
 	for _, value := range []string{base.Reference, base.User, base.Workdir, platform, mise.URL, mise.Version} {
 		if strings.ContainsAny(value, "\r\n") {
