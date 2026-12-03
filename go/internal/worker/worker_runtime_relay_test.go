@@ -10007,6 +10007,49 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 		}
 	}
 
+	// Hard-won: 74e095a3a: an authentication refusal dropped the quota replay.
+	for _, isAuth := range []bool{true, false} {
+		relay := runtimeRelayQuotaConfigured(t, t.TempDir())
+		runtimeRelayTestsSubmit(t, relay, "auth-source", runtimeRelayTestsPrompt("quota input before move"))
+		claim(relay)
+		runtimeRelayFinishPrompt(t, relay, "auth-source", core.QuotaStopReason)
+		runtimeRelayTestsSubmit(t, relay, "quota-retry-move-auth", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+		claim(relay)
+		var diagnostic core.TurnDiagnostic
+		if isAuth {
+			diagnostic = core.TurnDiagnosticFromACP(acpTestsRPCError(-32000, "Authentication required", nil))
+		} else {
+			diagnostic = core.TurnDiagnostic{Message: "context too long"}
+		}
+		failed := func(commandID string) {
+			t.Helper()
+			recorded := diagnostic
+			_, err := relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &recorded})
+			runtimeRelayMust(t, err)
+		}
+		failed("quota-retry-move-auth")
+		if isAuth {
+			runtimeRelayTestsSubmit(t, relay, "auth-retry-1", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+			claim(relay)
+			failed("auth-retry-1")
+		}
+		runtimeRelayTestsSubmit(t, relay, "after-auth-result", runtimeRelayTestsPrompt("next user request"))
+		text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+		want := 0
+		if isAuth {
+			want = 1
+		}
+		if count := strings.Count(text, "quota input before move"); count != want {
+			t.Fatalf("auth=%v: the retained input appears %d times: %s", isAuth, count, text)
+		}
+		if isAuth && !strings.Contains(text, core.QuotaReplayNote) {
+			t.Fatalf("no replay note: %s", text)
+		}
+		if strings.Contains(text, core.Prompt) {
+			t.Fatalf("the generated continuation was replayed: %s", text)
+		}
+	}
+
 	// Removing a queued restart continuation returns the input it inherited.
 	relay = runtimeRelayQuotaConfigured(t, t.TempDir())
 	runtimeRelayTestsSubmit(t, relay, "removed-original", runtimeRelayTestsPrompt("input of removed continuation"))

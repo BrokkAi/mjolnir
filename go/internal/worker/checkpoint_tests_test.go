@@ -389,6 +389,8 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 		checkpointTestsMust(t, err)
 		return encoded
 	}
+	laterPendingContext := "later pending context"
+	spec.CanonicalSession.PendingPromptContext = &laterPendingContext
 	archived := mailbox
 	archived.QuotaInput = core.CanonicalQuotaInput{
 		FrozenPromptContexts: map[string]string{"queued-1": "frozen handoff"},
@@ -485,8 +487,12 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	submitRelay(discarded, "queued-1", prompt("next"))
 	started, err = discarded.ClaimPendingCommands(true)
 	checkpointTestsMust(t, err)
-	if started[0].CommandID != "queued-1" || started[0].HiddenPromptContext != nil {
+	if started[0].CommandID != "queued-1" {
 		t.Fatalf("started %+v", started[0])
+	}
+	// Hard-won: 74e095a3a: queue discard lost the restart's frozen context.
+	if got := started[0].HiddenPromptContext; got == nil || *got != "frozen handoff\n\nlater pending context" {
+		t.Fatalf("hidden context %v", got)
 	}
 }
 

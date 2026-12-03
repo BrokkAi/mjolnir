@@ -126,8 +126,19 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 		evidence := *canonical.NativeUseEvidence
 		seed.NativeUseEvidence = &evidence
 	}
+	var pendingContext *core.PendingPromptContext
 	if canonical.PendingPromptContext != nil {
-		context := *canonical.PendingPromptContext
+		pendingContext = &core.PendingPromptContext{Text: *canonical.PendingPromptContext}
+	}
+	if mailbox := canonical.Mailbox; !queuePolicy.keepsQueue() && mailbox != nil {
+		for index := len(canonical.QueuedPrompts) - 1; index >= 0; index-- {
+			if context, ok := mailbox.QuotaInput.FrozenPromptContexts[canonical.QueuedPrompts[index].CommandID]; ok {
+				core.PrependPendingPromptContext(&pendingContext, context)
+			}
+		}
+	}
+	if pendingContext != nil {
+		context := pendingContext.Text
 		seed.PendingPromptContext = &context
 	}
 	if err := seed.Validate(); err != nil {

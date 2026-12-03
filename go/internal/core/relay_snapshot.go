@@ -1315,6 +1315,18 @@ type PendingPromptContext struct {
 	AttachedCommandID *string `json:"attached_command_id,omitempty"`
 }
 
+// PrependPendingPromptContext returns interrupted prompt context ahead of
+// context that arrived later.
+func PrependPendingPromptContext(pending **PendingPromptContext, context string) {
+	if *pending != nil {
+		updated := **pending
+		updated.Text = context + "\n\n" + updated.Text
+		*pending = &updated
+		return
+	}
+	*pending = &PendingPromptContext{Text: context}
+}
+
 // UnmarshalJSON requires text, as serde does.
 func (c *PendingPromptContext) UnmarshalJSON(data []byte) error {
 	if err := relayRequireKeys(data, reflect.TypeFor[PendingPromptContext](), "text"); err != nil {

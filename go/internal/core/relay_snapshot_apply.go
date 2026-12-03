@@ -251,6 +251,22 @@ func updateHandled(snapshot *RelaySnapshot, commandID string, edit func(*Handled
 	return true
 }
 
+// retainsPromptInput reports whether a turn's input is retained: after a
+// usage limit or a recognized authentication refusal.
+func retainsPromptInput(outcome RelayCommandOutcome) bool {
+	prompt, ok := outcome.(RelayCommandOutcomePrompt)
+	if !ok {
+		return false
+	}
+	switch ClassifyPromptCompletion(prompt.StopReason) {
+	case PromptCompletionQuotaLimit:
+		return true
+	case PromptCompletionError:
+		return prompt.Diagnostic != nil && TurnDiagnosticReportsAuthFailure(prompt.Diagnostic)
+	}
+	return false
+}
+
 func completeHookSteering(snapshot *RelaySnapshot, steering *MailboxHookSteering, ordinal uint64) error {
 	prompt, err := hookSteeringPrompt(snapshot, steering)
 	if err != nil {
@@ -1249,9 +1265,7 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			snapshot.CapacityRetry = nil
 		}
 	}
-	_, carriesPrompt := RelayCommandPromptBlocks(command)
-	if prompt, ok := outcome.(RelayCommandOutcomePrompt); ok && carriesPrompt &&
-		ClassifyPromptCompletion(prompt.StopReason) == PromptCompletionQuotaLimit {
+	if _, carriesPrompt := RelayCommandPromptBlocks(command); retainsPromptInput(outcome) && carriesPrompt {
 		input := snapshot.QuotaPromptContexts[commandID]
 		delete(snapshot.QuotaPromptContexts, commandID)
 		var hidden []string
@@ -1289,7 +1303,7 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			generatedRetry = true
 		default:
 			producer, ok := GeneratedPromptOf(CarriedCommand(commandID))
-			generatedRetry = ok && producer == GeneratedPromptQuotaRetry
+			generatedRetry = ok && (producer == GeneratedPromptQuotaRetry || producer == GeneratedPromptAuthenticationRetry)
 		}
 		// Restart continuations dispatch only a note; retain the carried
 		// payload.
@@ -1597,12 +1611,10 @@ func applySteered(snapshot *RelaySnapshot, commandID string, control RelayComman
 				snapshot.SteeredPromptContexts = map[string][]acpschema.ContentBlock{}
 			}
 			snapshot.SteeredPromptContexts[*receiver] = append(snapshot.SteeredPromptContexts[*receiver], steered...)
-		} else if handled, ok := snapshot.HandledCommands[*receiver]; ok {
-			// The acknowledgement can follow the quota completion.
-			if outcome, isPrompt := handled.Outcome.(RelayCommandOutcomePrompt); isPrompt &&
-				ClassifyPromptCompletion(outcome.StopReason) == PromptCompletionQuotaLimit {
-				snapshot.QuotaInterruptedInput = append(snapshot.QuotaInterruptedInput, steered...)
-			}
+		} else if handled, ok := snapshot.HandledCommands[*receiver]; ok && handled.Outcome != nil &&
+			retainsPromptInput(handled.Outcome) {
+			// The acknowledgement can follow the refused turn.
+			snapshot.QuotaInterruptedInput = append(snapshot.QuotaInterruptedInput, steered...)
 		}
 	}
 	if !updateHandled(snapshot, queuedCommandID, func(handled *HandledRelayCommand) {
@@ -1801,13 +1813,7 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 		retained = append(retained, steeredContext...)
 		snapshot.QuotaInterruptedInput = append(retained, snapshot.QuotaInterruptedInput...)
 		if hasFrozenContext {
-			if pending := snapshot.PendingPromptContext; pending != nil {
-				prepended := *pending
-				prepended.Text = frozenContext + "\n\n" + pending.Text
-				snapshot.PendingPromptContext = &prepended
-			} else {
-				snapshot.PendingPromptContext = &PendingPromptContext{Text: frozenContext}
-			}
+			PrependPendingPromptContext(&snapshot.PendingPromptContext, frozenContext)
 		}
 		return nil
 	}
