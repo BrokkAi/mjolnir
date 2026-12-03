@@ -403,54 +403,116 @@ func readEnvironmentWorkers(connection Queryer, environmentID string) ([]Environ
 	return workers, rows.Err()
 }
 
-func storeWorker(
-	transaction *sql.Tx,
-	environmentID, sessionID, targetTemplateID string,
-	runtime *core.TargetRuntimeSettings,
-	target core.TargetLocator,
-) (string, error) {
+// workerLease is the lease an existing worker row already holds for target,
+// or a new id.
+func workerLease(transaction *sql.Tx, environmentID, sessionID string, target core.TargetLocator) (string, error) {
 	workers, err := readEnvironmentWorkers(transaction, environmentID)
-	if err != nil {
-		return "", err
-	}
-	// Rust evaluates the fallback identifier before looking at the
-	// existing lease (unwrap_or, not unwrap_or_else).
-	lease, err := core.NewSessionID()
 	if err != nil {
 		return "", err
 	}
 	for _, worker := range workers {
 		if worker.SessionID == sessionID && worker.Target.SameResource(target) {
-			lease = worker.leaseID
-			break
+			return worker.leaseID, nil
 		}
+	}
+	return core.NewSessionID()
+}
+
+// pointEnvironmentAtLease publishes the environment's lease for target, when
+// this transaction owns it.
+func pointEnvironmentAtLease(transaction *sql.Tx, environmentID, sessionID, lease string) error {
+	environment, err := readEnvironment(transaction, environmentID)
+	if err != nil {
+		return err
+	}
+	if environment != nil && environment.OwnerSessionID == sessionID {
+		if _, err := transaction.Exec("UPDATE environments SET target_lease_id=?2 WHERE environment_id=?1", environmentID, lease); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func workerRuntimeJSON(runtime *core.TargetRuntimeSettings) (*string, error) {
+	if runtime == nil {
+		return nil, nil
+	}
+	encoded, err := databaseMarshalJSON(runtime)
+	if err != nil {
+		return nil, err
+	}
+	text := string(encoded)
+	return &text, nil
+}
+
+// storeWorker writes a worker row. machineID is the configured machine the
+// placement runs on; nil records "unknown", which the daemon fills at load
+// from the template when it still exists. A row that already has a machine
+// keeps it (the lease names one physical resource, which stays on one
+// machine).
+func storeWorker(
+	transaction *sql.Tx,
+	environmentID, sessionID, targetTemplateID string,
+	runtime *core.TargetRuntimeSettings,
+	target core.TargetLocator,
+	machineID *core.MachineID,
+) (string, error) {
+	lease, err := workerLease(transaction, environmentID, sessionID, target)
+	if err != nil {
+		return "", err
 	}
 	fields, err := storedTargetValues(target)
 	if err != nil {
 		return "", err
 	}
-	var runtimeJSON *string
-	if runtime != nil {
-		encoded, err := databaseMarshalJSON(runtime)
-		if err != nil {
-			return "", err
-		}
-		text := string(encoded)
-		runtimeJSON = &text
+	runtimeJSON, err := workerRuntimeJSON(runtime)
+	if err != nil {
+		return "", err
+	}
+	var machine *string
+	if machineID != nil {
+		text := machineID.String()
+		machine = &text
+	}
+	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json),machine_id=coalesce(environment_workers.machine_id,excluded.machine_id)",
+		lease, environmentID, sessionID, targetTemplateID, runtimeJSON, fields.Kind, fields.Host, fields.Resource,
+		fields.Address, fields.Workspace, fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom, machine); err != nil {
+		return "", err
+	}
+	if err := pointEnvironmentAtLease(transaction, environmentID, sessionID, lease); err != nil {
+		return "", err
+	}
+	return lease, nil
+}
+
+// storeWorkerBeforeMachineID is storeWorker as it was before revision 161
+// added `machine_id`. The environment backfills of revision 122 run against
+// that schema, so they cannot name the column.
+func storeWorkerBeforeMachineID(
+	transaction *sql.Tx,
+	environmentID, sessionID, targetTemplateID string,
+	runtime *core.TargetRuntimeSettings,
+	target core.TargetLocator,
+) (string, error) {
+	lease, err := workerLease(transaction, environmentID, sessionID, target)
+	if err != nil {
+		return "", err
+	}
+	fields, err := storedTargetValues(target)
+	if err != nil {
+		return "", err
+	}
+	runtimeJSON, err := workerRuntimeJSON(runtime)
+	if err != nil {
+		return "", err
 	}
 	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json)",
 		lease, environmentID, sessionID, targetTemplateID, runtimeJSON, fields.Kind, fields.Host, fields.Resource,
 		fields.Address, fields.Workspace, fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom); err != nil {
 		return "", err
 	}
-	environment, err := readEnvironment(transaction, environmentID)
-	if err != nil {
+	if err := pointEnvironmentAtLease(transaction, environmentID, sessionID, lease); err != nil {
 		return "", err
-	}
-	if environment != nil && environment.OwnerSessionID == sessionID {
-		if _, err := transaction.Exec("UPDATE environments SET target_lease_id=?2 WHERE environment_id=?1", environmentID, lease); err != nil {
-			return "", err
-		}
 	}
 	return lease, nil
 }
@@ -609,7 +671,7 @@ func captureSessionEnvironment(transaction *sql.Tx, session *core.SessionRecord,
 		if !existing && environment.Phase != EnvironmentPhaseActive {
 			return errors.New("environment is retiring; new worker admission is closed")
 		}
-		if _, err := storeWorker(transaction, id, session.ID, session.TargetTemplateID, session.TargetRuntime, session.Target); err != nil {
+		if _, err := storeWorker(transaction, id, session.ID, session.TargetTemplateID, session.TargetRuntime, session.Target, session.MachineID); err != nil {
 			return err
 		}
 	}
@@ -871,7 +933,7 @@ func backfillEnvironments(transaction *sql.Tx) error {
 			return err
 		}
 		if placement.Target != nil {
-			if _, err := storeWorker(transaction, id, worker, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
+			if _, err := storeWorkerBeforeMachineID(transaction, id, worker, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
 				return err
 			}
 		}
@@ -1241,7 +1303,7 @@ func registerHistoricalEnvironment(transaction *sql.Tx, owner string, placement 
 		return "", err
 	}
 	if placement.Target != nil {
-		if _, err := storeWorker(transaction, id, owner, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
+		if _, err := storeWorkerBeforeMachineID(transaction, id, owner, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
 			return "", err
 		}
 	}

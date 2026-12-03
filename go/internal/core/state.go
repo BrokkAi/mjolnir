@@ -2694,12 +2694,18 @@ type SessionRecord struct {
 	Target               TargetLocator `json:"target,omitempty"`
 	// TargetRuntime holds connection and worker settings captured when this
 	// target was selected.
-	TargetRuntime        *TargetRuntimeSettings `json:"target_runtime,omitempty"`
-	NativeSessionID      *string                `json:"native_session_id,omitempty"`
-	ACPSessionTitle      *string                `json:"acp_session_title,omitempty"`
-	SessionTitleOverride *string                `json:"session_title_override,omitempty"`
-	CreatedAt            string                 `json:"created_at"`
-	UpdatedAt            string                 `json:"updated_at"`
+	TargetRuntime *TargetRuntimeSettings `json:"target_runtime,omitempty"`
+	// MachineID is the configured machine this placement runs on, stored
+	// beside the placement (`session_targets.machine_id`) and nowhere else.
+	// nil means unknown: a row written before machines were recorded whose
+	// template is gone. Database-owned; omitted from portable session
+	// formats (serde skip).
+	MachineID            *MachineID `json:"-"`
+	NativeSessionID      *string    `json:"native_session_id,omitempty"`
+	ACPSessionTitle      *string    `json:"acp_session_title,omitempty"`
+	SessionTitleOverride *string    `json:"session_title_override,omitempty"`
+	CreatedAt            string     `json:"created_at"`
+	UpdatedAt            string     `json:"updated_at"`
 	// ViewedThroughEventOrdinal has alias "detached_after_event_ordinal".
 	ViewedThroughEventOrdinal uint64 `json:"viewed_through_event_ordinal"`
 	// DraftInput is unsent chat input carried across a detach, so returning
@@ -3215,7 +3221,7 @@ func (r *SessionRecord) ExecutionEnforcement(config *Config) (ExecutionEnforceme
 // machine's current ssh options while they still reach the same host, user,
 // and port, or the configured target's when nothing was recorded.
 func (r *SessionRecord) TargetRuntimeSettings(config *Config) (*TargetRuntimeSettings, error) {
-	return TargetRuntimeSettingsFor(r.ID, r.TargetTemplateID, r.Target, r.TargetRuntime, config)
+	return TargetRuntimeSettingsFor(r.ID, r.TargetTemplateID, r.MachineID, r.Target, r.TargetRuntime, config)
 }
 
 // PublicError is the recorded failure that is safe to publish whatever
@@ -4932,15 +4938,29 @@ func (r *ResumeRepositorySourceReceipt) UnmarshalJSON(data []byte) error {
 
 // TargetRuntimeSettingsFor is the access settings for a recorded physical
 // placement, independent of its session.
-func TargetRuntimeSettingsFor(sessionID, targetTemplateID string, target TargetLocator, runtime *TargetRuntimeSettings, config *Config) (*TargetRuntimeSettings, error) {
+//
+// machineID is the machine the placement records, when it records one.
+func TargetRuntimeSettingsFor(sessionID, targetTemplateID string, machineID *MachineID, target TargetLocator, runtime *TargetRuntimeSettings, config *Config) (*TargetRuntimeSettings, error) {
 	if runtime != nil {
 		// How to reach the target follows the machine's current ssh options;
-		// where it is stays as recorded (launch finding R3-7).
-		if template, ok := config.Targets[targetTemplateID]; ok {
-			current := TargetRuntimeSettingsFromTemplate(template)
-			if refreshed := runtime.WithCurrentSSHOptions(&current); refreshed != nil {
-				return refreshed, nil
+		// where it is stays as recorded (launch finding R3-7). The recorded
+		// machine is asked first, so a placement whose template was removed
+		// or renamed still follows `[machines.<id>]`; the template is the
+		// answer for a placement that records no machine.
+		var refreshed *TargetRuntimeSettings
+		if machineID != nil {
+			if machine, ok := config.Machines[*machineID]; ok {
+				refreshed = runtime.WithCurrentMachineSSHOptions(machine)
 			}
+		}
+		if refreshed == nil {
+			if template, ok := config.Targets[targetTemplateID]; ok {
+				current := TargetRuntimeSettingsFromTemplate(template)
+				refreshed = runtime.WithCurrentSSHOptions(&current)
+			}
+		}
+		if refreshed != nil {
+			return refreshed, nil
 		}
 		return runtime, nil
 	}

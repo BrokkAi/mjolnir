@@ -4323,9 +4323,13 @@ func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T
 // wzAddMachine adds a machine to configuration.
 func wzAddMachine(configuration *core.Config, id string, machine core.Machine) {
 	if configuration.Machines == nil {
-		configuration.Machines = map[string]core.Machine{}
+		configuration.Machines = map[core.MachineID]core.Machine{}
 	}
-	configuration.Machines[id] = machine
+	machineID, err := core.NewMachineID(id)
+	if err != nil {
+		panic(err)
+	}
+	configuration.Machines[machineID] = machine
 }
 
 // aMachineWithoutARuntimeKeepsTheTargetStepAndSaysWhy: a machine no runtime

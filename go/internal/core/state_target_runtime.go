@@ -223,6 +223,20 @@ func unmarshalTargetConnection(data []byte) (TargetConnection, error) {
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
 }
 
+// WithCurrentMachineSSHOptions is these recorded settings with the SSH
+// options machine now has, or nil when machine is not an SSH machine, these
+// settings do not reach it by SSH, or there is nothing new to take. The same
+// rules as WithCurrentSSHOptions decide whether it is the same place.
+func (s *TargetRuntimeSettings) WithCurrentMachineSSHOptions(machine Machine) *TargetRuntimeSettings {
+	ssh, ok := machine.(MachineSsh)
+	if !ok {
+		return nil
+	}
+	current := *s
+	current.Connection = TargetConnectionSsh{SSH: ssh.SSH}
+	return s.WithCurrentSSHOptions(&current)
+}
+
 // WithCurrentSSHOptions is these recorded settings with the SSH options
 // current now gives the same target, or nil when there is nothing to take
 // from it.

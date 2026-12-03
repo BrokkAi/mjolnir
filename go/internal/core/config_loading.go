@@ -603,8 +603,8 @@ func InstanceIdentityFor(instance, dataDir string) string {
 
 // UniqueConfigID is the first available configuration identifier, retaining
 // a readable base.
-func UniqueConfigID[T any](entries map[string]T, base string) string {
-	if _, taken := entries[base]; !taken {
+func UniqueConfigID[K ~string, T any](entries map[K]T, base string) string {
+	if _, taken := entries[K(base)]; !taken {
 		return base
 	}
 	for number := 2; ; number++ {
@@ -615,7 +615,7 @@ func UniqueConfigID[T any](entries map[string]T, base string) string {
 			prefix = prefix[:64-len(suffix)]
 		}
 		candidate := string(prefix) + suffix
-		if _, taken := entries[candidate]; !taken {
+		if _, taken := entries[K(candidate)]; !taken {
 			return candidate
 		}
 	}

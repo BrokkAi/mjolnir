@@ -797,7 +797,7 @@ type DashboardActionDiscoverSetup struct {
 	Scope      DetectScope
 	// Machines are the SSH and EC2 machines in the Settings draft, whose
 	// runtimes a runtime detection probes as well as this machine's.
-	Machines []client.DaemonPair[string, core.Machine]
+	Machines []client.DaemonPair[core.MachineID, core.Machine]
 }
 
 type DashboardActionSaveSetup struct {

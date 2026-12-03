@@ -72,7 +72,7 @@ func (m *macHost) executor() *funcExecutor {
 func configWithLocalMachine(settings core.TargetBuildCache) core.Config {
 	config := core.DefaultConfig().WithLocalTargets()
 	if config.Machines == nil {
-		config.Machines = map[string]core.Machine{}
+		config.Machines = map[core.MachineID]core.Machine{}
 	}
 	config.Machines["local"] = core.MachineLocal{TargetBuildCache: &settings}
 	return config

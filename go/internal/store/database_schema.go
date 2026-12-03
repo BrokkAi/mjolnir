@@ -4653,6 +4653,49 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 			return err
 		}
 	}
+	// Revision 161 is breaking: it adds the nullable `machine_id` placement
+	// column to `session_targets` and `environment_workers`. Older binaries
+	// rewrite `session_targets` with DELETE plus INSERT and would drop the
+	// column on every session save. `environment_workers` alone would be
+	// compatible, because its writer upserts named columns and keeps the rest.
+	// O(1) DDL plus an update of the two small placement tables: local rows
+	// get `'local'` here; SSH and legacy EC2 rows stay NULL until the daemon
+	// fills them from the target template at load.
+	if version < 161 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			for _, table := range []string{"session_targets", "environment_workers"} {
+				present, err := tableHasColumn(transaction, table, "machine_id")
+				if err != nil {
+					return err
+				}
+				if !present {
+					if _, err := transaction.Exec("ALTER TABLE " + table + " ADD COLUMN machine_id TEXT;"); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE session_targets SET machine_id = 'local'
+                 WHERE machine_id IS NULL
+                   AND kind IN ('local-bare','local-podman','local-docker','apple-container');
+             UPDATE environment_workers SET machine_id = 'local'
+                 WHERE machine_id IS NULL
+                   AND kind IN ('local-bare','local-podman','local-docker','apple-container');
+             UPDATE schema_compatibility SET minimum_compatible_version = 161 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (161, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=161;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

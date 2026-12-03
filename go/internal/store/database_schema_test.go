@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 160
+const minimumCompatibleVersion int64 = 161
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -459,6 +459,11 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schemaTestWriter(t, path).Close()
 	stampSchemaVersion(t, path, 151)
 	connection := schemaTestOpen(t, path)
+	// This fixture saves sessions with current code, which writes the
+	// placement column revision 161 adds. Revision 152 never reaches 161.
+	for _, table := range []string{"session_targets", "environment_workers"} {
+		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT;")
+	}
 	mjolnir := `{"mode":"mjolnir","subtle":{"model":"preserved","effort":"high"}}`
 	native := `{"mode":"native"}`
 	none := `{"mode":"none"}`
@@ -1691,7 +1696,7 @@ func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision15
 
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, schemaVersion, 160)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	if symlinks {
 		if got := checkpointArchiveColumn(t, upgraded, "symlinked"); got != "symlinked.hel.zip" {
 			t.Fatalf("symlinked column %q", got)
@@ -1786,6 +1791,88 @@ func TestCopiedDataDirectoryResolvesAndSwapsManagedCheckpointArchives(t *testing
 	if got := checkpointArchiveColumn(t, schemaTestWriter(t, firstDB), "moved"); got != "moved.hel.zip" {
 		t.Fatalf("original column %q", got)
 	}
+}
+
+// Revision 161 gives every local placement `local` and leaves SSH and legacy
+// EC2 placements unknown for the daemon to fill, and raises the floor because
+// older binaries rewrite `session_targets` without the column.
+func TestRevision161RecordsLocalMachinesAndLeavesRemotePlacementsUnknown(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "machines.sqlite3")
+	for _, id := range []string{"local-bare", "local-podman", "ssh-podman", "ssh-bare"} {
+		schemaTestSaveSession(t, path, session(id, "project"))
+	}
+	stampSchemaVersion(t, path, 160)
+	raw := schemaTestOpen(t, path)
+	for _, table := range []string{"session_targets", "environment_workers"} {
+		present, err := tableHasColumn(raw, table, "machine_id")
+		schemaTestMust(t, err)
+		if present {
+			t.Fatalf("%s still has machine_id", table)
+		}
+	}
+	schemaTestExec(t, raw, `DELETE FROM environment_workers;
+             DELETE FROM session_targets;
+             INSERT INTO session_targets(session_id, kind, host, resource_id, workspace)
+                 VALUES ('local-bare', 'local-bare', NULL, NULL, x'2f77'),
+                        ('local-podman', 'local-podman', NULL, 'container-1', NULL),
+                        ('ssh-podman', 'ssh-podman', 'builder.test', 'container-2', NULL),
+                        ('ssh-bare', 'ssh-bare', 'builder.test', NULL, x'2f77');
+             INSERT INTO environments(environment_id, owner_session_id, phase, placement_json)
+                 VALUES ('environment', 'local-bare', 'active', '{}');
+             INSERT INTO environment_workers(lease_id, environment_id, worker_session_id, kind, host, resource_id, workspace, target_template_id)
+                 VALUES ('lease-local', 'environment', 'local-bare', 'local-docker', NULL, 'container-3', NULL, 'docker'),
+                        ('lease-ssh', 'environment', 'ssh-podman', 'ssh-podman', 'builder.test', 'container-2', NULL, 'podman');`)
+	schemaTestMust(t, raw.Close())
+	forgetVerifiedSchema(path)
+
+	connection := schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, 161)
+	if state.ensureSupportedBy(160) == nil {
+		t.Fatal("revision 160 can still open the store")
+	}
+	type placement struct {
+		key     string
+		machine *string
+	}
+	machines := func(table, key string) []placement {
+		rows, err := connection.Query(fmt.Sprintf("SELECT %s, machine_id FROM %s ORDER BY %s", key, table, key))
+		schemaTestMust(t, err)
+		defer rows.Close()
+		var result []placement
+		for rows.Next() {
+			var row placement
+			schemaTestMust(t, rows.Scan(&row.key, &row.machine))
+			result = append(result, row)
+		}
+		schemaTestMust(t, rows.Err())
+		return result
+	}
+	local := "local"
+	expect := func(table string, got, want []placement) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s placements %v, want %v", table, got, want)
+		}
+		for index := range want {
+			if got[index].key != want[index].key ||
+				(got[index].machine == nil) != (want[index].machine == nil) ||
+				got[index].machine != nil && *got[index].machine != *want[index].machine {
+				t.Fatalf("%s placement %d: %+v, want %+v", table, index, got[index], want[index])
+			}
+		}
+	}
+	expect("session_targets", machines("session_targets", "session_id"), []placement{
+		{"local-bare", &local},
+		{"local-podman", &local},
+		{"ssh-bare", nil},
+		{"ssh-podman", nil},
+	})
+	expect("environment_workers", machines("environment_workers", "lease_id"), []placement{
+		{"lease-local", &local},
+		{"lease-ssh", nil},
+	})
 }
 
 func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing.T) {
@@ -2157,6 +2244,11 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 161 {
+		for _, table := range []string{"session_targets", "environment_workers"} {
+			schemaTestExecWhenColumn(t, connection, table, "machine_id", "ALTER TABLE "+table+" DROP COLUMN machine_id;")
+		}
+	}
 	if version < 158 {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS pending_retired_logins;")
 	}
@@ -2615,6 +2707,9 @@ func TestSteeringMigrationRefusesBuildsThatCannotReadReturnedSteers(t *testing.T
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, schema.ensureSupportedBy(47), minimumCompatibleVersion)
 	schemaTestMust(t, upgraded.Close())
+	// The upgrade records `local` on a local placement.
+	local := core.MachineID(core.LocalMachineID)
+	record.MachineID = &local
 	if loaded := schemaTestSession(t, schemaTestLoadState(t, path), record.ID); !reflect.DeepEqual(loaded, record) {
 		t.Fatalf("loaded %#v\nwant %#v", loaded, record)
 	}
@@ -2640,6 +2735,9 @@ func TestDurableTargetMigrationPreservesSessionsAndRefusesPreviousBuilds(t *test
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, schema.ensureSupportedBy(45), minimumCompatibleVersion)
 	schemaTestMust(t, upgraded.Close())
+	// The upgrade records `local` on a local placement.
+	local := core.MachineID(core.LocalMachineID)
+	record.MachineID = &local
 	if restored := schemaTestSession(t, schemaTestLoadState(t, path), record.ID); !reflect.DeepEqual(restored, record) {
 		t.Fatalf("restored %#v\nwant %#v", restored, record)
 	}
