@@ -551,7 +551,8 @@ type RestoredRelaySeed struct {
 	// Preserves Unknown vs Used vs Unused across suspend/resume. Seeds from
 	// older releases omit it.
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
-	// Context awaiting the first prompt in the continued native session.
+	// Context awaiting the first prompt, whether or not native history
+	// continues.
 	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 

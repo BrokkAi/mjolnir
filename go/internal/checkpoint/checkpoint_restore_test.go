@@ -895,6 +895,8 @@ func TestCheckpointRoundTripsTheLatchedMaterializedSession(t *testing.T) {
 		{true, QueueRestorePolicyDiscard, "Discard"},
 		{true, QueueRestorePolicyDefer, "Defer"},
 		{false, QueueRestorePolicyRestore, "Restore"},
+		{false, QueueRestorePolicyDiscard, "Discard"},
+		{false, QueueRestorePolicyDefer, "Defer"},
 	} {
 		relayRoot := filepath.Join(temp, fmt.Sprintf("context-relay-%t-%s", restore.native, restore.name))
 		checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
@@ -909,12 +911,8 @@ func TestCheckpointRoundTripsTheLatchedMaterializedSession(t *testing.T) {
 			PrimaryRepositoryRoot: nil,
 		}, SystemGit{}))
 		seed := restoredSeed(t, relayRoot)
-		if restore.native {
-			if seed.PendingPromptContext == nil || *seed.PendingPromptContext != pending {
-				t.Fatalf("%t %s: the native seed lost the pending prompt context", restore.native, restore.name)
-			}
-		} else if seed.PendingPromptContext != nil {
-			t.Fatalf("%t %s: a text handoff seeded the pending prompt context", restore.native, restore.name)
+		if seed.PendingPromptContext == nil || *seed.PendingPromptContext != pending {
+			t.Fatalf("%t %s: the seed lost the pending prompt context", restore.native, restore.name)
 		}
 		if got, want := len(seed.QueuedPrompts) == 0, restore.policy != QueueRestorePolicyRestore; got != want {
 			t.Fatalf("%t %s: queued prompts %d", restore.native, restore.name, len(seed.QueuedPrompts))

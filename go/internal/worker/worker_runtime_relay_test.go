@@ -39,6 +39,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -9126,12 +9127,6 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
-	pending := strings.Repeat("escaped \"hidden\" context\n", 4096)
-	if len(pending) <= 64*1024 {
-		t.Fatalf("context is %d bytes", len(pending))
-	}
-	runtimeRelayMust(t, durable.InstallPromptContext(pending))
-	cut := readyCheckpoint(durable, "context-barrier")
 	relay := NewRelayCell(durable)
 	server, client := runtimeRelayPair(t)
 	wakes := newDispatchWakeChannel()
@@ -9140,27 +9135,137 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
 	})
 	lines := bufio.NewReader(client)
-	for _, barrier := range []string{"context-barrier", "wrong-barrier"} {
-		response := runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
-			RequestID:       barrier,
+	exchange := func(request core.RelayRequest) core.RelayResponseEnvelope {
+		t.Helper()
+		runtimeRelaySend(t, client, core.RelayRequestEnvelope{
+			RequestID:       "context-test",
 			ProtocolVersion: core.RelayProtocolVersion,
-			Request: core.RelayRequestReadCheckpointNativeUse{
-				BarrierCommandID: barrier,
-				Cut:              cut,
-			},
+			Request:         request,
 		})
-		if barrier == "context-barrier" {
-			ok, isOk := response.Body.(core.RelayResponseBodyOk)
-			answer, isNativeUse := ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
-			if !isOk || !isNativeUse || answer.PendingPromptContext == nil || *answer.PendingPromptContext != pending {
-				t.Fatalf("unexpected response: %#v", response.Body)
-			}
-		} else if _, isError := response.Body.(core.RelayResponseBodyError); !isError {
-			t.Fatalf("off-cut read was not refused: %#v", response.Body)
+		line := runtimeRelayReadLine(t, lines)
+		if len(line) >= core.MaxFrameBytes {
+			t.Fatalf("a response line of %d bytes", len(line))
 		}
+		return runtimeRelayDecode(t, line)
+	}
+	var builder strings.Builder
+	for index := range 24 {
+		// Each installation fits; together the hidden text exceeds a frame.
+		part := fmt.Sprintf("%d:", index) + strings.Repeat("漢🌍\"\\\n\x01", 35_000)
+		command := core.RelayCommandInstallPromptContext{Text: part}
+		encoded, err := json.Marshal(command)
+		runtimeRelayMust(t, err)
+		if len(encoded) >= core.RelayCommandByteBudget {
+			t.Fatalf("installation %d is %d bytes", index, len(encoded))
+		}
+		installed := exchange(core.RelayRequestSubmit{CommandID: fmt.Sprintf("context-%d", index), Command: command})
+		if _, accepted := runtimeRelayOk(t, installed, "install").(core.RelayResponsePayloadAccepted); !accepted {
+			t.Fatalf("install %d: %#v", index, installed.Body)
+		}
+		if builder.Len() > 0 {
+			builder.WriteString("\n\n")
+		}
+		builder.WriteString(part)
+	}
+	pending := builder.String()
+	if len(pending) <= core.MaxFrameBytes {
+		t.Fatalf("context is %d bytes", len(pending))
+	}
+	guard := relay.Lock()
+	cut := readyCheckpoint(guard.DurableRelay, "context-barrier")
+	guard.Unlock()
+	read := func(barrier string, offset *uint64) core.RelayRequest {
+		return core.RelayRequestReadCheckpointNativeUse{BarrierCommandID: barrier, Cut: cut, PendingContextOffset: offset}
+	}
+	if refused := exchange(read("wrong-barrier", nil)); !runtimeRelayIsError(refused) {
+		t.Fatalf("wrong barrier: %#v", refused.Body)
+	}
+	inside := uint64(3)
+	if refused := runtimeRelayError(t, exchange(read("context-barrier", &inside)), "mid-character offset"); refused.Code != core.RelayErrorCodeInvalidRequest {
+		t.Fatalf("mid-character offset: %#v", refused)
+	}
+
+	var received strings.Builder
+	var offset *uint64
+	pages := 0
+	for {
+		response := exchange(read("context-barrier", offset))
+		answer, ok := runtimeRelayOk(t, response, "checkpoint page").(core.RelayResponsePayloadCheckpointNativeUse)
+		if !ok || answer.PendingPromptContext == nil {
+			t.Fatalf("unexpected checkpoint page: %#v", response.Body)
+		}
+		if pages == 0 {
+			// One more character would not fit the frame.
+			if answer.NextContextOffset == nil {
+				t.Fatal("context exceeds one frame")
+			}
+			boundary := int(*answer.NextContextOffset)
+			_, size := utf8.DecodeRuneInString(pending[boundary:])
+			longerPage := *answer.PendingPromptContext + pending[boundary:boundary+size]
+			longer := answer
+			longer.PendingPromptContext = &longerPage
+			longer.NextContextOffset = nil
+			if following := uint64(boundary + size); following < uint64(len(pending)) {
+				longer.NextContextOffset = &following
+			}
+			encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+				RequestID:       response.RequestID,
+				ProtocolVersion: response.ProtocolVersion,
+				Body:            core.RelayResponseBodyOk{Payload: longer},
+			})
+			runtimeRelayMust(t, err)
+			if len(encoded)+1 <= core.MaxFrameBytes {
+				t.Fatalf("the first page could have held another character (%d bytes)", len(encoded))
+			}
+		}
+		received.WriteString(*answer.PendingPromptContext)
+		pages++
+		if answer.NextContextOffset == nil {
+			break
+		}
+		next := *answer.NextContextOffset
+		if next != uint64(received.Len()) {
+			t.Fatalf("next offset %d after %d bytes", next, received.Len())
+		}
+		if !utf8.RuneStart(pending[next]) {
+			t.Fatalf("next offset %d is inside a character", next)
+		}
+		offset = &next
+	}
+	if pages <= 1 {
+		t.Fatalf("%d pages", pages)
+	}
+	if received.String() != pending {
+		t.Fatal("the pages did not reassemble the context")
+	}
+
+	// An eventless installation after the first page spoils the cut even
+	// though the journal frontier can remain unchanged.
+	first := exchange(read("context-barrier", nil))
+	answer, ok := runtimeRelayOk(t, first, "first page").(core.RelayResponsePayloadCheckpointNativeUse)
+	if !ok || answer.NextContextOffset == nil {
+		t.Fatalf("expected first page: %#v", first.Body)
+	}
+	next := *answer.NextContextOffset
+	runtimeRelayOk(t, exchange(core.RelayRequestInstallPromptContext{Text: "late context"}), "late install")
+	if refused := exchange(read("context-barrier", &next)); !runtimeRelayIsError(refused) {
+		t.Fatalf("a page after the context changed: %#v", refused.Body)
+	}
+	closing := exchange(core.RelayRequestSubmit{
+		CommandID: "close-after-context-change",
+		Command:   core.RelayCommandClose{BarrierCommandID: "context-barrier", Expected: cut},
+	})
+	if !runtimeRelayIsError(closing) {
+		t.Fatalf("close after the context changed: %#v", closing.Body)
 	}
 	client.Close()
 	runtimeRelayJoinOk(t, serving, "relay client")
+}
+
+// runtimeRelayIsError is whether the response is a protocol error.
+func runtimeRelayIsError(response core.RelayResponseEnvelope) bool {
+	_, isError := response.Body.(core.RelayResponseBodyError)
+	return isError
 }
 
 func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *testing.T) {

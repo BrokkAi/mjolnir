@@ -2026,8 +2026,14 @@ func (r *DurableRelay) MarkNativeSessionUsed() error {
 		evidence.Usage == core.NativeSessionUseUsed {
 		return nil
 	}
+	oldEvidence := core.DeepClone(r.snapshot.NativeUseEvidence)
 	r.snapshot.NativeSessionUsed = true
 	r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
+	if !reflect.DeepEqual(r.snapshot.NativeUseEvidence, oldEvidence) {
+		if err := r.spoilCheckpointCut(); err != nil {
+			return err
+		}
+	}
 	return r.persistSnapshot()
 }
 
