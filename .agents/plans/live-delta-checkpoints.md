@@ -171,8 +171,8 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: advisor review.
   Date/Author: 2026-12-03, plan author.
 
-- Decision: workers below the new relay protocol are never asked to sync. Suspend of such a session first upgrades its worker through the existing idle replacement (the worker is idle once processes stop) and then takes the final sync, so legacy capture can be removed in Milestone 4. If the upgrade fails, the session keeps running and suspend reports it, offering `--without-checkpoint`.
-  Rationale: advisor review: Milestone 4 removes legacy capture.
+- Decision: workers below the new relay protocol are never asked to sync. Suspend of such a session reuses the existing step that already upgrades an older worker before origin-delta capture (`upgrade_session_worker_for_suspend`, `mj-controller/src/controller/lifecycle.rs` around lines 1343–1365): once processes stop the worker is idle, the existing atomic idle replacement swaps it, and suspend then takes the final sync. If the upgrade fails, the session keeps running, suspend reports it, and `--without-checkpoint` is offered, as today. In practice, idle workers are already replaced automatically after an install, so this step only catches workers that stayed busy since the install.
+  Rationale: backward compatibility means the new daemon can talk to an old worker (attach, prompts, stop); it doesn't give an old worker the new sync request. Keeping the quiesced capture for old workers would mean two checkpoint mechanisms indefinitely. The user questioned this step as fragile; it is existing behavior, not a new mechanism.
   Date/Author: 2026-12-03, plan author.
 
 - Superseded decisions, kept for the record:
@@ -322,3 +322,5 @@ Checkpoint (`mj-checkpoint`): live capture mode in `snapshot.rs`, and restore of
 No new external dependencies, unless the measurement selects rsync. The worker uses HTTP PUT and GET against presigned URLs through an existing HTTP client crate already in the workspace; verify which one is used before choosing.
 
 Revision note (2026-12-03, advisor review and Prototype A): rewrote the plan around seed restore with three restore-time steps; made the store row the publication point and the session actor the sync owner; made the Git part inheritance explicit; split the migration into compatible and breaking steps; made append-offset the provisional transfer, with rsync conditional; replaced the S3 instance role with daemon-presigned URLs; brought AWS-terminated classification into scope. Earlier drafts are in git history (commits a56d57cba through eacdb95dc).
+
+Revision note (2026-12-03, old workers): reworded the old-worker step to say it reuses today's suspend-time upgrade, after the user asked why it is needed.
