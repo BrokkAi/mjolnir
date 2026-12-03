@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"unicode"
@@ -164,6 +165,14 @@ type FileAttachmentRef struct {
 
 func (r *FileAttachmentRef) UnmarshalJSON(data []byte) error {
 	type plain FileAttachmentRef
+	// serde refuses null for every member; encoding/json would leave the
+	// field at its zero value.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err == nil {
+		if err := relayRejectNullFields(members, reflect.TypeOf(plain{}), nil); err != nil {
+			return err
+		}
+	}
 	if err := transcriptStrictDecode(data, (*plain)(r), true); err != nil {
 		return err
 	}

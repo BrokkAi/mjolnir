@@ -4,7 +4,10 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -306,5 +309,24 @@ func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.
 	}
 	if _, err := os.Stat(restored.Root()); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the deleted store's root remains: %v", err)
+	}
+}
+
+// serde refuses null for every member of a file reference; a URI or relay
+// request carrying one must not decode as a zero-sized file.
+func TestFileAttachmentRefsRefuseNullMembersAsSerdeDoes(t *testing.T) {
+	empty := sha256.Sum256(nil)
+	digest := hex.EncodeToString(empty[:])
+	body := `{"sha256":"` + digest + `","filename":"empty","mime_type":"text/plain","size":null}`
+	var reference FileAttachmentRef
+	if err := json.Unmarshal([]byte(body), &reference); err == nil {
+		t.Fatalf("a null size decoded as %+v", reference)
+	}
+	if decoded, err := FileAttachmentRefFromURI(fileURIPrefix + base64.RawURLEncoding.EncodeToString([]byte(body))); err == nil {
+		t.Fatalf("a URI with a null size decoded as %+v", decoded)
+	}
+	valid := strings.Replace(body, `"size":null`, `"size":0`, 1)
+	if err := json.Unmarshal([]byte(valid), &reference); err != nil || reference.Size != 0 || reference.Sha256 != digest {
+		t.Fatalf("the zero-size reference = %+v, %v", reference, err)
 	}
 }
