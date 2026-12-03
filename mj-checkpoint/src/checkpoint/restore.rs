@@ -1248,7 +1248,8 @@ pub(super) fn restored_native_relative_path(
         | HarnessKind::Muse
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
-        | HarnessKind::Antigravity => Ok(relative_path.to_path_buf()),
+        | HarnessKind::Antigravity
+        | HarnessKind::Mcode => Ok(relative_path.to_path_buf()),
     }
 }
 

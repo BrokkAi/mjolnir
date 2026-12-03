@@ -558,6 +558,7 @@ pub(super) fn collect_native_tree(
         HarnessKind::Muse => inside && name == "session.jsonl",
         HarnessKind::OpenCode => is_opencode_native_artifact(relative),
         HarnessKind::Antigravity => is_antigravity_native_artifact(relative, session_id),
+        HarnessKind::Mcode => false,
         HarnessKind::Dsh => {
             is_dsh_session_record(relative, session_id) || is_dsh_native_log(relative, session_id)
         }

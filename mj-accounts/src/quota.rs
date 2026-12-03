@@ -1138,6 +1138,7 @@ async fn refresh_profile_with_cache_root(
         }),
         // dsh-acp talks to DeepSeek's API, which bills by usage.
         HarnessKind::Dsh => Ok(usage_priced()),
+        HarnessKind::Mcode => Ok(not_reported()),
         HarnessKind::Antigravity => crate::antigravity_usage::query(&source_home, &environment)
             .await
             .map(|windows| ProfileQuota {

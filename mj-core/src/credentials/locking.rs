@@ -122,6 +122,13 @@ fn replaces(
     current: (&CredentialSnapshot, &[u8]),
     incoming: (&CredentialSnapshot, &[u8]),
 ) -> bool {
+    if kind == HarnessKind::Mcode
+        && current.0.login_epoch.is_some()
+        && incoming.0.login_epoch.is_some()
+        && current.0.login_epoch != incoming.0.login_epoch
+    {
+        return policy == InstallPolicy::SessionCopy;
+    }
     if reconcile(current.0, incoming.0) == SyncAction::Pull {
         let incoming_holds_grant = super::credential_holds_refresh_token(kind, incoming.1);
         return policy == InstallPolicy::SessionCopy
@@ -177,6 +184,37 @@ async fn install_credentials(
     policy: InstallPolicy,
 ) -> Result<CredentialInstall> {
     validate_credential_payload(kind, bytes)?;
+    if kind == HarnessKind::Mcode {
+        let path = path.to_owned();
+        let bytes = bytes.to_owned();
+        return crate::runtime::spawn_blocking(move || {
+            let lock = super::mcode::Lock::acquire(&path)?;
+            let current_bytes = super::mcode::read_locked(&path)?.unwrap_or_default();
+            let current = if current_bytes.is_empty() {
+                CredentialSnapshot::absent()
+            } else {
+                CredentialSnapshot::of(kind, &current_bytes)
+            };
+            let incoming = CredentialSnapshot::of(kind, &bytes);
+            let installed = replaces(
+                policy,
+                kind,
+                (&current, &current_bytes),
+                (&incoming, &bytes),
+            );
+            if installed {
+                lock.check()?;
+                super::mcode::write_locked(&lock, &path, &bytes)?;
+                lock.check()?;
+            }
+            Ok(CredentialInstall {
+                snapshot: if installed { incoming } else { current },
+                installed,
+            })
+        })
+        .await
+        .context("install mcode credential task")?;
+    }
     let guard = CredentialWriteGuard::acquire(kind, path).await?;
     let path = path.to_owned();
     let bytes = bytes.to_owned();

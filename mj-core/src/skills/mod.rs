@@ -1582,7 +1582,8 @@ mod tests {
             | HarnessKind::Muse
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
-            | HarnessKind::Antigravity => &[],
+            | HarnessKind::Antigravity
+            | HarnessKind::Mcode => &[],
         }
     }
 

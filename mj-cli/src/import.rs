@@ -346,6 +346,7 @@ const fn import_label(harness: HarnessKind) -> &'static str {
         HarnessKind::OpenCode => "OpenCode",
         HarnessKind::Dsh => "DSH",
         HarnessKind::Antigravity => "Antigravity",
+        HarnessKind::Mcode => "MiniMax Code",
     }
 }
 

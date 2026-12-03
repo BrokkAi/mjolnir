@@ -1,0 +1,12 @@
+{
+  "name": "mjolnir-managed-mcode",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@minimax-ai/code": "0.8.2"
+  },
+  "allowScripts": {
+    "@minimax-ai/code@0.8.2": true,
+    "better-sqlite3@12.11.1": true
+  }
+}

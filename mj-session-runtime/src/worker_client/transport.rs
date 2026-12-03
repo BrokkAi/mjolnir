@@ -163,10 +163,12 @@ pub fn credential_snapshot(payload: RelayResponsePayload) -> Result<CredentialSn
             present,
             fingerprint,
             freshness_epoch_ms,
+            login_epoch,
         } => Ok(CredentialSnapshot {
             present,
             fingerprint,
             freshness_epoch_ms,
+            login_epoch,
         }),
         _ => bail!("relay returned an unexpected credential state response"),
     }

@@ -25,7 +25,10 @@ pub(super) fn stage(
     environment: &mut BTreeMap<String, String>,
     args: &mut [String],
 ) -> Result<Option<tempfile::TempDir>> {
-    if matches!(harness, HarnessKind::OpenCode | HarnessKind::Dsh) {
+    if matches!(
+        harness,
+        HarnessKind::OpenCode | HarnessKind::Dsh | HarnessKind::Mcode
+    ) {
         return Ok(None);
     }
     let Some(source) = environment.get(harness.home_env()) else {
@@ -112,7 +115,7 @@ pub(super) fn stage(
                 }
             }
         }
-        HarnessKind::OpenCode | HarnessKind::Dsh => unreachable!(),
+        HarnessKind::OpenCode | HarnessKind::Dsh | HarnessKind::Mcode => unreachable!(),
     }
     harness.configure_staged_home_environment(&home, environment);
     Ok(Some(profile))

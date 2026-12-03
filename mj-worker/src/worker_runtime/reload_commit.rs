@@ -315,6 +315,12 @@ fn apply_committed_reload_with(
             anyhow::bail!("shared reload login requires Unix symlinks");
         }
     }
+    #[cfg(unix)]
+    if launch.harness == mj_core::config::HarnessKind::Mcode {
+        mj_core::credentials::relocate_staged_mcode_credential(
+            &home.join(launch.harness.credential_file_name()),
+        )?;
+    }
     if let Some(retired) = &retired {
         reconcile_retired_login(&candidate, home, retired, &manifest)?;
     }
@@ -945,7 +951,11 @@ fn reconcile_retired_login(
             directory(&parent)?;
         }
         mj_core::confined_path::reject_symlinks(home, &login.login_relative_path, true)?;
-        atomic_private_write(&path, &copy)?;
+        if login.harness == mj_core::config::HarnessKind::Mcode {
+            mj_core::credentials::write_credential_file(login.harness, &path, &copy)?;
+        } else {
+            atomic_private_write(&path, &copy)?;
+        }
     }
     Ok(())
 }

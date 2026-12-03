@@ -53,6 +53,8 @@ const CODEX_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/codex/pack
 const CODEX_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/codex/package-lock.json");
 const CLAUDE_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/claude/package.json");
 const CLAUDE_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/claude/package-lock.json");
+const MCODE_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/mcode/package.json");
+const MCODE_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/mcode/package-lock.json");
 const DSH_PACKAGE_JSON: &[u8] = include_bytes!("../assets/harnesses/dsh/package.json");
 const DSH_PACKAGE_LOCK: &[u8] = include_bytes!("../assets/harnesses/dsh/package-lock.json");
 
@@ -348,6 +350,7 @@ fn image_programs(harness: HarnessKind) -> (&'static str, &'static str, &'static
         HarnessKind::OpenCode => ("opencode", "opencode", "opencode"),
         HarnessKind::Antigravity => ("agy", "agy", "agy"),
         HarnessKind::Dsh => ("dsh-acp", "dsh-acp", "dsh-acp"),
+        HarnessKind::Mcode => ("mcode", "mcode", "mcode"),
     }
 }
 
@@ -425,7 +428,7 @@ async fn locate_in_image(
                 native_acp_args(harness, execution_policy, environment)?,
             )
         }
-        HarnessKind::Kimi | HarnessKind::Grok => (
+        HarnessKind::Kimi | HarnessKind::Grok | HarnessKind::Mcode => (
             bridge,
             native_acp_args(harness, execution_policy, environment)?,
         ),
@@ -531,7 +534,8 @@ fn target_native_harness_is_available(
         | HarnessKind::Claude
         | HarnessKind::Muse
         | HarnessKind::Dsh
-        | HarnessKind::Antigravity => {
+        | HarnessKind::Antigravity
+        | HarnessKind::Mcode => {
             return Ok(false);
         }
     };
@@ -993,6 +997,16 @@ async fn install_into(
         HarnessKind::Muse => install_muse_native(staging.path(), environment).await?,
         HarnessKind::OpenCode => install_opencode(staging.path(), environment).await?,
         HarnessKind::Antigravity => install_antigravity(staging.path(), environment).await?,
+        HarnessKind::Mcode => {
+            install_npm(
+                staging.path(),
+                MCODE_PACKAGE_JSON,
+                MCODE_PACKAGE_LOCK,
+                harness,
+                environment,
+            )
+            .await?
+        }
         HarnessKind::Dsh => {
             install_npm(
                 staging.path(),
@@ -1555,7 +1569,13 @@ pub async fn ensure_node_runtime_for(
     harness: HarnessKind,
     environment: &mut BTreeMap<String, String>,
 ) -> Result<Option<ManagedNodeRuntime>> {
-    ensure_node_runtime_with_minimum(environment, harness_node_minimum_version(harness)).await
+    ensure_node_runtime_with_range(
+        environment,
+        harness_node_minimum_version(harness),
+        (harness == HarnessKind::Mcode).then_some(27),
+        (harness == HarnessKind::Mcode).then_some(23),
+    )
+    .await
 }
 
 fn baked_harness_store_root(environment: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -1607,6 +1627,15 @@ async fn ensure_node_runtime_with_minimum(
     environment: &mut BTreeMap<String, String>,
     minimum_version: &str,
 ) -> Result<Option<ManagedNodeRuntime>> {
+    ensure_node_runtime_with_range(environment, minimum_version, None, None).await
+}
+
+async fn ensure_node_runtime_with_range(
+    environment: &mut BTreeMap<String, String>,
+    minimum_version: &str,
+    maximum_major_exclusive: Option<u64>,
+    excluded_major: Option<u64>,
+) -> Result<Option<ManagedNodeRuntime>> {
     let metadata: serde_json::Value = crate::runtime_manifests::manifest("node")?;
     let baked = baked_node_dir(environment, &metadata)?;
     if let Some(baked) = &baked {
@@ -1619,7 +1648,14 @@ async fn ensure_node_runtime_with_minimum(
             return Ok(None);
         }
     }
-    if system_node_is_compatible(environment, minimum_version).await {
+    if system_node_is_compatible_with_maximum(
+        environment,
+        minimum_version,
+        maximum_major_exclusive,
+        excluded_major,
+    )
+    .await
+    {
         return Ok(None);
     }
     let root = match managed_node_cache_root(
@@ -1880,9 +1916,19 @@ fn ensure_node_artifact_platform(platform: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 async fn system_node_is_compatible(
     environment: &BTreeMap<String, String>,
     minimum_version: &str,
+) -> bool {
+    system_node_is_compatible_with_maximum(environment, minimum_version, None, None).await
+}
+
+async fn system_node_is_compatible_with_maximum(
+    environment: &BTreeMap<String, String>,
+    minimum_version: &str,
+    maximum_major_exclusive: Option<u64>,
+    excluded_major: Option<u64>,
 ) -> bool {
     if crate::program_path::find_program_on_path("node", environment.get("PATH").map(OsStr::new))
         .is_none()
@@ -1906,7 +1952,16 @@ async fn system_node_is_compatible(
             return false;
         }
     };
+    let version = String::from_utf8_lossy(&output.stdout);
+    let major = version
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .and_then(|part| part.parse::<u64>().ok());
     if !output.status.success()
+        || maximum_major_exclusive.is_some_and(|maximum| major.is_none_or(|major| major >= maximum))
+        || excluded_major.is_some_and(|excluded| major == Some(excluded))
         || !node_version_is_at_least(
             String::from_utf8_lossy(&output.stdout).trim(),
             minimum_version,
@@ -4334,6 +4389,35 @@ ln -s '{dispatcher}' "$cli"
             &environment,
             harness_node_minimum_version(HarnessKind::Dsh)
         )));
+    }
+
+    #[test]
+    fn mcode_node_probe_obeys_the_pinned_packages_engine_range() {
+        let temp = tempfile::tempdir().unwrap();
+        let environment = fake_node_tools(temp.path(), &temp.path().join("unused"));
+        for (version, expected) in [
+            ("22.18.0", false),
+            ("22.19.0", true),
+            ("23.0.0", false),
+            ("24.0.0", true),
+            ("26.0.0", true),
+            ("27.0.0", false),
+        ] {
+            executable(
+                &temp.path().join("bin/node"),
+                &format!("#!/bin/sh\necho v{version}\n"),
+            );
+            assert_eq!(
+                run_async(system_node_is_compatible_with_maximum(
+                    &environment,
+                    harness_node_minimum_version(HarnessKind::Mcode),
+                    Some(27),
+                    Some(23)
+                )),
+                expected,
+                "Node {version}"
+            );
+        }
     }
 
     #[test]

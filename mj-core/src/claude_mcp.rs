@@ -23,7 +23,7 @@ impl ClaudeMcpCapabilities {
         use ClaudeMcpCapability::*;
         Self {
             capabilities: match harness {
-                HarnessKind::Claude => &[],
+                HarnessKind::Claude | HarnessKind::Mcode => &[],
                 HarnessKind::Codex => &[WebFetch, Monitor, Cron, ScheduleWakeup],
                 HarnessKind::Antigravity => &[WebFetch, Monitor],
                 HarnessKind::OpenCode | HarnessKind::Dsh | HarnessKind::Grok => {

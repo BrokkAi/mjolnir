@@ -16,6 +16,7 @@ pub(super) const fn tool_name(kind: HarnessKind) -> &'static str {
         HarnessKind::OpenCode => "opencode",
         HarnessKind::Dsh => "dsh",
         HarnessKind::Antigravity => "antigravity",
+        HarnessKind::Mcode => "mcode",
     }
 }
 

@@ -4253,7 +4253,8 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
             | HarnessKind::Muse
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
-            | HarnessKind::Antigravity => &[],
+            | HarnessKind::Antigravity
+            | HarnessKind::Mcode => &[],
         };
         let home = tempfile::tempdir().unwrap();
         let skill = format!("{}/review/SKILL.md", kind.synced_skill_dirs()[0]);
@@ -6298,6 +6299,13 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
             ("antigravity-cli/conversations/old.db", false),
             ("settings.json", false),
         ],
+        HarnessKind::Mcode => &[
+            ("config.yaml", true),
+            ("preferences/mcode-region.json", true),
+            ("AGENTS.md", true),
+            ("skills/review/SKILL.md", true),
+            ("sessions/native/session.json", false),
+        ],
         // dsh-acp keeps only its sessions, written atomically through a
         // temporary file beside each record.
         HarnessKind::Dsh => &[
@@ -6347,6 +6355,14 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, br#"{"fixture":true}"#).unwrap();
         }
+        if kind == HarnessKind::Mcode {
+            mj_core::credentials::write_credential_file(
+                kind,
+                &home.path().join(kind.credential_file_name()),
+                &login_bytes(kind, 1),
+            )
+            .unwrap();
+        }
         if kind == HarnessKind::OpenCode {
             write_opencode_database(
                 &home.path().join(".data/opencode/opencode.db"),
@@ -6381,6 +6397,11 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             .filter(|(_, staged)| *staged)
             .map(|(path, _)| (*path).to_owned())
             .collect::<std::collections::BTreeSet<_>>();
+        if kind == HarnessKind::Mcode {
+            expected.insert(kind.credential_file_name().to_owned());
+            expected.insert("auth/prod/en/mcode-public/auth-state.json".into());
+            expected.insert("auth/prod/en/mcode-public/auth.lock".into());
+        }
         if kind == HarnessKind::OpenCode {
             expected.insert(kind.credential_file_name().to_owned());
             let logins: serde_json::Value = serde_json::from_slice(

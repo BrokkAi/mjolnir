@@ -1078,6 +1078,7 @@ async fn credential_exchange_stays_on_the_connection_and_out_of_relay_state() {
                 present,
                 fingerprint,
                 freshness_epoch_ms,
+                ..
             },
     } = response.body
     else {
@@ -1359,6 +1360,7 @@ async fn credential_exchange_stays_on_the_connection_and_out_of_relay_state() {
             present: true,
             fingerprint: login.snapshot().fingerprint,
             freshness_epoch_ms: None,
+            login_epoch: None,
         }
     );
     let login_path = temp.path().join(mj_core::slopcop::LOGIN_FILE);

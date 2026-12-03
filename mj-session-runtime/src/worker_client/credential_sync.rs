@@ -3607,7 +3607,7 @@ fn login_install_mismatch(
         && (if target.harness == mj_core::config::HarnessKind::Claude {
             mj_core::credentials::claude_access_token_fingerprint(requested)
         } else {
-            Some(mj_core::credentials::credential_fingerprint(requested))
+            Some(CredentialSnapshot::of(target.harness, requested).fingerprint)
         })
         .as_deref()
             == Some(&fingerprint)
@@ -3971,6 +3971,7 @@ mod retired_tests {
                                         present: false,
                                         fingerprint: String::new(),
                                         freshness_epoch_ms: None,
+                                        login_epoch: None,
                                     }
                                 }
                                 _ => unreachable!(),
@@ -4409,6 +4410,7 @@ for line in sys.stdin:
             HarnessKind::Grok,
             HarnessKind::Muse,
             HarnessKind::Antigravity,
+            HarnessKind::Mcode,
             HarnessKind::Claude,
         ] {
             if kind == HarnessKind::Claude && cfg!(target_os = "macos") {
@@ -4431,6 +4433,9 @@ for line in sys.stdin:
                 }
                 HarnessKind::Antigravity => {
                     serde_json::json!({"token":{"expiry":"2026-11-25T00:00:00Z"}})
+                }
+                HarnessKind::Mcode => {
+                    serde_json::json!({"schemaVersion":1,"accessToken":"access","refreshToken":"grant","tokenType":"Bearer","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","expiresAtMs":1795564800000_i64,"generation":1,"loginEpoch":"login"})
                 }
                 HarnessKind::Claude => {
                     serde_json::json!({"claudeAiOauth":{"expiresAt":1795564800000_i64,"refreshToken":"grant"}})
@@ -4487,7 +4492,14 @@ for line in sys.stdin:
             .await
             .1
             .unwrap();
-            assert_eq!(std::fs::read(&marker).unwrap(), bytes);
+            assert_eq!(
+                if kind == HarnessKind::Mcode {
+                    read_credential_file(kind, &marker).unwrap().1
+                } else {
+                    std::fs::read(&marker).unwrap()
+                },
+                bytes
+            );
             assert!(
                 client
                     .read_retired_logins_after(None)
@@ -4508,7 +4520,14 @@ for line in sys.stdin:
             .await
             .1
             .unwrap();
-            assert_eq!(std::fs::read(&marker).unwrap(), bytes);
+            assert_eq!(
+                if kind == HarnessKind::Mcode {
+                    read_credential_file(kind, &marker).unwrap().1
+                } else {
+                    std::fs::read(&marker).unwrap()
+                },
+                bytes
+            );
             // Equal timestamps do not order distinct rotating grants either.
             let mut tied = login.clone();
             let mut rotated = json.clone();
@@ -4523,6 +4542,7 @@ for line in sys.stdin:
                 }
                 HarnessKind::Antigravity => rotated["token"]["refresh_token"] = "rotated".into(),
                 HarnessKind::Claude => rotated["claudeAiOauth"]["refreshToken"] = "rotated".into(),
+                HarnessKind::Mcode => rotated["refreshToken"] = "rotated".into(),
                 _ => unreachable!(),
             }
             tied.bytes = serde_json::to_vec(&rotated).unwrap();
@@ -4547,7 +4567,43 @@ for line in sys.stdin:
                 client.read_retired_logins_after(None).await.unwrap().0,
                 vec![tied]
             );
-            assert_eq!(std::fs::read(&marker).unwrap(), bytes);
+            assert_eq!(
+                if kind == HarnessKind::Mcode {
+                    read_credential_file(kind, &marker).unwrap().1
+                } else {
+                    std::fs::read(&marker).unwrap()
+                },
+                bytes
+            );
+            if kind == HarnessKind::Mcode {
+                rotated["generation"] = 2.into();
+                rotated["expiresAtMs"] = 1795564801000_i64.into();
+                let fresh_bytes = serde_json::to_vec(&rotated).unwrap();
+                let mut fresh = login.clone();
+                fresh.bytes = fresh_bytes.clone();
+                std::fs::write(&receipts, serde_json::to_vec(&vec![fresh]).unwrap()).unwrap();
+                drain_retired_logins(
+                    &mut client,
+                    vec![authorize(&login)],
+                    |_| Some(profile.clone()),
+                    |_| Ok(()),
+                    |_| Ok(true),
+                )
+                .await
+                .1
+                .unwrap();
+                let (installed, _) = read_credential_file(kind, &marker).unwrap();
+                assert_eq!(
+                    installed.fingerprint,
+                    CredentialSnapshot::of(kind, &fresh_bytes).fingerprint
+                );
+                let state: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(marker.with_file_name("auth-state.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(state["generation"], 1);
+                mj_core::credentials::write_credential_file(kind, &marker, &bytes).unwrap();
+            }
             // Unknown, unequal grants have no safe discard ordering.
             let mut ambiguous = login.clone();
             ambiguous.bytes = if kind == HarnessKind::Claude {
@@ -4583,7 +4639,12 @@ for line in sys.stdin:
                 vec![ambiguous]
             );
             assert_eq!(std::fs::read(&marker).unwrap(), unknown_canonical);
-            std::fs::write(&marker, &bytes).unwrap();
+            if kind == HarnessKind::Mcode {
+                std::fs::remove_file(&marker).unwrap();
+                mj_core::credentials::write_credential_file(kind, &marker, &bytes).unwrap();
+            } else {
+                std::fs::write(&marker, &bytes).unwrap();
+            }
             std::fs::write(&receipts, serde_json::to_vec(&vec![login.clone()]).unwrap()).unwrap();
             drain_retired_logins(
                 &mut client,
@@ -4603,7 +4664,14 @@ for line in sys.stdin:
                     .0
                     .is_empty()
             );
-            assert_eq!(std::fs::read(&marker).unwrap(), bytes);
+            assert_eq!(
+                if kind == HarnessKind::Mcode {
+                    read_credential_file(kind, &marker).unwrap().1
+                } else {
+                    std::fs::read(&marker).unwrap()
+                },
+                bytes
+            );
             client.detach().await.unwrap();
             // Pre-93 workers must never receive an unknown retired-login RPC.
             let old = CommandSpec::new(

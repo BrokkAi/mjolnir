@@ -22,6 +22,7 @@ pub enum HarnessKind {
     OpenCode,
     Dsh,
     Antigravity,
+    Mcode,
 }
 
 /// The independent subscription pools returned by Antigravity's `/usage`.
@@ -760,7 +761,8 @@ impl HarnessKind {
             | Self::Grok
             | Self::Muse
             | Self::OpenCode
-            | Self::Dsh => Vec::new(),
+            | Self::Dsh
+            | Self::Mcode => Vec::new(),
         }
     }
 
@@ -780,7 +782,7 @@ impl HarnessKind {
         Ok(args)
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Codex,
         Self::Claude,
         Self::Kimi,
@@ -789,6 +791,7 @@ impl HarnessKind {
         Self::OpenCode,
         Self::Dsh,
         Self::Antigravity,
+        Self::Mcode,
     ];
 
     /// Environment variable used to isolate this harness's configuration.
@@ -806,6 +809,7 @@ impl HarnessKind {
             // and DSH would use the target account's `~/.dsh`.
             Self::Dsh => "DSH_ACP_DATA_DIR",
             Self::Antigravity => "MJ_ANTIGRAVITY_HOME",
+            Self::Mcode => "MINIMAX_DATA_DIR",
         }
     }
 
@@ -825,6 +829,7 @@ impl HarnessKind {
             // about one.
             Self::Dsh => ".dsh",
             Self::Antigravity => ".gemini",
+            Self::Mcode => ".minimax",
         }
     }
 
@@ -849,6 +854,7 @@ impl HarnessKind {
             // reads this. No dsh-acp release writes the file.
             Self::Dsh => "auth.json",
             Self::Antigravity => "antigravity-cli/antigravity-oauth-token",
+            Self::Mcode => "auth/prod/en/mcode-public/auth.json",
         }
     }
 
@@ -874,7 +880,7 @@ impl HarnessKind {
             Self::Antigravity => GhApproval::LaunchFile("config/projects/default-cli-project.json"),
             // dsh-acp has no configuration of its own; its permission mode is
             // all-or-nothing, so the worker answers its `gh` requests.
-            Self::Dsh => GhApproval::AcpRequest,
+            Self::Dsh | Self::Mcode => GhApproval::AcpRequest,
         }
     }
 
@@ -898,7 +904,8 @@ impl HarnessKind {
             | Self::Grok
             | Self::Muse
             | Self::OpenCode
-            | Self::Antigravity => None,
+            | Self::Antigravity
+            | Self::Mcode => None,
         }
     }
 
@@ -927,7 +934,8 @@ impl HarnessKind {
             | Self::Grok
             | Self::Muse
             | Self::OpenCode
-            | Self::Antigravity => &[],
+            | Self::Antigravity
+            | Self::Mcode => &[],
         }
     }
 
@@ -958,6 +966,7 @@ impl HarnessKind {
             // installation has nothing to detect.
             Self::Dsh => "dsh",
             Self::Antigravity => "agy",
+            Self::Mcode => "mcode",
         }
     }
 
@@ -973,7 +982,8 @@ impl HarnessKind {
             | Self::Muse
             | Self::OpenCode
             | Self::Dsh
-            | Self::Antigravity => "AGENTS.md",
+            | Self::Antigravity
+            | Self::Mcode => "AGENTS.md",
         }
     }
 
@@ -992,7 +1002,8 @@ impl HarnessKind {
             | Self::Muse
             | Self::OpenCode
             | Self::Dsh
-            | Self::Antigravity => &["skills"],
+            | Self::Antigravity
+            | Self::Mcode => &["skills"],
         }
     }
 
@@ -1020,7 +1031,8 @@ impl HarnessKind {
             | Self::Muse
             | Self::OpenCode
             | Self::Dsh
-            | Self::Antigravity => &[],
+            | Self::Antigravity
+            | Self::Mcode => &[],
         }
     }
 
@@ -1035,6 +1047,7 @@ impl HarnessKind {
             Self::OpenCode => "opencode",
             Self::Dsh => "dsh",
             Self::Antigravity => "antigravity",
+            Self::Mcode => "mcode",
         }
     }
 
@@ -1049,6 +1062,7 @@ impl HarnessKind {
             Self::OpenCode => "OpenCode",
             Self::Dsh => "DSH",
             Self::Antigravity => "Antigravity",
+            Self::Mcode => "MiniMax Code",
         }
     }
 
@@ -1270,6 +1284,7 @@ impl HarnessKind {
                     object_version: None,
                 }),
             }),
+            (Self::Mcode, ExecutionPolicy::Unconstrained) => None,
             // dsh-acp has no sandbox to disable; `allow` stops it asking.
             (Self::Dsh, ExecutionPolicy::Unconstrained) => Some(ExecutionEnforcement {
                 label: "permission-allow",
@@ -1393,7 +1408,8 @@ impl HarnessKind {
             | Self::Muse
             | Self::OpenCode
             | Self::Dsh
-            | Self::Antigravity => None,
+            | Self::Antigravity
+            | Self::Mcode => None,
         }
     }
 
@@ -1406,7 +1422,12 @@ impl HarnessKind {
     pub const fn supports_delegation_tools(self) -> bool {
         matches!(
             self,
-            Self::Claude | Self::Codex | Self::Dsh | Self::OpenCode | Self::Antigravity
+            Self::Claude
+                | Self::Codex
+                | Self::Dsh
+                | Self::OpenCode
+                | Self::Antigravity
+                | Self::Mcode
         )
     }
 
@@ -1443,6 +1464,7 @@ impl HarnessKind {
             // agy's conversation database and, beside it, the files each
             // conversation owns, such as the full output of a long command.
             Self::Antigravity => &["antigravity-cli/conversations", "antigravity-cli/brain"],
+            Self::Mcode => &[],
         }
     }
 
@@ -1462,7 +1484,7 @@ impl HarnessKind {
             Self::Codex | Self::Claude | Self::Muse | Self::Dsh => Vec::new(),
             Self::Kimi => vec!["acp"],
             Self::Grok => ["agent"].into_iter().chain(flag).chain(["stdio"]).collect(),
-            Self::OpenCode => vec!["acp"],
+            Self::OpenCode | Self::Mcode => vec!["acp"],
             Self::Antigravity => ["acp", "--disable-telemetry"]
                 .into_iter()
                 .chain(flag)
@@ -1834,6 +1856,7 @@ impl HarnessProfile {
             // and has no subscription allowance to attribute elsewhere.
             HarnessKind::Claude => QuotaProvider::Anthropic,
             HarnessKind::Antigravity => QuotaProvider::Google,
+            HarnessKind::Mcode => QuotaProvider::Other("MiniMax".into()),
             HarnessKind::Grok => QuotaProvider::XAI,
             HarnessKind::Kimi => QuotaProvider::Moonshot,
             HarnessKind::Dsh => QuotaProvider::DeepSeek,

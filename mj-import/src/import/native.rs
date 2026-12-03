@@ -222,6 +222,7 @@ pub fn locate_native_session(
     selection: &ClaudeSessionSelection,
 ) -> Result<LocatedNativeSession> {
     let (native_session_id, source_path, modified_at) = match harness {
+        HarnessKind::Mcode => bail!("MiniMax Code native session import is unsupported"),
         HarnessKind::Muse => {
             return muse::locate(&mj_checkpoint::native::muse_sessions_root(home)?, selection);
         }
@@ -306,7 +307,7 @@ pub fn native_session_id_from_path(harness: HarnessKind, path: &Path) -> Option<
     if harness == HarnessKind::Codex && path.to_string_lossy().contains('\u{1f}') {
         return None;
     }
-    super::adapter_transcript::import_adapter(harness, None).native_id(path.to_str()?)
+    super::adapter_transcript::import_adapter(harness, None)?.native_id(path.to_str()?)
 }
 
 /// Project one native session into the canonical transcript, for any harness.
@@ -315,6 +316,7 @@ pub fn read_native_transcript(
     source_path: &Path,
 ) -> Result<ClaudeTranscript> {
     match harness {
+        HarnessKind::Mcode => bail!("MiniMax Code native session import is unsupported"),
         HarnessKind::Muse => {
             super::adapter_transcript::read_muse_transcript(source_path, source_path)
         }
@@ -374,6 +376,7 @@ pub fn scan_native_sessions(
         });
     };
     match harness {
+        HarnessKind::Mcode => Ok(()),
         HarnessKind::Muse => muse::scan(
             &mj_checkpoint::native::muse_sessions_root(home)?,
             |progress| {
@@ -517,7 +520,8 @@ fn metadata_candidates(
     home: &Path,
     cache: &NativeScanCache,
 ) -> Result<Vec<NativeCandidate>> {
-    let adapter = super::adapter_transcript::import_adapter(harness, Some(home));
+    let adapter = super::adapter_transcript::import_adapter(harness, Some(home))
+        .context("native import unsupported")?;
     let mut candidates = match harness {
         HarnessKind::Antigravity => antigravity::candidates(home, adapter.as_ref(), cache)?,
         HarnessKind::Dsh => dsh::candidates(home, adapter.as_ref(), cache)?,
