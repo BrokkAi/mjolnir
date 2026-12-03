@@ -5,6 +5,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -1202,6 +1203,19 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
 	usage.beginSupportPaneMenu(SupportPaneQuota)
 	appendDialogRender(&output, "Profiles menu with usage report", 120, 36, drawn(usage, 120, 36))
+	usageConfig := usage.config.Mut()
+	usageProfiles := maps.Clone(usageConfig.Profiles)
+	claudeProfile := usageProfiles["claude-1"]
+	codexProfile := usageProfiles["codex-1"]
+	usageProfiles["claude"] = claudeProfile
+	usageProfiles["codex"] = codexProfile
+	usageProfiles["claude-idle"] = claudeProfile
+	for id, profile := range usageProfiles {
+		profile.Enabled = id == "claude" || id == "claude-idle" || id == "codex"
+		usageProfiles[id] = profile
+	}
+	usageConfig.Profiles = usageProfiles
+	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
 	usage.HandleKey(key('3'))
 	appendDialogRender(&output, "Usage by session loading", 120, 36, drawn(usage, 120, 36))
 	first, query, ok := usage.SessionUsageRequest()
@@ -1267,6 +1281,24 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		roleModel(core.UsageAgentRoleSubagent, codexModels[3]),
 		roleModel(core.UsageAgentRoleUnclassifiedSubagent, codexModels[4]),
 	}
+	claudeName, codexName := "claude", "codex"
+	u64 := func(value uint64) *uint64 { return &value }
+	u32 := func(value uint32) *uint32 { return &value }
+	report.ProfileUsage = []core.ProfileUsageEstimate{
+		{Profile: &claudeName, CostUsdTicks: core.KnownCost(82_000_000_000), Coverage: report.Sessions[0].Coverage},
+		{Profile: &codexName, CostUsdTicks: core.CostUsdTicks{Unknown: true}},
+	}
+	report.QuotaUsage = []core.ProfileQuotaUsage{
+		{Profile: "claude", ConsumedBasisPoints: u64(1000), MonthlyPriceUsd: u32(200)},
+		{Profile: "claude-idle", ConsumedBasisPoints: u64(0), MonthlyPriceUsd: u32(100)},
+		{Profile: "codex", ConsumedBasisPoints: u64(2000), MonthlyPriceUsd: u32(200)},
+	}
+	// usageReportCopy is report.clone(): the per-profile lists are its own.
+	usageReportCopy := func(report core.SessionUsageReport) core.SessionUsageReport {
+		report.ProfileUsage = slices.Clone(report.ProfileUsage)
+		report.QuotaUsage = slices.Clone(report.QuotaUsage)
+		return report
+	}
 	// Dollars per hour; the 20th bar also ran a model with no known rate,
 	// and the 14th ran only such models.
 	hourDollars := []uint64{0, 0, 3, 8, 5, 0, 0, 12, 30, 22, 18, 9, 4, 0, 0, 0, 6, 14, 26, 41, 35, 20, 11, 7}
@@ -1277,6 +1309,30 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			HasUnknownCost:    n == 19 || n == 13,
 		})
 	}
+	known := usageReportCopy(report)
+	known.ProfileUsage[1].CostUsdTicks = core.KnownCost(30_000_000_000)
+	known.CostUsdTicks = core.KnownCost(112_000_000_000)
+	usage.ApplySessionUsageResult(first, known, nil)
+	appendDialogRender(&output, "Usage known provider totals with partial coverage", 120, 36, drawn(usage, 120, 36))
+	unweighted := usageReportCopy(report)
+	unweighted.QuotaUsage[1].MonthlyPriceUsd = nil
+	usage.ApplySessionUsageResult(first, unweighted, nil)
+	appendDialogRender(&output, "Usage unknown plan weight", 70, 22, drawn(usage, 70, 22))
+	missing := usageReportCopy(report)
+	missing.QuotaUsage[1].ConsumedBasisPoints = nil
+	usage.ApplySessionUsageResult(first, missing, nil)
+	appendDialogRender(&output, "Usage missing idle account reading", 70, 17, drawn(usage, 70, 17))
+	retained := usageReportCopy(report)
+	retiredName := "retired-account"
+	retained.ProfileUsage = append(retained.ProfileUsage,
+		core.ProfileUsageEstimate{Profile: &retiredName, CostUsdTicks: core.KnownCost(5_000_000_000)},
+		core.ProfileUsageEstimate{Profile: nil, CostUsdTicks: core.CostUsdTicks{Unknown: true}},
+	)
+	usage.quotaProviders = ProviderDiscovery{}
+	usage.ApplySessionUsageResult(first, retained, nil)
+	appendDialogRender(&output, "Usage unresolved and retained provider labels", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage unresolved and retained providers", 70, 17, drawn(usage, 70, 17))
+	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
 	usage.ApplySessionUsageResult(first, report, nil)
 	appendDialogRender(&output, "Usage by session All with model costs", 120, 36, drawn(usage, 120, 36))
 	// Hard-won: #1501: a wrapped fixed header clipped models and crowded out sessions.
@@ -1317,7 +1373,13 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	if mode, ok := usage.mode.(ModeSessionUsageReport); !ok || mode.report != nil {
 		t.Fatal("the old All result replaced the filtered loading state")
 	}
-	codexReport := report
+	codexReport := usageReportCopy(report)
+	codexReport.ProfileUsage = slices.DeleteFunc(codexReport.ProfileUsage, func(usage core.ProfileUsageEstimate) bool {
+		return usage.Profile == nil || *usage.Profile != "codex"
+	})
+	codexReport.QuotaUsage = slices.DeleteFunc(codexReport.QuotaUsage, func(quota core.ProfileQuotaUsage) bool {
+		return quota.Profile != "codex"
+	})
 	codexSession := report.Sessions[1]
 	codexSession.Models = slices.DeleteFunc(slices.Clone(codexSession.Models), func(model core.ModelUsageEstimate) bool {
 		return model.Model != nil && *model.Model == "claude-opus-5-5"
@@ -1353,7 +1415,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	if query.HourStartMs == nil || *query.HourStartMs != (490_000+2)*core.HourMs {
 		t.Fatalf("hour %v", query.HourStartMs)
 	}
-	usage.ApplySessionUsageResult(hourRequest, codexReport, nil)
+	hourReport := usageReportCopy(codexReport)
+	for index := range hourReport.QuotaUsage {
+		hourReport.QuotaUsage[index].ConsumedBasisPoints = u64(125)
+	}
+	usage.ApplySessionUsageResult(hourRequest, hourReport, nil)
 	appendDialogRender(&output, "Usage one hour selected", 120, 36, drawn(usage, 120, 36))
 	// Clicking the selected hour again goes back to all hours.
 	click(usage)

@@ -467,6 +467,81 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		t.Fatal("destroying children changed the role groups")
 	}
 
+	// Turns group by the profile each recorded, so the grandchild's two turns
+	// split across the restart and its parent's profile is not used. Costs
+	// and coverage stay the sessions' own: only the grouping differs.
+	byProfile := func(report *core.SessionUsageReport, profile *string) (core.ProfileUsageEstimate, bool) {
+		for _, group := range report.ProfileUsage {
+			if (group.Profile == nil && profile == nil) || (group.Profile != nil && profile != nil && *group.Profile == *profile) {
+				return group, true
+			}
+		}
+		return core.ProfileUsageEstimate{}, false
+	}
+	profileNames := []string{}
+	for _, group := range hourly.ProfileUsage {
+		if group.Profile == nil {
+			profileNames = append(profileNames, "<none>")
+		} else {
+			profileNames = append(profileNames, *group.Profile)
+		}
+	}
+	if !slices.Equal(profileNames, []string{"codex", "codex2"}) {
+		t.Fatalf("profile groups %q", profileNames)
+	}
+	codexName, codex2Name := "codex", "codex2"
+	codexUsage, ok := byProfile(&hourly, &codexName)
+	if !ok {
+		t.Fatal("no codex group")
+	}
+	codex2Usage, ok := byProfile(&hourly, &codex2Name)
+	if !ok {
+		t.Fatal("no codex2 group")
+	}
+	// Codex: the root's luna, last-request and null turns, the running turn,
+	// and the grandchild's unpriced custom model before the restart.
+	if codexUsage.CostUsdTicks != usageReportUnknown {
+		t.Fatalf("codex group cost %+v", codexUsage.CostUsdTicks)
+	}
+	if c := codexUsage.Coverage; [5]uint64{c.RecordedTurns, c.FullTurnReports, c.LastRequestReports, c.MissingReports, c.UnfinishedTurns} != [5]uint64{4, 2, 1, 1, 1} {
+		t.Fatalf("codex group coverage %+v", c)
+	}
+	// Codex2: the child's Opus turn and the grandchild's unknown-cache sol
+	// turn.
+	if codex2Usage.CostUsdTicks != usageReportUnknown {
+		t.Fatalf("codex2 group cost %+v", codex2Usage.CostUsdTicks)
+	}
+	if c := codex2Usage.Coverage; [3]uint64{c.RecordedTurns, c.FullTurnReports, c.UnfinishedTurns} != [3]uint64{2, 2, 0} {
+		t.Fatalf("codex2 group coverage %+v", c)
+	}
+	if !codexUsage.Coverage.IsPartial() || codex2Usage.Coverage.IsPartial() {
+		t.Fatal("partial coverage differs from the sessions'")
+	}
+	counted := func(c *core.UsageCoverage) [6]uint64 {
+		return [6]uint64{c.RecordedTurns, c.FullTurnReports, c.LastRequestReports, c.UnspecifiedReports, c.MissingReports, c.UnfinishedTurns}
+	}
+	totalByProfile := func(report *core.SessionUsageReport) [6]uint64 {
+		var sum [6]uint64
+		for index := range report.ProfileUsage {
+			for i, n := range counted(&report.ProfileUsage[index].Coverage) {
+				sum[i] += n
+			}
+		}
+		return sum
+	}
+	totalBySession := func(report *core.SessionUsageReport) [6]uint64 {
+		var sum [6]uint64
+		for index := range report.Sessions {
+			for i, n := range counted(&report.Sessions[index].Coverage) {
+				sum[i] += n
+			}
+		}
+		return sum
+	}
+	if totalByProfile(&hourly) != totalBySession(&hourly) {
+		t.Fatalf("profile coverage %v, session coverage %v", totalByProfile(&hourly), totalBySession(&hourly))
+	}
+
 	// A profile counts the turns recorded on it anywhere in the tree, by
 	// the profile at turn start, after the children are destroyed.
 	on := func(profile string, hourStartMs *int64) core.SessionUsageReport {
@@ -496,6 +571,14 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	if codex.Sessions[0].Coverage.RecordedTurns != 4 || codex.Sessions[0].Coverage.UnfinishedTurns != 1 {
 		t.Fatalf("codex coverage = %+v", codex.Sessions[0].Coverage)
+	}
+	// The profile filter keeps only that profile's group, with the same
+	// counts the filtered tree shows.
+	if !reflect.DeepEqual(codex2.ProfileUsage, []core.ProfileUsageEstimate{codex2Usage}) {
+		t.Fatalf("codex2 profile groups %+v", codex2.ProfileUsage)
+	}
+	if !reflect.DeepEqual(codex.ProfileUsage, []core.ProfileUsageEstimate{codexUsage}) {
+		t.Fatalf("codex profile groups %+v", codex.ProfileUsage)
 	}
 
 	// The default span is the graph's 24 clock hours; its first hour starts
@@ -559,6 +642,13 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	if len(first.Sessions) != 1 || first.Sessions[0].Coverage.RecordedTurns != 1 {
 		t.Fatalf("first hour rows = %+v", first.Sessions)
 	}
+	// A selected hour limits the groups to its turns; a priced hour with
+	// full reports is an exact, non-partial cost.
+	if len(first.ProfileUsage) != 1 || first.ProfileUsage[0].Profile == nil || *first.ProfileUsage[0].Profile != "codex" ||
+		first.ProfileUsage[0].CostUsdTicks != core.KnownCost(1_050_000_000) ||
+		first.ProfileUsage[0].Coverage.RecordedTurns != 1 || first.ProfileUsage[0].Coverage.IsPartial() {
+		t.Fatalf("first hour profile groups %+v", first.ProfileUsage)
+	}
 	if first.Sessions[0].CostUsdTicks != core.KnownCost(hourly.Hours[0].KnownCostUsdTicks) {
 		t.Fatalf("first hour cost = %+v", first.Sessions[0].CostUsdTicks)
 	}
@@ -569,6 +659,9 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	last := inHour(now)
 	if last.UntilMs != now || last.Sessions[0].Coverage.UnfinishedTurns != 1 || last.Sessions[0].Coverage.RecordedTurns != 5 {
 		t.Fatalf("last hour = %+v", last.Sessions[0].Coverage)
+	}
+	if totalByProfile(&last) != totalBySession(&last) {
+		t.Fatalf("last hour profile coverage %v, session coverage %v", totalByProfile(&last), totalBySession(&last))
 	}
 	if usageReportPriced(&last.Sessions[0])+usageReportPriced(&first.Sessions[0]) != usageReportPriced(&root) {
 		t.Fatal("hour shares must add up to the whole")
@@ -593,6 +686,14 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	if row := twoDays.Sessions[0]; row.CostUsdTicks != core.KnownCost(105_000_000_000) || row.Coverage.RecordedTurns != 1 || !row.Suspended {
 		t.Fatalf("two days ago row = %+v", row)
+	}
+	// The suspended parent's turn lands on its own retained profile.
+	if !reflect.DeepEqual(twoDays.ProfileUsage, []core.ProfileUsageEstimate{{
+		Profile:      &claude,
+		Coverage:     twoDays.Sessions[0].Coverage,
+		CostUsdTicks: core.KnownCost(105_000_000_000),
+	}}) {
+		t.Fatalf("two days ago profile groups %+v", twoDays.ProfileUsage)
 	}
 	for _, hour := range twoDays.Hours {
 		if hour.KnownCostUsdTicks != 0 {
@@ -630,6 +731,35 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	if !reflect.DeepEqual(historical.Sessions, hourly.Sessions) {
 		t.Fatal("rows changed with the classification")
+	}
+
+	// A turn that recorded no profile stays unattributed, never the
+	// parent's, and its missing report keeps the group partial.
+	connection, err = open(path)
+	usageMust(t, err)
+	var unrecorded core.MaterializedTurnOutcome
+	usageMust(t, json.Unmarshal([]byte(fmt.Sprintf(`{"command_id":"unrecorded","completed_ordinal":9,"completed_at_ms":%d,
+            "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":null}`, now)), &unrecorded))
+	body, err := serializeTurnOutcome(&unrecorded)
+	usageMust(t, err)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','unrecorded',9,?1)", body)
+	usageMust(t, connection.Close())
+	unattributed := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
+	none, ok := byProfile(&unattributed, nil)
+	if !ok {
+		t.Fatal("no unattributed group")
+	}
+	if none.CostUsdTicks != core.KnownCost(0) || none.Coverage.RecordedTurns != 1 || none.Coverage.MissingReports != 1 || !none.Coverage.IsPartial() {
+		t.Fatalf("unattributed group %+v", none)
+	}
+	if !reflect.DeepEqual(unattributed.ProfileUsage[0], none) {
+		t.Fatalf("the unattributed group is not first: %+v", unattributed.ProfileUsage)
+	}
+	if got, ok := byProfile(&unattributed, &codexName); !ok || !reflect.DeepEqual(got, codexUsage) {
+		t.Fatalf("codex group %+v", got)
+	}
+	if totalByProfile(&unattributed) != totalBySession(&unattributed) {
+		t.Fatalf("profile coverage %v, session coverage %v", totalByProfile(&unattributed), totalBySession(&unattributed))
 	}
 }
 

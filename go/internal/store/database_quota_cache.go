@@ -72,6 +72,69 @@ func quotaCacheHistorySince(conn Queryer, identity, profileID string, since uint
 	return history, nil
 }
 
+// LoadQuotaHistoryBracketing is the probes that measure consumption over
+// since..=until, oldest first: the nearest usable probe before since, every
+// probe inside the span (failed ones included), and the nearest usable probe
+// after until. A usable probe has no error and at least one window; a failed
+// probe carries no reading, so it cannot stand for the state at the span's
+// edge. Each edge is one `LIMIT 1` walk of `quota_history_profile_time`, so
+// no lookback is assumed and no history outside the span is loaded. An edge
+// with no usable probe is absent, and the caller treats the span as not
+// bracketed there.
+func LoadQuotaHistoryBracketing(identity, profileID string, since, until uint64) ([]client.ProfileQuota, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return quotaCacheHistoryBracketing(connection, identity, profileID, since, until)
+}
+
+// quotaCacheHistoryBracketing is Rust's quota_cache::history_bracketing.
+func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since, until uint64) ([]client.ProfileQuota, error) {
+	const usable = `json_extract(body, '$.error') IS NULL
+         AND json_array_length(body, '$.windows') > 0`
+	query := func(filter, order, limit string, bounds ...uint64) ([]string, error) {
+		statement := fmt.Sprintf(`SELECT body FROM quota_history
+             WHERE profile_id = ?1 AND identity = ?2 AND %s
+             ORDER BY sampled_at_epoch_seconds %s, id %s %s`, filter, order, order, limit)
+		values := []any{profileID, identity}
+		for _, bound := range bounds {
+			if bound > 1<<63-1 {
+				return nil, fmt.Errorf("integer %d is too large to fit into an SQLite INTEGER", bound)
+			}
+			values = append(values, int64(bound))
+		}
+		return valuesQueryMap(conn, statement, values, func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	}
+	before, err := query("sampled_at_epoch_seconds < ?3 AND "+usable, "DESC", "LIMIT 1", since)
+	if err != nil {
+		return nil, err
+	}
+	within, err := query("sampled_at_epoch_seconds >= ?3 AND sampled_at_epoch_seconds <= ?4", "ASC", "", since, until)
+	if err != nil {
+		return nil, err
+	}
+	after, err := query("sampled_at_epoch_seconds > ?3 AND "+usable, "ASC", "LIMIT 1", until)
+	if err != nil {
+		return nil, err
+	}
+	bodies := append(append(before, within...), after...)
+	history := make([]client.ProfileQuota, 0, len(bodies))
+	for _, body := range bodies {
+		var quota client.ProfileQuota
+		if err := json.Unmarshal([]byte(body), &quota); err != nil {
+			return nil, fmt.Errorf("decode stored quota probe: %w", err)
+		}
+		history = append(history, quota)
+	}
+	return history, nil
+}
+
 // SaveQuotaReport saves a fresh probe and, on success, its reset cache in one
 // transaction. Called on a blocking task through the only database writer.
 func SaveQuotaReport(identity string, report *client.ProfileQuota) error {

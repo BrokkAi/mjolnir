@@ -371,3 +371,79 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		t.Fatalf("placements %d", got)
 	}
 }
+
+func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing.T) {
+	const T = int64(1_000_000)
+	week := func(at int64, used uint8, reset *int64) client.ProfileQuota {
+		return telemetrySampleReport("p1", uint64(T+at), nil, &telemetryRemaining{remaining: 100 - used, reset: reset})
+	}
+	at := func(value int64) *int64 { return &value }
+	steady := at(T + 500_000)
+	history := []client.ProfileQuota{
+		week(0, 10, steady),
+		week(3600, 20, steady),
+		week(7200, 20, steady),
+		week(10_800, 30, steady),
+	}
+	expect := func(history []client.ProfileQuota, since, until int64, want *uint64) {
+		t.Helper()
+		got, ok := WeeklyConsumedBasisPoints(history, T+since, T+until)
+		switch {
+		case want == nil && ok:
+			t.Fatalf("%d..%d measured %d, want None", since, until, got)
+		case want != nil && (!ok || got != *want):
+			t.Fatalf("%d..%d = (%d, %v), want %d", since, until, got, ok, *want)
+		}
+	}
+	some := func(value uint64) *uint64 { return &value }
+	// Half of the first 10-point step and half of the last: 10%.
+	expect(history, 1800, 9000, some(1000))
+	// A selected hour inside an idle interval measured no growth, not an
+	// unknown.
+	expect(history, 3600, 7200, some(0))
+	// Spans no probe pair covers are unknown, whichever side they fall on.
+	expect(history, -10_000, -5_000, nil)
+	expect(history, 20_000, 30_000, nil)
+	// A failed probe inside an interval carries no reading, so the interval
+	// spans it.
+	failed := telemetrySampleReport("p1", uint64(T+1800), nil, nil)
+	message := "provider down"
+	failed.Error = &message
+	failed.Windows = nil
+	bridged := []client.ProfileQuota{week(0, 10, steady), failed, week(3600, 20, steady)}
+	expect(bridged, 0, 3600, some(1000))
+
+	// The weekly window reset at T+3000: the 5-point reading at T+4000 was
+	// used after it, and the 90 before it is not attributable to any span.
+	reset := at(T + 3000)
+	afterReset := at(T + 3000 + 604_800)
+	crossing := []client.ProfileQuota{week(0, 90, reset), week(4000, 5, afterReset)}
+	expect(crossing, 0, 4000, some(500))
+	expect(crossing, 3500, 4000, some(250))
+	expect(crossing, 0, 3000, nil)
+	// A deadline already past at the earlier probe leaves the interval
+	// unattributable; counting the later reading would repeat old use.
+	stale := []client.ProfileQuota{week(4000, 40, reset), week(8000, 5, afterReset)}
+	expect(stale, 4000, 8000, nil)
+
+	// A deadline that moved before it elapsed is provider jitter, and a fall
+	// in use with the same deadline is a top-up: neither is use.
+	jitter := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, at(T+500_900))}
+	expect(jitter, 0, 3600, nil)
+	topUp := []client.ProfileQuota{week(0, 20, steady), week(3600, 10, steady)}
+	expect(topUp, 0, 3600, nil)
+
+	// Only the unscoped weekly allowance counts: a 5-hour window or a month
+	// window is another allowance.
+	fiveHour := []client.ProfileQuota{
+		telemetrySampleReport("p1", uint64(T), &telemetryRemaining{remaining: 90, reset: steady}, nil),
+		telemetrySampleReport("p1", uint64(T+3600), &telemetryRemaining{remaining: 80, reset: steady}, nil),
+	}
+	expect(fiveHour, 0, 3600, nil)
+	monthly := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, steady)}
+	for index := range monthly {
+		monthly[index].Windows[0].Label = "Month"
+		monthly[index].Windows[0].DurationSeconds = nil
+	}
+	expect(monthly, 0, 3600, nil)
+}
