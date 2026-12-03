@@ -2820,14 +2820,13 @@ func listedState(session *server.ApiSession) string {
 		state += " (failed)"
 	case core.SessionAttentionUnreachable:
 		state += " (unreachable)"
-	default:
-		if session.WorkingSubagents > 0 {
-			workerState := "working"
-			if session.IsIdle {
-				workerState = "idle"
-			}
-			state += fmt.Sprintf(" (%s, %s working)", workerState, core.Counted(session.WorkingSubagents, "subagent", "subagents"))
+	}
+	if session.WorkingSubagents > 0 {
+		workerState := "working"
+		if session.IsIdle {
+			workerState = "idle"
 		}
+		state += fmt.Sprintf(" (%s, %s working)", workerState, core.Counted(session.WorkingSubagents, "subagent", "subagents"))
 	}
 	if session.StorageProblem != nil {
 		state += " (disk full)"

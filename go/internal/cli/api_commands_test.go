@@ -1130,7 +1130,12 @@ func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
 	}
 
 	session.Attention = core.SessionAttentionNeedsInput
-	if got := listedState(&session); got != "running (needs input)" {
+	if got := listedState(&session); got != "running (needs input) (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (needs input) (idle, 1 subagent working)" {
 		t.Fatalf("state = %q", got)
 	}
 }
