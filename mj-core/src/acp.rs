@@ -343,15 +343,18 @@ pub fn session_update_is_compaction_banner(update: &SessionUpdate) -> bool {
         .any(|banner| text.starts_with(banner))
 }
 
-/// Whether this tool call is the adapter's record of a context compaction,
-/// which AIR marks with `_meta.jetbrains.air.contextCompaction`.
+/// Whether this tool call is the adapter's record of a context compaction.
+/// Claude's AIR bridge marks it with `_meta.jetbrains.air.contextCompaction`;
+/// the Codex bridge and Muse put `contextCompaction` directly in `_meta`.
 pub fn tool_call_is_context_compaction(call: &ToolCall) -> bool {
-    call.meta
-        .as_ref()
-        .and_then(|meta| meta.get("jetbrains"))
-        .and_then(|jetbrains| jetbrains.get("air"))
-        .and_then(|air| air.get("contextCompaction"))
-        .is_some()
+    call.meta.as_ref().is_some_and(|meta| {
+        meta.contains_key("contextCompaction")
+            || meta
+                .get("jetbrains")
+                .and_then(|jetbrains| jetbrains.get("air"))
+                .and_then(|air| air.get("contextCompaction"))
+                .is_some()
+    })
 }
 
 /// Whether this prompt is Mjolnir forwarding a request to compact the context.
