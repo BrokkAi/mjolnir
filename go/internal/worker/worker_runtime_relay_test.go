@@ -5586,8 +5586,8 @@ func TestARestoredNeverPromptedSessionMayReplaceItsNativeSession(t *testing.T) {
 			ReplacedUnusedNativeSessionID: nil,
 		})
 		runtimeRelayMust(t, err)
-		if got := relay.NativeSessionMayHaveHistory(); got != !nativeSessionUnused {
-			t.Fatalf("the replacement opened here and has not been used: unused=%v, may have history = %v", nativeSessionUnused, got)
+		if relay.NativeSessionMayHaveHistory() {
+			t.Fatalf("the replacement opened here and has not been used (unused=%v)", nativeSessionUnused)
 		}
 	}
 }
@@ -6705,6 +6705,58 @@ func TestAcpWorkspaceRootsAddTheMemoryReplicaOutsideControllerAttachments(t *tes
 		if got := acpAdditionalDirectories(&config); len(got) != 0 {
 			t.Fatalf("%v: ACP roots = %q", harness, got)
 		}
+	}
+}
+
+func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(t *testing.T) {
+	owner := "/workspace/owner"
+	workspace := "/workspace/api"
+	cwd := "/workspace/owner/crates/foo"
+	toolCache := "/cache/tools"
+	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
+		config := launchConfig("/profile")
+		config.Harness = harness
+		config.Cwd = cwd
+		config.AdditionalDirectories = []string{workspace}
+		// The working directory and a root already attached are not
+		// repeated.
+		config.WritableDirectories = []string{owner, cwd, workspace}
+
+		expected := []string{workspace, owner}
+		if harness == core.HarnessKindMuse {
+			expected = []string{workspace}
+		}
+		if got := acpAdditionalDirectories(&config); !slices.Equal(got, expected) {
+			t.Fatalf("%s: %q, want %q", harness, got, expected)
+		}
+		if got := reviewerWorkspaceDirectories(&config); !slices.Equal(got, []string{workspace}) {
+			t.Fatalf("%s reviews only the repositories it was launched with: %q", harness, got)
+		}
+
+		// The harness sandbox profile starts from the same list as the ACP
+		// launch, tool caches included.
+		environment := map[string]string{"MJ_TOOL_CACHE_DIR": toolCache}
+		withCache := slices.Clone(expected)
+		if harness != core.HarnessKindMuse {
+			withCache = append(withCache, toolCache)
+		}
+		if got := acpSessionDirectories(&config, environment); !slices.Equal(got, withCache) {
+			t.Fatalf("%s: %q, want %q", harness, got, withCache)
+		}
+	}
+}
+
+func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing.T) {
+	config := launchConfig("/profile")
+	config.Harness = core.HarnessKindCodex
+	// The configuration still names a tool cache that the launch removed as
+	// excluded; the sandbox must not grant it back.
+	config.Environment["MJ_TOOL_CACHE_DIR"] = "/cache/excluded"
+	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
+	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": "/cache/nx"}
+
+	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{"/cache/nx"}) {
+		t.Fatalf("%q", got)
 	}
 }
 

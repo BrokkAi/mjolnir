@@ -109,6 +109,30 @@ func RecipeHash(files map[string]string) (string, error) {
 
 // Containerfile is the complete build input: no source checkout or build
 // context is required.
+// imageFallbackBinDir is a directory of `exec` wrappers for every baked
+// tool, after the mise shims on PATH. A shim resolves versions from the
+// working directory's mise configuration and fails ("No version is set for
+// shim") outside a checkout: before the clone, in `/`, `/tmp`, or
+// `/workspace/<id>`. Inside a checkout the shims come first, so the
+// checkout's own versions win; elsewhere the lookup falls through to these
+// wrappers, which run the version baked into the image. The fall-through is
+// mise's own: with `not_found_system_fallback = true` (the default in the
+// pinned mise 2026.11.9), a shim with no active project `mise.toml` searches
+// the remaining PATH entries after `/opt/mise/shims`. It therefore reaches
+// `/opt/mj-image/bin` before `/usr/bin`, and exits "No version is set for
+// shim" only when no later PATH entry provides the binary.
+const imageFallbackBinDir = "/opt/mj-image/bin"
+
+// fallbackWrappersCommand is the shell for the image build's install layer,
+// run in the recipe directory right after `mise install`. It writes one
+// `exec` wrapper per executable in `mise bin-paths`, earlier directories
+// winning. Wrappers rather than symlinks keep `argv[0]` and `$0`-relative
+// lookups pointing at the real install directory. It fails when
+// `mise bin-paths` or a wrapper write fails.
+func fallbackWrappersCommand(binDir string) string {
+	return strings.ReplaceAll(`rm -rf '{bin_dir}' && mkdir -p '{bin_dir}' && dirs=$(mise bin-paths) && printf '%s\n' "$dirs" | while IFS= read -r dir; do [ -d "$dir" ] || continue; for bin in "$dir"/*; do [ -f "$bin" ] && [ -x "$bin" ] || continue; name=${bin##*/}; [ -e '{bin_dir}'"/$name" ] && continue; escaped=$(printf '%s' "$bin" | sed "s/'/'\\\\''/g"); printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$escaped" > '{bin_dir}'"/$name" && chmod 0755 '{bin_dir}'"/$name" || exit 1; done; done`, "{bin_dir}", binDir)
+}
+
 func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files map[string]string) (string, error) {
 	for _, value := range []string{base.Reference, base.User, base.Workdir, platform, mise.URL, mise.Version} {
 		if strings.ContainsAny(value, "\r\n") {
@@ -126,7 +150,7 @@ func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files m
 		return "", err
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "FROM %s\nUSER root\nADD --checksum=sha256:%s %s /usr/local/bin/mise\nRUN chmod 0755 /usr/local/bin/mise\nENV MISE_DATA_DIR=/opt/mise \\\n    RUSTUP_HOME=/opt/rustup \\\n    CARGO_HOME=/opt/cargo \\\n    MISE_TRUSTED_CONFIG_PATHS=%s \\\n    MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS=rust,node,python,ruby,go \\\n    PATH=/opt/mise/shims:$PATH\nWORKDIR %s\n",
+	fmt.Fprintf(&text, "FROM %s\nUSER root\nADD --checksum=sha256:%s %s /usr/local/bin/mise\nRUN chmod 0755 /usr/local/bin/mise\nENV MISE_DATA_DIR=/opt/mise \\\n    RUSTUP_HOME=/opt/rustup \\\n    CARGO_HOME=/opt/cargo \\\n    MISE_TRUSTED_CONFIG_PATHS=%s \\\n    MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS=rust,node,python,ruby,go \\\n    PATH=/opt/mise/shims:/opt/mj-image/bin:$PATH\nWORKDIR %s\n",
 		base.Reference, mise.Sha256, mise.URL, ImageRecipeDir, ImageRecipeDir)
 	paths := make([]string, 0, len(files))
 	for path := range files {
@@ -180,7 +204,7 @@ func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files m
 		}
 		chown = fmt.Sprintf(" && mkdir -p /opt/mise /opt/rustup /opt/cargo && chown -R %s /opt/mise /opt/rustup /opt/cargo", base.User)
 	}
-	fmt.Fprintf(&text, "RUN mise bootstrap packages apply --yes && mise install%s\n", chown)
+	fmt.Fprintf(&text, "RUN mise bootstrap packages apply --yes && mise install && %s%s\n", fallbackWrappersCommand(imageFallbackBinDir), chown)
 	fmt.Fprintf(&text, "LABEL dev.mj.image.recipe=\"%s\" \\\n    dev.mj.image.mise=%s \\\n    dev.mj.image.platform=%s\n",
 		recipe, harnessJSONString(mise.Version), harnessJSONString(platform))
 	userLine := base.User

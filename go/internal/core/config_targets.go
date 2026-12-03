@@ -142,7 +142,7 @@ func (p ProjectBundle) validate(bundleID string) error {
 				debugString(bundleID), debugString(repository.ID))
 		}
 		if repository.Github != nil {
-			if err := validateConfiguredProjectSource(*repository.Github); err != nil {
+			if _, _, err := ProjectSource(*repository.Github, ShorthandAllowed); err != nil {
 				return fmt.Errorf("invalid Git source for bundle %s repository %s: %w",
 					debugString(bundleID), debugString(repository.ID), err)
 			}

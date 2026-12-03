@@ -99,8 +99,23 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 			t.Fatalf("unexpected document tool %s", name)
 		}
 	}
-	if !slices.Equal(names, []string{"search_history", "get_session_brief", "read_session"}) {
+	if !slices.Equal(names, []string{"search_history", "read_session"}) {
 		t.Fatalf("%q", names)
+	}
+	read := mcpField(mcpField(reply, "result", "tools").([]any)[1], "inputSchema", "properties").(map[string]any)
+	for _, key := range []string{"tail", "before", "role", "max_message_chars"} {
+		if _, ok := read[key]; !ok {
+			t.Fatalf("read_session must expose %s", key)
+		}
+	}
+	if got := mcpField(read, "max_message_chars", "minimum"); got != float64(0) {
+		t.Fatalf("%v", got)
+	}
+	if got := mcpField(read, "max_message_chars", "maximum"); got != float64(64000) {
+		t.Fatalf("%v", got)
+	}
+	if !slices.Contains(mcpField(read, "role", "enum").([]any), any("dialogue")) {
+		t.Fatalf("%v", mcpField(read, "role", "enum"))
 	}
 	search := mcpField(mcpField(reply, "result", "tools").([]any)[0], "inputSchema", "properties").(map[string]any)
 	if _, ok := search["session_id"]; ok {
@@ -214,6 +229,10 @@ func TestSearchHistoryAcceptsBothSessionSpellingsAndLegacyToolsStillDispatch(t *
 	}
 	if _, ok := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "query", Value: "x"}}, "search_session").(core.HistoryQuerySearchSession); !ok {
 		t.Fatal("search_session no longer dispatches")
+	}
+	// Retired from tools/list, but resumed transcripts can still call it.
+	if _, ok := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}}, "get_session_brief").(core.HistoryQueryGetSessionBrief); !ok {
+		t.Fatal("get_session_brief no longer dispatches")
 	}
 	client := newHistoryClient(nil)
 	for _, removed := range []struct {

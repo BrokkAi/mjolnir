@@ -182,3 +182,119 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 		t.Fatalf("%d history rows, want %d", count, len(observed))
 	}
 }
+
+func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T) {
+	connection, err := open(filepath.Join(t.TempDir(), "quota.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	window := func(label string, scope *string) client.QuotaWindow {
+		remaining := uint8(50)
+		resets := int64(1_000_000)
+		return client.QuotaWindow{
+			Label:                label,
+			RemainingPercent:     &remaining,
+			ModelScope:           scope,
+			ResetsAtEpochSeconds: &resets,
+		}
+	}
+	fable := "fable"
+	// `w` weekly, `h` a 5-hour window only, `s` a model-scoped weekly only,
+	// `f` a failed probe.
+	probe := func(at uint64, kind rune) client.ProfileQuota {
+		windows := []client.QuotaWindow{}
+		switch kind {
+		case 'w':
+			windows = []client.QuotaWindow{window("5H", nil), window("Weekly", nil)}
+		case 'h':
+			windows = []client.QuotaWindow{window("5H", nil)}
+		case 's':
+			windows = []client.QuotaWindow{window("Weekly", &fable)}
+		}
+		var failure *string
+		if kind == 'f' {
+			message := "provider down"
+			failure = &message
+		}
+		return client.ProfileQuota{
+			ProfileID:               "test",
+			Harness:                 core.HarnessKindClaude,
+			Windows:                 windows,
+			Error:                   failure,
+			RefreshedAtEpochSeconds: at,
+		}
+	}
+	// Short-only, scoped-only and failed probes sit between each edge and the
+	// nearest weekly reading; another login's probe sits closest.
+	for _, entry := range []struct {
+		identity string
+		at       uint64
+		kind     rune
+	}{
+		{"a", 10, 'w'},
+		{"a", 50, 'h'},
+		{"a", 90, 's'},
+		{"a", 95, 'f'},
+		{"a", 100, 'w'},
+		{"a", 150, 'f'},
+		{"a", 200, 'w'},
+		{"a", 210, 'h'},
+		{"a", 220, 's'},
+		{"a", 250, 'w'},
+		{"a", 260, 'w'},
+		{"b", 99, 'w'},
+		{"b", 205, 'w'},
+	} {
+		report := probe(entry.at, entry.kind)
+		if err := quotaCacheSaveReport(connection, entry.identity, &report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	weekly := func(probe *client.ProfileQuota) bool {
+		for index := range probe.Windows {
+			if probe.Windows[index].IsWeeklyPeriod() {
+				return true
+			}
+		}
+		return false
+	}
+	times := func(since, until, reach uint64) []uint64 {
+		t.Helper()
+		history, err := quotaCacheHistoryBracketing(connection, "a", "test", since, until, reach, weekly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		times := []uint64{}
+		for _, probe := range history {
+			times = append(times, probe.RefreshedAtEpochSeconds)
+		}
+		return times
+	}
+	for _, c := range []struct {
+		since, until, reach uint64
+		want                []uint64
+	}{
+		// Probes at the span's start are inside it, those at its exclusive
+		// end are the after edge, and in-range probes of every kind stay for
+		// the caller to skip.
+		{100, 201, 1000, []uint64{10, 100, 150, 200, 250}},
+		{101, 200, 1000, []uint64{100, 150, 200}},
+		// An edge with no readable probe beyond it is simply absent.
+		{5, 301, 1000, []uint64{10, 50, 90, 95, 100, 150, 200, 210, 220, 250, 260}},
+		{300, 400, 1000, []uint64{260}},
+		{60, 80, 1000, []uint64{10, 100}},
+		// A readable probe beyond the reach is not used, however near the
+		// nearest readable one inside it is; within the reach it still is.
+		// The reach bounds are inclusive.
+		{100, 201, 40, []uint64{100, 150, 200}},
+		{100, 201, 49, []uint64{100, 150, 200, 250}},
+		{100, 201, 90, []uint64{10, 100, 150, 200, 250}},
+		{60, 80, 50, []uint64{10, 100}},
+		{60, 80, 49, []uint64{100}},
+	} {
+		if got := times(c.since, c.until, c.reach); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%d..%d reach %d: %v, want %v", c.since, c.until, c.reach, got, c.want)
+		}
+	}
+}

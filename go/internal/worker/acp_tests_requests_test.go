@@ -200,7 +200,7 @@ func TestOpencodeMcpCallsAlwaysReachThePerson(t *testing.T) {
 	}
 }
 
-// agy 1.5.11 titles an MCP call `mcp_<server>_<tool>` and names no server in
+// agy 1.5.15 titles an MCP call `mcp_<server>_<tool>` and names no server in
 // the request, so a title cannot tell an owned tool from a lookalike. Its own
 // `mcp(<server>/*)` grant can: the worker stages one per registered owned
 // server in agy's project file and answers none of agy's requests itself.
@@ -337,6 +337,234 @@ func TestAntigravityOwnedMcpServersAreGrantedInItsProjectFile(t *testing.T) {
 	}
 	if read() != "unchanged" {
 		t.Fatalf("an unconstrained launch rewrote the project file: %s", read())
+	}
+}
+
+// agy 1.5.15's terminal sandbox leaves an additional directory read-only
+// unless the project file holds `write_file(<dir>/)` for it, so the worker
+// stages one per directory. Each launch replaces what an earlier launch
+// staged and keeps a person's own rules, even `write_file` ones.
+func TestAntigravityAdditionalDirectoriesAreGrantedWritesAndReplacedEachLaunch(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "config", "projects", "default-cli-project.json")
+	stagedRecord := filepath.Join(home, "mj-staged-write-grants.json")
+	if err := os.MkdirAll(filepath.Dir(project), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rule := func(directory string) string {
+		return "write_file(" + directory + string(filepath.Separator) + ")"
+	}
+	ownWrite := rule(filepath.Join(home, "personal"))
+	initial, err := json.Marshal(map[string]any{
+		"id": "default-cli-project",
+		"permissionGrants": map[string]any{
+			"permissionGrants": map[string]any{
+				"allow": []string{"command(gh pr list)", ownWrite},
+				"deny":  []string{"write_file(/never/)"},
+			},
+			"v2Migrated": true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, initial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := reloadFallbackSpec(core.HarnessKindAntigravity)
+	spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	spec.Environment["MJ_ANTIGRAVITY_HOME"] = home
+	homeVariable := "HOME"
+	if runtime.GOOS == "windows" {
+		homeVariable = "USERPROFILE"
+	}
+	spec.Environment[homeVariable] = filepath.Join(home, "user-home")
+	type projectFile struct {
+		PermissionGrants struct {
+			PermissionGrants struct {
+				Allow []string `json:"allow"`
+				Deny  []string `json:"deny"`
+			} `json:"permissionGrants"`
+			V2Migrated bool `json:"v2Migrated"`
+		} `json:"permissionGrants"`
+	}
+	load := func() projectFile {
+		t.Helper()
+		bytes, err := os.ReadFile(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value projectFile
+		if err := json.Unmarshal(bytes, &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	allowed := func() []string { return load().PermissionGrants.PermissionGrants.Allow }
+	record := func() []string {
+		t.Helper()
+		bytes, err := os.ReadFile(stagedRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rules []string
+		if err := json.Unmarshal(bytes, &rules); err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+	stage := func() {
+		t.Helper()
+		if err := stageAntigravityGrants(&spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// appendAllow adds rule to the project file's allow list, as a person
+	// or a crashed launch would.
+	appendAllow := func(rule string) {
+		t.Helper()
+		bytes, err := os.ReadFile(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := jsonvalue.Parse(bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := value.(jsonvalue.Object)
+		grantsValue, _ := root.Get("permissionGrants")
+		grants := grantsValue.(jsonvalue.Object)
+		configValue, _ := grants.Get("permissionGrants")
+		config := configValue.(jsonvalue.Object)
+		allowValue, _ := config.Get("allow")
+		config.Set("allow", append(allowValue.([]any), rule))
+		grants.Set("permissionGrants", config)
+		root.Set("permissionGrants", grants)
+		encoded, err := jsonvalue.Marshal(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(project, encoded, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(rules []string, rule string) int {
+		n := 0
+		for _, candidate := range rules {
+			if candidate == rule {
+				n++
+			}
+		}
+		return n
+	}
+	clone := filepath.Join(home, "owner-clone")
+	cache := filepath.Join(home, "tool-cache")
+	// A directory named twice is granted once, and the grant ends at its
+	// separator, so a same-prefix sibling stays outside it.
+	spec.AdditionalDirectories = []string{clone, cache, clone}
+	stage()
+	staged := allowed()
+	for _, directory := range []string{clone, cache} {
+		if count(staged, rule(directory)) != 1 {
+			t.Fatalf("%q", staged)
+		}
+	}
+	if !strings.HasSuffix(rule(clone), string(filepath.Separator)+")") {
+		t.Fatal(rule(clone))
+	}
+	if !slices.Contains(staged, ownWrite) {
+		t.Fatalf("%q", staged)
+	}
+	if denied := load(); !slices.Equal(denied.PermissionGrants.PermissionGrants.Deny, []string{"write_file(/never/)"}) || !denied.PermissionGrants.V2Migrated {
+		t.Fatalf("%+v", denied)
+	}
+	// Staging again is stable.
+	stage()
+	if again := allowed(); !slices.Equal(again, staged) {
+		t.Fatalf("%q != %q", again, staged)
+	}
+	// A launch with other directories removes the earlier grants.
+	mount := filepath.Join(home, "mount")
+	spec.AdditionalDirectories = []string{mount}
+	stage()
+	replaced := allowed()
+	if !slices.Contains(replaced, rule(mount)) || !slices.Contains(replaced, ownWrite) {
+		t.Fatalf("%q", replaced)
+	}
+	for _, directory := range []string{clone, cache} {
+		if slices.Contains(replaced, rule(directory)) {
+			t.Fatalf("%q", replaced)
+		}
+	}
+	if got := record(); !slices.Equal(got, []string{rule(mount)}) {
+		t.Fatalf("%q", got)
+	}
+	// A directory the person already granted themselves stays theirs: it is
+	// never recorded, so a later launch without it keeps the rule.
+	granted := filepath.Join(home, "granted")
+	appendAllow(rule(granted))
+	spec.AdditionalDirectories = []string{granted, mount}
+	stage()
+	both := allowed()
+	if count(both, rule(granted)) != 1 || !slices.Contains(both, rule(mount)) {
+		t.Fatalf("%q", both)
+	}
+	if got := record(); !slices.Equal(got, []string{rule(mount)}) {
+		t.Fatalf("%q", got)
+	}
+	spec.AdditionalDirectories = []string{mount}
+	stage()
+	if !slices.Contains(allowed(), rule(granted)) {
+		t.Fatalf("%q", allowed())
+	}
+	// A launch with none leaves only the person's own write rules.
+	spec.AdditionalDirectories = nil
+	stage()
+	cleared := allowed()
+	if !slices.Contains(cleared, ownWrite) || slices.Contains(cleared, rule(mount)) {
+		t.Fatalf("%q", cleared)
+	}
+	// A rule recorded by a launch that crashed before it reached the project
+	// file is still removed once it did.
+	crashedRecord, err := json.Marshal([]string{rule(clone)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagedRecord, crashedRecord, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appendAllow(rule(clone))
+	stage()
+	if slices.Contains(allowed(), rule(clone)) {
+		t.Fatalf("%q", allowed())
+	}
+	// A relative directory or the filesystem root fails visibly and changes
+	// nothing, instead of granting writes below the wrong directory.
+	before, err := os.ReadFile(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := home
+	for {
+		parent := filepath.Dir(root)
+		if parent == root {
+			break
+		}
+		root = parent
+	}
+	for _, bad := range []string{filepath.Join("relative", "directory"), root} {
+		spec.AdditionalDirectories = []string{mount, bad}
+		err := stageAntigravityGrants(&spec)
+		if err == nil || !strings.Contains(err.Error(), "additional directory") {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		after, readErr := os.ReadFile(project)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("%q changed the project file", bad)
+		}
 	}
 }
 
@@ -514,7 +742,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 						{"mcp  mj-review  set baseline", offersReview},
 						{"mcp  mj-review_  request review", false},
 						{"mcp  mj-agents  handback", offers("handback")},
-						{"mcp  mj-memory  trace file src/lib.rs", true},
+						{"mcp  mj-memory  read session abc123", true},
 						// A configured reviewer server is not Mjolnir's,
 						// whatever its name.
 						{"mcp  mj-tools  run", false},
@@ -549,7 +777,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 					if got := dshAnswer(&approvals, "mcp  mj-review  request review"); got != nil {
 						t.Fatalf("request review answered %v", got)
 					}
-					if got := dshAnswer(&approvals, "mcp  mj-memory  search sessions"); (got != nil) != guardian {
+					if got := dshAnswer(&approvals, "mcp  mj-memory  search history"); (got != nil) != guardian {
 						t.Fatalf("search sessions answered %v under %v", got, policy)
 					}
 				}

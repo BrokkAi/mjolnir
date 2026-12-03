@@ -123,6 +123,82 @@ func TestWorkersWithContextClearButWithoutHistoryDoNotReceiveHistoryQueries(t *t
 	}
 }
 
+func TestReadSessionWireOmitsNewFieldsUnlessUsedAndLegacyShapesParse(t *testing.T) {
+	plain, err := DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"s","start":3}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Arguments map[string]json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"tail", "before", "max_message_chars"} {
+		if _, leaked := decoded.Arguments[key]; leaked {
+			t.Fatalf("%s leaked: %s", key, wire)
+		}
+	}
+	if protocol, _ := HistoryQueryProtocolRequirement(plain); protocol != 16 {
+		t.Fatalf("plain read needs protocol %d", protocol)
+	}
+	tail, err := DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"s","tail":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tail.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	request := RelayRequestHistoryQuery{Query: tail}
+	if got := RelayRequestMinimumProtocol(request); got != RelayReadSessionV2Protocol {
+		t.Fatalf("tail read needs protocol %d", got)
+	}
+	if RelayRequestSupportedAt(request, RelayReadSessionV2Protocol-1) {
+		t.Fatal("a tail read is supported before protocol 94")
+	}
+	// Older workers send the brief request unchanged.
+	brief, err := DecodeHistoryQuery([]byte(`{"tool":"get_session_brief","arguments":{"session_id":"s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protocol, _ := HistoryQueryProtocolRequirement(brief); protocol != 16 {
+		t.Fatalf("brief needs protocol %d", protocol)
+	}
+}
+
+func TestReadSessionValidationRejectsForwardCursorsWithBackwardPagingAndAcceptsZeroCap(t *testing.T) {
+	read := func(arguments string) error {
+		t.Helper()
+		query, err := DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":` + arguments + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return query.Validate()
+	}
+	if read(`{"session_id":"s","tail":true,"start":1}`) == nil {
+		t.Fatal("tail with start was accepted")
+	}
+	if read(`{"session_id":"s","before":5,"offset":1}`) == nil {
+		t.Fatal("before with offset was accepted")
+	}
+	if err := read(`{"session_id":"s","before":5,"start":0,"offset":0}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := read(`{"session_id":"s","role":"dialogue","max_message_chars":0}`); err != nil {
+		t.Fatal(err)
+	}
+	dialogue := historySearch("q", nil, nil)
+	role := "dialogue"
+	dialogue.Role = &role
+	if err := dialogue.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHistoryRequestAcceptsOlderWorkerBlameNullField(t *testing.T) {
 	var request HistoryRequest
 	if err := json.Unmarshal([]byte(`{

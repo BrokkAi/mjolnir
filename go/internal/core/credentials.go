@@ -2291,34 +2291,81 @@ func (s RetiredLoginSnapshot) MarshalJSON() ([]byte, error) {
 	}{plain: plain(s), Bytes: base64.StdEncoding.EncodeToString(s.Bytes)})
 }
 
+// UnmarshalJSON refuses what serde refuses: a missing or null field, a key
+// that differs from the field name in case (serde ignores it, so the field
+// is then missing), and bytes that are not canonical standard base64
+// (padding required, no line breaks, zero trailing bits).
 func (s *RetiredLoginSnapshot) UnmarshalJSON(data []byte) error {
-	type plain RetiredLoginSnapshot
-	var aux struct {
-		plain
-		Bytes json.RawMessage `json:"bytes"`
-	}
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return err
-	}
-	for _, field := range []string{"id", "profile_id", "harness", "store_id", "login_relative_path", "bytes"} {
-		if _, ok := members[field]; !ok {
-			return fmt.Errorf("missing field `%s`", field)
-		}
-	}
-	var text string
-	if err := json.Unmarshal(aux.Bytes, &text); err != nil || bytesIsNull(aux.Bytes) {
-		return fmt.Errorf("invalid type: %s, expected a string", serdeUnexpected(aux.Bytes))
-	}
-	bytes, err := base64.StdEncoding.DecodeString(text)
+	members, err := serdeStructMembers(data, "RetiredLoginSnapshot")
 	if err != nil {
 		return err
 	}
-	*s = RetiredLoginSnapshot(aux.plain)
-	s.Bytes = bytes
+	var snapshot RetiredLoginSnapshot
+	var text string
+	for _, field := range []struct {
+		name string
+		into any
+	}{
+		{"id", &snapshot.ID},
+		{"profile_id", &snapshot.ProfileID},
+		{"harness", &snapshot.Harness},
+		{"store_id", &snapshot.StoreID},
+		{"login_relative_path", &snapshot.LoginRelativePath},
+		{"bytes", &text},
+	} {
+		if err := serdeStructMember(members, field.name, field.into, true); err != nil {
+			return err
+		}
+	}
+	bytes, err := retiredLoginBase64Decode(text)
+	if err != nil {
+		return err
+	}
+	snapshot.Bytes = bytes
+	*s = snapshot
+	return nil
+}
+
+// retiredLoginBase64Decode is the base64 crate's STANDARD engine: padded,
+// canonical (zero trailing bits), and with no whitespace, which Go's
+// decoder would otherwise skip.
+func retiredLoginBase64Decode(text string) ([]byte, error) {
+	if index := strings.IndexAny(text, "\r\n"); index >= 0 {
+		return nil, fmt.Errorf("Invalid symbol %d, offset %d.", text[index], index)
+	}
+	return base64.StdEncoding.Strict().DecodeString(text)
+}
+
+// serdeStructMembers reads the members of a JSON object that serde decodes
+// into the struct named name, refusing null and any other non-object.
+func serdeStructMembers(data []byte, name string) (map[string]json.RawMessage, error) {
+	if bytesIsNull(data) {
+		return nil, fmt.Errorf("invalid type: null, expected struct %s", name)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+// serdeStructMember decodes the member named exactly name into into. A
+// null member is refused, as serde refuses null for a field that is not an
+// Option; an absent one is refused when required (no #[serde(default)]).
+func serdeStructMember(members map[string]json.RawMessage, name string, into any, required bool) error {
+	raw, ok := members[name]
+	if !ok {
+		if required {
+			return missingField(name)
+		}
+		return nil
+	}
+	if bytesIsNull(raw) {
+		return fmt.Errorf("invalid type: null for field `%s`", name)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("field `%s`: %w", name, err)
+	}
 	return nil
 }
 

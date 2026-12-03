@@ -399,6 +399,28 @@ func TestAMinimizedPaneMenuOpensAboveItsRow(t *testing.T) {
 		if got := paneControlsCellText(lines, entry.X, entry.Y, 7); got != "Refresh" {
 			t.Fatalf("%s: first entry = %q:\n%s", menu.name, got, strings.Join(lines, "\n"))
 		}
+
+		// The minimized row carries the same dropdown mark, and clicking it
+		// opens the same menu from the same cell.
+		d = dashboardWithSession(runningSession())
+		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
+			d.SetPaneSize(pane, core.PaneSizeMinimized)
+		}
+		lines = drawn(d, 140, 40)
+		title := point(lines, menu.name+" ▾")
+		paneControlsClick(d, title)
+		lines, popup = paneControlsDrawnMenu(t, d)
+		pane = d.paneAreas[menu.index]
+		if popup.Max.Y > pane.Min.Y {
+			t.Fatalf("%s: the clicked menu opens above its row:\n%s", menu.name, strings.Join(lines, "\n"))
+		}
+		if popup.Min.X != pane.Min.X+1 {
+			t.Fatalf("%s: clicked menu x = %d, want %d", menu.name, popup.Min.X, pane.Min.X+1)
+		}
+		entry = paneControlsEntry(popup, 0)
+		if got := paneControlsCellText(lines, entry.X, entry.Y, 7); got != "Refresh" {
+			t.Fatalf("%s: clicked first entry = %q:\n%s", menu.name, got, strings.Join(lines, "\n"))
+		}
 	}
 }
 

@@ -229,40 +229,6 @@ func ProjectSource(source string, shorthand Shorthand) (accepted string, strippe
 	return networkURL(source, true)
 }
 
-// validateConfiguredProjectSource keeps loading all sources accepted by the
-// previous config validator.
-func validateConfiguredProjectSource(source string) error {
-	_, _, err := ProjectSource(source, ShorthandAllowed)
-	if err != nil && wasConfiguredGithubSource(source) {
-		return nil
-	}
-	return err
-}
-
-// wasConfiguredGithubSource: validation at checkout still rejects unusable
-// sources.
-func wasConfiguredGithubSource(source string) bool {
-	source = strings.TrimSpace(source)
-	if source == "" || strings.HasPrefix(source, "-") || strings.IndexFunc(source, unicode.IsSpace) >= 0 {
-		return false
-	}
-	if ParseGithubRemote(source, ShorthandAllowed) != nil {
-		return true
-	}
-	repositoryPath := source
-	for _, prefix := range []string{"https://github.com/", "git@github.com:", "ssh://git@github.com/"} {
-		if rest, ok := strings.CutPrefix(source, prefix); ok {
-			repositoryPath = rest
-			break
-		}
-	}
-	for strings.HasSuffix(repositoryPath, ".git") {
-		repositoryPath = strings.TrimSuffix(repositoryPath, ".git")
-	}
-	parts := strings.Split(repositoryPath, "/")
-	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
-}
-
 // SSHLogin is the SSH login in an accepted Git URL. An empty login uses SSH
 // configuration. false when the source names no SSH login at all.
 func SSHLogin(source string) (string, bool) {

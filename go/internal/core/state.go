@@ -1680,6 +1680,9 @@ func statePathStripPrefix(path, base string) ([]string, bool) {
 	return parts[len(prefix):], true
 }
 
+// PathEqual is Rust's Path equality: the same components.
+func PathEqual(a, b string) bool { return statePathEqual(a, b) }
+
 // statePathEqual is PathBuf equality, by components.
 func statePathEqual(a, b string) bool {
 	return slices.Equal(statePathComponents(a), statePathComponents(b))

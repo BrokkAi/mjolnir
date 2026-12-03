@@ -600,6 +600,223 @@ func isCorruptedInterval(prevTs, curTs int64, prevUsed, curUsed float64, prevRes
 	return false
 }
 
+// QuotaUsageProfile is one enabled account whose weekly consumption a
+// report asks for.
+type QuotaUsageProfile struct {
+	ProfileID string
+	// CacheIdentity is the identity the daemon's quota poller currently
+	// probes this profile under; nil before its first publication, when
+	// nothing is attributable.
+	CacheIdentity   *string
+	MonthlyPriceUsd *uint32
+}
+
+// QuotaUsageProfileFor is the usage-report entry for one enabled profile,
+// from its poller publication (nil before its first). Profiles known to be
+// usage-priced or without any quota to report have no allowance to consume,
+// so they are left out (false) and never count as quota the user holds
+// (Rust's quota_usage_profile).
+func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication) (QuotaUsageProfile, bool) {
+	var report *client.ProfileQuota
+	if publication != nil {
+		report = publication.LastGood
+		if report == nil {
+			report = publication.Report
+		}
+	}
+	if report != nil && (report.IsUsagePriced() || report.IsNotReported()) {
+		return QuotaUsageProfile{}, false
+	}
+	profile := QuotaUsageProfile{ProfileID: profileID}
+	if publication != nil {
+		identity := publication.CacheIdentity
+		profile.CacheIdentity = &identity
+	}
+	if report != nil && report.MonthlyPriceUsd != nil {
+		price := *report.MonthlyPriceUsd
+		profile.MonthlyPriceUsd = &price
+	}
+	return profile, true
+}
+
+// WeeklyQuotaUsage is each profile's unscoped weekly quota consumed over
+// sinceMs..=untilMs (the report's inclusive span), read from
+// `quota_history`. Blocking: one bracketing read
+// per profile. A profile with no identity, no measurable weekly reading or
+// an unreadable history yields nil, never zero (a failed read is logged).
+func WeeklyQuotaUsage(profiles []QuotaUsageProfile, sinceMs, untilMs int64) []core.ProfileQuotaUsage {
+	since, until := weeklyUsageSpan(sinceMs, untilMs)
+	usage := make([]core.ProfileQuotaUsage, 0, len(profiles))
+	for _, profile := range profiles {
+		var consumed *uint64
+		partial := false
+		if profile.CacheIdentity != nil && since >= 0 && until >= 0 {
+			history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
+			if err != nil {
+				slog.Warn("could not read the stored quota probes for the usage report",
+					"profile_id", profile.ProfileID, "error", err.Error())
+			} else if consumption, ok := WeeklyConsumptionOver(history, since, until); ok {
+				points := consumption.BasisPoints
+				consumed = &points
+				partial = consumption.Partial
+			}
+		}
+		usage = append(usage, core.ProfileQuotaUsage{
+			Profile:             profile.ProfileID,
+			ConsumedBasisPoints: consumed,
+			Partial:             partial,
+			MonthlyPriceUsd:     profile.MonthlyPriceUsd,
+		})
+	}
+	return usage
+}
+
+// weeklyUsageSpan is a report span in whole seconds, since inclusive and
+// until exclusive, from the report's millisecond bounds, whose untilMs is
+// inclusive: a completed hour ends at HH:59:59.999, and its last second must
+// count.
+func weeklyUsageSpan(sinceMs, untilMs int64) (int64, int64) {
+	until := telemetryDivEuclid(untilMs, 1000)
+	if until < math.MaxInt64 {
+		until++
+	}
+	return telemetryDivEuclid(sinceMs, 1000), until
+}
+
+// telemetryDivEuclid is Rust's i64::div_euclid for a positive divisor.
+func telemetryDivEuclid(value, divisor int64) int64 {
+	quotient := value / divisor
+	if value%divisor < 0 {
+		quotient--
+	}
+	return quotient
+}
+
+// weeklyReading is the unscoped weekly reading of a successful probe: the
+// one interpretation both the history reader's edge search and the
+// measurement use. A reading whose own reset time has passed describes no
+// live weekly window (the provider has not yet reported the next one), so it
+// is not a reading.
+func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
+	if probe.Error != nil {
+		return samplePoint{}, false
+	}
+	for index := range probe.Windows {
+		window := &probe.Windows[index]
+		if !window.IsWeeklyPeriod() {
+			continue
+		}
+		ts := quotaRowTimestamp(probe)
+		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= ts {
+			return samplePoint{}, false
+		}
+		used, ok := windowUsedPct(window)
+		if !ok {
+			return samplePoint{}, false
+		}
+		return samplePoint{ts: ts, usedPct: used, resetsAt: window.ResetsAtEpochSeconds}, true
+	}
+	return samplePoint{}, false
+}
+
+// HasWeeklyReading reports whether the probe carries a weekly reading the
+// measurement can use.
+func HasWeeklyReading(probe *client.ProfileQuota) bool {
+	_, ok := weeklyReading(probe)
+	return ok
+}
+
+// WeeklyConsumption is the weekly quota consumed over a span and whether
+// the probes covered all of it.
+type WeeklyConsumption struct {
+	// BasisPoints: 10,000 is all of one weekly allowance.
+	BasisPoints uint64
+	// Partial: some of the span could not be measured: it lies before the
+	// first reading or after the last, or it is an interval that could not
+	// be read.
+	Partial bool
+}
+
+// WeeklyConsumptionOver is the weekly quota consumed over since..until
+// (epoch seconds, until exclusive), estimated from the probes around and
+// inside the span (Rust's weekly_consumption).
+//   - Consecutive probes that both read the unscoped weekly window give the
+//     used-percent growth between them; an interval crossing a span edge
+//     counts in proportion to the part inside, as if use were even, which
+//     can over- or under-count that edge.
+//   - A probe whose own reset time has passed is no reading (weeklyReading),
+//     so a counter left standing after its deadline is never an endpoint.
+//   - When the weekly deadline fell inside the interval (the old deadline is
+//     at or before the later probe) and the next deadline is later, only the
+//     later reading counts, spread from the old deadline to that probe. What
+//     was used before the reset is lost, so that part of the span is not
+//     covered.
+//   - Intervals that cannot be read as use count for nothing and are not
+//     covered: a deadline that moved without elapsing (provider jitter), a
+//     fall in use with no reset, and probes more than one weekly period
+//     apart, which hide whole allowance cycles.
+//   - Nothing is extrapolated before the first reading or past the last, so
+//     a span ending now is partial.
+//
+// Partial is true unless every second of the span lies in a measured
+// interval. False when no interval overlapping the span could be measured,
+// which is not the same as measuring zero use.
+func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (WeeklyConsumption, bool) {
+	if until <= since {
+		return WeeklyConsumption{}, false
+	}
+	var readings []samplePoint
+	for index := range history {
+		if reading, ok := weeklyReading(&history[index]); ok {
+			readings = append(readings, reading)
+		}
+	}
+	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
+	// Seconds of from..to inside the span.
+	inside := func(from, to int64) int64 {
+		return max(min(to, until)-max(from, since), 0)
+	}
+	covered := int64(0)
+	consumedPct := 0.0
+	for index := 1; index < len(readings); index++ {
+		prev, cur := &readings[index-1], &readings[index]
+		if cur.ts <= prev.ts || cur.ts-prev.ts > client.WeeklyPeriodSeconds {
+			continue
+		}
+		var from int64
+		var used float64
+		switch {
+		case prev.resetsAt != nil && cur.resetsAt != nil &&
+			(*cur.resetsAt-*prev.resetsAt > resetShiftToleranceSeconds || *cur.resetsAt-*prev.resetsAt < -resetShiftToleranceSeconds):
+			old := *prev.resetsAt
+			// A reset happened between the probes only if the old deadline
+			// (after the earlier probe, which weeklyReading ensures) fell by
+			// the later one; otherwise the use cannot be split.
+			if old > cur.ts {
+				continue
+			}
+			from, used = old, cur.usedPct
+		case cur.usedPct < prev.usedPct:
+			continue
+		default:
+			from, used = prev.ts, cur.usedPct-prev.usedPct
+		}
+		if cur.ts <= from {
+			continue
+		}
+		overlap := inside(from, cur.ts)
+		covered += overlap
+		consumedPct += used * float64(overlap) / float64(cur.ts-from)
+	}
+	if covered <= 0 {
+		return WeeklyConsumption{}, false
+	}
+	return WeeklyConsumption{
+		BasisPoints: uint64(math.Round(consumedPct * 100)),
+		Partial:     covered < until-since,
+	}, true
+}
+
 // profilePlacement is a placement on a profile: Rust's `(String,
 // RecentPlacement)`.
 type profilePlacement struct {

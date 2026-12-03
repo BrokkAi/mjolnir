@@ -348,8 +348,15 @@ type WorkerLaunchConfig struct {
 	ExcludedEnvironment   []string
 	Cwd                   string
 	AdditionalDirectories []string
-	NativeSessionID       *string
-	ProjectMemory         *ProjectMemoryLaunchConfig
+	// WritableDirectories is the ancestor and owner workspace roots that
+	// stay writable when a borrowed child's working_directory moves Cwd
+	// below its owner's checkout. The harness sandbox and ACP session grant
+	// them, but they are kept apart from AdditionalDirectories so
+	// multi-repository review discovery and Muse's single-repository check
+	// see only the repositories the session was launched with.
+	WritableDirectories []string
+	NativeSessionID     *string
+	ProjectMemory       *ProjectMemoryLaunchConfig
 	// ExecutionPolicy is target-level policy translated into
 	// harness-specific controls by the worker. Localhost and guardian SSH
 	// targets preserve configured approvals for harnesses that support them.
@@ -407,6 +414,7 @@ type workerLaunchConfigWireOut struct {
 	ExcludedEnvironment       []string                   `json:"excluded_environment,omitempty"`
 	Cwd                       string                     `json:"cwd"`
 	AdditionalDirectories     []string                   `json:"additional_directories"`
+	WritableDirectories       []string                   `json:"writable_directories,omitempty"`
 	NativeSessionID           *string                    `json:"native_session_id"`
 	ProjectMemory             *ProjectMemoryLaunchConfig `json:"project_memory,omitempty"`
 	ExecutionPolicy           ExecutionPolicy            `json:"execution_policy"`
@@ -445,6 +453,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		ExcludedEnvironment:       c.ExcludedEnvironment,
 		Cwd:                       c.Cwd,
 		AdditionalDirectories:     workerLaunchNonNilSlice(c.AdditionalDirectories),
+		WritableDirectories:       c.WritableDirectories,
 		NativeSessionID:           c.NativeSessionID,
 		ProjectMemory:             c.ProjectMemory,
 		ExecutionPolicy:           c.ExecutionPolicy,
@@ -502,6 +511,7 @@ type workerLaunchConfigWireIn struct {
 	ExcludedEnvironment       []string                   `json:"excluded_environment"`
 	Cwd                       *string                    `json:"cwd"`
 	AdditionalDirectories     []string                   `json:"additional_directories"`
+	WritableDirectories       []string                   `json:"writable_directories"`
 	NativeSessionID           *string                    `json:"native_session_id"`
 	ProjectMemory             *ProjectMemoryLaunchConfig `json:"project_memory"`
 	ExecutionPolicy           json.RawMessage            `json:"execution_policy"`
@@ -593,6 +603,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		ExcludedEnvironment:       in.ExcludedEnvironment,
 		Cwd:                       *in.Cwd,
 		AdditionalDirectories:     in.AdditionalDirectories,
+		WritableDirectories:       in.WritableDirectories,
 		NativeSessionID:           in.NativeSessionID,
 		ProjectMemory:             in.ProjectMemory,
 		ExecutionPolicy:           policy,

@@ -6,6 +6,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -324,6 +325,29 @@ func registerPaneTitleMenu(dashboard *DashboardState, pane SupportPane, area uv.
 	control := SurfaceControlPaneTitleMenu(pane)
 	dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, area, true)
 	return dashboard.surfaceForm.IsArmed(control)
+}
+
+// registerMinimizedTitleMenu registers a minimized support pane's title,
+// which the row draws as `─ Name ▾`, as the button that opens its menu. It
+// sits where the bordered pane's title does, so the menu hangs from the same
+// cell.
+func registerMinimizedTitleMenu(dashboard *DashboardState, pane SupportPane, area uv.Rectangle) bool {
+	var name string
+	switch pane {
+	case SupportPaneTargets:
+		name = "Targets"
+	case SupportPaneQuota:
+		name = "Profiles"
+	default:
+		return false
+	}
+	width := chat.RawLine(paneTitleLabel(name, true)).Width()
+	budget := paneTitleContentWidth(area.Dx(), dashboard.paneMaximizeEnabled(pane))
+	return registerPaneTitleMenu(dashboard, pane, uv.Rect(
+		area.Min.X+1,
+		area.Min.Y,
+		min(width, math.MaxUint16, budget),
+		min(area.Dy(), 1)))
 }
 
 // renderSessionsFilterClear registers the clear chip that ends a filtered

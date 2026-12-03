@@ -246,6 +246,117 @@ func dollars(cost core.CostUsdTicks, partial bool) string {
 	return fmt.Sprintf("$%.3f%s", float64(ticks)/10_000_000_000.0, plus)
 }
 
+// providerTotals uses the same provider snapshot as quota pools; file-backed
+// profiles can remain unresolved until background discovery finishes.
+func providerTotals(dashboard *DashboardState, report *core.SessionUsageReport, width int) []string {
+	type quotaShare struct {
+		used  *uint64
+		price *uint32
+	}
+	type providerTotal struct {
+		cost         core.CostUsdTicks
+		partial      bool
+		quotaPartial bool
+		quotas       []quotaShare
+	}
+	config := dashboard.config.Get()
+	labelFor := func(id string) string {
+		profile, ok := config.Profiles[id]
+		if !ok {
+			return id + " (unconfigured)"
+		}
+		return profileProvider(id, &profile, &dashboard.quotaProviders).DisplayName()
+	}
+	totals := map[string]*providerTotal{}
+	entry := func(label string) *providerTotal {
+		total, ok := totals[label]
+		if !ok {
+			total = &providerTotal{cost: core.KnownCost(0)}
+			totals[label] = total
+		}
+		return total
+	}
+	for index := range report.ProfileUsage {
+		usage := &report.ProfileUsage[index]
+		label := "Unattributed profile"
+		if usage.Profile != nil {
+			label = labelFor(*usage.Profile)
+		}
+		total := entry(label)
+		// Overflow is an unknown estimate, never a wrapped dollar total.
+		cost, err := core.AddCost(total.cost, usage.CostUsdTicks)
+		if err != nil {
+			cost = core.CostUsdTicks{Unknown: true}
+		}
+		total.cost = cost
+		total.partial = total.partial || usage.Coverage.IsPartial()
+	}
+	// The report owns account membership: idle and unreadable weekly
+	// accounts are included; API accounts have no weekly capacity to pool.
+	for _, quota := range report.QuotaUsage {
+		total := entry(labelFor(quota.Profile))
+		total.quotaPartial = total.quotaPartial || quota.Partial
+		total.quotas = append(total.quotas, quotaShare{used: quota.ConsumedBasisPoints, price: quota.MonthlyPriceUsd})
+	}
+	labels := slices.Sorted(maps.Keys(totals))
+	slices.SortStableFunc(labels, func(a, b string) int {
+		if order := core.DescendingCost(totals[a].cost, totals[b].cost); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
+	lines := []string{}
+	for _, label := range labels {
+		total := totals[label]
+		unweighted := false
+		unread := len(total.quotas) == 0
+		for _, share := range total.quotas {
+			if share.price == nil || *share.price == 0 {
+				unweighted = true
+			}
+			if share.used == nil {
+				unread = true
+			}
+		}
+		quota := "quota n/a"
+		if !unread {
+			// Match quota pools: if any plan weight is unknown, use equal
+			// weights for every member rather than mixing incompatible
+			// units.
+			weighted, weights := 0.0, 0.0
+			for _, share := range total.quotas {
+				weight := 1.0
+				if !unweighted {
+					weight = float64(*share.price)
+				}
+				weighted += float64(*share.used) * weight
+				weights += weight
+			}
+			partial := ""
+			if total.quotaPartial {
+				partial = " (partial)"
+			}
+			suffix := ""
+			if unweighted {
+				suffix = " unweighted"
+			}
+			quota = fmt.Sprintf("~%.1f%%%s%s", weighted/weights/100, partial, suffix)
+		}
+		amount := fmt.Sprintf("%s · %s", dollars(total.cost, total.partial), quota)
+		labelWidth := max(width-(chat.RawLine(amount).Width()+1), 0)
+		item := truncateToCells(label, labelWidth, TruncateSummary) + " " + amount
+		if len(lines) > 0 && chat.RawLine(lines[len(lines)-1]).Width()+3+chat.RawLine(item).Width() <= width {
+			lines[len(lines)-1] += " · " + item
+		} else {
+			lines = append(lines, item)
+		}
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "Weekly quota consumed in window · all account use")
+	}
+	return lines
+}
+
 // sessionUsageReportRender is the module's render (named apart from
 // render.go's).
 func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SessionUsageDialog, surfaces *chat.FrameSurfaces) {
@@ -302,10 +413,41 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	case compact:
 		barRows = 1
 	}
-	chartY := inner.Min.Y + ifCompact(3, 5)
+	headerHeight := ifCompact(3, 5)
+	// The chart label row occupies one of these rows; normal mode adds a
+	// gap.
+	rowGap := ifCompact(1, 2)
+	hints := []string{
+		"Click a bar or ←/→ for an hour, Enter for all 24 · ░ unpriced models",
+		"Sub-agents included · profile filters turns · + partial · base rates",
+	}
+	shownHints := hints[ifCompact(1, 0):]
+	footerHeight := len(shownHints) + 1
+	var providerLines []string
+	if dialog.report != nil && dialog.report.Error == nil {
+		providerLines = providerTotals(dashboard, &dialog.report.Report, inner.Dx())
+	}
+	// Keep the chart and at least one selectable detail row on short
+	// screens.
+	providerHeight := min(len(providerLines), max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0))
+	if len(providerLines) > providerHeight && providerHeight > 0 {
+		explanation := providerLines[len(providerLines)-1]
+		visible := max(providerHeight-2, 0)
+		hidden := len(providerLines) - 1 - visible
+		providerLines = providerLines[:visible]
+		providerLines = append(providerLines, fmt.Sprintf("… %d more provider rows (enlarge terminal)", hidden))
+		if providerHeight > 1 {
+			providerLines = append(providerLines, explanation)
+		}
+	}
+	chartY := inner.Min.Y + headerHeight + providerHeight
+	frame.RenderWidget(
+		chat.NewParagraph(chat.RawText(strings.Join(providerLines, "\n"))),
+		uv.Rect(inner.Min.X, chartY-providerHeight, inner.Dx(), providerHeight),
+	)
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+1), dialog, barRows, form)
-	rowsY := chartY + barRows + ifCompact(1, 2)
-	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+ifCompact(2, 3)), 0))
+	rowsY := chartY + barRows + rowGap
+	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
 		frame.RenderWidget(chat.NewParagraph(chat.RawText("Loading usage…")).WithStyle(chat.Muted()), rowsArea)
@@ -327,7 +469,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
-			uv.Rect(inner.Min.X, inner.Min.Y+ifCompact(2, 4), inner.Dx(), 1),
+			uv.Rect(inner.Min.X, inner.Min.Y+headerHeight-1, inner.Dx(), 1),
 		)
 		var lines []chat.Line
 		var rowMap []*int
@@ -435,11 +577,6 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			)
 		}
 	}
-	hints := []string{
-		"Click a bar or ←/→ for an hour, Enter for all 24 · ░ unpriced models",
-		"Sub-agents included · profile filters turns · + partial · base rates",
-	}
-	shownHints := hints[ifCompact(1, 0):]
 	for row := range shownHints {
 		hint := shownHints[len(shownHints)-1-row]
 		frame.RenderWidget(

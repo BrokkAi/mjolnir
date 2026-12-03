@@ -165,7 +165,7 @@ const (
 	OpencodeVersion    = "2.2.7"
 	DshACPVersion      = "0.8.0"
 	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.11"
+	AntigravityVersion = "1.5.15"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -568,7 +568,7 @@ type HarnessPin struct {
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.11", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.15", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.26.0_muse-1.4.25-R9361.1", DisplayVersion: "muse-acp 0.26.0 + Muse Code 1.4.25-R9361.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:

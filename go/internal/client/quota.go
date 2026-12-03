@@ -44,6 +44,11 @@ func AntigravityPoolOfWindow(window *QuotaWindow) (AntigravityQuotaPool, bool) {
 	return core.AntigravityQuotaPoolOfScope(*window.ModelScope)
 }
 
+// WeeklyPeriodSeconds is the length of a weekly allowance, in seconds: the
+// longest stretch over which consumption of one weekly window is a single
+// cycle.
+const WeeklyPeriodSeconds int64 = 7 * 24 * 60 * 60
+
 // QuotaWindow is a quota window reported by a harness.
 type QuotaWindow struct {
 	Label            string `json:"label"`
@@ -69,6 +74,24 @@ func (w *QuotaWindow) AppliesToModel(model string) bool {
 	return w.ModelScope == nil || core.ModelMatchesScope(model, *w.ModelScope)
 }
 
+// IsWeeklyPeriod is whether this is an unscoped seven-day allowance. A
+// declared duration decides (exactly seven days, whatever the label); only a
+// window with no duration falls back on a week label, so a monthly or
+// model-scoped window is never read as a week.
+func (w *QuotaWindow) IsWeeklyPeriod() bool {
+	if w.ModelScope != nil {
+		return false
+	}
+	if w.DurationSeconds != nil {
+		return *w.DurationSeconds == WeeklyPeriodSeconds
+	}
+	switch asciiLowercase(w.Label) {
+	case "week", "weekly", "7d":
+		return true
+	}
+	return false
+}
+
 // IsWeeklyOrLonger is whether this allowance spans a week or longer,
 // including model-scoped labels.
 func (w *QuotaWindow) IsWeeklyOrLonger() bool {
@@ -79,7 +102,7 @@ func (w *QuotaWindow) IsWeeklyOrLonger() bool {
 		}
 	}
 	return isWeeklyQuotaWindow(label) ||
-		(w.DurationSeconds != nil && *w.DurationSeconds >= 7*24*60*60)
+		(w.DurationSeconds != nil && *w.DurationSeconds >= WeeklyPeriodSeconds)
 }
 
 // QuotaSnapshot is what the daemon publishes about quota. The daemon is the
@@ -389,7 +412,7 @@ func (q *ProfileQuota) FableWeeklyWindow() *QuotaWindow {
 	for i := range q.Windows {
 		window := &q.Windows[i]
 		if window.ModelScope != nil && *window.ModelScope == "fable" &&
-			window.DurationSeconds != nil && *window.DurationSeconds == 7*24*60*60 {
+			window.DurationSeconds != nil && *window.DurationSeconds == WeeklyPeriodSeconds {
 			return window
 		}
 	}

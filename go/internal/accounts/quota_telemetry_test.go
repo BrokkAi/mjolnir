@@ -371,3 +371,147 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 		t.Fatalf("placements %d", got)
 	}
 }
+
+func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing.T) {
+	const T = int64(1_000_000)
+	week := func(at int64, used uint8, reset *int64) client.ProfileQuota {
+		return telemetrySampleReport("p1", uint64(T+at), nil, &telemetryRemaining{remaining: 100 - used, reset: reset})
+	}
+	at := func(value int64) *int64 { return &value }
+	steady := at(T + 500_000)
+	history := []client.ProfileQuota{
+		week(0, 10, steady),
+		week(3600, 20, steady),
+		week(7200, 20, steady),
+		week(10_800, 30, steady),
+	}
+	type measured struct {
+		basisPoints uint64
+		partial     bool
+	}
+	// (basis points, partial), or nil
+	expect := func(history []client.ProfileQuota, since, until int64, want *measured) {
+		t.Helper()
+		got, ok := WeeklyConsumptionOver(history, T+since, T+until)
+		switch {
+		case want == nil && ok:
+			t.Fatalf("%d..%d measured %+v, want None", since, until, got)
+		case want != nil && (!ok || got.BasisPoints != want.basisPoints || got.Partial != want.partial):
+			t.Fatalf("%d..%d = (%+v, %v), want %+v", since, until, got, ok, *want)
+		}
+	}
+	some := func(points uint64, partial bool) *measured { return &measured{points, partial} }
+	// Half of the first 10-point step and half of the last: 10%, with every
+	// second of the span inside a measured interval.
+	expect(history, 1800, 9000, some(1000, false))
+	// A selected hour inside an idle interval measured no growth, not an
+	// unknown.
+	expect(history, 3600, 7200, some(0, false))
+	// Spans no probe pair covers are unknown, whichever side they fall on.
+	expect(history, -10_000, -5_000, nil)
+	expect(history, 20_000, 30_000, nil)
+	// A span running past either end of the readings measures what they
+	// cover and says it is partial: here the first and the last interval.
+	expect(history, -1800, 3600, some(1000, true))
+	expect(history, 9000, 20_000, some(500, true))
+	// A failed probe inside an interval carries no reading, so the interval
+	// spans it.
+	failed := telemetrySampleReport("p1", uint64(T+1800), nil, nil)
+	message := "provider down"
+	failed.Error = &message
+	failed.Windows = nil
+	bridged := []client.ProfileQuota{week(0, 10, steady), failed, week(3600, 20, steady)}
+	expect(bridged, 0, 3600, some(1000, false))
+
+	// The weekly window reset at T+3000: the 5-point reading at T+4000 was
+	// used after it, and the 90 before it is not attributable to any span.
+	reset := at(T + 3000)
+	afterReset := at(T + 3000 + 604_800)
+	crossing := []client.ProfileQuota{week(0, 90, reset), week(4000, 5, afterReset)}
+	expect(crossing, 0, 4000, some(500, true))
+	expect(crossing, 3500, 4000, some(250, false))
+	expect(crossing, 0, 3000, nil)
+	// A counter left standing after its own deadline is no reading: it
+	// cannot end an interval, so only the use before it is measured and the
+	// elapsed part of the span is partial; with nothing before it, nothing is
+	// measurable.
+	stale := []client.ProfileQuota{week(4000, 40, reset), week(8000, 5, afterReset)}
+	expect(stale, 4000, 8000, nil)
+	standing := []client.ProfileQuota{
+		week(0, 10, reset),
+		week(2000, 15, reset),
+		week(4000, 20, reset),
+	}
+	expect(standing, 0, 4000, some(500, true))
+	expect(standing, 3000, 4000, nil)
+	// Probes more than one weekly period apart hide whole cycles, so the
+	// interval between them is not interpolated.
+	weekS := client.WeeklyPeriodSeconds
+	far := at(T + 3*weekS)
+	apart := []client.ProfileQuota{week(0, 10, far), week(weekS+1, 40, far)}
+	expect(apart, 0, weekS+1, nil)
+	exactly := []client.ProfileQuota{week(0, 10, far), week(weekS, 40, far)}
+	expect(exactly, 0, weekS, some(3000, false))
+	// The report's span ends at an inclusive millisecond: a completed hour's
+	// last second counts, so a probe pair across the next hour's start still
+	// measures it.
+	hourMs := int64(3_600_000)
+	hourStartMs := telemetryDivEuclid(T*1000, hourMs)*hourMs + hourMs
+	since, until := weeklyUsageSpan(hourStartMs, hourStartMs+hourMs-1)
+	if since != hourStartMs/1000 || until != hourStartMs/1000+3600 {
+		t.Fatalf("span (%d, %d)", since, until)
+	}
+	lastSecond := []client.ProfileQuota{
+		telemetrySampleReport("p1", uint64(until-1), nil, &telemetryRemaining{remaining: 90, reset: steady}),
+		telemetrySampleReport("p1", uint64(until), nil, &telemetryRemaining{remaining: 80, reset: steady}),
+	}
+	if got, ok := WeeklyConsumptionOver(lastSecond, since, until); !ok || got.BasisPoints != 1000 || !got.Partial {
+		t.Fatalf("last second = (%+v, %v)", got, ok)
+	}
+
+	// A deadline that moved before it elapsed is provider jitter, and a fall
+	// in use with the same deadline is a top-up: neither is use.
+	jitter := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, at(T+500_900))}
+	expect(jitter, 0, 3600, nil)
+	topUp := []client.ProfileQuota{week(0, 20, steady), week(3600, 10, steady)}
+	expect(topUp, 0, 3600, nil)
+	// An unreadable interval beside a readable one leaves the span partial
+	// and keeps the readable part's use.
+	mixed := []client.ProfileQuota{
+		week(0, 10, steady),
+		week(3600, 20, at(T+500_900)),
+		week(7200, 25, at(T+500_900)),
+	}
+	expect(mixed, 0, 7200, some(500, true))
+
+	// Only the unscoped weekly allowance counts: a 5-hour window, a
+	// model-scoped weekly window or a month window is another allowance, and
+	// a probe carrying only those is no reading at the span's edge.
+	fiveHour := []client.ProfileQuota{
+		telemetrySampleReport("p1", uint64(T), &telemetryRemaining{remaining: 90, reset: steady}, nil),
+		telemetrySampleReport("p1", uint64(T+3600), &telemetryRemaining{remaining: 80, reset: steady}, nil),
+	}
+	expect(fiveHour, 0, 3600, nil)
+	for index := range fiveHour {
+		if HasWeeklyReading(&fiveHour[index]) {
+			t.Fatal("a 5-hour window read as weekly")
+		}
+	}
+	scoped := week(0, 10, steady)
+	fable := "fable"
+	scoped.Windows[0].ModelScope = &fable
+	if HasWeeklyReading(&scoped) {
+		t.Fatal("a model-scoped window read as weekly")
+	}
+	expect([]client.ProfileQuota{scoped, week(3600, 20, steady)}, 0, 3600, nil)
+	monthly := []client.ProfileQuota{week(0, 10, steady), week(3600, 20, steady)}
+	for index := range monthly {
+		monthly[index].Windows[0].Label = "Month"
+		monthly[index].Windows[0].DurationSeconds = nil
+	}
+	expect(monthly, 0, 3600, nil)
+	weekly := week(0, 10, steady)
+	if !HasWeeklyReading(&weekly) {
+		t.Fatal("a weekly window did not read as weekly")
+	}
+}

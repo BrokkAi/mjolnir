@@ -139,6 +139,14 @@ func historyChildNotIndexed(input string, pointer *childPointer) sessionLookup {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs child_not_indexed")
 }
 
+// historyFillEnded: sessionwiki's index resolve does not select
+// files.ended, leaving SessionRow.LastActive nil. Fill it by primary key when
+// absent so session headers and ambiguous-prefix diagnostics show real end
+// times.
+func historyFillEnded(conn store.Queryer, row *brokksessionwiki.SessionRow) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs fill_ended")
+}
+
 // historyResolveLookup is Rust's `resolve_lookup`: resolve id (a Mjolnir id
 // or prefix, or a native UUID) to one visible indexed session. A sub-agent
 // never resolves, and a child id never hides a top-level session: children
@@ -151,6 +159,13 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 // an error saying what to do instead.
 func historyResolve(conn store.Queryer, id string, visibility *queryVisibility) (*brokksessionwiki.SessionRow, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs resolve")
+}
+
+// historySubstituteSelf replaces the "self" alias with the calling
+// session's id. False means the alias was used with no calling session to
+// stand for.
+func historySubstituteSelf(input string, callerSessionID *string) (string, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs substitute_self")
 }
 
 // historyLimit is Rust's `limit`: a page size within 1..=100.
@@ -191,8 +206,61 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs run_query")
 }
 
-// historyReadPage is Rust's `read_page`: one page of a session's messages
-// within count messages and chars characters. role nil reads every role.
-func historyReadPage(sessionID string, messages []indexedMessage, start int, offset int, role *string, count int, chars int) any {
+// historyPageRequest is what one read_session page asks for, after
+// validation and clamping (Rust's PageRequest).
+type historyPageRequest struct {
+	start  int
+	offset int
+	role   *string
+	count  int
+	chars  int
+	// backward: tail, or before was given: page backward from before (or
+	// the end).
+	backward   bool
+	before     *int
+	perMessage *int
+}
+
+// historyMatchesRole is the single owner of what a role filter admits;
+// "dialogue" is user plus assistant.
+func historyMatchesRole(filter *string, messageRole string) bool {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs matches_role")
+}
+
+// historyTakeMessage slices one message and describes it. next_offset
+// appears only when cut.
+func historyTakeMessage(message *indexedMessage, skip int, take int) (any, messageExcerpt) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs take_message")
+}
+
+// historySessionResponse is the page envelope: a redacted session header
+// plus the page and its cursors.
+func historySessionResponse(row *brokksessionwiki.SessionRow, totalMessages int, messages []any, next any, earlier any) any {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs session_response")
+}
+
+// historyReadPage is Rust's `read_page`: one page of a session's messages.
+func historyReadPage(row *brokksessionwiki.SessionRow, messages []indexedMessage, request *historyPageRequest) any {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs read_page")
+}
+
+// historyPageParts is a page, its forward cursor and its earlier cursor
+// (Rust's PageParts).
+type historyPageParts struct {
+	page    []any
+	next    any
+	earlier any
+}
+
+// historyBackwardPage is the newest matching messages before before (or the
+// end), in order.
+func historyBackwardPage(matching []*indexedMessage, request *historyPageRequest, cap *int) historyPageParts {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs backward_page")
+}
+
+// historyForwardPage is the matching messages from start, stopping on
+// whole-message boundaries when skimming and inside the first oversized
+// message otherwise.
+func historyForwardPage(matching []*indexedMessage, request *historyPageRequest, cap *int) historyPageParts {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs forward_page")
 }

@@ -20,6 +20,12 @@ const QueryTimeout = 60 * time.Second
 const MaxPending = 8
 const MaxResponseBytes = 1024 * 1024
 
+// SelfSessionAlias is the caller-relative session spelling accepted by
+// search_history and read_session.
+const SelfSessionAlias = "self"
+
+func IsSelfAlias(id string) bool { return id == SelfSessionAlias }
+
 func PageDefault() uint64 { return 20 }
 func TextDefault() uint64 { return 16_000 }
 
@@ -57,6 +63,11 @@ type HistoryQuerySearchSessions struct {
 	Limit uint64 `json:"limit" serde:"default"`
 }
 
+// HistoryQueryGetSessionBrief is no longer advertised by mj-memory, but
+// older active workers can still send it inside HistoryRequests, where
+// deny_unknown_fields would fail the entire poll if it were deleted. Delete
+// once RelayMinProtocolVersion >= RelayReadSessionV2Protocol (the floor is
+// currently 1, so this is effectively permanent).
 type HistoryQueryGetSessionBrief struct {
 	SessionID string `json:"session_id"`
 	MaxChars  uint64 `json:"max_chars" serde:"default"`
@@ -73,6 +84,9 @@ type HistoryQuerySearchSession struct {
 	MaxChars  uint64 `json:"max_chars" serde:"default"`
 }
 
+// HistoryQueryReadSession: Tail, Before, MaxMessageChars, role "dialogue"
+// and "self" need RelayReadSessionV2Protocol; the new fields are omitted
+// from the wire when unset so plain reads still reach older controllers.
 type HistoryQueryReadSession struct {
 	SessionID string  `json:"session_id"`
 	Start     uint64  `json:"start" serde:"default"`
@@ -80,6 +94,13 @@ type HistoryQueryReadSession struct {
 	Role      *string `json:"role"`
 	Limit     uint64  `json:"limit" serde:"default"`
 	MaxChars  uint64  `json:"max_chars" serde:"default"`
+	// Tail reads the last page, chronologically.
+	Tail bool `json:"tail,omitempty" serde:"default"`
+	// Before reads the page that ends before this message index
+	// (exclusive).
+	Before *uint64 `json:"before,omitempty" serde:"default"`
+	// MaxMessageChars is a per-message character cap; zero means no cap.
+	MaxMessageChars *uint64 `json:"max_message_chars,omitempty" serde:"default"`
 }
 
 func (HistoryQuerySearchHistory) isHistoryQuery()   {}
@@ -257,8 +278,10 @@ func (q HistoryQuerySearchHistory) Validate() error {
 	if err := historyValidateQuery(q.Query); err != nil {
 		return err
 	}
-	if q.Role != nil && *q.Role != "user" && *q.Role != "assistant" && *q.Role != "tool" {
-		return errors.New("role must be user, assistant, or tool")
+	if q.Role != nil {
+		if err := historyEnsureRole(*q.Role); err != nil {
+			return err
+		}
 	}
 	if q.Order != nil && *q.Order != "newest" && *q.Order != "oldest" {
 		return errors.New("order must be newest or oldest")
@@ -290,10 +313,49 @@ func (q HistoryQuerySearchSession) Validate() error {
 }
 
 func (q HistoryQueryReadSession) Validate() error {
-	if q.Role != nil && *q.Role != "user" && *q.Role != "assistant" && *q.Role != "tool" {
-		return errors.New("role must be user, assistant, or tool")
+	if q.Role != nil {
+		if err := historyEnsureRole(*q.Role); err != nil {
+			return err
+		}
+	}
+	if q.Tail || q.Before != nil {
+		if q.Start != 0 {
+			return errors.New("tail/before cannot be combined with start")
+		}
+		if q.Offset != 0 {
+			return errors.New("tail/before cannot be combined with offset")
+		}
 	}
 	return nil
+}
+
+// HistoryQueryProtocolRequirement is the lowest relay protocol that
+// understands query, and the feature name to report when the connected
+// controller is older. The controller gate and the worker's local failure
+// both ask here.
+func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
+	switch query := query.(type) {
+	case HistoryQuerySearchHistory:
+		if query.Role != nil && *query.Role == "dialogue" {
+			return RelayReadSessionV2Protocol, `search_history with role="dialogue"`
+		}
+		return RelaySearchHistoryProtocol, "search_history"
+	case HistoryQueryReadSession:
+		if query.Tail || query.Before != nil || query.MaxMessageChars != nil ||
+			(query.Role != nil && *query.Role == "dialogue") || IsSelfAlias(query.SessionID) {
+			return RelayReadSessionV2Protocol, "read_session (tail/before/dialogue/max_message_chars/self)"
+		}
+		return 16, "read_session"
+	}
+	return 16, "history query"
+}
+
+func historyEnsureRole(role string) error {
+	switch role {
+	case "user", "assistant", "tool", "dialogue":
+		return nil
+	}
+	return errors.New("role must be user, assistant, tool, or dialogue")
 }
 
 // HistoryRequest is one queued history query. Unknown members are
