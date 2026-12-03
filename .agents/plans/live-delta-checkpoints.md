@@ -237,6 +237,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - "detecting a terminated instance through the AWS API is a follow-up" (now in scope as classification)
 
 
+- Decision: mirror generations use the existing checkpoint collection's artifact paths and semantics for native files, the Codex goal store, attachments, reports and project memory (`mj-checkpoint/src/checkpoint/capture.rs` around lines 1445–1515), and restore relocates them with the existing code. There is no separate `launch/` namespace. The session's launch record is the Git ref `mj/sessions/<session-id>/launch`, carried in the Git capture's refs. The worker's own `launch.json` is not checkpoint state; provisioning recreates it.
+  Rationale: one naming scheme shared with archive restore (raised by the handlers slice).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
@@ -277,7 +281,7 @@ Milestone 1, live Git capture. In `mj-checkpoint/src/snapshot.rs`, add a live mo
 
 Milestone 2, mirror and sync:
 - **Store:** add `session_mirrors` as a compatible revision.
-- **Mirror directory:** `session-mirrors/<session-id>/<unique build id>/`, holding `fields.json` (the five worker fields and S), `native/` (relative to the harness home), `launch/` (launch record, Codex goal database backup, attachments, reports, project memory) and `git/` (metadata JSON and pack), plus `manifest.json` (every file's length and hash, S, Git notices, the trigger). With append-offset, append-only native files live in one tree, appended in place. The manifest records the published lengths, and whole-file replacements use content-addressed names.
+- **Mirror directory:** `session-mirrors/<session-id>/<unique build id>/`, holding `fields.json` (the five worker fields and S), artifact files under the existing checkpoint collection's artifact paths (native session files, the Codex goal store, attachments, reports and project memory, exactly as `mj-checkpoint/src/checkpoint/capture.rs` around lines 1445–1515 names them) and `git/` (metadata JSON and pack), plus `manifest.json` (every file's length and hash, S, Git notices, the trigger). With append-offset, append-only native files live in one tree, appended in place. The manifest records the published lengths, and whole-file replacements use content-addressed names.
 - **Worker side:** a new relay request `PrepareSync`, handled off the relay lock like deferred Attach, writes the five fields with S (read under the worker's own relay lock, without pausing dispatch), SQLite backups and the Git capture into `<worker root>/sync-staging/`. For each selected native file it returns the identity (inode, size, prefix hash) the append-offset protocol needs. `ReadSyncRange` serves byte ranges on the bulk relay connection, which already exists so that prompts and cancels aren't blocked, sized under the 8 MiB frame. `ReleaseSync` clears staging.
 - **Triggers:** extend the session actor's serialized task with sync triggers (turn-settled, the worker's post-tool-call ref-change report, attach, spot notice, suspend), coalescing into one rerun.
 - **Daemon side:** after transfer, the daemon fsyncs and commits the row.
