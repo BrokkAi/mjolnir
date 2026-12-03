@@ -136,6 +136,9 @@ pub(super) async fn get_session(
         (session, record.execution_enforcement)
     };
     if let Ok(backend) = backend(&state) {
+        session.live_checkpoint_published_at = backend
+            .live_checkpoint_published_at(session_id.clone())
+            .await?;
         session.profile_login_error = backend.profile_login_errors()?.remove(&session.profile_id);
         if let Some(turn) = backend.turn_state(session_id.clone()).await? {
             session.last_turn_diagnostic = turn

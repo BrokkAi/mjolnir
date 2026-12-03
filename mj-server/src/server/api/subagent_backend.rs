@@ -23,6 +23,13 @@ impl UploadBody {
 /// The daemon's implementation lives in `server_runtime::api`; route tests
 /// supply a fake.
 pub trait SubagentBackend: Send + Sync {
+    fn live_checkpoint_published_at(
+        &self,
+        _session_id: String,
+    ) -> BoxFuture<'_, AnyResult<Option<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn dashboard_backend(&self) -> Option<Arc<dyn DashboardBackend>> {
         None
     }

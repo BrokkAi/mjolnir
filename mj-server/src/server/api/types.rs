@@ -112,6 +112,9 @@ pub struct DiffOptions {
 /// needs something new.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiSession {
+    /// Time at which the daemon published the latest live checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_checkpoint_published_at: Option<String>,
     #[serde(default)]
     pub attention: mj_core::attention::SessionAttention,
     /// Tasks currently observed by the daemon, including their stop capability.
@@ -203,6 +206,7 @@ pub struct ApiSession {
 impl From<&ViewerSession> for ApiSession {
     fn from(session: &ViewerSession) -> Self {
         Self {
+            live_checkpoint_published_at: None,
             attention: session.attention,
             background_tasks: session.background_tasks.clone(),
             assessment: None,
