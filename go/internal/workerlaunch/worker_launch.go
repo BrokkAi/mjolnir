@@ -258,7 +258,11 @@ func ReconnectCommand(config *core.Config, state *core.StateState, sessionID str
 	if session == nil {
 		return core.CommandSpec{}, fmt.Errorf("unknown session %s", sessionID)
 	}
-	if err := session.ValidateConfiguration(config); err != nil {
+	checkout, err := state.Checkout(sessionID)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	if err := session.ValidateConfigurationIn(checkout, config); err != nil {
 		return core.CommandSpec{}, err
 	}
 	if session.Target == nil {

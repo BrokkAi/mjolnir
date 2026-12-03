@@ -1702,6 +1702,19 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	if environment.Valid || profile != "reviewer" {
 		t.Fatalf("(%v, %q), want (None, \"reviewer\")", environment, profile)
 	}
+	// The store held sessions, so the daemon repairs its recorded runtimes
+	// once; a store created at this revision has nothing to repair.
+	pending := func(connection Queryer) int64 {
+		t.Helper()
+		return schemaTestInt(t, connection, "SELECT count(*) FROM target_secret_scrub_pending")
+	}
+	if got := pending(upgraded); got != 1 {
+		t.Fatalf("%d pending scrubs after the upgrade", got)
+	}
+	fresh := schemaTestWriter(t, filepath.Join(directory, "fresh.sqlite3"))
+	if got := pending(fresh); got != 0 {
+		t.Fatalf("%d pending scrubs in a new store", got)
+	}
 	if !schemaTestLoadState(t, path).Subagents.ContainsKey(child.ID) {
 		t.Fatal("the reviewer's record no longer loads")
 	}
@@ -1919,6 +1932,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 157 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS target_secret_scrub_pending;")
+	}
 	if version < 156 {
 		for _, column := range []string{"region", "aws_profile"} {
 			schemaTestExecWhenColumn(t, connection, "ec2_move_grants", column,

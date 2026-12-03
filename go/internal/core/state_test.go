@@ -2115,3 +2115,64 @@ func TestTargetRuntimeRecordsSecretReferencesAndResolvesThemOnlyPerLaunch(t *tes
 		t.Fatalf("%v", legacy.EnvironmentReferences)
 	}
 }
+
+// A sub-agent records no checkout of its own: it works in its owner's.
+// Strict validation must judge it by that checkout, not demand a configured
+// bundle for a parent that is a plain project directory.
+func TestStrictValidationJudgesABorrowedSubAgentByItsOwnersCheckout(t *testing.T) {
+	config := stateSampleConfig()
+	clear(config.Bundles)
+	parent := stateCheckoutSession("raw-parent")
+	parent.Project = nil
+	parent.ProjectDirectory = stateStr("/work/plain-directory")
+	child := stateCheckoutSession("raw-child")
+	child.Project = nil
+	child.ProjectDirectory = nil
+	state := NewStateState()
+	state.Sessions.Insert(parent.ID, parent)
+	state.Sessions.Insert(child.ID, child)
+	state.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state.EnvironmentOwners.Insert(child.ID, parent.ID)
+	state.Subagents.Insert(child.ID, SubagentMetadata{
+		Kind:             SubagentKindWorker,
+		ChildSessionID:   child.ID,
+		ParentSessionID:  parent.ID,
+		TaskName:         "Borrow checkout",
+		ProfileID:        child.LastProfile,
+		Model:            nil,
+		Effort:           nil,
+		WorkingDirectory: "",
+		RequestKey:       "request",
+		CreatedAt:        child.CreatedAt,
+		NoticedTurn:      nil,
+		HandbackTool:     false,
+		Orchestrator:     false,
+		ReportedFinish:   nil,
+	})
+	if err := state.ValidateAgainstConfig(&config); err != nil {
+		t.Fatal(err)
+	}
+	// The record alone cannot name the borrowed checkout.
+	if _, ok := child.ConfigurationIssue(&config); !ok {
+		t.Fatal("the record alone reported no configuration issue")
+	}
+}
+
+func TestAManagedCheckoutDirectoryKeepsPosixSeparators(t *testing.T) {
+	worktree := ManagedWorktree{
+		Kind:                   ManagedCheckoutKindClone,
+		SourceProjectDirectory: "/srv/repo/packages/app",
+		SourceRepository:       "/srv/repo",
+		WorktreeRoot:           "/srv/repo/.mj/clones/s1",
+		Branch:                 "main",
+		Target:                 ManagedWorktreeTargetSsh{Destination: "dev@example.test", SSHArgs: []string{}},
+		BaseCommit:             nil,
+	}
+	directory, ok := worktree.CheckoutDirectory()
+	if !ok {
+		t.Fatal("no checkout directory")
+	}
+	if got := Text(directory); got != "/srv/repo/.mj/clones/s1/packages/app" {
+		t.Fatalf("checkout directory %q", got)
+	}
+}

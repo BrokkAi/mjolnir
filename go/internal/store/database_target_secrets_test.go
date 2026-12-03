@@ -83,6 +83,36 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	if _, err := connection.Exec("UPDATE environments SET placement_json=?1 WHERE owner_session_id='scrubbed'", string(encodedPlacement)); err != nil {
 		t.Fatal(err)
 	}
+	// A lease keeps the target it was created on: a Move's retained source
+	// still holds the old target's runtime while its session moved on.
+	oldTargetRuntime, err := json.Marshal(targetSecretsRuntime([2]string{"API_KEY", "old-target-literal"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec(`INSERT INTO environment_workers(lease_id, environment_id, worker_session_id, kind, host, resource_id, target_template_id, runtime_json)
+                 SELECT 'retained-source', environment_id, worker_session_id, kind, host, resource_id, 'old-target', ?1
+                   FROM environment_workers WHERE worker_session_id='scrubbed' LIMIT 1`, string(oldTargetRuntime)); err != nil {
+		t.Fatal(err)
+	}
+	// A store created at this revision has nothing to repair; one upgraded
+	// from an earlier revision is marked by the migration.
+	pending := func() int64 {
+		t.Helper()
+		var count int64
+		if err := connection.QueryRow("SELECT count(*) FROM target_secret_scrub_pending").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if got := pending(); got != 0 {
+		t.Fatalf("%d pending scrubs in a new store", got)
+	}
+	if changed, err := scrubResolvedTargetSecretsIn(connection, &TargetEnvironmentReferences{}); err != nil || changed != 0 {
+		t.Fatalf("(%d, %v)", changed, err)
+	}
+	if _, err := connection.Exec("INSERT INTO target_secret_scrub_pending(singleton) VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
 	templates := TargetEnvironmentReferences{
 		byTarget: map[string]map[string]core.EnvironmentValue{
 			"sandbox": {"API_KEY": core.EnvironmentValueFromSecret{Value: "stored"}},
@@ -96,6 +126,16 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	// The session row, its environment, and its worker lease.
 	if changed != 3 {
 		t.Fatalf("changed %d rows", changed)
+	}
+	if got := pending(); got != 0 {
+		t.Fatalf("the repair runs once: %d pending", got)
+	}
+	var retained string
+	if err := connection.QueryRow("SELECT runtime_json FROM environment_workers WHERE lease_id='retained-source'").Scan(&retained); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(retained, "old-target-literal") {
+		t.Fatal(retained)
 	}
 	var reference core.EnvironmentValue = core.EnvironmentValueFromSecret{Value: "stored"}
 	scrubbed, err := loadSessionWith(connection, "scrubbed")
@@ -151,6 +191,31 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	}
 	if again != 0 {
 		t.Fatalf("a second scrub changed %d rows", again)
+	}
+	// A literal recorded after the upgrade stays a literal when its target's
+	// configuration later makes that key a reference.
+	later := TestSession("later", "project")
+	later.TargetTemplateID = "sandbox"
+	laterRuntime := targetSecretsRuntime([2]string{"API_KEY", "plain"})
+	later.TargetRuntime = &laterRuntime
+	if err := SaveSessionTo(path, &later); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := scrubResolvedTargetSecretsIn(connection, &templates); err != nil || changed != 0 {
+		t.Fatalf("(%d, %v)", changed, err)
+	}
+	kept, err := loadSessionWith(connection, "later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept == nil {
+		t.Fatal("the later session is missing")
+	}
+	if value := kept.TargetRuntime.Environment["API_KEY"]; value != "plain" {
+		t.Fatalf("API_KEY became %q", value)
+	}
+	if len(kept.TargetRuntime.EnvironmentReferences) != 0 {
+		t.Fatalf("%v", kept.TargetRuntime.EnvironmentReferences)
 	}
 	// A key another target gives a plain value is never guessed at for a
 	// runtime that does not name its target.

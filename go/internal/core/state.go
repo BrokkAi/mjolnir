@@ -2087,7 +2087,7 @@ func (w *ManagedWorktree) CheckoutDirectory() (string, bool) {
 	if runtime.GOOS == "windows" {
 		separator = `\`
 	}
-	return rustPathPush(w.WorktreeRoot, strings.Join(relative, separator)), true
+	return Join(w.WorktreeRoot, strings.Join(relative, separator)), true
 }
 
 func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *string) error {
@@ -4612,8 +4612,8 @@ func (s *StateState) ValidateAgainstConfig(config *Config) error {
 		return err
 	}
 	for session := range s.Sessions.Values() {
-		if err := session.ValidateConfiguration(config); err != nil {
-			return err
+		if issue, ok := s.ConfigurationIssue(session, config); ok {
+			return RefusalPrecondition(issue)
 		}
 	}
 	return nil

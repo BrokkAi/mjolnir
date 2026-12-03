@@ -7,7 +7,12 @@
 // `environment`, and the database cannot tell which values were secrets.
 // The configuration can: this rewrites each recorded runtime so that every
 // key the session's target now defines as a reference becomes that reference.
-// It is idempotent, so it runs at every daemon start.
+// Revision 157 marks a store upgraded from an earlier revision in
+// `target_secret_scrub_pending`; the first daemon start rewrites it and
+// clears the mark in the same transaction. A later start does nothing, so a
+// literal a session recorded after the upgrade is never mistaken for a legacy
+// secret when its target's configuration later turns that key into a
+// reference.
 //
 // The JSON is rewritten as a serde_json::Value with preserve_order: members
 // keep their order, a removed member is swap-removed, and a new member goes
@@ -357,8 +362,9 @@ var targetSecretsCopies = [4]runtimeCopies{
 		idColumn:   "lease_id",
 		jsonColumn: "runtime_json",
 		locations:  []runtimeLocation{{"", nil}},
-		rowTemplate: `(SELECT target_template_id FROM sessions
-                         WHERE sessions.session_id=environment_workers.worker_session_id)`,
+		// A lease keeps the target it was created on, which differs from its
+		// session's current target for a Move's retained source.
+		rowTemplate: "target_template_id",
 	},
 }
 
@@ -367,21 +373,36 @@ var targetSecretsCopies = [4]runtimeCopies{
 // returns the rows changed.
 func ScrubResolvedTargetSecrets(config *core.Config) (int, error) {
 	references := TargetEnvironmentReferencesFromConfig(config)
-	if len(references.byTarget) == 0 {
-		return 0, nil
-	}
 	return submitDatabaseWrite("scrub_resolved_target_secrets", func(connection *Connection) (int, error) {
 		return scrubResolvedTargetSecretsIn(connection, &references)
 	})
 }
 
 func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvironmentReferences) (int, error) {
-	withoutATarget := references.withoutATarget()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	var pending bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM target_secret_scrub_pending WHERE singleton=1)").Scan(&pending); err != nil {
+		return 0, err
+	}
+	if !pending {
+		return 0, nil
+	}
+	if len(references.byTarget) == 0 {
+		// Nothing is configured as a reference, so no recorded value can be
+		// one; the repair is complete and must not run against later config.
+		if _, err := tx.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	withoutATarget := references.withoutATarget()
 	changed := 0
 	type sessionRow struct{ sessionID, template, json string }
 	sessions, err := valuesQueryMap(tx, `SELECT session_id, target_template_id, target_runtime_json FROM sessions
@@ -458,6 +479,9 @@ func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvi
 				changed++
 			}
 		}
+	}
+	if _, err := tx.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
