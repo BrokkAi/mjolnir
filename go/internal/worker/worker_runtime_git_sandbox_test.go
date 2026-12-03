@@ -483,6 +483,65 @@ func TestARootThatIsASymlinkIsResolvedWhereItLeads(t *testing.T) {
 	}
 }
 
+func TestClaudeProtectsPreservedOwnerRootsTheChildDoesNotWorkIn(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	unrelated := filepath.Join(repositories.base, "unrelated")
+	if err := os.Mkdir(unrelated, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(repositories.base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	// The child works outside any repository; its owner's clone is only an
+	// additional directory to Claude, writable and unprotected.
+	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+		approvedRoots: []string{unrelated, repositories.clone},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	filesystem := gitSandboxClaudeSettings(t, home)["sandbox"].(map[string]any)["filesystem"].(map[string]any)
+	deny := gitSandboxClaudeDenials(t, home)
+	for _, name := range []string{"hooks", "config", "config.lock", "config.worktree", "modules"} {
+		if protected := filepath.Join(gitDir, name); !slices.Contains(deny, protected) {
+			t.Fatalf("denyWrite %q lacks %s", deny, protected)
+		}
+	}
+	linked := filepath.Join(gitDir, "worktrees/linked")
+	for _, name := range []string{"config.worktree", "commondir", "gitdir"} {
+		if protected := filepath.Join(linked, name); !slices.Contains(deny, protected) {
+			t.Fatalf("denyWrite %q lacks %s", deny, protected)
+		}
+	}
+	// Nothing is granted: the child does not work in that repository.
+	if _, ok := filesystem["allowWrite"]; ok {
+		t.Fatalf("allowWrite %v", filesystem["allowWrite"])
+	}
+}
+
+func TestAMalformedGrantRecordIsAnErrorThatLeavesTheSettingsAlone(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	root := filepath.Join(repositories.base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	settings := []byte("{\"sandbox\": {\"enabled\": true}}\n")
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), settings, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, claudeGrantsFile), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals,
+		gitSandboxTestSandbox([]string{repositories.worktree}, nil))
+
+	if err == nil || !strings.Contains(err.Error(), "parse sandbox grant record") {
+		t.Fatalf("error %v", err)
+	}
+	if after, readErr := os.ReadFile(filepath.Join(home, "settings.json")); readErr != nil || string(after) != string(settings) {
+		t.Fatalf("settings %q (%v)", after, readErr)
+	}
+}
+
 func TestCodexProfileKeepsAPersonsNetworkRefusal(t *testing.T) {
 	network := func(sandboxWorkspaceWrite string) bool {
 		t.Helper()

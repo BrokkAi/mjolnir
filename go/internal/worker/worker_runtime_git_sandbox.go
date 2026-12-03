@@ -224,7 +224,13 @@ func (g *gitAccess) denyModules(modules string, deny *[]string) {
 // claudeDenials is the Claude `denyWrite` entries: hooks and configuration
 // everywhere, and the siblings of a worktree-only session whole (Claude
 // grants the common directory, so its own children are carved back out).
-func (g *gitAccess) claudeDenials() []string {
+//
+// granted is whether Claude is also granted these common directories. Roots
+// that are only preserved for a borrowed child are writable to Claude as
+// additional directories, with nothing granted by Mjolnir and no native
+// hooks or configuration protection, so their siblings are protected file
+// by file.
+func (g *gitAccess) claudeDenials(granted bool) []string {
 	var deny []string
 	for _, commonDir := range g.commonDirs() {
 		for _, name := range []string{"hooks", "config", "config.lock", "config.worktree"} {
@@ -232,12 +238,12 @@ func (g *gitAccess) claudeDenials() []string {
 		}
 		g.denyModules(filepath.Join(commonDir, "modules"), &deny)
 		for _, other := range siblingWorktrees(commonDir, g.own) {
-			if slices.Contains(g.clones, commonDir) {
+			if granted && !slices.Contains(g.clones, commonDir) {
+				deny = gitSandboxSetInsert(deny, other)
+			} else {
 				for _, name := range []string{"config.worktree", "commondir", "gitdir"} {
 					deny = gitSandboxSetInsert(deny, filepath.Join(other, name))
 				}
-			} else {
-				deny = gitSandboxSetInsert(deny, other)
 			}
 		}
 	}
@@ -647,21 +653,47 @@ func (g claudeGrants) MarshalJSON() ([]byte, error) {
 	}{allow, deny})
 }
 
+// UnmarshalJSON is serde's derived decoding with `#[serde(default)]`
+// fields: an object whose exactly named `allowWrite` and `denyWrite` are
+// arrays of strings when present, other keys ignored. A malformed record is
+// an error, since it names what Mjolnir may remove.
 func (g *claudeGrants) UnmarshalJSON(data []byte) error {
-	var wire struct {
-		AllowWrite *[]string `json:"allowWrite"`
-		DenyWrite  *[]string `json:"denyWrite"`
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	value, err := jsonvalue.Parse(data)
+	if err != nil {
 		return err
 	}
-	*g = claudeGrants{}
-	if wire.AllowWrite != nil {
-		g.allowWrite = claudeGrantsUnion(*wire.AllowWrite, nil)
+	object, ok := value.(jsonvalue.Object)
+	if !ok {
+		return errors.New("invalid type: expected struct ClaudeGrants")
 	}
-	if wire.DenyWrite != nil {
-		g.denyWrite = claudeGrantsUnion(*wire.DenyWrite, nil)
+	field := func(name string) ([]string, error) {
+		raw, ok := object.Get(name)
+		if !ok {
+			return nil, nil
+		}
+		entries, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%s: invalid type: expected a sequence", name)
+		}
+		texts := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			text, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: invalid type: expected a string", name)
+			}
+			texts = append(texts, text)
+		}
+		return claudeGrantsUnion(texts, nil), nil
 	}
+	allowWrite, err := field("allowWrite")
+	if err != nil {
+		return err
+	}
+	denyWrite, err := field("denyWrite")
+	if err != nil {
+		return err
+	}
+	*g = claudeGrants{allowWrite: allowWrite, denyWrite: denyWrite}
 	return nil
 }
 
@@ -687,9 +719,10 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 	var previous claudeGrants
 	switch body, err := os.ReadFile(grantsPath); {
 	case err == nil:
+		// An unreadable record is an error: it names what Mjolnir may
+		// remove.
 		if err := json.Unmarshal(body, &previous); err != nil {
-			slog.Warn("ignoring unreadable sandbox grant record", "path", grantsPath, "error", err)
-			previous = claudeGrants{}
+			return fmt.Errorf("parse sandbox grant record %s: %w", grantsPath, err)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
@@ -704,7 +737,25 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 			}
 		}
 		access := newGitAccess(targets)
-		for _, path := range access.claudeDenials() {
+		for _, path := range access.claudeDenials(true) {
+			desired.denyWrite = claudeGrantsInsert(desired.denyWrite, path)
+		}
+		// Owner roots kept for a borrowed child are additional directories
+		// to Claude whether or not it works in them. Their hooks and
+		// configuration need the protection a working directory has,
+		// though nothing more is granted.
+		var covered []string
+		for _, target := range targets {
+			covered = append(covered, target.commonDir)
+		}
+		var preserved []gitSandboxTarget
+		for _, target := range resolveGitSandboxTargets(sandbox.approvedRoots, sandbox.approvedRoots) {
+			if !slices.Contains(covered, target.commonDir) {
+				preserved = append(preserved, target)
+			}
+		}
+		preservedAccess := newGitAccess(preserved)
+		for _, path := range preservedAccess.claudeDenials(false) {
 			desired.denyWrite = claudeGrantsInsert(desired.denyWrite, path)
 		}
 	}
