@@ -2698,8 +2698,15 @@ type SessionRecord struct {
 	// MachineID is the configured machine this placement runs on, stored
 	// beside the placement (`session_targets.machine_id`) and nowhere else.
 	// nil means unknown: a row written before machines were recorded whose
-	// template is gone. A Move snapshot carries it with the locator.
-	MachineID            *MachineID `json:"machine_id,omitempty"`
+	// template is gone.
+	//
+	// Not serialized: SessionRecord is sent to clients, and clients one
+	// release older reject unknown fields, so a new field would break an
+	// attached terminal across a daemon upgrade. A record restored from a
+	// JSON snapshot (a Move's `recovery_session`) therefore saves nil until
+	// the next daemon load fills the column again where the placement proves
+	// its machine.
+	MachineID            *MachineID `json:"-"`
 	NativeSessionID      *string    `json:"native_session_id,omitempty"`
 	ACPSessionTitle      *string    `json:"acp_session_title,omitempty"`
 	SessionTitleOverride *string    `json:"session_title_override,omitempty"`

@@ -266,8 +266,10 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 		if locatorHost == nil || *locatorHost != machine.SSH.Host {
 			return false
 		}
+		// Without recorded access settings only the host name is known,
+		// which cannot tell users or ports on one host apart.
 		if runtime == nil {
-			return true
+			return false
 		}
 		recorded, ok := runtime.Connection.(TargetConnectionSsh)
 		return ok && sameSSHPlace(recorded.SSH, machine.SSH)
