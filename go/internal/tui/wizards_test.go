@@ -1838,8 +1838,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 		t.Fatal("a profile row can advance")
 	}
 	wzProvider(t, dashboard, nil)
-	if id, ok := dashboard.newWizardProfileID(newWizard(dashboard).profile); !ok || id != "claude-1" {
-		t.Fatalf("profile %q (%t), want claude-1", id, ok)
+	if got := newWizard(dashboard).profile; got != profileChoiceProfile("claude-1") {
+		t.Fatalf("profile %+v, want claude-1", got)
 	}
 	readyKey(dashboard, key(tea.KeyLeft))
 	wzProvider(t, dashboard, core.QuotaProviderAnthropic{})
@@ -1896,6 +1896,187 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	}
 }
 
+// resolveProviderToTargetPage opens the wizard, has the daemon "resolve"
+// provider to profileID, and leaves the draft on the target page with that
+// provider's pick.
+func resolveProviderToTargetPage(t *testing.T, dashboard *DashboardState, provider core.QuotaProvider, profileID string) {
+	t.Helper()
+	readyOpenNewWizard(dashboard)
+	mode, ok := dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	dashboard.mode = ModeDashboard{}
+	wizard := mode.NewWizard
+	wizard.step = WizardStepProfile
+	wizard.focusedProvider = provider
+	wizard.profileSelectionRequest = nil
+	if _, ok := dashboard.advanceNewWizard(wizard).(DashboardActionSelectProviderProfile); !ok {
+		t.Fatal("select")
+	}
+	generation := wizard.profileSelectionRequest.Generation
+	dashboard.ApplyProviderProfileSelection(generation, profileID, nil)
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+}
+
+// requestTargetPageCheck asks the daemon to check the target page's profile
+// and target.
+func requestTargetPageCheck(t *testing.T, dashboard *DashboardState) (uint64, string) {
+	t.Helper()
+	mode, ok := dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	dashboard.mode = ModeDashboard{}
+	selection, ok := dashboard.advanceNewWizard(mode.NewWizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("target check")
+	}
+	if selection.Request.TargetTemplateID == nil {
+		t.Fatal("the target check names its target")
+	}
+	return selection.Generation, *selection.Request.TargetTemplateID
+}
+
+func TestAConfigReloadKeepsTheResolvedProfileHighlightedWhenProfilesAreInsertedBeforeIt(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")
+	reloaded := *dashboard.config.Get()
+	reloaded.Profiles = maps.Clone(reloaded.Profiles)
+	for _, id := range []string{"aaa-claude", "aab-claude"} {
+		reloaded.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/"+id)
+	}
+	dashboard.SetConfig(reloaded)
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+	pressBack(t, dashboard)
+	if step := newWizard(dashboard).step; step != WizardStepProfile {
+		t.Fatalf("step %v, want Profile", step)
+	}
+	newWizard(dashboard).expandedProviders[core.QuotaProviderAnthropic{}] = struct{}{}
+	wizard := newWizard(dashboard)
+	items := newWizardProfileItems(dashboard, wizard.effectiveExpandedProviders(dashboard))
+	selected := wizard.ProfileListSelected(dashboard)
+	if selected < 0 || selected >= len(items) {
+		t.Fatalf("a profile row is highlighted: row %d of %d", selected, len(items))
+	}
+	profile, ok := items[selected].(ProfilePickerItemProfile)
+	if !ok {
+		t.Fatalf("a profile row is highlighted: %#v", items[selected])
+	}
+	if profile.ID != "claude-1" {
+		t.Fatalf("highlighted %q, want claude-1", profile.ID)
+	}
+}
+
+func TestAProviderReplyAskedBeforeAConfigReloadNeverAdvancesThePage(t *testing.T) {
+	// The reload removes the chosen target: the stale reply is dropped, the
+	// question is not asked again for a target nobody chose, and the draft
+	// stays on the target page showing the target that replaced it.
+	dashboard := wzNewDashboard(standardLocalTargetsConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	answerTargetChecks(dashboard, nil)
+	resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")
+	chosen := newWizard(dashboard).target
+	stale, askedTarget := requestTargetPageCheck(t, dashboard)
+	if askedTarget != chosen {
+		t.Fatalf("asked target %q, want %q", askedTarget, chosen)
+	}
+	reloaded := *dashboard.config.Get()
+	reloaded.Targets = maps.Clone(reloaded.Targets)
+	delete(reloaded.Targets, chosen)
+	dashboard.SetConfig(reloaded)
+	if newWizard(dashboard).target == chosen {
+		t.Fatalf("target %q is still chosen after its removal", chosen)
+	}
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+	if action := dashboard.ApplyProviderProfileSelection(stale, "claude-1", nil); !wizardActionIsNone(action) {
+		t.Fatalf("action %s, want None", wzDebug(action))
+	}
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+	if action, ok := dashboard.TakePrerequisiteCheck(); ok {
+		t.Fatalf("check %s, want none", wzDebug(action))
+	}
+	if newWizard(dashboard).profileSelectionRequest != nil {
+		t.Fatal("a request is still pending")
+	}
+
+	// An unrelated reload leaves the question as it was: the old reply is
+	// dropped and the same question is asked under the new generation.
+	stale, target := requestTargetPageCheck(t, dashboard)
+	reloaded = *dashboard.config.Get()
+	reloaded.Profiles = maps.Clone(reloaded.Profiles)
+	reloaded.Profiles["aaa-claude"] = core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/aaa-claude")
+	dashboard.SetConfig(reloaded)
+	if action := dashboard.ApplyProviderProfileSelection(stale, "claude-1", nil); !wizardActionIsNone(action) {
+		t.Fatalf("action %s, want None", wzDebug(action))
+	}
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+	action, ok := dashboard.TakePrerequisiteCheck()
+	selection, isSelection := action.(DashboardActionSelectProviderProfile)
+	if !ok || !isSelection {
+		t.Fatalf("the unchanged question is asked again, got %s", wzDebug(action))
+	}
+	if selection.Generation == stale {
+		t.Fatalf("generation %d is the stale one", selection.Generation)
+	}
+	if selection.Request.TargetTemplateID == nil || *selection.Request.TargetTemplateID != target {
+		t.Fatalf("target %s, want %q", wzDebugOption(selection.Request.TargetTemplateID, wzDebugString), target)
+	}
+	if selection.Request.ProfileID == nil || *selection.Request.ProfileID != "claude-1" {
+		t.Fatalf("profile %s, want claude-1", wzDebugOption(selection.Request.ProfileID, wzDebugString))
+	}
+	// The fresh reply is the one that counts (the target's sizing keeps the
+	// page open here, but the request is consumed).
+	dashboard.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil)
+	if newWizard(dashboard).profileSelectionRequest != nil {
+		t.Fatal("the fresh reply did not consume the request")
+	}
+	if notice, ok := dashboard.Notice(); ok && strings.Contains(notice, "Could not select") {
+		t.Fatalf("notice %q", notice)
+	}
+}
+
+func TestAProfileThatChangesProviderBetweenPagesIsRecheckedAgainstCurrentMembership(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")
+	stale, _ := requestTargetPageCheck(t, dashboard)
+	reloaded := *dashboard.config.Get()
+	reloaded.Profiles = maps.Clone(reloaded.Profiles)
+	profile := reloaded.Profiles["claude-1"]
+	profile.Kind = core.HarnessKindCodex
+	reloaded.Profiles["claude-1"] = profile
+	dashboard.SetConfig(reloaded)
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepProfile {
+		t.Fatalf("step %v, want Profile", wizard.step)
+	}
+	if wizard.resolvedProfile != nil {
+		t.Fatalf("resolved profile %+v, want none", wizard.resolvedProfile)
+	}
+	if action := dashboard.ApplyProviderProfileSelection(stale, "claude-1", nil); !wizardActionIsNone(action) {
+		t.Fatalf("action %s, want None", wzDebug(action))
+	}
+	if step := newWizard(dashboard).step; step != WizardStepProfile {
+		t.Fatalf("step %v, want Profile", step)
+	}
+	if action, ok := dashboard.TakePrerequisiteCheck(); ok {
+		t.Fatalf("check %s, want none", wzDebug(action))
+	}
+	if notice, ok := dashboard.Notice(); !ok || !strings.Contains(notice, "claude-1") {
+		t.Fatalf("notice %q (%t), want one naming claude-1", notice, ok)
+	}
+}
+
 func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	state := dashboard.state.Mut()
@@ -1924,7 +2105,11 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	requestIs := func(want *uint64) {
 		t.Helper()
 		debug := func(id uint64) string { return strconv.FormatUint(id, 10) }
-		if got := newWizard(dashboard).profileSelectionRequest; !wizardOptionalEqual(got, want) {
+		var got *uint64
+		if selection := newWizard(dashboard).profileSelectionRequest; selection != nil {
+			got = &selection.Generation
+		}
+		if !wizardOptionalEqual(got, want) {
 			t.Fatalf("profile selection request %s, want %s", wzDebugOption(got, debug), wzDebugOption(want, debug))
 		}
 	}
@@ -2010,7 +2195,11 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	if !ok {
 		t.Fatal("new")
 	}
-	mode.SetProfile(0)
+	first, ok := dashboard.newWizardChoiceAt(0)
+	if !ok {
+		t.Fatal("no first choice")
+	}
+	mode.setProfileChoice(first)
 	dashboard.ApplyProviderProfileSelection(old, "codex-1", nil)
 	stepIs(WizardStepProfile)
 }
@@ -2048,26 +2237,14 @@ func TestNewSessionProfileStepReconcilesWhenProviderDiscoveryCompletes(t *testin
 	// provider's profile is selected; discovery must reconcile every
 	// expanded group.
 	originalProfile := newWizard(dashboard).profile
-	claude := -1
-	index := 0
-	for id := range dashboard.offeredProfiles() {
-		if id == "claude-1" {
-			claude = index
-			break
-		}
-		index++
-	}
-	if claude < 0 {
-		t.Fatal("claude-1 is not offered")
-	}
 	if mode, ok := dashboard.mode.(ModeNew); ok {
-		mode.SetProfile(claude)
+		mode.setProfileChoice(profileChoiceProfile("claude-1"))
 	}
 	terminal.draw(dashboard)
 	rendered = strings.Join(terminal.lines(), "\n")
 	wzContains(t, rendered, "▾ OPENAI")
 	if mode, ok := dashboard.mode.(ModeNew); ok {
-		mode.SetProfile(originalProfile)
+		mode.setProfileChoice(originalProfile)
 	}
 
 	// A stale focused "(resolving)" header clears back to the selected
@@ -3918,7 +4095,7 @@ func TestAvailabilityAnswersUpdateAWizardAndSpareALaunch(t *testing.T) {
 	if !ok {
 		t.Fatal("the last offered profile exists")
 	}
-	newWizard(dashboard).profile = last
+	newWizard(dashboard).profile = profileChoiceProfile(chosen)
 	first, ok := dashboard.nthOfferedProfile(0)
 	if !ok {
 		t.Fatal("the first offered profile exists")
@@ -3928,8 +4105,8 @@ func TestAvailabilityAnswersUpdateAWizardAndSpareALaunch(t *testing.T) {
 		answer.Profiles[first] = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "gone"}
 		return answer
 	})
-	if profile, ok := dashboard.nthOfferedProfile(newWizard(dashboard).profile); !ok || profile != chosen {
-		t.Fatalf("the wizard keeps its choice: %q (%t), want %q", profile, ok, chosen)
+	if profile := newWizard(dashboard).profile; profile != profileChoiceProfile(chosen) {
+		t.Fatalf("the wizard keeps its choice: %+v, want %q", profile, chosen)
 	}
 	drawn(dashboard, 140, 40)
 
@@ -3956,12 +4133,8 @@ func TestAChosenRuntimeThatDisappearsReturnsTheWizardToItsStep(t *testing.T) {
 	dashboard := wzNewDashboard(configuration, core.NewStateState())
 
 	openNewSessionWizard(dashboard)
-	docker := slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), "docker")
-	if docker < 0 {
-		t.Fatal("the fixture has docker")
-	}
 	wizard := newWizard(dashboard)
-	wizard.target = docker
+	wizard.target = "docker"
 	wizard.step = WizardStepBundle
 	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
 		return availabilityAnswer(dashboard, []string{"docker"}, nil)
@@ -3970,7 +4143,7 @@ func TestAChosenRuntimeThatDisappearsReturnsTheWizardToItsStep(t *testing.T) {
 	if wizard.step != WizardStepTarget {
 		t.Fatalf("step %v, want Target", wizard.step)
 	}
-	if target := nthKey(dashboard.config.Get().Targets, wizard.target); target == "docker" {
+	if wizard.target == "docker" {
 		t.Fatal("the gone runtime is still selected")
 	}
 	if notice, ok := dashboard.Notice(); !ok || !strings.Contains(notice, "docker is no longer available") {
@@ -4023,11 +4196,11 @@ func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T
 	}
 	openNewSessionWizard(dashboard)
 	wizard := newWizard(dashboard)
-	if profile := wzNthEnabledProfile(dashboard.config.Get(), wizard.profile); profile != "claude-1" {
-		t.Fatalf("profile %q, want claude-1", profile)
+	if wizard.profile != profileChoiceProfile("claude-1") {
+		t.Fatalf("profile %+v, want claude-1", wizard.profile)
 	}
-	if target := nthKey(dashboard.config.Get().Targets, wizard.target); target != "docker" {
-		t.Fatalf("target %q, want docker", target)
+	if wizard.target != "docker" {
+		t.Fatalf("target %q, want docker", wizard.target)
 	}
 	if bundle := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); bundle != "interactive-project" {
 		t.Fatalf("project %q, want interactive-project", bundle)
@@ -4102,7 +4275,7 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	// The last session ran on podman, so the draft starts there.
 	dashboard := wzNewDashboard(standardLocalTargetsConfig(), wzStateWith(stoppedSession()))
 	openNewSessionWizard(dashboard)
-	if target := nthKey(dashboard.config.Get().Targets, newWizard(dashboard).target); target != "podman" {
+	if target := newWizard(dashboard).target; target != "podman" {
 		t.Fatalf("target %q, want podman", target)
 	}
 	answerTargetChecks(dashboard, []string{"podman", "docker"})
@@ -4114,8 +4287,8 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	if wizard.step != WizardStepProjectDirectory || !wizard.targetStepSkipped {
 		t.Fatalf("step %v (target step skipped %t), want the project step", wizard.step, wizard.targetStepSkipped)
 	}
-	if target := nthKey(dashboard.config.Get().Targets, wizard.target); target != "localhost" {
-		t.Fatalf("target %q, want localhost", target)
+	if wizard.target != "localhost" {
+		t.Fatalf("target %q, want localhost", wizard.target)
 	}
 	project := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
 	wzContains(t, project, "New session · 2/3 local project")
@@ -4455,20 +4628,11 @@ func selectingARowSkipsTheHiddenTarget(t *testing.T) {
 	answerChecksWithoutDocker(dashboard)
 	dashboard.HandleKey(key(tea.KeyEnter))
 	// Config order is docker, localhost, podman; the rows are the last two.
-	position := func(id string) int {
-		index := slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), id)
-		if index < 0 {
-			panic(fmt.Sprintf("no target %q", id))
-		}
-		return index
-	}
-	localhost := position("localhost")
-	podman := position("podman")
-	newWizard(dashboard).target = localhost
+	newWizard(dashboard).target = "localhost"
 	capturedDrawn(dashboard, 160, 40)
 	dashboard.HandleKey(key(tea.KeyDown))
-	if target := newWizard(dashboard).target; target != podman {
-		t.Fatalf("target %d, want podman (%d)", target, podman)
+	if target := newWizard(dashboard).target; target != "podman" {
+		t.Fatalf("target %q, want podman", target)
 	}
 	captureDetail("selection", "podman (the next visible row; docker is hidden)")
 	capturedDrawn(dashboard, 160, 40)
@@ -4918,11 +5082,10 @@ func TestAFocusedRecentProjectIsDrawnDifferentlyFromItsUnfocusedSelf(t *testing.
 func targetStepDrawsATableAndOffersResizeKeysOnlyForSizedTargets(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
-	ids := slices.Sorted(maps.Keys(configuration.Targets))
-	bare, podman := slices.Index(ids, "bare"), slices.Index(ids, "podman")
+	bare, podman := "bare", "podman"
 	dashboard := wzNewDashboard(configuration, core.NewStateState())
 	dashboard.beginNew()
-	draw := func(target int) string {
+	draw := func(target string) string {
 		wizard := newWizard(dashboard)
 		wizard.step = WizardStepTarget
 		wizard.target = target
@@ -5559,7 +5722,7 @@ func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
 		dashboard.beginNew()
 		wizard := newWizard(dashboard)
 		wizard.projectDirectory.SetValue("/home/me/project")
-		wizard.target = 0 // localhost sorts before podman
+		wizard.target = "localhost"
 		wizard.profileStepSkipped = false
 		wizard.targetStepSkipped = false
 		wizard.step = WizardStepReview
@@ -5597,7 +5760,7 @@ func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
 	if wizard.step != WizardStepTarget {
 		t.Fatalf("step %v, want Target", wizard.step)
 	}
-	if wizard.target == 0 {
+	if wizard.target == "localhost" {
 		t.Fatal("the sandbox is chosen")
 	}
 }
@@ -5739,18 +5902,6 @@ func wzSetProfileKind(dashboard *DashboardState, id string, kind core.HarnessKin
 	dashboard.config.Mut().Profiles[id] = profile
 }
 
-// wzEnabledProfileIndex is where id sits among the enabled profiles.
-func wzEnabledProfileIndex(dashboard *DashboardState, id string) int {
-	index := 0
-	for enabled := range dashboard.config.Get().EnabledProfiles() {
-		if enabled == id {
-			return index
-		}
-		index++
-	}
-	panic(fmt.Sprintf("profile %q is not enabled", id))
-}
-
 // wzCreateSubagents is the delegation the open new-session wizard would
 // create with.
 func wzCreateSubagents(t testing.TB, dashboard *DashboardState) *core.SubagentPolicy {
@@ -5846,9 +5997,9 @@ func TestGoldenCreateDelegationAvailabilityAndSubmission(t *testing.T) {
 		}
 		wzRememberPolicy(dashboard, "", scenario.remembered)
 		dashboard.beginNewWizard()
-		dsh := wzEnabledProfileIndex(dashboard, "codex-1")
+		dsh := profileChoiceProfile("codex-1")
 		wizard := newWizard(dashboard)
-		wizard.SetProfile(dsh)
+		wizard.setProfileChoice(dsh)
 		wizard.step = WizardStepReview
 		dashboard.takeSubagentDiscovery()
 		wzPolicyIs(t, newWizard(dashboard).subagents.selected(), scenario.expected)
@@ -5950,17 +6101,17 @@ func TestCreateDelegationTracksProfileAvailabilityInBothDirections(t *testing.T)
 	wzRememberPolicy(dashboard, "codex-1", wzMjolnirWith("codex-model"))
 	wzRememberPolicy(dashboard, "claude-1", wzMjolnirWith("grok-model"))
 	dashboard.beginNewWizard()
-	supported := wzEnabledProfileIndex(dashboard, "codex-1")
-	unsupported := wzEnabledProfileIndex(dashboard, "claude-1")
+	supported := profileChoiceProfile("codex-1")
+	unsupported := profileChoiceProfile("claude-1")
 	for _, step := range []struct {
-		profile  int
+		profile  ProfileChoice
 		expected core.SubagentPolicy
 	}{
 		{supported, wzMjolnirWith("codex-model")},
 		{unsupported, wzPolicyNative},
 		{supported, wzMjolnirWith("codex-model")},
 	} {
-		newWizard(dashboard).SetProfile(step.profile)
+		newWizard(dashboard).setProfileChoice(step.profile)
 		dashboard.takeSubagentDiscovery()
 		wizard := newWizard(dashboard)
 		wzPolicyIs(t, wizard.subagents.policy, step.expected)
@@ -5970,11 +6121,11 @@ func TestCreateDelegationTracksProfileAvailabilityInBothDirections(t *testing.T)
 	}
 	// A same-profile explicit choice survives availability refreshes.
 	// Switching profiles loads that destination's saved policy.
-	newWizard(dashboard).SetProfile(unsupported)
+	newWizard(dashboard).setProfileChoice(unsupported)
 	dashboard.takeSubagentDiscovery()
 	wizard := newWizard(dashboard)
 	wizard.subagents.apply(wzCommit(WizardControlSubagents, 0))
-	wizard.SetProfile(supported)
+	wizard.setProfileChoice(supported)
 	dashboard.takeSubagentDiscovery()
 	wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzMjolnirWith("codex-model"))
 }
@@ -5983,9 +6134,9 @@ func TestCreateDelegationTracksProfileAvailabilityInBothDirections(t *testing.T)
 func TestCreateDelegationTracksConfigAvailabilityWithoutOverwritingExplicitChoices(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.beginNewWizard()
-	supported := wzEnabledProfileIndex(dashboard, "codex-1")
+	supported := profileChoiceProfile("codex-1")
 	wizard := newWizard(dashboard)
-	wizard.SetProfile(supported)
+	wizard.setProfileChoice(supported)
 	wizard.step = WizardStepReview
 	choice := core.SubagentChoice{Model: "model"}
 	subagents := func() *core.SubagentConfig { return &dashboard.config.Mut().Subagents }
@@ -6102,7 +6253,7 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 		t.Fatalf("review %v, want Off", create.Review)
 	}
 	// The profile the wizard itself would open on.
-	if profile, ok := dashboard.nthOfferedProfile(dashboard.defaultNewProfileIndex()); !ok || profile != create.ProfileID {
+	if profile, ok := dashboard.defaultOfferedProfileID(); !ok || profile != create.ProfileID {
 		t.Fatalf("profile %q, want the wizard's default %q (%t)", create.ProfileID, profile, ok)
 	}
 	if !create.Carried.NoGithubCredentials {

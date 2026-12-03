@@ -42,7 +42,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	var help []chat.Line
 	// Only what is there is listed; what is not is named under the table.
 	offered := dashboard.offeredTargetIndices()
-	selectedRow := dashboard.targetRow(wizard.Target())
+	selectedRow := dashboard.targetRow(wizard.Target(dashboard))
 	config := dashboard.config.Get()
 	var rows []PickerChoice
 	for index, id := range wizardsSortedTargetIDs(config) {
@@ -50,7 +50,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 			continue
 		}
 		target := config.Targets[id]
-		selected := index == wizard.Target()
+		selected := index == wizard.Target(dashboard)
 		rejection, rejected := wizard.TargetRejection(dashboard, id)
 		cpu, memory := "—", "—"
 		if allocation := wizard.ResourceAllocation(); allocation != nil && selected && targetIsSized(target) {
@@ -191,8 +191,8 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 			var profileID string
 			var predicted bool
 			if !expanded && wizard.effectiveFocusedProvider(dashboard) == nil &&
-				newWizardProviderForProfile(dashboard, wizard.profile) == item.Provider {
-				profileID, predicted = dashboard.newWizardProfileID(wizard.profile)
+				wizard.providerOfChoice(dashboard) == item.Provider {
+				profileID, predicted = wizard.profile.ID, !wizard.profile.AutoPrimary
 			} else {
 				profileID, predicted = dashboard.predictedProviderProfile(item.Provider)
 			}
@@ -326,14 +326,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepReview {
-		targetID := nthKey(config.Targets, wizard.target)
+		targetID := wizard.target
 		rawProject := core.IsBareProjectTarget(config.Targets[targetID])
 		title := fmt.Sprintf(" New session · %s review ", stepCounter(4, 4, targetHidden, wizard))
 		bundleID := ""
 		if !rawProject {
 			bundleID = nthBundleKey(config, dashboard.launchRecency, wizard.bundle)
 		}
-		options, hasOptions := wizard.selectedWorktreeOptions(config)
+		options, hasOptions := wizard.selectedWorktreeOptions()
 		// Isolated targets always provide the workspace, so the choice only
 		// exists for a bare project directory.
 		var worktree *reviewWizardWorktree
@@ -357,7 +357,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		_, subagentError := wizard.subagents.error()
 		var reviewNotice *string
-		if rawProject && wizard.selectedReviewTurnsOff(config) {
+		if rawProject && wizard.selectedReviewTurnsOff() {
 			notice := core.PlainDirectoryReviewOff
 			reviewNotice = &notice
 		}
@@ -398,7 +398,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.target, &wizard.mounts, form, " Add attached directory ", surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.Target(dashboard), &wizard.mounts, form, " Add attached directory ", surfaces)
 		form.EndFrame(initial)
 		return
 	}
@@ -534,7 +534,7 @@ func renderNewWizardProjectDirectory(
 ) {
 	form := &wizard.form
 	config := dashboard.config.Get()
-	targetID := nthKey(config.Targets, wizard.target)
+	targetID := wizard.target
 	_, local := config.Targets[targetID].(core.TargetTemplateLocalBare)
 	popup := wizardModal(frame, surfaces, area)
 	width := max(popup.Dx()-4, 0)

@@ -898,6 +898,7 @@ func (d *DashboardState) SetConfig(config core.Config) {
 	// A background refresh must not dismiss a newer interaction. Forms
 	// retain their drafts; command availability reads the current config.
 	d.clampSelections()
+	d.reconcileNewWizard()
 }
 
 // ingestChangedRecord is one session record set_state reconciles: its id

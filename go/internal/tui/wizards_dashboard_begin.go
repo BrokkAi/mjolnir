@@ -53,46 +53,66 @@ func (d *DashboardState) newWizardProfileCount() int {
 	return count
 }
 
-// newWizardProfileID is the profile id of the wizard's profile row index:
-// the empty id for the Auto (Primary) row, false past the end.
-func (d *DashboardState) newWizardProfileID(index int) (string, bool) {
+// newWizardProfileChoices is the profile page's choices in row order: Auto
+// first when a primary list is configured, then each offered profile.
+func (d *DashboardState) newWizardProfileChoices() []ProfileChoice {
+	var choices []ProfileChoice
 	if d.newWizardHasAutoPrimary() {
-		if index == 0 {
-			return "", true
-		}
-		return d.nthOfferedProfile(index - 1)
+		choices = append(choices, profileChoiceAutoPrimary())
 	}
-	return d.nthOfferedProfile(index)
-}
-
-func (d *DashboardState) newWizardProfileLabel(index int) string {
-	if d.newWizardHasAutoPrimary() && index == 0 {
-		return "Auto (Primary)"
-	}
-	id, _ := d.newWizardProfileID(index)
-	return id
-}
-
-// defaultNewProfileIndex is the index among the offered profiles the wizard
-// opens on. A launch that copies another session's settings uses it too when
-// that session's profile cannot be used.
-func (d *DashboardState) defaultNewProfileIndex() int {
-	offset := 0
-	if d.newWizardHasAutoPrimary() {
-		offset = 1
-	}
-	session := d.recentLaunchChoice()
-	if session == nil {
-		return 0
-	}
-	position := 0
 	for id := range d.offeredProfiles() {
-		if id == session.LastProfile {
-			return position + offset
-		}
-		position++
+		choices = append(choices, profileChoiceProfile(id))
 	}
-	return 0
+	return choices
+}
+
+// newWizardChoiceAt is the choice on a profile row, false past the end.
+func (d *DashboardState) newWizardChoiceAt(row int) (ProfileChoice, bool) {
+	choices := d.newWizardProfileChoices()
+	if row < 0 || row >= len(choices) {
+		return ProfileChoice{}, false
+	}
+	return choices[row], true
+}
+
+// newWizardProfileRow is where a choice sits in the current row order; false
+// once it is gone.
+func (d *DashboardState) newWizardProfileRow(choice ProfileChoice) (int, bool) {
+	row := slices.Index(d.newWizardProfileChoices(), choice)
+	return row, row >= 0
+}
+
+// recentOfferedProfileID is the profile of the launch the wizard seeds from,
+// if still offered.
+func (d *DashboardState) recentOfferedProfileID() (string, bool) {
+	session := d.recentLaunchChoice()
+	if session == nil || !d.profileOffered(session.LastProfile) {
+		return "", false
+	}
+	return session.LastProfile, true
+}
+
+// defaultOfferedProfileID is the profile a launch that cannot use its own
+// starts from: the most recent launch's profile if still offered, else the
+// first offered one.
+func (d *DashboardState) defaultOfferedProfileID() (string, bool) {
+	if id, ok := d.recentOfferedProfileID(); ok {
+		return id, true
+	}
+	return d.nthOfferedProfile(0)
+}
+
+// defaultNewProfileChoice is the choice the wizard opens on: the most recent
+// launch's profile, else the first row (Auto when a primary list is
+// configured).
+func (d *DashboardState) defaultNewProfileChoice() ProfileChoice {
+	if id, ok := d.recentOfferedProfileID(); ok {
+		return profileChoiceProfile(id)
+	}
+	if choice, ok := d.newWizardChoiceAt(0); ok {
+		return choice
+	}
+	panic("an offered profile was checked above")
 }
 
 func (d *DashboardState) beginNew() DashboardAction {
@@ -138,7 +158,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	}
 	config := d.config.Get()
 	recent := d.recentLaunchChoice()
-	profile := d.defaultNewProfileIndex()
+	profile := d.defaultNewProfileChoice()
 	bundle := 0
 	if recent != nil {
 		if index := slices.Index(bundleIDsByRecentCreation(config, d.launchRecency), recent.BundleID); index >= 0 {
@@ -149,10 +169,10 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	if recent != nil {
 		wantedTarget = recent.TargetTemplateID
 	}
-	target := d.offeredTargetIndexOrFirst(wantedTarget)
-	profileID, ok := d.newWizardProfileID(profile)
-	if !ok {
-		panic("an offered profile was checked above")
+	target := nthKey(config.Targets, d.offeredTargetIndexOrFirst(wantedTarget))
+	profileID := profile.ID
+	if profile.AutoPrimary {
+		profileID = ""
 	}
 	state := d.state.Get()
 	var remembered *core.SubagentPolicy
@@ -466,7 +486,7 @@ func (d *DashboardState) skipInitialProfile() DashboardAction {
 		}
 		d.mode = ModeDashboard{}
 		mode.SetProfileStepSkipped(true)
-		mode.SetProfile(0)
+		mode.SetProfile(d, 0)
 		return d.advanceNewWizard(mode.NewWizard)
 	case ModeResume:
 		if mode.ProfileCount(d) != 1 {
@@ -518,9 +538,8 @@ func (d *DashboardState) ApplyMountHistory(history map[string][]string) {
 	if wizard.step == WizardStepProjectDirectory {
 		wizard.projectHistory = nil
 		targets := d.config.Get().Targets
-		ids := slices.Sorted(maps.Keys(targets))
-		if wizard.target >= 0 && wizard.target < len(ids) {
-			if host, ok := core.ProjectHistoryHost(targets[ids[wizard.target]]); ok {
+		if target, ok := targets[wizard.target]; ok {
+			if host, ok := core.ProjectHistoryHost(target); ok {
 				wizard.projectHistory = slices.Clone(d.state.Get().ProjectDirectories(host))
 			}
 		}

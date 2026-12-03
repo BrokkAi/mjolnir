@@ -53,7 +53,7 @@ func TestClickingAProfileRowBelowTheHeadingSelectsThatProfile(t *testing.T) {
 	// is below the heading rather than on it.
 	position := point(componentEventsDraw(dashboard), "codex-2")
 	componentEventsClick(dashboard, position)
-	if wizard, ok := dashboard.mode.(ModeNew); !ok || wizard.profile != 2 {
+	if wizard, ok := dashboard.mode.(ModeNew); !ok || wizard.profile != profileChoiceProfile("codex-2") {
 		t.Fatalf("mode = %#v: the click did not select the third profile", dashboard.mode)
 	}
 }

@@ -78,7 +78,7 @@ func routePathCompletion[K comparable](dashboard *DashboardState, screen Complet
 // shared mount source, or a field the wizard alone has.
 func focusedWizardPathInput(wizard WizardDraft, dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
 	if focused, ok := wizard.Form().Focused(); ok && focused == WizardControlMountSource {
-		host := core.CompletionHostTarget{ID: nthKey(dashboard.config.Get().Targets, wizard.Target())}
+		host := core.CompletionHostTarget{ID: wizard.TargetID(dashboard)}
 		return &wizard.MountsMut().source, host, core.CompletionKindDirectories, true
 	}
 	input, host, kind := wizard.FocusedExtraPathInput(dashboard)
@@ -244,7 +244,7 @@ func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory
 	value := resolved
 	if mode, ok := d.mode.(ModeNew); ok {
 		wizard := mode.NewWizard
-		target := nthKey(d.config.Get().Targets, wizard.target)
+		target := wizard.target
 		if previous := wizard.worktreeOptions; previous == nil ||
 			previous.TargetID != target || previous.Directory != value {
 			if d.goMode == nil {
@@ -302,7 +302,7 @@ func (d *DashboardState) PathInputContext() string {
 		w := mode.NewWizard
 		draft = fmt.Sprintf(
 			"new:%s:%d:%q:%q:%q:%q:%v:%s",
-			pathContextNthTarget(config, w.target),
+			pathContextTarget(config, w.target),
 			w.step,
 			w.projectDirectory.Value(),
 			w.newBundleSource.Value(),
@@ -398,7 +398,17 @@ func pathContextNthTarget(config *core.Config, index int) string {
 	if index < 0 || index >= len(ids) {
 		return "None"
 	}
-	return fmt.Sprintf("Some((%q, %s))", ids[index], pathContextTemplate(config.Targets[ids[index]]))
+	return pathContextTarget(config, ids[index])
+}
+
+// pathContextTarget is `config.targets.get_key_value(id)` as Debug text:
+// "None" when the target is gone.
+func pathContextTarget(config *core.Config, id string) string {
+	template, ok := config.Targets[id]
+	if !ok {
+		return "None"
+	}
+	return fmt.Sprintf("Some((%q, %s))", id, pathContextTemplate(template))
 }
 
 // pathContextTemplate is a target template's settings as PathInputContext

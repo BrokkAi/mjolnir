@@ -27,10 +27,10 @@ type SandboxOffer struct {
 func (d *DashboardState) sandboxOffer(wizard WizardDraft) *SandboxOffer {
 	targets := d.config.Get().Targets
 	ids := slices.Sorted(maps.Keys(targets))
-	if wizard.Target() < 0 || wizard.Target() >= len(ids) {
+	if wizard.Target(d) < 0 || wizard.Target(d) >= len(ids) {
 		return nil
 	}
-	target := targets[ids[wizard.Target()]]
+	target := targets[ids[wizard.Target(d)]]
 	if permission, ok := target.PermissionMode(); !ok || permission != core.PermissionModeGuardian {
 		return nil
 	}
@@ -61,9 +61,9 @@ func (d *DashboardState) sandboxOffer(wizard WizardDraft) *SandboxOffer {
 }
 
 func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
-	if wizard.Target() != index {
+	if wizard.Target(d) != index {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
-		wizard.SetTarget(index)
+		wizard.SetTarget(d, index)
 		if wizard.PreparesTargetOnSelect(d) {
 			action := d.prepareWizardTarget(wizard)
 			d.mode = wizard.IntoMode()
@@ -256,9 +256,9 @@ func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
 		wizard.SetTargetStepSkipped(false)
 		return false
 	}
-	if wizard.Target() != index {
+	if wizard.Target(d) != index {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
-		wizard.SetTarget(index)
+		wizard.SetTarget(d, index)
 	}
 	// A bare target has no size, so this only clears a size left from the
 	// target selected before, and never asks for EC2 sizes.
@@ -275,9 +275,9 @@ func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
 	var initialized bool
 	switch mode := d.mode.(type) {
 	case ModeNew:
-		index, initialized = mode.target, mode.resourceEditor.targetID != nil
+		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
 	case ModeResume:
-		index, initialized = mode.target, mode.resourceEditor.targetID != nil
+		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
 	default:
 		return
 	}
@@ -311,7 +311,7 @@ func (d *DashboardState) refreshResourceDraft(wizard WizardDraft) {
 
 func (d *DashboardState) initializeWizardResources(wizard WizardDraft) DashboardAction {
 	targets := d.config.Get().Targets
-	targetID := nthKey(targets, wizard.Target())
+	targetID := wizard.TargetID(d)
 	if editor := wizard.ResourceEditor(); editor.targetID != nil && *editor.targetID == targetID {
 		return DashboardActionNone{}
 	}
@@ -334,7 +334,7 @@ func (d *DashboardState) initializeWizardResources(wizard WizardDraft) Dashboard
 
 func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction {
 	previous := wizard.PreviousAllocation(d)
-	targetIndex := wizard.Target()
+	targetIndex := wizard.Target(d)
 	prepared, sizingError, action := d.prepareTarget(targetIndex, previous)
 	allocation, failure := wizard.SizingMut()
 	*allocation = prepared
@@ -442,7 +442,7 @@ func (d *DashboardState) SetContainerCapacities(capacities map[string]client.Run
 
 func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 	targets := d.config.Get().Targets
-	targetID := nthKey(targets, wizard.Target())
+	targetID := wizard.TargetID(d)
 	_, usesRemaining := wizard.RememberContainerSize()
 	capacity := d.hostContainerCapacity(targetID)
 	// Remaining capacity is advisory except where RAM has a hard limit.

@@ -72,13 +72,18 @@ type WizardDraft interface {
 
 	Step() WizardStep
 	SetStep(step WizardStep)
-	Profile() int
-	SetProfile(index int)
+	// Profile is the profile row the draft has chosen, in the picker's
+	// current order.
+	Profile(dashboard *DashboardState) int
+	SetProfile(dashboard *DashboardState, index int)
 	// SelectionPending says a background profile selection holds the page;
 	// false for drafts that never make one.
 	SelectionPending() bool
-	Target() int
-	SetTarget(index int)
+	// Target is the index in config.targets of the chosen target.
+	Target(dashboard *DashboardState) int
+	SetTarget(dashboard *DashboardState, index int)
+	// TargetID is the chosen target template's id.
+	TargetID(dashboard *DashboardState) string
 	LaunchError() (string, bool)
 	ProfileStepSkipped() bool
 	SetProfileStepSkipped(skipped bool)
@@ -214,7 +219,7 @@ func declareReviewAttachments(form *chat.Dialog[WizardControl], mounts *MountWiz
 // must have a valid allocation.
 func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	targets := dashboard.config.Get().Targets
-	targetID := nthKey(targets, wizard.Target())
+	targetID := wizard.TargetID(dashboard)
 	if wizard.SelectionPending() {
 		return false
 	}
@@ -233,16 +238,30 @@ func (w *NewWizard) SetStep(step WizardStep) {
 	w.profileSelectionRequest = nil
 	w.step = step
 }
-func (w *NewWizard) Profile() int { return w.profile }
-func (w *NewWizard) SetProfile(index int) {
-	w.profile = index
-	w.focusedProvider = nil
-	w.profileSelectionRequest = nil
-	w.resolvedProfile = nil
+func (w *NewWizard) Profile(dashboard *DashboardState) int {
+	if row, ok := dashboard.newWizardProfileRow(w.profile); ok {
+		return row
+	}
+	return 0
 }
-func (w *NewWizard) SelectionPending() bool             { return w.profileSelectionRequest != nil }
-func (w *NewWizard) Target() int                        { return w.target }
-func (w *NewWizard) SetTarget(index int)                { w.target = index }
+func (w *NewWizard) SetProfile(dashboard *DashboardState, index int) {
+	if choice, ok := dashboard.newWizardChoiceAt(index); ok {
+		w.setProfileChoice(choice)
+	}
+}
+func (w *NewWizard) SelectionPending() bool { return w.profileSelectionRequest != nil }
+func (w *NewWizard) Target(dashboard *DashboardState) int {
+	for index, id := range slices.Sorted(maps.Keys(dashboard.config.Get().Targets)) {
+		if id == w.target {
+			return index
+		}
+	}
+	return 0
+}
+func (w *NewWizard) SetTarget(dashboard *DashboardState, index int) {
+	w.target = nthKey(dashboard.config.Get().Targets, index)
+}
+func (w *NewWizard) TargetID(_ *DashboardState) string  { return w.target }
 func (w *NewWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *NewWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
 func (w *NewWizard) SkipsReview() bool                  { return draftSkipsReview(w) }
@@ -308,8 +327,7 @@ func (w *NewWizard) ReviewHarness(dashboard *DashboardState) (core.HarnessKind, 
 // ReviewBackStep: a bare project target reviews a directory; every other
 // target reviews a bundle.
 func (w *NewWizard) ReviewBackStep(dashboard *DashboardState) WizardStep {
-	targets := dashboard.config.Get().Targets
-	if core.IsBareProjectTarget(targets[nthKey(targets, w.target)]) {
+	if target, ok := dashboard.config.Get().Targets[w.target]; ok && core.IsBareProjectTarget(target) {
 		return WizardStepProjectDirectory
 	}
 	return WizardStepBundle
@@ -476,7 +494,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 			}
 			dashboard.recordEventHandled()
 		case WizardControlCreateManagedWorktree:
-			if options, ok := w.selectedWorktreeOptions(dashboard.config.Get()); ok && options.Available {
+			if options, ok := w.selectedWorktreeOptions(); ok && options.Available {
 				w.createManagedWorktree = !w.createManagedWorktree
 				dashboard.recordEventHandled()
 			}
@@ -529,13 +547,13 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 		})
 		if position >= 0 && position+1 < len(items) {
 			if profile, ok := items[position+1].(ProfilePickerItemProfile); ok {
-				w.SetProfile(profile.ProfileIndex)
+				w.setProfileChoice(profileChoiceProfile(profile.ID))
 			}
 		}
 	case tea.KeyLeft, 'h':
 		if provider := w.focusedProvider; provider != nil {
 			delete(w.expandedProviders, provider)
-		} else if provider := newWizardProviderForProfile(dashboard, w.profile); provider != nil {
+		} else if provider := w.providerOfChoice(dashboard); provider != nil {
 			delete(w.expandedProviders, provider)
 			w.focusedProvider = provider
 		}
@@ -550,7 +568,7 @@ func (w *NewWizard) focusedOrCollapsedProvider(dashboard *DashboardState) core.Q
 	if w.focusedProvider != nil {
 		return w.focusedProvider
 	}
-	provider := newWizardProviderForProfile(dashboard, w.profile)
+	provider := w.providerOfChoice(dashboard)
 	if _, expanded := w.expandedProviders[provider]; expanded {
 		return nil
 	}
@@ -584,21 +602,22 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 			return position
 		}
 	}
-	hasAuto := dashboard.newWizardHasAutoPrimary()
-	if hasAuto && w.profile == 0 {
-		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+	var chosen int
+	if w.profile.AutoPrimary {
+		chosen = slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			_, ok := item.(ProfilePickerItemAuto)
 			return ok
-		}); position >= 0 {
-			return position
-		}
-	} else if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
-		profile, ok := item.(ProfilePickerItemProfile)
-		return ok && profile.ProfileIndex == w.profile
-	}); position >= 0 {
-		return position
+		})
+	} else {
+		chosen = slices.IndexFunc(items, func(item ProfilePickerItem) bool {
+			profile, ok := item.(ProfilePickerItemProfile)
+			return ok && profile.ID == w.profile.ID
+		})
 	}
-	if provider := newWizardProviderForProfile(dashboard, w.profile); provider != nil {
+	if chosen >= 0 {
+		return chosen
+	}
+	if provider := w.providerOfChoice(dashboard); provider != nil {
 		if position := slices.IndexFunc(items, func(item ProfilePickerItem) bool {
 			header, ok := item.(ProfilePickerItemProvider)
 			return ok && header.Provider == provider
@@ -625,10 +644,10 @@ func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleP
 	switch item := items[row].(type) {
 	case ProfilePickerItemAuto:
 		w.focusedProvider = nil
-		w.profile = 0
+		w.profile = profileChoiceAutoPrimary()
 	case ProfilePickerItemProfile:
 		w.focusedProvider = nil
-		w.profile = item.ProfileIndex
+		w.profile = profileChoiceProfile(item.ID)
 	case ProfilePickerItemProvider:
 		w.focusedProvider = item.Provider
 		if toggleProvider {
@@ -666,7 +685,7 @@ func (w *NewWizard) FocusedExtraPathInput(dashboard *DashboardState) (*chat.Path
 	}
 	switch {
 	case focused == WizardControlProjectDirectory:
-		host := core.CompletionHostTarget{ID: nthKey(dashboard.config.Get().Targets, w.target)}
+		host := core.CompletionHostTarget{ID: w.target}
 		return &w.projectDirectory, host, core.CompletionKindDirectories
 	case focused == WizardControlNewBundleSource && core.LooksLikePath(w.newBundleSource.Value()):
 		return &w.newBundleSource, core.CompletionHostLocal{}, core.CompletionKindDirectories
@@ -723,11 +742,11 @@ func (w *NewWizard) HandleStepEvent(dashboard *DashboardState, event tea.Msg) bo
 
 func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Dialog[WizardControl]) bool {
 	config := dashboard.config.Get()
-	target := config.Targets[nthKey(config.Targets, w.target)]
+	target := config.Targets[w.target]
 	// Isolated targets have no worktree choice, so the control only exists
 	// for a bare project directory.
 	if core.IsBareProjectTarget(target) {
-		options, ok := w.selectedWorktreeOptions(config)
+		options, ok := w.selectedWorktreeOptions()
 		form.DeclareWithEnabled(WizardControlCreateManagedWorktree, chat.ControlKindCheckbox{}, ok && options.Available)
 	}
 	declareSandboxOffer(dashboard, w, form)
@@ -735,19 +754,22 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	if core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
-	_, checked := w.selectedWorktreeOptions(config)
+	_, checked := w.selectedWorktreeOptions()
 	ready := !core.IsBareProjectTarget(target) || checked || w.remotePreflightError != nil
 	_, subagentError := w.subagents.error()
 	return ready && !w.remotePreflightInFlight && !subagentError
 }
 
-func (w *ResumeWizard) Step() WizardStep                   { return w.step }
-func (w *ResumeWizard) SetStep(step WizardStep)            { w.step = step }
-func (w *ResumeWizard) Profile() int                       { return w.profile }
-func (w *ResumeWizard) SetProfile(index int)               { w.profile = index }
-func (w *ResumeWizard) SelectionPending() bool             { return false }
-func (w *ResumeWizard) Target() int                        { return w.target }
-func (w *ResumeWizard) SetTarget(index int)                { w.target = index }
+func (w *ResumeWizard) Step() WizardStep                        { return w.step }
+func (w *ResumeWizard) SetStep(step WizardStep)                 { w.step = step }
+func (w *ResumeWizard) Profile(_ *DashboardState) int           { return w.profile }
+func (w *ResumeWizard) SetProfile(_ *DashboardState, index int) { w.profile = index }
+func (w *ResumeWizard) SelectionPending() bool                  { return false }
+func (w *ResumeWizard) Target(_ *DashboardState) int            { return w.target }
+func (w *ResumeWizard) SetTarget(_ *DashboardState, index int)  { w.target = index }
+func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
+	return nthKey(dashboard.config.Get().Targets, w.target)
+}
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
 func (w *ResumeWizard) HasBack() bool                      { return draftHasBack(w) }
@@ -921,7 +943,7 @@ func (w *ResumeWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 }
 
 func (w *ResumeWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
-	w.SetProfile(row)
+	w.SetProfile(dashboard, row)
 }
 
 func (w *ResumeWizard) TargetRejection(dashboard *DashboardState, targetID string) (string, bool) {
