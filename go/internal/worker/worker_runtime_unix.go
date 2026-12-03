@@ -1338,6 +1338,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	preparationStatus := core.NewWatch(preparationSnapshot{
 		state: core.HarnessPreparationPreparing{Step: initialStep, SinceMs: time.Now().UnixMilli()},
 	})
+	// Deferred before the preparation's cancellation and the client task's
+	// abort, so it runs after both on every return: no preparation can then
+	// be admitted, and the daemon returns only once every preparation writer,
+	// including blocking steps a cancelled preparation stopped waiting for,
+	// has exited. Its caller may remove the worker root and the checkout as
+	// soon as it returns.
+	defer func() { <-relay.preparationWriter.close() }()
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()
@@ -1391,6 +1398,10 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
 		<-clientTask.Done()
+		// The receipt tells the controller the checkout is quiet, so the
+		// preparation writers (already stopped on every path here) are
+		// joined before it is written.
+		<-relay.preparationWriter.close()
 		return finishSuspend(context.Background(), root, suspendSessionID, request)
 	}
 
@@ -1424,10 +1435,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		abortClients()
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
+		// Joined on this path too, so the preparation has taken its writer
+		// before the deferred close of the gate, and the close joins it.
+		stopPreparation(ctx, preparationCancel, prepTask)
 		if suspended.err != nil {
 			return suspended.err
 		}
-		stopPreparation(ctx, preparationCancel, prepTask)
 		return finishSuspended(suspended.request)
 	case <-clientTask.Done():
 		stopPreparation(ctx, preparationCancel, prepTask)
@@ -1741,6 +1754,13 @@ type preparationWriter struct {
 func tryAcquirePreparationWriter(gate *preparationGate, attempt string) (*preparationWriter, *core.RelayProtocolError) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
+	if gate.drained != nil {
+		// The worker is stopping and joins the writers it has; it admits
+		// no new one that could outlive it.
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+			"the worker is stopping; no harness preparation can start", false, nil)
+		return nil, &refusal
+	}
 	if activity := gate.activity; activity != nil {
 		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, fmt.Sprintf(
 			"%s is already in progress at %s (started %s). Retry after it finishes, or restart the worker or session if it is stalled.",
@@ -2187,6 +2207,10 @@ func prepareHarnessEnvironment(
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
 	initialLaunch := status != nil
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
+	// The step owns the environment it edits (Rust moves it into the
+	// closure): a cancelled preparation assigns sessionEnvironment while the
+	// step it stopped waiting for may still be reading it.
+	gitEnvironment := sessionEnvironment
 	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
@@ -2205,7 +2229,7 @@ func prepareHarnessEnvironment(
 			}
 		}()
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetup(setup.path, tokenPath, sessionEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {
@@ -2220,8 +2244,8 @@ func prepareHarnessEnvironment(
 		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile)); err != nil {
 			return nil, err
 		}
-		retainChangedEnvironment(sessionEnvironment, explicitEnvironment, baseEnvironment)
-		return sessionEnvironment, nil
+		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)
+		return gitEnvironment, nil
 	})
 	if err != nil {
 		gitSetupHandoff.abandon()

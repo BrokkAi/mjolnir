@@ -625,9 +625,19 @@ func workerRuntimePathEqual(a, b string) bool {
 // one that holds it: its attempt, its current step and when that step began
 // (Rust: unix::PreparationGate, re-exported here; Rust keeps it on Unix
 // only). A held gate is a non-nil activity.
+//
+// The gate is also the owner the worker joins before it stops: a writer
+// keeps it held until the blocking work it detached has exited, and close
+// ends admission and waits for that release in one decision. Rust gets the
+// same join from its process exit (dropping the Tokio runtime waits for every
+// blocking thread); the Go daemon also runs in-process, so it must join the
+// writers itself before its caller removes the files they write.
 type preparationGate struct {
 	mu       sync.Mutex
 	activity *preparationActivity
+	// drained is non-nil once the gate is closed, and is closed when no
+	// writer holds it any more.
+	drained chan struct{}
 }
 
 type preparationActivity struct {
@@ -649,6 +659,25 @@ func (g *preparationGate) setStep(step string, startedAt time.Time) {
 
 func (g *preparationGate) release() {
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	held := g.activity != nil
 	g.activity = nil
-	g.mu.Unlock()
+	if held && g.drained != nil {
+		close(g.drained)
+	}
+}
+
+// close admits no further preparation and returns a channel closed once the
+// writer holding the gate, with every blocking step it detached, has
+// released it. Closing again returns the same channel.
+func (g *preparationGate) close() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.drained == nil {
+		g.drained = make(chan struct{})
+		if g.activity == nil {
+			close(g.drained)
+		}
+	}
+	return g.drained
 }
