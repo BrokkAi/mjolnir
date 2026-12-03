@@ -718,6 +718,10 @@ BEGIN {
 	defer profileMakeWritable(t, source)
 	roots := []string{"replica"}
 
+	// A hard-killed earlier attempt left its staging beside the destination.
+	stale := filepath.Join(home, "elsewhere/exdev-out.staging")
+	storeMust(t, os.MkdirAll(filepath.Join(stale, "half-copied"), 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(stale, "half-copied/file"), []byte("stale"), 0o666))
 	log := filepath.Join(home, "exdev.log")
 	path := shim + ":" + os.Getenv("PATH")
 	forced := newProfileTestReceiver(home)
@@ -767,6 +771,11 @@ BEGIN {
 	if !slices.Equal(names, []string{"exdev-out", "renamed-out"}) {
 		t.Fatalf("%q", names)
 	}
+	for name := range copied {
+		if strings.Contains(name, "half-copied") {
+			t.Fatalf("the stale staging leaked into the profile: %s", name)
+		}
+	}
 	// The copy is its own: the store object is untouched by changing it.
 	object := filepath.Join(home, profileContentStore, profileTestDigest(shared))
 	profileMakeWritable(t, filepath.Join(home, "elsewhere"))
@@ -776,10 +785,11 @@ BEGIN {
 	}
 }
 
-// A transfer to one host is serialized in this daemon, so overlapping
-// profiles never meet the receiver's `busy` reply; an empty prewarm does
-// not touch the host; and the host's upload generation advances only when
-// a launch had to send objects.
+// Transfers of one content set to a host are serialized in this daemon, so
+// they never meet the receiver's `busy` reply, while a transfer of other
+// content to the same host does not wait behind them; an empty prewarm does
+// not touch the host; and the host's upload generation advances only when a
+// launch had to send objects.
 func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGeneration(t *testing.T) {
 	home := t.TempDir()
 	ssh := &core.SshTarget{Destination: "serialized-transfer-test-host", SSHArgs: []string{"-p", "2222"}}
@@ -812,8 +822,14 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 		t.Fatal("an empty prewarm reached the host")
 	}
 
+	other := filepath.Join(home, "other")
+	storeMust(t, os.MkdirAll(filepath.Join(other, "replica"), 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(other, "replica/other"), []byte("other shared content"), 0o666))
+	otherManifest, err := ProfileContentManifestFromStaged(other, roots)
+	storeMust(t, err)
 	first := newProfileTestReceiver(home)
 	second := newProfileTestReceiver(home)
+	third := newProfileTestReceiver(home)
 	reached := make(chan struct{}, 1)
 	release := make(chan struct{}, 1)
 	first.hold = &profileHold{reached: reached, release: release}
@@ -833,7 +849,8 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 		t.Fatal("the first transfer never sent its batch")
 	}
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
-	if guard := StoreGateFor(&host, profileContentStore).TryLock("probe", "probe"); guard != nil {
+	gate := StoreGateFor(&host, profileContentStore+"/"+profileTestDigest([]byte(profileTestDigest(shared))))
+	if guard := gate.TryLock("probe", "probe"); guard != nil {
 		guard.Release()
 		t.Fatal("gate not held")
 	}
@@ -845,6 +862,22 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 	// The second transfer passes its support probe, then waits at the gate:
 	// it must not reach the receiver while the first holds it.
 	profileTestWaitFor(func() bool { return len(second.recordedBatches()) != 0 })
+	// Other content to the same host goes through while the first transfer
+	// is held.
+	threeOut := "three-out"
+	disjoint := make(chan result, 1)
+	go func() {
+		ok, err := otherManifest.TryTransfer(third, ssh, &threeOut)
+		disjoint <- result{ok, err}
+	}()
+	select {
+	case got := <-disjoint:
+		if got.err != nil || !got.ok {
+			t.Fatalf("%v %v", got.ok, got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("waited behind an unrelated transfer")
+	}
 	time.Sleep(300 * time.Millisecond)
 	if got := len(second.recordedBatches()); got != 1 {
 		t.Fatalf("only the probe: %d batches", got)
@@ -866,8 +899,12 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 	if !bytes.Equal(storeRead(t, filepath.Join(home, "two-out/replica/topic")), shared) {
 		t.Fatal("two-out was not published")
 	}
-	if got := generation(); got != initial+1 {
-		t.Fatalf("generation %d, want %d", got, initial+1)
+	if got := third.claimedObjects(t); !profileTestSetsEqual(got, []map[string]struct{}{profileTestSet(profileTestDigest([]byte("other shared content")))}) {
+		t.Fatalf("third claimed %v", got)
+	}
+	// The first launch and the unrelated one each sent objects.
+	if got := generation(); got != initial+2 {
+		t.Fatalf("generation %d, want %d", got, initial+2)
 	}
 
 	// A launch that finds everything present, and a prewarm that sends an
@@ -881,18 +918,6 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 	freshManifest, err := ProfileContentManifestFromStaged(fresh, roots)
 	storeMust(t, err)
 	_, err = freshManifest.TryTransfer(second, ssh, nil)
-	storeMust(t, err)
-	if got := generation(); got != initial+1 {
-		t.Fatalf("generation %d, want %d", got, initial+1)
-	}
-	// A launch that sends one advances it.
-	other := filepath.Join(home, "other")
-	storeMust(t, os.MkdirAll(filepath.Join(other, "replica"), 0o777))
-	storeMust(t, os.WriteFile(filepath.Join(other, "replica/other"), []byte("other shared content"), 0o666))
-	otherManifest, err := ProfileContentManifestFromStaged(other, roots)
-	storeMust(t, err)
-	otherOut := "other-out"
-	_, err = otherManifest.TryTransfer(second, ssh, &otherOut)
 	storeMust(t, err)
 	if got := generation(); got != initial+2 {
 		t.Fatalf("generation %d, want %d", got, initial+2)

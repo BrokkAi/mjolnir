@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -219,20 +220,27 @@ func (m *ProfileContentManifest) TryTransfer(executor core.CommandExecutor, ssh 
 	if err != nil || !ok {
 		return false, err
 	}
-	// One transfer per host at a time in this daemon: the receiver would
-	// answer a concurrent one `busy` for every shared object and make it
-	// poll. Other daemons still meet the receiver's claims.
-	hostSSH := ssh.Clone()
-	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &hostSSH}
-	holder := "prewarm"
-	if destination != nil {
-		holder = *destination
+	// One transfer per host and shared content set at a time in this
+	// daemon: the receiver would answer a concurrent one over the same
+	// objects `busy` and make it poll. Transfers of other content do not
+	// wait for each other (the legacy upload takes the same gate), and a
+	// launch with nothing shareable takes none. Other daemons still meet the
+	// receiver's claims.
+	if len(m.objects) != 0 {
+		content := sha256.Sum256([]byte(strings.Join(m.sortedObjectKeys(), "\n")))
+		hostSSH := ssh.Clone()
+		host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &hostSSH}
+		holder := "prewarm"
+		if destination != nil {
+			holder = *destination
+		}
+		gate := StoreGateFor(&host, profileContentStore+"/"+core.LowerHex(content[:]))
+		guard, err := LockGate(untimed, gate, holder, "transfer profile content")
+		if err != nil {
+			return false, err
+		}
+		defer guard.Release()
 	}
-	guard, err := LockGate(untimed, StoreGateFor(&host, profileContentStore), holder, "transfer profile content")
-	if err != nil {
-		return false, err
-	}
-	defer guard.Release()
 	if err := transfer(untimed, ssh, m, destination); err != nil {
 		return false, err
 	}
