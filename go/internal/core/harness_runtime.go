@@ -392,6 +392,53 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 	return UndeliverableDshInstructionsNotUtf8{Line: bytes.Count(contents[:validUpTo], []byte{'\n'}) + 1}, nil
 }
 
+// DshHomeDirectory is the native DSH state directory beneath dsh-acp's data
+// directory.
+const DshHomeDirectory = "dsh-home"
+
+// DshHomePatchFile is the home-level patch layer DSH applies over every
+// profile's composition.
+const DshHomePatchFile = "cordis.patch.yml"
+
+// DshNativeSubagentPluginRows are the DSH base-bundle rows that provide
+// native sub-agents, their tools, the identity prompt and the delegation
+// features built on them. DSH loads them for every profile, so a session
+// that must not delegate natively removes them with DshNativeSubagentsPatch.
+// The ids are the pinned DSH base bundle's;
+// `tests/e2e/dsh_native_subagent_patch.py` checks them against the pinned
+// dsh-acp installation.
+var DshNativeSubagentPluginRows = []string{
+	"subagent",
+	"agent-team",
+	"tool-agent-team",
+	"subagent-spawn-in-process",
+	"subagent-fork-in-process",
+	"tool-subagent-control",
+	"tool-subagent",
+	"tool-subagent-fork",
+	"workflow-ptc",
+	"tool-workflow",
+}
+
+// DshNativeSubagentsPatch is the DSH home patch for one launch.
+// suppressNativeSubagents comes from the session's effective delegation
+// policy (SubagentPolicy.SuppressesNative), so this file applies exactly the
+// decision the harness-neutral launchers make. A native session gets an
+// empty patch rather than no file, so a retained home cannot keep an older
+// launch's suppression.
+func DshNativeSubagentsPatch(suppressNativeSubagents bool) string {
+	if !suppressNativeSubagents {
+		return "[]\n"
+	}
+	var patch strings.Builder
+	patch.WriteString("# Mjolnir suppresses DSH's own delegation plugins for this session.\n" +
+		"# The ids are the pinned DSH base bundle's native-delegation rows.\n")
+	for _, id := range DshNativeSubagentPluginRows {
+		fmt.Fprintf(&patch, "- id: %s\n  disabled: true\n", id)
+	}
+	return patch.String()
+}
+
 // DshACPScript is the shell commands that start dsh-acp, which the positional
 // arguments name (`"$@"`), for bare and container targets alike.
 //
@@ -407,8 +454,8 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 func DshACPScript() string {
 	data := HarnessKindDsh.HomeEnv()
 	return fmt.Sprintf(
-		"if [ -z \"${%s:-}\" ]; then echo 'Mjolnir requires %s to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_DSH_HOME=\"${%s}/dsh-home\"; export DSH_ACP_DSH_HOME; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"",
-		data, data, data,
+		"if [ -z \"${%s:-}\" ]; then echo 'Mjolnir requires %s to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_DSH_HOME=\"${%s}/%s\"; export DSH_ACP_DSH_HOME; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"",
+		data, data, data, DshHomeDirectory,
 	)
 }
 

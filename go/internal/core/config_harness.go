@@ -1396,10 +1396,12 @@ func (k HarnessKind) SupportsReviewGate() bool {
 }
 
 // HasNativeSubagents reports whether the harness has sub-agents of its own,
-// which the Native delegation choice keeps. dsh-acp has none, so Native would
-// do nothing for DSH and is not offered there.
+// which the Native delegation choice keeps. Antigravity has none that
+// Mjolnir offers, so Native would do nothing for it. DSH's runtime has its
+// own sub-agents; Mjolnir removes their plugins unless the session keeps
+// Native.
 func (k HarnessKind) HasNativeSubagents() bool {
-	return k != HarnessKindDsh && k != HarnessKindAntigravity
+	return k != HarnessKindAntigravity
 }
 
 // NativeSessionDirs is the harness-home-relative directories that hold its
