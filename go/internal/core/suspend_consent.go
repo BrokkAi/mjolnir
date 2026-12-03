@@ -916,5 +916,8 @@ func (r *ResolveSuspendBlockersResponse) Summary() string {
 		}
 		text += " Moved: " + strings.Join(moves, ", ") + "."
 	}
+	if len(r.SkippedWorktrees) > 0 {
+		text += " Skipped: " + strings.Join(r.SkippedWorktrees, "; ") + "."
+	}
 	return text
 }
