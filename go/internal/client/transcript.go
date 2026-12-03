@@ -124,7 +124,12 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 	case reviewOverrideNoticeHeader:
 		var findings []string
 		inFinding := false
+		truncated := false
 		for _, line := range lines[1:] {
+			if line == "…[overrides truncated]…" {
+				truncated = true
+				break
+			}
 			if strings.HasPrefix(line, "Overridden synthesis (review ") {
 				break
 			}
@@ -143,6 +148,9 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 		summary := make([]string, len(findings))
 		for i, finding := range findings {
 			summary[i] = "- " + strings.Join(strings.Fields(finding), " ")
+		}
+		if truncated {
+			summary = append(summary, "…[overrides truncated]…")
 		}
 		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines)}}
 	}
