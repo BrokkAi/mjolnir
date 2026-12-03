@@ -45,54 +45,17 @@ var RecipeFiles = []string{
 // image ran the recipe's postinstall hook.
 const ImageRecipeDir = "/opt/mj-image/recipe"
 
-//go:embed assets/mise/runtime.json
-var miseRuntimeJSON []byte
-
-type MiseArtifact struct {
-	Version string `json:"version"`
-	URL     string `json:"url"`
-	Sha256  string `json:"sha256"`
-}
-
-// PinnedMise is the pinned static mise download for a Linux CPU
-// architecture (Rust's `std::env::consts::ARCH` spelling: `x86_64`,
-// `aarch64`), read from `assets/mise/runtime.json`. The worker installs it
-// into containers and the image generator adds it to built images, so both
-// use this one reader.
-func PinnedMise(arch string) (MiseArtifact, error) {
-	var manifest map[string]any
-	if err := json.Unmarshal(miseRuntimeJSON, &manifest); err != nil {
-		return MiseArtifact{}, err
-	}
-	version, _ := manifest["version"].(string)
-	if version != core.MiseVersion {
-		return MiseArtifact{}, errors.New("mise download metadata does not match the managed runtime pin")
-	}
-	platforms, _ := manifest["platforms"].(map[string]any)
-	platform, _ := platforms["linux-"+arch].(map[string]any)
-	field := func(name string) (string, error) {
-		if value, ok := platform[name].(string); ok {
-			return value, nil
-		}
-		return "", fmt.Errorf("mise has no pinned %s for linux-%s", name, arch)
-	}
-	url, err := field("url")
-	if err != nil {
-		return MiseArtifact{}, err
-	}
-	sha, err := field("sha256")
-	if err != nil {
-		return MiseArtifact{}, err
-	}
-	return MiseArtifact{Version: version, URL: url, Sha256: sha}, nil
-}
-
 type ImageBase struct {
 	// Reference is a platform-specific, immutable reference
 	// (repository@sha256:digest).
 	Reference string
 	User      string
 	Workdir   string
+	// BakedNode is the Node.js version the base image already bakes, and
+	// BakedHarnesses the install id of each harness it bakes (from its
+	// labels).
+	BakedNode      *string
+	BakedHarnesses map[string]string
 }
 
 func RecipeHash(files map[string]string) (string, error) {
@@ -133,7 +96,7 @@ func fallbackWrappersCommand(binDir string) string {
 
 // Containerfile is the complete build input: no source checkout or build
 // context is required.
-func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files map[string]string) (string, error) {
+func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files map[string]string, harnesses []core.HarnessKind) (string, error) {
 	for _, value := range []string{base.Reference, base.User, base.Workdir, platform, mise.URL, mise.Version} {
 		if strings.ContainsAny(value, "\r\n") {
 			return "", errors.New("image metadata contains a newline")
@@ -149,7 +112,12 @@ func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files m
 	if err != nil {
 		return "", err
 	}
+	stage, copies, labels, err := harnessStage(base, platform, harnesses)
+	if err != nil {
+		return "", err
+	}
 	var text strings.Builder
+	text.WriteString(stage)
 	fmt.Fprintf(&text, "FROM %s\nUSER root\nADD --checksum=sha256:%s %s /usr/local/bin/mise\nRUN chmod 0755 /usr/local/bin/mise\nENV MISE_DATA_DIR=/opt/mise \\\n    RUSTUP_HOME=/opt/rustup \\\n    CARGO_HOME=/opt/cargo \\\n    MISE_TRUSTED_CONFIG_PATHS=%s \\\n    MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS=rust,node,python,ruby,go \\\n    PATH=/opt/mise/shims:/opt/mj-image/bin:$PATH\nWORKDIR %s\n",
 		base.Reference, mise.Sha256, mise.URL, ImageRecipeDir, ImageRecipeDir)
 	paths := make([]string, 0, len(files))
@@ -162,34 +130,7 @@ func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files m
 		if !slices.Contains(RecipeFiles, path) {
 			return "", fmt.Errorf("unsupported recipe file %s", debugString(path))
 		}
-		parent := "."
-		if index := strings.LastIndex(path, "/"); index > 0 {
-			parent = path[:index]
-		}
-		// Linux limits each exec argument to 32 pages (MAX_ARG_STRLEN in
-		// include/uapi/linux/binfmts.h). 48 KiB encodes to 64 KiB, leaving
-		// room for the shell program even with 4 KiB pages. This chunks the
-		// transfer rather than limiting the recipe's total size.
-		const chunkSize = 48 * 1024
-		var chunks [][]byte
-		data := []byte(contents)
-		for len(data) > 0 {
-			n := min(chunkSize, len(data))
-			chunks = append(chunks, data[:n])
-			data = data[n:]
-		}
-		if len(chunks) == 0 {
-			chunks = [][]byte{{}}
-		}
-		for index, chunk := range chunks {
-			encoded := base64.StdEncoding.EncodeToString(chunk)
-			redirect := ">>"
-			if index == 0 {
-				redirect = ">"
-			}
-			fmt.Fprintf(&text, "RUN mkdir -p '%s' && printf '%%s' '%s' | base64 -d %s '%s' && chmod 0644 '%s'\n",
-				parent, encoded, redirect, path, path)
-		}
+		emitEmbeddedFile(&text, path, []byte(contents), "0644")
 	}
 	// Sessions on a non-root base run as that user and install recipe changes
 	// into these directories. Chown in the install layer: a later layer would
@@ -205,6 +146,8 @@ func Containerfile(base *ImageBase, platform string, mise *MiseArtifact, files m
 		chown = fmt.Sprintf(" && mkdir -p /opt/mise /opt/rustup /opt/cargo && chown -R %s /opt/mise /opt/rustup /opt/cargo", base.User)
 	}
 	fmt.Fprintf(&text, "RUN mise bootstrap packages apply --yes && mise install && %s%s\n", fallbackWrappersCommand(imageFallbackBinDir), chown)
+	text.WriteString(copies)
+	text.WriteString(labels)
 	fmt.Fprintf(&text, "LABEL dev.mj.image.recipe=\"%s\" \\\n    dev.mj.image.mise=%s \\\n    dev.mj.image.platform=%s\n",
 		recipe, harnessJSONString(mise.Version), harnessJSONString(platform))
 	userLine := base.User
@@ -249,4 +192,234 @@ func isASCIIHexText(value string) bool {
 		}
 	}
 	return true
+}
+
+const (
+	BakedNodeLabel          = "dev.mj.harnesses.node"
+	BakedHarnessLabelPrefix = "dev.mj.harnesses."
+)
+
+// ParseBakedLabels reads the baked Node.js version and harness install ids
+// from an image's labels (a JSON object).
+func ParseBakedLabels(labels any) (*string, map[string]string) {
+	harnesses := map[string]string{}
+	object, _ := labels.(map[string]any)
+	for key, value := range object {
+		if kind, ok := strings.CutPrefix(key, BakedHarnessLabelPrefix); ok && kind != "node" {
+			if text, ok := value.(string); ok {
+				harnesses[kind] = text
+			}
+		}
+	}
+	var node *string
+	if text, ok := object[BakedNodeLabel].(string); ok {
+		node = &text
+	}
+	return node, harnesses
+}
+
+// emitEmbeddedFile writes bytes to dest in the image. Linux limits each exec
+// argument to 32 pages (MAX_ARG_STRLEN in include/uapi/linux/binfmts.h).
+// 48 KiB encodes to 64 KiB, leaving room for the shell program even with
+// 4 KiB pages. This chunks the transfer rather than limiting the file's
+// total size.
+func emitEmbeddedFile(text *strings.Builder, dest string, data []byte, mode string) {
+	parent := "."
+	if index := strings.LastIndex(dest, "/"); index > 0 {
+		parent = dest[:index]
+	} else if index == 0 {
+		parent = "/"
+	}
+	const chunkSize = 48 * 1024
+	var chunks [][]byte
+	for len(data) > 0 {
+		n := min(chunkSize, len(data))
+		chunks = append(chunks, data[:n])
+		data = data[n:]
+	}
+	if len(chunks) == 0 {
+		chunks = [][]byte{{}}
+	}
+	for index, chunk := range chunks {
+		encoded := base64.StdEncoding.EncodeToString(chunk)
+		redirect := ">>"
+		if index == 0 {
+			redirect = ">"
+		}
+		fmt.Fprintf(text, "RUN mkdir -p '%s' && printf '%%s' '%s' | base64 -d %s '%s' && chmod %s '%s'\n",
+			parent, encoded, redirect, dest, mode, dest)
+	}
+}
+
+// emitInstallRun keeps receipts and permissions in the install layer to
+// avoid copying the installed tree into a second overlayfs layer.
+func emitInstallRun(text *strings.Builder, command, dir, receipt string, data []byte) {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	fmt.Fprintf(text, "RUN %s && printf '%%s' '%s' | base64 -d > '%s/%s' && chmod -R a+rX %s\n", command, encoded, dir, receipt, dir)
+}
+
+// installScriptsCheck matches the runtime installer's pendingInstallScripts
+// interpretation, including npm versions that return the groups directly
+// rather than under allowScripts.
+const installScriptsCheck = `const fs = require('fs'); const s = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); const groups = Array.isArray(s) ? s : (s.allowScripts || []); const pending = []; for (const group of groups) { if (!Array.isArray(group.changes)) continue; for (const change of group.changes) { if (change.change === 'pending' && change.key) pending.push(change.key); } } if (pending.length) { console.error(pending.join(', ')); process.exit(1); }`
+
+// harnessStage emits downloads only in the disposable stage, and copies
+// only changed subtrees.
+func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind) (string, string, string, error) {
+	kinds := slices.Clone(harnesses)
+	slices.SortFunc(kinds, func(a, b core.HarnessKind) int { return strings.Compare(a.ID(), b.ID()) })
+	kinds = slices.Compact(kinds)
+	if len(kinds) == 0 {
+		return "", "", "", nil
+	}
+	arch, err := PlatformArch(platform)
+	if err != nil {
+		return "", "", "", err
+	}
+	key := "linux-" + arch
+	needsNode := slices.ContainsFunc(kinds, core.HarnessUsesNodeRuntime)
+	missingNode := needsNode && (base.BakedNode == nil || *base.BakedNode != core.NodeVersion)
+	var missing []core.HarnessKind
+	for _, kind := range kinds {
+		if installed, ok := base.BakedHarnesses[kind.ID()]; !ok || installed != core.Pin(kind).InstallID {
+			missing = append(missing, kind)
+		}
+	}
+	node, err := runtimeArtifact("node", key)
+	if err != nil {
+		return "", "", "", err
+	}
+	nodeDir := fmt.Sprintf("%s/node/node-v%s-%s", core.BakedHarnessRoot, core.NodeVersion, node.Target)
+	var pins []string
+	if needsNode {
+		pins = append(pins, fmt.Sprintf("%s=\"%s\"", BakedNodeLabel, core.NodeVersion))
+	}
+	for _, kind := range kinds {
+		pins = append(pins, fmt.Sprintf("%s%s=\"%s\"", BakedHarnessLabelPrefix, kind.ID(), core.Pin(kind).InstallID))
+	}
+	labels := "LABEL " + strings.Join(pins, " \\\n    ") + "\n"
+	if !missingNode && len(missing) == 0 {
+		return "", "", labels, nil
+	}
+	var stage, copies strings.Builder
+	fmt.Fprintf(&stage, "FROM %s AS mj-harnesses\nUSER root\n", base.Reference)
+	if missingNode {
+		fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-node.tar.gz\nENV PATH=%s/bin:$PATH\n", node.Sha256, node.URL, nodeDir)
+		manifest, err := json.Marshal(core.BakedNodeManifestCurrent())
+		if err != nil {
+			return "", "", "", err
+		}
+		emitInstallRun(&stage, fmt.Sprintf("mkdir -p %[1]s/node && tar -xzf /tmp/mj-node.tar.gz -C %[1]s/node && rm /tmp/mj-node.tar.gz && %[2]s/bin/node --version && %[2]s/bin/npm --version && %[2]s/bin/npx --version",
+			core.BakedHarnessRoot, nodeDir), nodeDir, core.BakedNodeManifestFile, manifest)
+		fmt.Fprintf(&copies, "COPY --from=mj-harnesses %s %s\n", nodeDir, nodeDir)
+	} else if needsNode {
+		fmt.Fprintf(&stage, "ENV PATH=%s/bin:$PATH\n", nodeDir)
+	}
+	for _, kind := range missing {
+		selected := core.Pin(kind)
+		dir := fmt.Sprintf("%s/harnesses/%s/%s", core.BakedHarnessRoot, kind.ID(), selected.InstallID)
+		var command string
+		switch kind {
+		case core.HarnessKindCodex, core.HarnessKindClaude:
+			packageJSON, lock := codexPackageJSON, codexPackageLock
+			if kind == core.HarnessKindClaude {
+				packageJSON, lock = claudePackageJSON, claudePackageLock
+			}
+			emitEmbeddedFile(&stage, dir+"/package.json", packageJSON, "0644")
+			emitEmbeddedFile(&stage, dir+"/package-lock.json", lock, "0644")
+			command = fmt.Sprintf("cd %s && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm ci --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache && (if npm install-scripts ls --json > /tmp/mj-scripts.json 2>&1; then node -e \"%s\" /tmp/mj-scripts.json; else grep -q 'Unknown command' /tmp/mj-scripts.json; fi) && ./%s --version && test -x %s && test -x %s && rm -rf /tmp/mj-npm-cache /tmp/mj-scripts.json \"$HOME\"",
+				dir, installScriptsCheck, selected.CLIEntrypoint, selected.Entrypoint, selected.CLIEntrypoint)
+		case core.HarnessKindDsh, core.HarnessKindMuse:
+			prepare := "mkdir -p " + dir
+			if kind == core.HarnessKindMuse {
+				artifact, err := runtimeArtifact("muse", key)
+				if err != nil {
+					return "", "", "", err
+				}
+				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/muse\n", artifact.Sha256, artifact.URL, dir)
+				prepare = fmt.Sprintf("chmod 0755 %s/bin/muse", dir)
+			}
+			packageName, version := core.DshACPPackage, core.DshACPVersion
+			adapter, symlink := "dsh-acp", fmt.Sprintf("ln -s node_modules/.bin/dsh-acp %s/dsh-acp && ", dir)
+			if kind == core.HarnessKindMuse {
+				bridge, ok := core.NpmBridgeFor(kind)
+				if !ok {
+					panic("Muse adapter")
+				}
+				packageName, version = bridge.Package, bridge.Version
+				adapter, symlink = "muse-acp", ""
+			}
+			command = fmt.Sprintf("%s && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix %s %s@%s && %stest -x %s/%s && test -x %s/node_modules/.bin/%s && rm -rf /tmp/mj-npm-cache \"$HOME\"",
+				prepare, dir, packageName, version, symlink, dir, selected.Entrypoint, dir, adapter)
+		default:
+			artifact, err := runtimeArtifact(kind.ID(), key)
+			if err != nil {
+				return "", "", "", err
+			}
+			switch kind {
+			case core.HarnessKindKimi:
+				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/kimi\n", artifact.Sha256, artifact.URL, dir)
+				command = fmt.Sprintf("chmod 0755 %s/bin/kimi", dir)
+			case core.HarnessKindGrok:
+				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-grok.zst\n", artifact.Sha256, artifact.URL)
+				command = fmt.Sprintf("mkdir -p %[1]s/bin && if command -v zstd >/dev/null 2>&1; then zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; elif [ -x %[2]s/bin/node ]; then %[2]s/bin/node -e \"require('stream/promises').pipeline(require('fs').createReadStream('/tmp/mj-grok.zst'),require('zlib').createZstdDecompress(),require('fs').createWriteStream('%[1]s/bin/grok')).catch(e=>{console.error(e);process.exit(1)})\"; elif command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd && zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; else echo 'zstd decompressor unavailable' >&2; exit 1; fi && chmod 0755 %[1]s/bin/grok && ln -s grok %[1]s/bin/agent && rm /tmp/mj-grok.zst",
+					dir, nodeDir)
+			case core.HarnessKindAntigravity, core.HarnessKindOpenCode:
+				member, outputDir := "antigravity", dir+"/bin"
+				if kind == core.HarnessKindOpenCode {
+					member, outputDir = "package/bin/opencode", dir
+				}
+				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-native.tar.gz\n", artifact.Sha256, artifact.URL)
+				command = fmt.Sprintf("mkdir -p %s && tar -xzOf /tmp/mj-native.tar.gz %s > %s/%s && chmod 0755 %s/%s && rm /tmp/mj-native.tar.gz",
+					outputDir, member, dir, selected.Entrypoint, dir, selected.Entrypoint)
+			default:
+				panic("unreachable")
+			}
+		}
+		manifest, err := json.Marshal(core.ManagedHarnessManifestForHarness(kind))
+		if err != nil {
+			return "", "", "", err
+		}
+		emitInstallRun(&stage, command, dir, core.ManifestFile, manifest)
+		fmt.Fprintf(&copies, "COPY --from=mj-harnesses %s %s\n", dir, dir)
+	}
+	return stage.String(), copies.String(), labels, nil
+}
+
+// SessionBaseContainerfile is a generic base image baking every pinned
+// harness, with no project layers.
+func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) {
+	if !strings.Contains(base.Reference, "@sha256:") || strings.ContainsAny(base.Reference, "\r\n") {
+		return "", errors.New("base image must be pinned by digest")
+	}
+	if strings.ContainsAny(base.User, "\r\n") {
+		return "", errors.New("invalid user")
+	}
+	if strings.ContainsAny(platform, "\r\n") {
+		return "", errors.New("invalid platform")
+	}
+	if strings.ContainsAny(base.Workdir, "\r\n") {
+		return "", errors.New("invalid workdir")
+	}
+	user, _, _ := strings.Cut(base.User, ":")
+	if base.User != "" && user != "root" && user != "0" {
+		for _, b := range []byte(base.User) {
+			if !isASCIIAlphanumeric(b) && strings.IndexByte("._:-", b) < 0 {
+				return "", fmt.Errorf("unsupported base image user %s", debugString(base.User))
+			}
+		}
+	}
+	stage, copies, labels, err := harnessStage(base, platform, core.HarnessKindAll[:])
+	if err != nil {
+		return "", err
+	}
+	userLine := base.User
+	if userLine == "" {
+		userLine = "root"
+	}
+	workdir := base.Workdir
+	if workdir == "" {
+		workdir = "/"
+	}
+	return fmt.Sprintf("%sFROM %s\nUSER root\n%s%sUSER %s\nWORKDIR %s\n", stage, base.Reference, copies, labels, userLine, harnessJSONString(workdir)), nil
 }

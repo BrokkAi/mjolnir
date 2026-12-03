@@ -22,12 +22,16 @@ import (
 )
 
 const (
-	ManifestFile        = "mj-harness.json"
-	LeaseFile           = ".lease"
-	CodexCLIEntrypoint  = "node_modules/.bin/codex"
-	managedRuntimesDir  = "mjolnir"
-	managedHarnessesDir = "harnesses"
-	managedNodeDir      = "node"
+	ManifestFile = "mj-harness.json"
+	// BakedHarnessRoot is where a session image keeps its baked harnesses
+	// and Node.js runtime.
+	BakedHarnessRoot      = "/opt/mj-harnesses"
+	BakedNodeManifestFile = "mj-node.json"
+	LeaseFile             = ".lease"
+	CodexCLIEntrypoint    = "node_modules/.bin/codex"
+	managedRuntimesDir    = "mjolnir"
+	managedHarnessesDir   = "harnesses"
+	managedNodeDir        = "node"
 )
 
 // NodeVersion is the exact Node.js release Mjolnir installs when the target
@@ -123,6 +127,54 @@ func managedCacheBase(xdgCacheHome, home string) (string, error) {
 		return "", fmt.Errorf("managed harness cache root must be absolute: %s", base)
 	}
 	return filepath.Join(base, managedRuntimesDir), nil
+}
+
+// BakedNodeManifest is the receipt a baked Node.js runtime carries.
+type BakedNodeManifest struct {
+	Schema  uint32 `json:"schema"`
+	Version string `json:"version"`
+}
+
+// BakedNodeManifestCurrent is the receipt for the pinned Node.js runtime.
+func BakedNodeManifestCurrent() BakedNodeManifest {
+	return BakedNodeManifest{Schema: 1, Version: NodeVersion}
+}
+
+// BakedNodeManifestMatches checks that path carries the baked Node.js receipt
+// for version. A missing or unreadable receipt does not match; an I/O error
+// other than a missing file is an error.
+func BakedNodeManifestMatches(path, version string) (bool, error) {
+	file := filepath.Join(path, BakedNodeManifestFile)
+	body, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", file, err)
+	}
+	var manifest BakedNodeManifest
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil || decoder.More() {
+		return false, nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields["schema"] == nil || fields["version"] == nil {
+		return false, nil
+	}
+	return manifest.Schema == 1 && manifest.Version == version, nil
+}
+
+// BakedHarnessInstallDir is a baked harness's install directory under a
+// baked root.
+func BakedHarnessInstallDir(root string, harness HarnessKind) string {
+	return ManagedHarnessInstallDir(filepath.Join(root, "harnesses"), harness)
+}
+
+// BakedNodeInstallDir is a baked Node.js runtime's directory under a baked
+// root.
+func BakedNodeInstallDir(root, folder string) string {
+	return filepath.Join(root, "node", folder)
 }
 
 // ManagedHarnessInstallDir resolves the pinned install directory under a
@@ -414,8 +466,10 @@ func DshACPVersionSupportedScript() string {
 // and container targets alike, and for the model discovery probe.
 func DshACPLaunchScript() string {
 	nodeCheck := NodeVersionCheckScript(DshACPMinimumNodeVersion)
+	baked := filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint)
 	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + DshACPVersionSupportedScript() + "; then " +
 		"set -- dsh-acp; " +
+		"elif [ -x '" + baked + "' ] && command -v node >/dev/null 2>&1 && " + nodeCheck + "; then set -- '" + baked + "'; " +
 		"elif command -v node >/dev/null 2>&1 && " + nodeCheck + " && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
 		"set -- npx -y " + DshACPPackage + "@" + DshACPVersion + "; " +
 		"else echo 'Mjolnir requires dsh-acp " + DshACPVersion + " or newer with Node.js " + DshACPMinimumNodeVersion + "+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; " +

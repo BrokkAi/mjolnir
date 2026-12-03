@@ -2982,8 +2982,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	var managedCacheRoot *string
 	if preparedHarness.managed != nil {
-		cacheRoot := preparedHarness.managed.CacheRoot
-		managedCacheRoot = &cacheRoot
+		managedCacheRoot = preparedHarness.managed.CacheRoot
 	}
 
 	acpBudget, err := preparationStep(ctx, root, status, "acp-setup", localPreparationStepTimeout)

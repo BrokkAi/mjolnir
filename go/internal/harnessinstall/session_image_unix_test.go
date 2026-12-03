@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func sessionImageExecutable(t *testing.T, path, text string) {
@@ -134,7 +136,7 @@ func TestContainerfilePutsFallbackWrappersAfterShimsAndBeforeChown(t *testing.T)
 		Version: "1",
 		Sha256:  strings.Repeat("b", 64),
 	}
-	text, err := Containerfile(&base, "linux/amd64", &mise, map[string]string{})
+	text, err := Containerfile(&base, "linux/amd64", &mise, map[string]string{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,5 +147,141 @@ func TestContainerfilePutsFallbackWrappersAfterShimsAndBeforeChown(t *testing.T)
 	chown := strings.Index(text, "&& chown -R hel")
 	if install < 0 || chown < 0 || install >= chown {
 		t.Fatalf("install at %d, chown at %d:\n%s", install, chown, text)
+	}
+}
+
+func TestImageInstallScriptsCheckParsesNpmJSONWithNode(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "scripts.json")
+	for _, check := range []struct{ status, pending string }{
+		{`[{"changes":[{"change":"pending","key":"first@1"},{"change":"allowed","key":"ok@1"}]}]`, "first@1"},
+		{`{"allowScripts":[{"changes":[{"change":
+                "pending","key":"second@1"}]}]}`, "second@1"},
+		{`{"change":"pending","key":"irrelevant","allowScripts":[{"changes":[{"change":"pending"}]}]}`, ""},
+	} {
+		if err := os.WriteFile(file, []byte(check.status), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command("node", "-e", installScriptsCheck, file)
+		var stderr strings.Builder
+		command.Stderr = &stderr
+		err := command.Run()
+		if (err == nil) != (check.pending == "") {
+			t.Fatalf("%s: %v %s", check.status, err, stderr.String())
+		}
+		if got := strings.TrimSpace(stderr.String()); got != check.pending {
+			t.Fatalf("%q, want %q", got, check.pending)
+		}
+	}
+}
+
+func TestPinChangesRebuildOnlyChangedSubtreesAfterMiseInstall(t *testing.T) {
+	base := ImageBase{Reference: "example.invalid/base@sha256:" + strings.Repeat("a", 64)}
+	mise, err := PinnedMise("x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindGrok}
+	build := func(base ImageBase, kinds []core.HarnessKind) string {
+		t.Helper()
+		text, err := Containerfile(&base, "linux/amd64", &mise, map[string]string{}, kinds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	initial := build(base, kinds)
+	if !strings.Contains(initial, " AS mj-harnesses") || strings.Index(initial, "mise install") >= strings.Index(initial, "COPY --from") ||
+		!strings.Contains(initial, "--cache /tmp/mj-npm-cache") || !strings.Contains(initial, "createZstdDecompress") {
+		t.Fatal(initial)
+	}
+	finalStage := initial[strings.LastIndex(initial, "FROM ")+len("FROM "):]
+	for _, unwanted := range []string{".tar.gz", ".zst", "_cacache"} {
+		if strings.Contains(finalStage, unwanted) {
+			t.Fatalf("the final stage holds %s", unwanted)
+		}
+	}
+	node := core.NodeVersion
+	base.BakedNode = &node
+	base.BakedHarnesses = map[string]string{}
+	for _, kind := range kinds {
+		base.BakedHarnesses[kind.ID()] = core.Pin(kind).InstallID
+	}
+	inherited := build(base, kinds)
+	if strings.Contains(inherited, " AS mj-harnesses") || !strings.Contains(inherited, "dev.mj.harnesses.codex=") ||
+		strings.Count(inherited, "LABEL dev.mj.harnesses.") != 1 {
+		t.Fatal(inherited)
+	}
+	base.BakedHarnesses["codex"] = "stale"
+	partial := build(base, kinds)
+	if !strings.Contains(partial, "COPY --from=mj-harnesses /opt/mj-harnesses/harnesses/codex/") ||
+		strings.Contains(partial, "COPY --from=mj-harnesses /opt/mj-harnesses/harnesses/grok/") ||
+		strings.Contains(partial, "COPY --from=mj-harnesses /opt/mj-harnesses/node/") {
+		t.Fatal(partial)
+	}
+	if ImageTag(inherited) == ImageTag(partial) {
+		t.Fatal("a pin change kept the image tag")
+	}
+	reset := base
+	reset.BakedNode, reset.BakedHarnesses = nil, nil
+	if again := build(reset, []core.HarnessKind{core.HarnessKindGrok, core.HarnessKindCodex, core.HarnessKindCodex}); again != initial {
+		t.Fatal("the harness order or duplicates changed the Containerfile")
+	}
+}
+
+func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
+	base := ImageBase{Reference: "example.invalid/base@sha256:" + strings.Repeat("a", 64)}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		text, err := SessionBaseContainerfile(&base, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, ImageRecipeDir) || strings.Contains(text, "mise install") {
+			t.Fatal(text)
+		}
+		for _, kind := range core.HarnessKindAll {
+			if !strings.Contains(text, "dev.mj.harnesses."+kind.ID()+"=") {
+				t.Fatalf("%s lacks a label", kind)
+			}
+		}
+		if strings.Count(text, "COPY --from") != 9 || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
+			t.Fatal(text)
+		}
+		for _, check := range []struct {
+			kind    core.HarnessKind
+			install string
+		}{
+			{core.HarnessKindCodex, "npm ci"}, {core.HarnessKindClaude, "npm ci"},
+			{core.HarnessKindDsh, "npm install"}, {core.HarnessKindMuse, "npm install"},
+			{core.HarnessKindAntigravity, "tar -xzOf"}, {core.HarnessKindOpenCode, "tar -xzOf"},
+			{core.HarnessKindGrok, "zstd -d"}, {core.HarnessKindKimi, "chmod 0755"},
+		} {
+			dir := fmt.Sprintf("%s/harnesses/%s/%s", core.BakedHarnessRoot, check.kind.ID(), core.Pin(check.kind).InstallID)
+			var layer string
+			for _, line := range strings.Split(text, "\n") {
+				if strings.HasPrefix(line, "RUN ") && strings.Contains(line, "chmod -R a+rX "+dir) {
+					layer = line
+					break
+				}
+			}
+			if !strings.Contains(layer, check.install) || !strings.Contains(layer, core.ManifestFile) {
+				t.Fatalf("%s: %s", check.kind, layer)
+			}
+			if core.HarnessUsesNodeRuntime(check.kind) && !strings.Contains(layer, `mkdir -p "$HOME"`) {
+				t.Fatalf("%s: %s", check.kind, layer)
+			}
+		}
+		var nodeLayer string
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "RUN ") && strings.Contains(line, core.BakedNodeManifestFile) {
+				nodeLayer = line
+				break
+			}
+		}
+		if !strings.Contains(nodeLayer, "tar -xzf") || !strings.Contains(nodeLayer, "chmod -R a+rX") {
+			t.Fatal(nodeLayer)
+		}
+		if strings.Contains(text, fmt.Sprintf("RUN mkdir -p %s/harnesses/opencode/%s/bin", core.BakedHarnessRoot, core.Pin(core.HarnessKindOpenCode).InstallID)) {
+			t.Fatal(text)
+		}
 	}
 }

@@ -14,6 +14,15 @@ type imageArgs struct {
 // imageCommand is a `mj image` subcommand.
 type imageCommand interface{ isImageCommand() }
 
+// imageCommandBase prints a Containerfile baking every pinned harness into a
+// base image.
+type imageCommandBase struct {
+	base     string
+	platform string
+	user     string
+	workdir  string
+}
+
 // imageCommandBuild builds, pushes, and assigns an image from the
 // repository's mise recipe.
 type imageCommandBuild struct {
@@ -47,12 +56,26 @@ type imageCommandStatus struct {
 	target *string
 }
 
+func (imageCommandBase) isImageCommand()   {}
 func (imageCommandBuild) isImageCommand()  {}
 func (imageCommandStatus) isImageCommand() {}
 
 // bind declares the image subcommands on cmd; run runs the parsed command.
 func (args *imageArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+
+	base := imageCommandBase{workdir: "/"}
+	baseCmd := subcommand("base", "Print a Containerfile baking every pinned harness into a base image")
+	meta.subcommand(baseCmd)
+	baseClap := clapOf(baseCmd)
+	baseClap.option("base", "", storeString(&base.base), required())
+	baseClap.option("platform", "", storeString(&base.platform), required())
+	baseClap.option("user", "", storeString(&base.user), defaultValue(""))
+	baseClap.option("workdir", "", storeString(&base.workdir), defaultValue("/"))
+	leaf(baseCmd, func() error {
+		args.command = base
+		return run()
+	})
 
 	var build imageCommandBuild
 	buildCmd := subcommand("build", "Build, push, and assign an image from the repository's mise recipe")

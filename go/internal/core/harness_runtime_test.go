@@ -6,8 +6,19 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestDshLaunchPrecedenceIsPathThenBakedThenNpx(t *testing.T) {
+	script := DshACPLaunchScript()
+	path := strings.Index(script, "command -v dsh-acp")
+	baked := strings.Index(script, "/opt/mj-harnesses/")
+	npx := strings.Index(script, "set -- npx")
+	if path < 0 || baked < 0 || npx < 0 || path >= baked || baked >= npx {
+		t.Fatalf("PATH at %d, baked at %d, npx at %d", path, baked, npx)
+	}
+}
 
 func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
 	// `TempDir` is absolute on every target; a hardcoded Unix-style
