@@ -1,4 +1,4 @@
-use super::standalone::ConnectionActivity;
+use super::standalone::{ConnectionActivity, GuardianReadActor};
 use super::*;
 
 const DEFERRED_SUBMIT_CAPACITY: usize = 32;
@@ -2380,10 +2380,7 @@ async fn sync_actor_connection_reads(
     gate: &Arc<crate::recovery_gate::RecoveryGate>,
     target: &RelaySessionTarget,
     connection: &mut Option<StandaloneSession>,
-    actor: Option<(
-        Option<&Arc<dyn GuardianStage1>>,
-        Option<&GuardianStatsRecorder>,
-    )>,
+    actor: Option<GuardianReadActor<'_>>,
     cpu: bool,
     cpu_reply: &mut Option<Result<Option<mj_core::cpu_usage::SessionCpuUsage>>>,
     deferred_repair: &mut Option<crate::recovery_gate::RefusalCause>,

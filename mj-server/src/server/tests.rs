@@ -5899,14 +5899,13 @@ async fn settings_guardian_page_injects_detected_gpus() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let response: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let rows = response["page"]["groups"]
+    let mut rows = response["page"]["groups"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|g| g["rows"].as_array().unwrap());
     let gpu = rows
-        .filter(|row| row["path"] == serde_json::json!(["guardian", "gpu_device"]))
-        .next()
+        .find(|row| row["path"] == serde_json::json!(["guardian", "gpu_device"]))
         .unwrap();
     assert_eq!(gpu["control"], "choice");
     assert!(

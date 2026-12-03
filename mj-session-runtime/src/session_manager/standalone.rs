@@ -37,6 +37,12 @@ pub enum GuardianStage1Verdict {
 
 pub type GuardianStatsRecorder = Arc<dyn Fn(GuardianReviewRecord) + Send + Sync>;
 
+/// Stage 1 classifier and stats recorder that a read syncs guardian work through.
+pub(super) type GuardianReadActor<'a> = (
+    Option<&'a Arc<dyn GuardianStage1>>,
+    Option<&'a GuardianStatsRecorder>,
+);
+
 pub trait GuardianStage1: Send + Sync {
     fn classify<'a>(
         &'a self,
@@ -513,10 +519,7 @@ impl StandaloneSession {
 
     pub(super) async fn sync_reads(
         &mut self,
-        actor: Option<(
-            Option<&Arc<dyn GuardianStage1>>,
-            Option<&GuardianStatsRecorder>,
-        )>,
+        actor: Option<GuardianReadActor<'_>>,
         cpu: bool,
     ) -> Result<(
         bool,
@@ -1856,6 +1859,17 @@ struct GuardianReviewProgress {
     reached_stage2: bool,
 }
 
+/// The per-request fields every guardian record carries.
+#[derive(Clone, Copy)]
+struct GuardianReviewFields<'a> {
+    session_id: &'a str,
+    request_id: &'a str,
+    harness: mj_core::config::HarnessKind,
+    recorder: Option<&'a GuardianStatsRecorder>,
+    status: GuardianStage1Status,
+    latency: Option<u64>,
+}
+
 fn record_guardian_timeout(
     recorder: Option<&GuardianStatsRecorder>,
     session_id: &str,
@@ -2000,24 +2014,21 @@ async fn run_guardian_review(
     });
     finish_guardian_utility(
         review_guardian_with_utility(&config, request, cancel).await,
-        &request.session_id,
-        &request.request_id,
-        request.harness,
-        recorder.as_ref(),
-        status,
-        latency,
+        GuardianReviewFields {
+            session_id: &request.session_id,
+            request_id: &request.request_id,
+            harness: request.harness,
+            recorder: recorder.as_ref(),
+            status,
+            latency,
+        },
         stage1_score,
     )
 }
 
 fn finish_guardian_utility(
     utility: GuardianUtilityOutcome,
-    session_id: &str,
-    request_id: &str,
-    harness: mj_core::config::HarnessKind,
-    recorder: Option<&GuardianStatsRecorder>,
-    status: GuardianStage1Status,
-    latency: Option<u64>,
+    fields: GuardianReviewFields<'_>,
     stage1_score: Option<f64>,
 ) -> Result<GuardianReviewOutcome, DaemonFailure> {
     let decision = match utility {
@@ -2041,22 +2052,22 @@ fn finish_guardian_utility(
             GuardianReviewOutcome::UseAcpFallback { stage1_score }
         }
         GuardianUtilityOutcome::Failed { error } => {
-            if let Some(recorder) = recorder {
+            if let Some(recorder) = fields.recorder {
                 recorder(GuardianReviewRecord {
-                    session_id: session_id.to_owned(),
-                    request_id: request_id.to_owned(),
+                    session_id: fields.session_id.to_owned(),
+                    request_id: fields.request_id.to_owned(),
                     created_at_ms: chrono::Utc::now().timestamp_millis(),
-                    harness,
+                    harness: fields.harness,
                     stage: GuardianReviewStage::Stage2,
                     outcome: GuardianReviewOutcomeKind::Error,
-                    stage1_status: status,
-                    stage1_elapsed_ms: latency,
+                    stage1_status: fields.status,
+                    stage1_elapsed_ms: fields.latency,
                 });
             }
             return Err(DaemonFailure::new(error));
         }
     };
-    if let Some(recorder) = recorder {
+    if let Some(recorder) = fields.recorder {
         let outcome = match &decision {
             GuardianReviewOutcome::Allow { .. } => GuardianReviewOutcomeKind::Allow,
             GuardianReviewOutcome::Deny { .. } => GuardianReviewOutcomeKind::Deny,
@@ -2064,17 +2075,72 @@ fn finish_guardian_utility(
             _ => GuardianReviewOutcomeKind::Error,
         };
         recorder(GuardianReviewRecord {
-            session_id: session_id.to_owned(),
-            request_id: request_id.to_owned(),
+            session_id: fields.session_id.to_owned(),
+            request_id: fields.request_id.to_owned(),
             created_at_ms: chrono::Utc::now().timestamp_millis(),
-            harness,
+            harness: fields.harness,
             stage: GuardianReviewStage::Stage2,
             outcome,
-            stage1_status: status,
-            stage1_elapsed_ms: latency,
+            stage1_status: fields.status,
+            stage1_elapsed_ms: fields.latency,
         });
     }
     Ok(decision)
+}
+
+type TemporarilyHydratedItems = HashMap<String, (Arc<TranscriptItem>, Arc<TranscriptItem>)>;
+
+/// Supply full inputs only to mutations that can depend on them. Restore the
+/// compact Arc after projection if no observation actually changed the item.
+fn hydrate_referenced_tool_details(
+    projection: &mut MaterializedSession,
+    events: &[mj_core::relay::RelayEvent],
+) -> Result<TemporarilyHydratedItems> {
+    let mut hydrated = HashMap::new();
+    if !projection
+        .transcript
+        .iter()
+        .any(|item| item.body.detail_trimmed())
+    {
+        return Ok(hydrated);
+    }
+    let references = mj_transcript::projection::historical_references(events)?;
+    let mut ids: HashSet<_> = references.ids.into_iter().collect();
+    if !references.terminals.is_empty() {
+        let index = ProjectionIndex::new(projection);
+        for terminal in references.terminals {
+            ids.extend(
+                index
+                    .terminal_referrers(&terminal)
+                    .map(|item| item.stable_id.clone()),
+            );
+        }
+    }
+    for item in &mut projection.transcript {
+        if !item.body.detail_trimmed() || !ids.contains(&item.stable_id) {
+            continue;
+        }
+        match crate::database::read_stored_tool_detail(&projection.session_id, item) {
+            Ok(Some(body)) => {
+                let mut full = (**item).clone();
+                full.body = body;
+                let full = Arc::new(full);
+                hydrated.insert(
+                    item.stable_id.clone(),
+                    (Arc::clone(item), Arc::clone(&full)),
+                );
+                *item = full;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                session_id = %projection.session_id,
+                stable_id = %item.stable_id,
+                error = %format!("{error:#}"),
+                "could not hydrate trimmed tool detail before relay update"
+            ),
+        }
+    }
+    Ok(hydrated)
 }
 
 #[cfg(test)]
@@ -2139,46 +2205,48 @@ mod guardian_stats_tests {
                 model: "test".into(),
                 elapsed_ms: 1,
             };
-            assert!(
-                finish_guardian_utility(
-                    utility,
-                    "session",
-                    "request",
-                    mj_core::config::HarnessKind::Codex,
-                    Some(&recorder),
-                    GuardianStage1Status::EscalatedScore,
-                    Some(4),
-                    Some(0.9)
-                )
-                .is_ok()
-            );
+            let fields = GuardianReviewFields {
+                session_id: "session",
+                request_id: "request",
+                harness: mj_core::config::HarnessKind::Codex,
+                recorder: Some(&recorder),
+                status: GuardianStage1Status::EscalatedScore,
+                latency: Some(4),
+            };
+            assert!(finish_guardian_utility(utility, fields, Some(0.9)).is_ok());
         }
+        let fields = GuardianReviewFields {
+            session_id: "session",
+            request_id: "request",
+            harness: mj_core::config::HarnessKind::Codex,
+            recorder: Some(&recorder),
+            status: GuardianStage1Status::Unavailable,
+            latency: None,
+        };
         assert!(
             finish_guardian_utility(
                 GuardianUtilityOutcome::NoUtilityModel {
                     reason: "none".into()
                 },
-                "session",
-                "request",
-                mj_core::config::HarnessKind::Codex,
-                Some(&recorder),
-                GuardianStage1Status::Unavailable,
-                None,
+                fields,
                 None
             )
             .is_ok()
         );
+        let fields = GuardianReviewFields {
+            session_id: "session",
+            request_id: "request",
+            harness: mj_core::config::HarnessKind::Codex,
+            recorder: Some(&recorder),
+            status: GuardianStage1Status::Skipped,
+            latency: None,
+        };
         assert!(
             finish_guardian_utility(
                 GuardianUtilityOutcome::Failed {
                     error: DaemonGuardianFailure::TimedOut
                 },
-                "session",
-                "request",
-                mj_core::config::HarnessKind::Codex,
-                Some(&recorder),
-                GuardianStage1Status::Skipped,
-                None,
+                fields,
                 None
             )
             .is_err()
@@ -2206,59 +2274,4 @@ mod guardian_stats_tests {
             [Some(4), Some(4), None, None]
         );
     }
-}
-
-type TemporarilyHydratedItems = HashMap<String, (Arc<TranscriptItem>, Arc<TranscriptItem>)>;
-
-/// Supply full inputs only to mutations that can depend on them. Restore the
-/// compact Arc after projection if no observation actually changed the item.
-fn hydrate_referenced_tool_details(
-    projection: &mut MaterializedSession,
-    events: &[mj_core::relay::RelayEvent],
-) -> Result<TemporarilyHydratedItems> {
-    let mut hydrated = HashMap::new();
-    if !projection
-        .transcript
-        .iter()
-        .any(|item| item.body.detail_trimmed())
-    {
-        return Ok(hydrated);
-    }
-    let references = mj_transcript::projection::historical_references(events)?;
-    let mut ids: HashSet<_> = references.ids.into_iter().collect();
-    if !references.terminals.is_empty() {
-        let index = ProjectionIndex::new(projection);
-        for terminal in references.terminals {
-            ids.extend(
-                index
-                    .terminal_referrers(&terminal)
-                    .map(|item| item.stable_id.clone()),
-            );
-        }
-    }
-    for item in &mut projection.transcript {
-        if !item.body.detail_trimmed() || !ids.contains(&item.stable_id) {
-            continue;
-        }
-        match crate::database::read_stored_tool_detail(&projection.session_id, item) {
-            Ok(Some(body)) => {
-                let mut full = (**item).clone();
-                full.body = body;
-                let full = Arc::new(full);
-                hydrated.insert(
-                    item.stable_id.clone(),
-                    (Arc::clone(item), Arc::clone(&full)),
-                );
-                *item = full;
-            }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(
-                session_id = %projection.session_id,
-                stable_id = %item.stable_id,
-                error = %format!("{error:#}"),
-                "could not hydrate trimmed tool detail before relay update"
-            ),
-        }
-    }
-    Ok(hydrated)
 }
