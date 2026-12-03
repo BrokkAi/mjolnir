@@ -228,7 +228,7 @@ func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, 
 	ctx, abort := context.WithCancel(context.Background())
 	accept := core.Spawn(func() error {
 		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake,
-			newSharedCredentials(core.HarnessKindCodex, credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
+			newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
 	})
 	conn, err := core.ConnectUnixStream(socket)
 	if err != nil {
@@ -1242,7 +1242,7 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	}
 	launch := launchConfig(profile)
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	relay := preparationTestRelay(t, temp)
 	guard := relay.Lock()
 	storeID := *guard.OperationalState().StoreID
@@ -1379,7 +1379,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	})
 	guard.Unlock()
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	launch.NoGithubCredentials = rejectOptOut
 	commands := newCommandChannel(1)
 	type reloaded struct {
@@ -1394,6 +1394,12 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		if rejectOptOut {
 			request.Resolved <- errors.New("turn active")
 		} else {
+			if request.OnRestart == nil {
+				panic("the accepted reload has no harness transition")
+			}
+			if err := applyHarnessReloadTransition(relay, &taskMonitors{}, request.OnRestart); err != nil {
+				panic(err)
+			}
 			request.Resolved <- nil
 		}
 		if request.SupervisorSpec == nil {
@@ -1585,7 +1591,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 	launch := launchConfig(root)
 	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	commands := newCommandChannel(1)
 	restart := func(requestID string) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
@@ -1668,6 +1674,12 @@ func exerciseTimedOutPreparationWriterRefusal(
 		if !ok {
 			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
 		}
+		if reload.OnRestart == nil {
+			panic("restart C has no harness transition")
+		}
+		if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			panic(err)
+		}
 		reload.Resolved <- nil
 		if reload.Leases != nil {
 			reload.Leases.Release()
@@ -1709,9 +1721,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	launch := launchConfig(root)
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
-	shared := newSharedCredentials(launch.Harness, initialCredentials)
-	monitorTargets := shared.subscribeTaskMonitors()
-	seenGeneration := monitorTargets.Borrow().generation
+	shared := newSharedCredentials(initialCredentials)
 	{
 		state := relay.Lock()
 		state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
@@ -1852,6 +1862,11 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
+		if reload.OnRestart == nil {
+			t.Error("the accepted reload has no harness transition")
+		} else if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			t.Error(err)
+		}
 		reload.Resolved <- nil
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
@@ -1915,11 +1930,6 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatalf("response = %#v", okResponse.Body)
 	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
 		t.Fatalf("payload = %#v", accepted.Payload)
-	}
-	if current := monitorTargets.Borrow(); current.generation == seenGeneration {
-		t.Fatal("the accepted restart did not publish a task monitor target")
-	} else if !reflect.DeepEqual(current, taskMonitorGeneration{generation: 1, target: taskMonitorTarget{kind: taskMonitorTargetNone}}) {
-		t.Fatalf("task monitor target = %#v", current)
 	}
 	guard = relay.Lock()
 	known := guard.OperationalState().BackgroundWorkKnown

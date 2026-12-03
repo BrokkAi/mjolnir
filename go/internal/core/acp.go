@@ -1034,8 +1034,15 @@ type RuntimeEventCloseApplied struct {
 // after a session was open. The coordinator interrupts in-flight commands;
 // the runtime reloads the native session on a new bridge instead of stopping
 // the worker.
+//
+// Rust's RuntimeEventWithReload<Reload> makes the reload a type parameter
+// (unit in mj-core, the worker's HarnessReload in mj-worker); here it is a
+// value only the worker sets and reads.
 type RuntimeEventHarnessRestarting struct {
 	Message string `json:"message"`
+	// Reload is the worker-local transition, acknowledged before the
+	// replacement spawns; never serialized (serde skip).
+	Reload any `json:"-"`
 }
 
 type RuntimeEventStopped struct{}
