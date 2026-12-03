@@ -13,6 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -30,6 +33,9 @@ type sessionConfiguration int
 
 const (
 	sessionConfigurationOpening sessionConfiguration = iota
+	// sessionConfigurationOpeningReload: a committed reload's replacement
+	// harness is opening; any failure is a failure after commit.
+	sessionConfigurationOpeningReload
 	sessionConfigurationReady
 	sessionConfigurationReopening
 )
@@ -625,6 +631,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// The worker ends here: the runtime owner stops ACP and the exit
 			// record carries the typed failure, so the daemon stops
 			// restarting this harness and reports why.
+			if _, err := reloadFailureResolution(relay, cause); err != nil {
+				return false, err
+			}
 			shutdownVerdicts()
 			return false, core.WorkerHarnessStartupFailure{Message: cause}
 		}
@@ -1156,25 +1165,171 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	stopped, err := recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
+			var runtime *AppliedReloadRuntime
 			if err == nil {
-				err = applyHarnessReloadTransition(relay, monitors, transition)
+				runtime, err = applyHarnessReloadTransition(ctx, relay, monitors, transition)
 			}
-			applied <- err
-			if err != nil {
-				return false, err
+			if err == nil {
+				if runtime != nil {
+					*sessionConfiguration = sessionConfigurationOpeningReload
+					// Overlay and configurators belong to preparation; only
+					// the replacement bridge's startup consumes this
+					// deadline.
+					if startup != nil {
+						*startup = newHarnessStartupOn(startup.clock)
+					}
+				}
+				applied <- reloadOutcome{runtime: runtime}
+				return stopped, nil
 			}
-			return stopped, nil
+			resolution, resolveErr := reloadFailureResolution(relay, err.Error())
+			if resolveErr != nil {
+				return false, resolveErr
+			}
+			committed := resolution.Kind == ReloadResolutionFailedAfterCommit
+			applied <- reloadOutcome{failure: &resolution}
+			if committed {
+				return false, core.WorkerHarnessStartupFailure{Message: err.Error()}
+			}
+			return false, err
 		}
 	}
 	return stopped, err
 }
 
+// reloadFailureResolution classifies a reload failure: after the candidate
+// was committed it is recorded on the hold as FailedAfterCommit, before it
+// it is a refusal that leaves the old state standing.
+//
+// The write-ahead record on disk is the commit boundary: once it exists the
+// reload is committed even if the relay never recorded it (a failure
+// persisting Committed, or syncing the record's directory), and recording the
+// failure on the hold is best effort.
+func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
+	guard := relay.Lock()
+	defer guard.Unlock()
+	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
+	pendingExists := statErr == nil
+	operation, store, committed := guard.committedReloadOperation()
+	if pendingExists || committed {
+		identified := committed
+		if !committed {
+			state := guard.OperationalState()
+			if state.InPlaceMoveHold != nil && state.StoreID != nil {
+				operation, store, identified = state.InPlaceMoveHold.OperationID, *state.StoreID, true
+			}
+		}
+		if identified {
+			if err := guard.markInPlaceHarnessFailedAfterCommit(operation, store, message); err != nil {
+				slog.Warn("could not persist post-commit reload failure", "error", err)
+			}
+		}
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: message}, nil
+	}
+	return ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: message}, nil
+}
+
 // applyHarnessReloadTransition installs an in-place reload's harness state
-// at its HarnessRestarting: it swaps the shared credential endpoint, which
-// drains in-flight Stop hooks, then sets the relay policies and retires the
-// old harness's process state, and replaces the task monitors. The
-// replacement bridge starts only after this returns.
-func applyHarnessReloadTransition(relay *RelayCell, monitors *taskMonitors, transition *HarnessReloadTransition) error {
+// at its HarnessRestarting. With a commit action it first commits and applies
+// a staged candidate (the write-ahead record, then the hold's Committed
+// phase, then the overlay) or publishes a legacy launch, runs the profile
+// configurators and writes the supervisor spec. It then swaps the shared
+// credential endpoint, which drains in-flight Stop hooks, sets the relay
+// policies, retires the old harness's process state, reads the committed
+// login, and replaces the task monitors. The replacement bridge starts only
+// after this returns; the runtime it returns is what that bridge runs with,
+// nil without a commit action.
+func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitors *taskMonitors, transition *HarnessReloadTransition) (*AppliedReloadRuntime, error) {
+	var runtime *AppliedReloadRuntime
+	if action := transition.commit; action != nil {
+		transition.commit = nil
+		setup, ok := action.claim()
+		if !ok {
+			return nil, errors.New("the in-place harness reload was abandoned before it applied")
+		}
+		root := action.root
+		pending := action.pending
+		launchConfig := action.launchConfig
+		environment := action.environment
+		supervisorSpec := action.supervisorSpec
+		staged := pending.CandidateID != ""
+		if staged {
+			// The setup is kept: the committed reload publishes it by name.
+			name := filepath.Base(setup.path)
+			pending.GitSetupName = &name
+			committed, err := core.SpawnBlocking(func() error {
+				return commitPendingReload(root, &pending)
+			}).Join(ctx)
+			if err == nil {
+				err = committed
+			}
+			if err != nil {
+				return nil, err
+			}
+			guard := relay.Lock()
+			err = guard.markInPlaceHarnessCommitted(pending.OperationID, pending.ExpectedStoreID)
+			guard.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			applied, err := core.SpawnBlocking(func() error {
+				if err := syncPendingReloadDir(root); err != nil {
+					return err
+				}
+				_, err := applyCommittedReload(root, &pending)
+				return err
+			}).Join(ctx)
+			if err == nil {
+				err = applied
+			}
+			if err != nil {
+				return nil, err
+			}
+		} else if err := publishGitSetup(root, setup); err != nil {
+			// Rust keeps the setup before it publishes, so a failure leaves it.
+			return nil, err
+		}
+		before := maps.Clone(launchConfig.Environment)
+		// Rust runs the configurators under a fresh cancellation token.
+		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
+			action.capabilities, environment, nil)
+		if err != nil {
+			return nil, err
+		}
+		applyProfileEnvironmentDelta(&launchConfig, before, environment, &supervisorSpec)
+		if !staged {
+			if launchConfig.NoGithubCredentials {
+				if err := core.RemoveGithubToken(filepath.Join(root, "github-token")); err != nil {
+					return nil, err
+				}
+			}
+			if err := action.diskLaunch.Write(filepath.Join(root, "launch.json")); err != nil {
+				return nil, err
+			}
+		}
+		supervisorPath := filepath.Join(root, "acp-supervisor.json")
+		written, err := core.SpawnBlocking(func() error {
+			data, err := core.SerdeJSON(&supervisorSpec)
+			if err != nil {
+				return err
+			}
+			return atomicPrivateWrite(supervisorPath, data)
+		}).Join(ctx)
+		if err == nil {
+			err = written
+		}
+		if err != nil {
+			return nil, err
+		}
+		transition.boundaryMailboxHookAvailable = boundary
+		transition.mailboxDeliveryMode = mailbox
+		runtime = &AppliedReloadRuntime{
+			committed:         staged,
+			environment:       environment,
+			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
+			managedSubagent:   action.capabilities.managedSubagent,
+		}
+	}
 	// Stop holds the endpoint read guard until it applies its SQLite sample.
 	// Drain those hooks before retiring state they may have just written.
 	transition.sharedCredentials.set(transition.credentials)
@@ -1186,12 +1341,21 @@ func applyHarnessReloadTransition(relay *RelayCell, monitors *taskMonitors, tran
 	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(transition.harness))
 	guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(transition.harness))
 	err := guard.retireHarnessProcessState()
+	loginIdentity := guard.loginIdentity
 	guard.Unlock()
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if transition.credentials.err == nil {
+		endpoint := transition.credentials.endpoint
+		if err := observeInitialLogin(ctx, &endpoint, loginIdentity); err != nil {
+			slog.Warn("could not read committed login before harness restart", "error", err)
+		}
+	} else {
+		loginIdentity.observeFile(nil)
 	}
 	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
-	return nil
+	return runtime, nil
 }
 
 func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, sessionConfiguration *sessionConfiguration, workFacts *core.WorkFacts, startup *harnessStartup) (bool, error) {
@@ -1213,8 +1377,31 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 		opened := startupPhaseOpened
 		milestone = &opened
 	}
+	reloadOpening := *sessionConfiguration == sessionConfigurationOpeningReload
+	if !reloadOpening && !sessionConfiguration.isReady() {
+		guard := relay.Lock()
+		_, _, reloadOpening = guard.committedReloadOperation()
+		guard.Unlock()
+	}
+	if reloadOpening {
+		var message *string
+		switch event := event.(type) {
+		case core.RuntimeEventSessionFault:
+			message = &event.Message
+		case core.RuntimeEventStopped:
+			stopped := "ACP runtime stopped before replacement harness opened"
+			message = &stopped
+		}
+		if message != nil {
+			if _, err := reloadFailureResolution(relay, *message); err != nil {
+				return false, err
+			}
+			return false, core.WorkerHarnessStartupFailure{Message: *message}
+		}
+	}
 	var failure error
-	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil && *sessionConfiguration == sessionConfigurationOpening {
+	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil &&
+		(*sessionConfiguration == sessionConfigurationOpening || *sessionConfiguration == sessionConfigurationOpeningReload) {
 		cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
 		failure = core.WorkerHarnessStartupFailure{Message: cause}
 		if diagnostics != "" {
@@ -1239,6 +1426,12 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 		return false, failure
 	}
 	if configured {
+		guard := relay.Lock()
+		err := guard.finishCommittedReload()
+		guard.Unlock()
+		if err != nil {
+			return false, err
+		}
 		*sessionConfiguration = sessionConfigurationReady
 	} else if restarting && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures

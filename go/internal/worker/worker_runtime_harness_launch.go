@@ -142,6 +142,17 @@ func (l *PreparedHarnessLaunch) Release() {
 // PrepareHarnessLaunch resolves the login environment, the managed Node.js
 // runtime, the build caches and the harness executable for a bridge launch.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
+}
+
+// prepareHarnessPrivateLaunch is PrepareHarnessLaunch without linking the
+// build cache configuration into the live home, which a staged reload does
+// only after it commits.
+func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, false)
+}
+
+func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -150,8 +161,10 @@ func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy 
 	if err != nil {
 		return nil, err
 	}
-	if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
-		return nil, err
+	if linkCache {
+		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
+			return nil, err
+		}
 	}
 	excludeFromHarnessEnvironment(harness, spec.ExcludedEnvironment, environment, spec.Environment)
 	for _, name := range spec.ExcludedEnvironment {

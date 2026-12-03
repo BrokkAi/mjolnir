@@ -1558,8 +1558,12 @@ func (v *RelayRequestSubmitFront) UnmarshalJSON(data []byte) error {
 // Move dispatch hold for OperationID on ExpectedStoreID and resumes queue
 // promotion. Protocol 81.
 type RelayRequestReleaseInPlaceMoveDispatch struct {
-	OperationID     string `json:"operation_id"`
-	ExpectedStoreID string `json:"expected_store_id"`
+	// ExpectedHarnessRestarted, when set, is whether the requester saw the
+	// harness restarted; the release is refused when the reload has since
+	// moved on.
+	ExpectedHarnessRestarted *bool  `json:"expected_harness_restarted,omitempty"`
+	OperationID              string `json:"operation_id"`
+	ExpectedStoreID          string `json:"expected_store_id"`
 }
 
 func (RelayRequestReleaseInPlaceMoveDispatch) isRelayRequest() {}
@@ -3490,6 +3494,34 @@ type RelayErrorDetail interface {
 	isRelayErrorDetail()
 }
 
+// RelayErrorDetailReloadInProgress: an in-place reload of the operation is
+// already running or has committed and is starting its harness.
+type RelayErrorDetailReloadInProgress struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (RelayErrorDetailReloadInProgress) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of RelayErrorDetailReloadInProgress.
+func (v RelayErrorDetailReloadInProgress) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailReloadInProgress
+	return relayInternalJSON("kind", "reload_in_progress", plain(v))
+}
+
+// UnmarshalJSON requires operation_id, as serde does. A bare null is a
+// no-op, as for any Go Unmarshaler; UnmarshalRelayErrorDetailJSON refuses it
+// before this runs, for want of a "kind".
+func (v *RelayErrorDetailReloadInProgress) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayErrorDetailReloadInProgress](), "operation_id"); err != nil {
+		return err
+	}
+	type plain RelayErrorDetailReloadInProgress
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 // RelayErrorDetailReloadFailedAfterCommit: the in-place reload committed the
 // staged candidate, and the destination harness then failed to start.
 type RelayErrorDetailReloadFailedAfterCommit struct {
@@ -3553,6 +3585,7 @@ func (v RelayErrorDetailStoreMismatch) MarshalJSON() ([]byte, error) {
 
 // relayErrorDetailVariants decodes each RelayErrorDetail variant by its wire name.
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
+	"reload_in_progress":         relayInternalVariant[RelayErrorDetailReloadInProgress, RelayErrorDetail]("kind", false),
 	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
 	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
 	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),

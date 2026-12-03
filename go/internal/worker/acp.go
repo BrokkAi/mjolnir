@@ -527,12 +527,61 @@ type CommandRequestStopBackgroundTask struct {
 	Resolved chan<- error
 }
 
+// ReloadResolutionKind names how an in-place reload ended.
+type ReloadResolutionKind int
+
+const (
+	// ReloadResolutionStarted: the replacement bridge configured its session.
+	ReloadResolutionStarted ReloadResolutionKind = iota
+	// ReloadResolutionRefusedBeforeCommit: the reload stopped before its
+	// staged candidate was committed; the old harness state stands.
+	ReloadResolutionRefusedBeforeCommit
+	// ReloadResolutionFailedAfterCommit: the candidate was committed and the
+	// replacement harness then failed to start.
+	ReloadResolutionFailedAfterCommit
+)
+
+// ReloadResolution is how an in-place reload ended (Rust enum
+// ReloadResolution); Message is set for the two failures.
+type ReloadResolution struct {
+	Kind    ReloadResolutionKind
+	Message string
+}
+
+// reloadResolutionFailed is a failure on the side of the commit the reload
+// reached.
+func reloadResolutionFailed(committed bool, message string) ReloadResolution {
+	if committed {
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: message}
+	}
+	return ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: message}
+}
+
+func reloadResolutionRefused(message string) ReloadResolution {
+	return ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: message}
+}
+
+// sendReloadResolution answers a reload's oneshot resolution channel without
+// blocking, as sendResolution does.
+func sendReloadResolution(resolved chan<- ReloadResolution, resolution ReloadResolution) bool {
+	if resolved == nil {
+		return false
+	}
+	select {
+	case resolved <- resolution:
+		return true
+	default:
+		return false
+	}
+}
+
 // CommandRequestReloadLaunchConfig restarts only the harness bridge process
 // under a new launch configuration without stopping the worker daemon or its
 // non-harness processes. A nil Command or Args keeps the current one. Leases
 // stay held while the replacement bridge runs. Resolved is a oneshot channel
-// as for CommandRequestResolveElicitation: nil once the replacement bridge
-// has opened its session, or the refusal.
+// as for CommandRequestResolveElicitation: Started once the replacement
+// bridge has configured its session, or the failure. Closing it is Rust's
+// drop of the sender.
 type CommandRequestReloadLaunchConfig struct {
 	LaunchConfig *core.WorkerLaunchConfig
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
@@ -548,7 +597,7 @@ type CommandRequestReloadLaunchConfig struct {
 	// OnRestart is the harness state the coordinator installs at this
 	// reload's HarnessRestarting, before the replacement bridge starts.
 	OnRestart *HarnessReloadTransition
-	Resolved  chan<- error
+	Resolved  chan<- ReloadResolution
 }
 
 // ReloadSupervisorSpec is the supervisor spec a reload writes before its
@@ -718,7 +767,7 @@ type SessionRestartReloadLaunchConfig struct {
 	Leases                ReloadLeases
 	OnRestart             *HarnessReloadTransition
 	ResumeSession         *string
-	Resolved              chan<- error
+	Resolved              chan<- ReloadResolution
 }
 
 type SessionRestartClear struct {
@@ -752,7 +801,7 @@ type launchConfigReload struct {
 	supervisorSpec        *ReloadSupervisorSpec
 	leases                ReloadLeases
 	onRestart             *HarnessReloadTransition
-	resolved              chan<- error
+	resolved              chan<- ReloadResolution
 }
 
 // BridgeRestart is what runInner needs to start the next bridge.
@@ -791,12 +840,12 @@ type BridgeSessionOpen struct {
 	replacingPreviousBridge            bool
 	replaceUnusedCodexThread           bool
 	firstReplacedUnusedNativeSessionID **string
-	pendingReloadAck                   *chan<- error
+	pendingReloadAck                   *chan<- ReloadResolution
 }
 
 // takePendingReloadAck is Rust's `pending_reload_ack.take()`: the waiting
 // reload's resolution, nil when none waits.
-func takePendingReloadAck(pending *chan<- error) chan<- error {
+func takePendingReloadAck(pending *chan<- ReloadResolution) chan<- ReloadResolution {
 	if pending == nil {
 		return nil
 	}
@@ -828,15 +877,25 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 	// A new worker starts from the relay journal's latest native session ID.
 	// Within this worker, restore readiness can first see any replacement.
 	var firstReplacedUnusedNativeSessionID *string
-	var pendingReloadAck chan<- error
+	var pendingReloadAck chan<- ReloadResolution
 	var pendingReloadTransition *HarnessReloadTransition
 	var activeReloadLeases ReloadLeases
 	defer func() { releaseReloadLeases(activeReloadLeases) }()
+	// A reload still waiting when this returns is dropped, as Rust drops the
+	// oneshot sender: its requester sees the channel closed.
+	defer func() {
+		if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
+			close(resolved)
+		}
+	}()
 	var rollback *clearRollback
+	reloadCommitted := false
+	var pendingSupervisorSpec *ReloadSupervisorSpec
 	for {
 		if ctx.Err() != nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendResolution(resolved, errors.New("ACP runtime shut down before replacement bridge opened"))
+				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted,
+					"ACP runtime shut down before replacement bridge opened"))
 			}
 			return nil
 		}
@@ -863,23 +922,44 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 				// The replacement can run native hooks as soon as it
 				// starts. Wait for the coordinator to retire the old state
 				// and install the new harness state before starting the
-				// process.
-				var shutdown bool
-				shutdown, notification = awaitHarnessReloadApplied(ctx, events, restarting, applied)
-				if shutdown {
-					if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-						sendResolution(resolved, errors.New("ACP runtime shut down while applying harness reload"))
+				// process. Once handed to the coordinator, retirement is
+				// owned by that decision: wait for its typed outcome even
+				// during shutdown.
+				var outcome reloadOutcome
+				outcome, notification = awaitHarnessReloadApplied(reporting, events, restarting, applied)
+				if notification == nil {
+					switch {
+					case outcome.failure != nil:
+						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
+							sendReloadResolution(resolved, *outcome.failure)
+						}
+						return errors.New("coordinator could not apply harness reload")
+					case outcome.runtime != nil:
+						runtime := outcome.runtime
+						reloadCommitted = runtime.committed
+						pendingSupervisorSpec = nil
+						spec.Environment = runtime.environment
+						spec.SubagentMCPSocket = runtime.subagentMCPSocket
+						spec.ManagedSubagent = runtime.managedSubagent
 					}
-					return nil
 				}
 			} else {
 				notification = emitRuntimeEvent(reporting, events, restarting)
 			}
 			if notification != nil {
 				if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-					sendResolution(resolved, errors.New(notification.Error()))
+					sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted, notification.Error()))
 				}
 				return notification
+			}
+		}
+		if supervisor := pendingSupervisorSpec; supervisor != nil {
+			pendingSupervisorSpec = nil
+			// Staged transitions wrote the finalized spec in the
+			// coordinator. Legacy callers without a transition still publish
+			// after retirement.
+			if err := supervisor.Spec.writeSpec(supervisor.Path); err != nil {
+				return err
 			}
 		}
 		opened := NewShared[*OpenedSession](nil)
@@ -930,13 +1010,14 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 		}
 		if result != nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendResolution(resolved, errors.New(result.Error()))
+				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted, result.Error()))
 			}
 			return result
 		}
 		if restart == nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendResolution(resolved, errors.New("ACP runtime stopped before replacement bridge opened"))
+				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted,
+					"ACP runtime stopped before replacement bridge opened"))
 			}
 			return nil
 		}
@@ -980,15 +1061,9 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			} else {
 				resolvedEnvironment, environmentErr = harnessinstall.WithOverrides(ctx, reload.environment)
 			}
-			if supervisor := reload.supervisorSpec; supervisor != nil {
-				if err := supervisor.Spec.writeSpec(supervisor.Path); err != nil {
-					sendResolution(reload.resolved, errors.New("write updated ACP supervisor spec: "+err.Error()))
-					releaseReloadLeases(reload.leases)
-					return err
-				}
-			}
+			pendingSupervisorSpec = reload.supervisorSpec
 			if environmentErr != nil {
-				sendResolution(reload.resolved, errors.New(environmentErr.Error()))
+				sendReloadResolution(reload.resolved, reloadResolutionFailed(reloadCommitted, environmentErr.Error()))
 				releaseReloadLeases(reload.leases)
 				return environmentErr
 			}
@@ -1019,6 +1094,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			spec.ExtraMCPServers = launchExtraMcpServers(launchConfig)
 			releaseReloadLeases(activeReloadLeases)
 			activeReloadLeases = reload.leases
+			reloadCommitted = false
 			pendingReloadAck = reload.resolved
 			pendingReloadTransition = reload.onRestart
 		}

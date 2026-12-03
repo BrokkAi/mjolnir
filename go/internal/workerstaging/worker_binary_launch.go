@@ -55,9 +55,6 @@ const (
 	// profile's current login (#1547). The worker binary is the caller's
 	// business.
 	WorkerFilePreparationRefreshProfileOnly
-	// WorkerFilePreparationRestoreProfileOnly restores a source home after a
-	// failed in-place Move, keeping its AWS selection.
-	WorkerFilePreparationRestoreProfileOnly
 )
 
 // LaunchHistory is the session history a launch continues:

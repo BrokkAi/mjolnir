@@ -322,11 +322,59 @@ func ServeLatchRelay() {
 				case decision == InPlaceHarnessRestartAlreadyRestarted:
 					body = restarted
 				default:
-					_ = restart.LaunchConfig.Write(filepath.Join(root, "launch.json"))
-					if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+					workerRoot := root
+					if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+						workerRoot = string(staged)
+					}
+					promoted := func() error {
+						if restart.CandidateID != nil {
+							if _, err := validateReloadCandidate(workerRoot, *restart.CandidateID, restart.OperationID, restart.ExpectedStoreID); err != nil {
+								return err
+							}
+							pending := core.PendingInPlaceReload{
+								OperationID:     restart.OperationID,
+								ExpectedStoreID: restart.ExpectedStoreID,
+								CandidateID:     *restart.CandidateID,
+							}
+							if err := commitPendingReload(workerRoot, &pending); err != nil {
+								return err
+							}
+							if err := relay.markInPlaceHarnessCommitted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+								return err
+							}
+							_, err := applyCommittedReload(workerRoot, &pending)
+							return err
+						}
+						return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
+					}()
+					if promoted != nil {
+						panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
+					}
+					if standInExists(filepath.Join(root, "fail-in-place-after-commit")) {
+						message := "replacement harness failed after commit"
+						standInMust(relay.markInPlaceHarnessFailedAfterCommit(restart.OperationID, restart.ExpectedStoreID, message),
+							"record the failure after commit")
+						exit, err := json.Marshal(struct {
+							Reason                string `json:"reason"`
+							HarnessStartupFailure struct {
+								Message string `json:"message"`
+							} `json:"harness_startup_failure"`
+						}{Reason: message, HarnessStartupFailure: struct {
+							Message string `json:"message"`
+						}{message}})
+						standInMust(err, "encode the worker exit")
+						standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
+						body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
+							core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
+					} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
 						body = core.RelayError(core.RelayErrorCodeInternal,
 							fmt.Sprintf("complete in-place harness restart: %v", err), false, nil)
 					} else {
+						lost := filepath.Join(root, "lose-in-place-restart-reply")
+						if standInExists(lost) {
+							standInMust(os.Remove(lost), "remove the lost reply marker")
+							os.Exit(0)
+						}
 						body = restarted
 					}
 				}
@@ -1157,6 +1205,8 @@ func policyTestOptions() []acpschema.SessionConfigOption {
 func SeedSourceRelay(workerRoot string) string {
 	sourceRelay := filepath.Join(filepath.Dir(workerRoot), "source-relay")
 	standInMust(os.MkdirAll(sourceRelay, 0o777), "create the source relay")
+	standInMust(os.WriteFile(filepath.Join(sourceRelay, "staged-worker-root"), []byte(workerRoot), 0o666),
+		"record the staged worker root")
 	seed, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
 	standInMust(err, "open the source relay")
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})

@@ -1399,15 +1399,15 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
 		}
 		if rejectOptOut {
-			request.Resolved <- errors.New("turn active")
+			request.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"}
 		} else {
 			if request.OnRestart == nil {
 				panic("the accepted reload has no harness transition")
 			}
-			if err := applyHarnessReloadTransition(relay, &taskMonitors{}, request.OnRestart); err != nil {
+			if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart); err != nil {
 				panic(err)
 			}
-			request.Resolved <- nil
+			request.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
 		}
 		if request.SupervisorSpec == nil {
 			panic("the replacement harness launch has no supervisor spec")
@@ -1419,7 +1419,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	})
 	response := restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
 		RequestID:       "reload",
-		ProtocolVersion: core.RelayProtocolVersion,
+		ProtocolVersion: 90,
 		Request: core.RelayRequestRestartHarnessInPlace{
 			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
 		},
@@ -1603,7 +1603,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 	restart := func(requestID string) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
 			RequestID:       requestID,
-			ProtocolVersion: core.RelayProtocolVersion,
+			ProtocolVersion: 90,
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-bc", ExpectedStoreID: storeID, LaunchConfig: launch,
 			},
@@ -1684,10 +1684,10 @@ func exerciseTimedOutPreparationWriterRefusal(
 		if reload.OnRestart == nil {
 			panic("restart C has no harness transition")
 		}
-		if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+		if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
 			panic(err)
 		}
-		reload.Resolved <- nil
+		reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
 		if reload.Leases != nil {
 			reload.Leases.Release()
 		}
@@ -1880,7 +1880,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	request := func() core.RelayRequestEnvelope {
 		return core.RelayRequestEnvelope{
 			RequestID:       "restart",
-			ProtocolVersion: core.RelayProtocolVersion,
+			ProtocolVersion: 90,
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
@@ -1909,23 +1909,24 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 			},
 		},
 	})
-	// A malformed destination must fail before the lazy listener is bound.
+	// Private bridge resolution must fail before the lazy listener is bound.
 	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	malformed := request()
 	restart := malformed.Request.(core.RelayRequestRestartHarnessInPlace)
 	restart.LaunchConfig.Harness = core.HarnessKindClaude
+	restart.LaunchConfig.BridgeCommand = filepath.Join(root, "missing-reload-bridge")
 	malformed.Request = restart
 	response := restartHarnessInPlaceResponse(context.Background(), malformed, commands, relay, credentials, root, shared, preparation)
 	failure, ok := response.Body.(core.RelayResponseBodyError)
 	if !ok {
 		t.Fatalf("expected malformed profile failure, got %#v", response.Body)
 	}
-	if failure.Error.Code != core.RelayErrorCodeInternal {
+	if failure.Error.Code != core.RelayErrorCodeInvalidState {
 		t.Fatalf("code = %v", failure.Error.Code)
 	}
-	if !strings.Contains(failure.Error.Message, "prepare Claude profile") {
+	if !strings.Contains(failure.Error.Message, "prepare updated harness launch") {
 		t.Fatalf("%+v", failure.Error)
 	}
 	socketPath := filepath.Join(root, SubagentSocket)
@@ -1973,7 +1974,13 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		// Answer the reload on every path, as the sender Rust drops when its
 		// acceptor panics does, so a failed check fails the restart instead
 		// of leaving it waiting.
-		defer func() { reload.Resolved <- failure }()
+		defer func() {
+			if failure != nil {
+				reload.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: failure.Error()}
+			} else {
+				reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
+			}
+		}()
 		if reload.Leases != nil {
 			defer reload.Leases.Release()
 		}
@@ -2064,7 +2071,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	restartOn := func(commands *commandChannel, id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
 			RequestID:       id,
-			ProtocolVersion: core.RelayProtocolVersion,
+			ProtocolVersion: 90,
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-op-1", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
@@ -2107,7 +2114,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	guard.Unlock()
 	rejector := core.Spawn(func() struct{} {
 		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
-			reload.Resolved <- errors.New("turn active")
+			reload.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"}
 		}
 		return struct{}{}
 	})
@@ -2137,6 +2144,11 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		reload, ok := (<-okCommands.receiver()).(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return reloadedLaunch{}
+		}
+		if reload.OnRestart == nil {
+			t.Error("the accepted reload has no harness transition")
+		} else if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			t.Error(err)
 		}
 		// Read what the replacement Claude process will read, before
 		// acknowledging its startup. A failed check fails the test; the
@@ -2187,12 +2199,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
-		if reload.OnRestart == nil {
-			t.Error("the accepted reload has no harness transition")
-		} else if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
-			t.Error(err)
-		}
-		reload.Resolved <- nil
+		reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
 	destCredBytes := []byte(`{"claudeAiOauth":{"accessToken":"reloaded-tok"}}`)
@@ -2216,30 +2223,8 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	updatedLaunch.TargetEnvironment[core.FastinoKeyEnvironment] = "secret-fastino"
 	updatedLaunch.ExcludedEnvironment = append(updatedLaunch.ExcludedEnvironment, "EXCLUDED_SECRET")
 	updatedLaunch.Environment["EXCLUDED_SECRET"] = "must-strip"
-	// A malformed destination profile must fail before restarting the
-	// bridge, and release its reservation so a repaired profile can retry.
-	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Rust hands this request a clone of the launch.
-	badProfileLaunch := updatedLaunch
-	badProfileLaunch.Environment = maps.Clone(updatedLaunch.Environment)
-	badProfileLaunch.TargetEnvironment = maps.Clone(updatedLaunch.TargetEnvironment)
-	badProfileLaunch.ExcludedEnvironment = slices.Clone(updatedLaunch.ExcludedEnvironment)
-	failed := restartOn(okCommands, "r-restart-bad-profile", badProfileLaunch)
-	refused, ok := failed.Body.(core.RelayResponseBodyError)
-	if !ok {
-		t.Fatal("malformed Claude configuration was accepted")
-	}
-	if !strings.Contains(refused.Error.Message, "prepare Claude profile") {
-		t.Fatalf("%#v", refused.Error)
-	}
-	if body, err := os.ReadFile(supervisorPath); err != nil || string(body) != "original-supervisor-spec" {
-		t.Fatalf("acp-supervisor.json = %q, %v", body, err)
-	}
-	if !reflect.DeepEqual(shared.snapshot(), initialCredentials) {
-		t.Fatal("the shared credentials changed")
-	}
+	// Profile configurators now run after bridge retirement. Malformed
+	// destination configuration is covered by staged post-commit failure.
 	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}

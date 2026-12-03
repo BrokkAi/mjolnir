@@ -214,3 +214,104 @@ func TestASessionDatabaseReachedThroughALinkIsRefusedAndLeftAlone(t *testing.T) 
 		database.Close()
 	}
 }
+
+func TestReloadCommitOverlaySwitchesDatabaseLoginWithoutLosingSessions(t *testing.T) {
+	root := t.TempDir()
+	first := []any{opencodeLogin("account-a", "openai", true, map[string]any{"type": "key", "key": "a"})}
+	second := []any{opencodeLogin("account-b", "openai", true, map[string]any{"type": "key", "key": "b"})}
+	environment := opencodeSessionHome(t, root, first)
+	home := core.HarnessKindOpenCode.HomeFromEnvironment(environment["XDG_CONFIG_HOME"])
+	databasePath := filepath.Join(home, ".data/opencode/opencode.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	database, err := sql.Open("sqlite", opencodeDatabaseURI(databasePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"CREATE TABLE credential (id TEXT, integration_id TEXT, active BOOL, value TEXT)",
+		"CREATE TABLE session (id TEXT, history TEXT)",
+		"INSERT INTO session VALUES ('native-session', 'retained history')",
+	} {
+		if _, err := database.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, login := range []struct {
+		id     string
+		active bool
+		value  string
+	}{{"account-a", true, "a"}, {"account-b", false, "b"}} {
+		value, err := json.Marshal(map[string]any{"type": "key", "key": login.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Exec("INSERT INTO credential VALUES (?1, 'openai', ?2, ?3)", login.id, login.active, string(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	database.Close()
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	staged := filepath.Join(candidate, "profile", core.HarnessKindOpenCode.CredentialFileName())
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		if err := os.WriteFile(filepath.Join(candidate, name), []byte("destination"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := json.Marshal(core.ReloadCandidateManifest{
+		OperationID:       "move",
+		ExpectedStoreID:   "store",
+		CandidateID:       "candidate",
+		Harness:           core.HarnessKindOpenCode,
+		TargetProfileHome: home,
+		ClearPaths:        []string{core.HarnessKindOpenCode.CredentialFileName()},
+		ProtectedPaths:    []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "manifest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importedLoginsPrepare(environment); err != nil {
+		t.Fatal(err)
+	}
+	database, err = sql.Open("sqlite", opencodeDatabaseURI(databasePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	var id string
+	var active bool
+	if err := database.QueryRow("SELECT id, active FROM credential").Scan(&id, &active); err != nil {
+		t.Fatal(err)
+	}
+	if id != "account-b" || !active {
+		t.Fatalf("login = (%q, %v)", id, active)
+	}
+	var history string
+	if err := database.QueryRow("SELECT history FROM session WHERE id = 'native-session'").Scan(&history); err != nil {
+		t.Fatal(err)
+	}
+	if history != "retained history" {
+		t.Fatal(history)
+	}
+}

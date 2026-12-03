@@ -688,6 +688,26 @@ func (g *preparationGate) close() <-chan struct{} {
 	return g.drained
 }
 
+// AppliedReloadRuntime is what the coordinator's application of a reload
+// hands the next bridge: whether a staged candidate was committed, and the
+// environment and sub-agent registration the profile configurators settled
+// (Rust defines it in the Unix runtime, the only place reloads apply).
+type AppliedReloadRuntime struct {
+	committed         bool
+	environment       map[string]string
+	subagentMCPSocket *SubagentMcpSocket
+	managedSubagent   bool
+}
+
+// reloadOutcome is the coordinator's answer to a HarnessReload (Rust
+// `Result<Option<AppliedReloadRuntime>, ReloadResolution>`): failure when it
+// could not apply it, otherwise runtime, nil for a reload that carried no
+// commit action.
+type reloadOutcome struct {
+	runtime *AppliedReloadRuntime
+	failure *ReloadResolution
+}
+
 // HarnessReload carries an in-place reload's HarnessReloadTransition on its
 // HarnessRestarting event. Runtime events are values that can be copied, but
 // only the coordinator consumes the transition, and acknowledges it in the
@@ -695,18 +715,18 @@ func (g *preparationGate) close() <-chan struct{} {
 type HarnessReload struct {
 	mu         sync.Mutex
 	transition *HarnessReloadTransition
-	applied    chan<- error
+	applied    chan<- reloadOutcome
 }
 
 // newHarnessReload wraps transition with the channel its acknowledgement
-// arrives on: nil when applied, or why it was not.
-func newHarnessReload(transition *HarnessReloadTransition) (*HarnessReload, <-chan error) {
-	applied := make(chan error, 1)
+// arrives on.
+func newHarnessReload(transition *HarnessReloadTransition) (*HarnessReload, <-chan reloadOutcome) {
+	applied := make(chan reloadOutcome, 1)
 	return &HarnessReload{transition: transition, applied: applied}, applied
 }
 
 // take hands out the transition and its acknowledgement once.
-func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- error, bool) {
+func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- reloadOutcome, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.transition == nil {
@@ -717,36 +737,27 @@ func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- error, bool) {
 	return transition, applied, true
 }
 
-// awaitHarnessReloadApplied sends restarting and waits for the coordinator
-// to apply its reload. shutdown is true when ctx ended first, which wins
-// over everything else (Rust's biased select). A coordinator that stops
-// without applying it drops the reload, as Rust drops the oneshot sender.
-func awaitHarnessReloadApplied(ctx context.Context, events *runtimeEventQueue, restarting core.RuntimeEventHarnessRestarting, applied <-chan error) (shutdown bool, err error) {
-	if ctx.Err() != nil {
-		return true, nil
-	}
-	if err := emitRuntimeEvent(ctx, events, restarting); err != nil {
-		if ctx.Err() != nil {
-			return true, nil
-		}
-		return false, err
+// awaitHarnessReloadApplied sends restarting and waits for the coordinator's
+// typed outcome of its reload. Once the reload is handed to the coordinator,
+// retirement is owned by that decision, so the wait does not end with
+// shutdown; reporting is the runtime's uncancelled reporting context. A
+// coordinator that stops without answering drops the reload, as Rust drops
+// the oneshot sender.
+func awaitHarnessReloadApplied(reporting context.Context, events *runtimeEventQueue, restarting core.RuntimeEventHarnessRestarting, applied <-chan reloadOutcome) (reloadOutcome, error) {
+	if err := emitRuntimeEvent(reporting, events, restarting); err != nil {
+		return reloadOutcome{}, err
 	}
 	select {
-	case <-ctx.Done():
-		return true, nil
-	case result := <-applied:
-		if ctx.Err() != nil {
-			return true, nil
-		}
-		return false, result
+	case outcome := <-applied:
+		return outcome, nil
 	case <-events.closed:
 		// A coordinator that applied the reload before it stopped still
 		// answered.
 		select {
-		case result := <-applied:
-			return false, result
+		case outcome := <-applied:
+			return outcome, nil
 		default:
 		}
-		return false, errors.New("coordinator stopped while applying harness reload: channel closed")
+		return reloadOutcome{}, errors.New("coordinator stopped while applying harness reload: channel closed")
 	}
 }

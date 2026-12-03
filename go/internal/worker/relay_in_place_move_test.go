@@ -266,8 +266,21 @@ func TestInPlaceHarnessRestartInFlightBlocksReleaseAndMutationsUntilCompleted(t 
 	rtEqual(t, decision, InPlaceHarnessRestartProceed)
 
 	// Second concurrent restart admission is refused.
-	if _, refusal := relay.admitInPlaceHarnessRestart("move-op-1", storeID); refusal == nil || refusal.Code != core.RelayErrorCodeInvalidState {
+	_, refusal = relay.admitInPlaceHarnessRestart("move-op-1", storeID)
+	if refusal == nil || refusal.Code != core.RelayErrorCodeInvalidState {
 		t.Fatalf("refusal = %#v", refusal)
+	}
+
+	if detail, ok := refusal.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move-op-1" {
+		t.Fatalf("detail = %#v", refusal.Detail)
+	}
+	rtNoErr(relay.markInPlaceHarnessCommitted("move-op-1", storeID))
+	_, refusal = relay.admitInPlaceHarnessRestart("move-op-1", storeID)
+	if refusal == nil {
+		t.Fatal("a committed reload was admitted again")
+	}
+	if detail, ok := refusal.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move-op-1" {
+		t.Fatalf("detail = %#v", refusal.Detail)
 	}
 
 	// Release, Discard, and SubmitFront are all refused while restart is in
@@ -358,5 +371,76 @@ func TestInPlaceMoveHoldAllowsActiveTurnCancelWhileBlockingQueuedPrompts(t *test
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
 	if !slices.Contains(inPlaceQueuedIDs(relay), "prompt-queued") {
 		t.Fatal("the held prompt left the queue")
+	}
+}
+
+func TestCheckedReleaseRefusesReloadThatAdvancedSinceCancellationObservedPrecommit(t *testing.T) {
+	for _, phase := range []*core.InPlaceReloadPhase{
+		nil,
+		{Phase: core.InPlaceReloadPhaseCommitted},
+		{Phase: core.InPlaceReloadPhaseStarted},
+		{Phase: core.InPlaceReloadPhaseFailedAfterCommit, Message: "startup failed"},
+	} {
+		relay := inPlaceConfigured(t, t.TempDir())
+		store := *relay.snapshot.StoreID
+		inPlaceOk(t, relay.Handle(relayRequest("hold", core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: store})))
+		inPlaceOk(t, relay.Handle(relayRequest("queued", core.RelayRequestSubmitFront{
+			OperationID: "move", ExpectedStoreID: store, CommandID: "cmd-queued", Command: prompt("existing user work"),
+		})))
+		// The controller observed pre-commit; the earlier request advances
+		// before cancellation or failed-retry cleanup can release its hold.
+		started := phase != nil && phase.Phase == core.InPlaceReloadPhaseStarted
+		hold := relay.snapshot.InPlaceMoveHold
+		if phase != nil {
+			copied := *phase
+			hold.ReloadPhase = &copied
+		} else {
+			hold.ReloadPhase = nil
+		}
+		hold.HarnessRestarted = started
+		rtNoErr(relay.persistSnapshot())
+		notRestarted := false
+		released := relay.Handle(relayRequest("release", core.RelayRequestReleaseInPlaceMoveDispatch{
+			OperationID: "move", ExpectedStoreID: store, ExpectedHarnessRestarted: &notRestarted,
+		}))
+		if phase == nil {
+			inPlaceOk(t, released)
+			if relay.snapshot.InPlaceMoveHold != nil {
+				t.Fatal("the hold survived its release")
+			}
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+			continue
+		}
+		refused, ok := released.Body.(core.RelayResponseBodyError)
+		if !ok {
+			t.Fatalf("%v: release must be refused: %#v", phase, released.Body)
+		}
+		switch phase.Phase {
+		case core.InPlaceReloadPhaseCommitted:
+			if _, ok := refused.Error.Detail.(core.RelayErrorDetailReloadInProgress); !ok {
+				t.Fatalf("detail = %#v", refused.Error.Detail)
+			}
+		case core.InPlaceReloadPhaseFailedAfterCommit:
+			rtEqual(t, refused.Error.Code, core.RelayErrorCodeInternal)
+			if _, ok := refused.Error.Detail.(core.RelayErrorDetailReloadFailedAfterCommit); !ok {
+				t.Fatalf("detail = %#v", refused.Error.Detail)
+			}
+		default:
+			rtEqual(t, refused.Error.Code, core.RelayErrorCodeInvalidState)
+			if refused.Error.Detail != nil {
+				t.Fatalf("detail = %#v", refused.Error.Detail)
+			}
+		}
+		if relay.snapshot.InPlaceMoveHold == nil {
+			t.Fatal("a refused release dropped the hold")
+		}
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+		if started {
+			restarted := true
+			inPlaceOk(t, relay.Handle(relayRequest("release-settled", core.RelayRequestReleaseInPlaceMoveDispatch{
+				OperationID: "move", ExpectedStoreID: store, ExpectedHarnessRestarted: &restarted,
+			})))
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		}
 	}
 }
