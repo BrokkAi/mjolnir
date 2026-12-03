@@ -1939,6 +1939,8 @@ fn golden_dashboard_dialogs() {
         .draw(|frame| crate::render::render_modal(frame, frame.area(), &mut usage))
         .unwrap();
     let narrow = buffer_lines(narrow_terminal.backend().buffer());
+    assert!(narrow.iter().any(|line| line.contains("Provider OpenAI ▾")));
+    assert!(narrow.iter().any(|line| line.contains("Profile codex ▾")));
     let narrow_row = narrow.iter().position(|line| line.contains("$0 ")).unwrap();
     let last_bar = narrow[narrow_row]
         .chars()

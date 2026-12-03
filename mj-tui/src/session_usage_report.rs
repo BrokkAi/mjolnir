@@ -1414,17 +1414,30 @@ pub(crate) fn render(
     }
     // A short terminal drops the blank lines between the controls.
     let compact = inner.height < 14;
-    let provider_width = (inner.width / 2).min(31);
+    let stacked = inner.width < 32;
+    let provider_width = if stacked {
+        inner.width
+    } else {
+        (inner.width / 2).min(31)
+    };
+    let profile_offset = if stacked { 0 } else { provider_width };
     let filters = [
-        (UsageControl::Provider, "Provider", inner.x, provider_width),
+        (
+            UsageControl::Provider,
+            "Provider",
+            inner.x,
+            inner.y,
+            provider_width,
+        ),
         (
             UsageControl::Profile,
             "Profile",
-            inner.x + provider_width,
-            inner.width - provider_width,
+            inner.x + profile_offset,
+            inner.y + u16::from(stacked),
+            inner.width - profile_offset,
         ),
     ]
-    .map(|(control, label, x, width)| {
+    .map(|(control, label, x, y, width)| {
         let expanded = dialog.combo.is_open(control);
         let options = if expanded {
             dialog.popup_options.iter().map(String::as_str).collect()
@@ -1444,11 +1457,13 @@ pub(crate) fn render(
             },
         );
         let label_width = (label.len() as u16 + 1).min(width);
-        frame.render_widget(Paragraph::new(label), Rect::new(x, inner.y, label_width, 1));
+        frame.render_widget(Paragraph::new(label), Rect::new(x, y, label_width, 1));
         let field = Rect::new(
             x + label_width,
-            inner.y,
-            (width - label_width).saturating_sub(1).min(40),
+            y,
+            (width - label_width)
+                .saturating_sub(u16::from(!stacked))
+                .min(40),
             1,
         );
         (
@@ -1465,7 +1480,7 @@ pub(crate) fn render(
         frame,
         Rect::new(
             inner.x,
-            inner.y + if compact { 1 } else { 2 },
+            inner.y + if compact && !stacked { 1 } else { 2 },
             inner.width,
             1,
         ),
@@ -1501,7 +1516,7 @@ pub(crate) fn render(
     } else {
         2
     };
-    let header_height = if compact { 3 } else { 5 };
+    let header_height = if compact { 3 + u16::from(stacked) } else { 5 };
     // The chart label row occupies one of these rows; normal mode adds a gap.
     let changes = dialog
         .report
