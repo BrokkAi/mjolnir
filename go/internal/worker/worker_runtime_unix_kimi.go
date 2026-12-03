@@ -62,10 +62,11 @@ func (m *KimiTaskMonitor) detach() {
 }
 
 func (m *KimiTaskMonitor) attach(ctx context.Context, nativeSessionID string, relay *RelayCell) error {
+	if m.nativeSessionID != nil && *m.nativeSessionID == nativeSessionID {
+		return nil
+	}
+	m.detach()
 	m.nativeSessionID = &nativeSessionID
-	m.follower = nil
-	m.consecutiveFailures = 0
-	m.retryAt = time.Now()
 	return m.refresh(ctx, relay, true)
 }
 
@@ -209,6 +210,14 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 	case core.RuntimeEventSessionStarted:
 		return monitor.attach(ctx, current.NativeSessionID, relay)
 	case core.RuntimeEventSessionConfigured:
+		if monitor.nativeSessionID == nil {
+			guard := relay.Lock()
+			id := guard.OperationalState().NativeSessionID
+			guard.Unlock()
+			if id != nil {
+				return monitor.attach(ctx, *id, relay)
+			}
+		}
 		return monitor.refresh(ctx, relay, true)
 	case core.RuntimeEventWarning:
 		// The ACP runtime says this before it finishes a prompt that ended

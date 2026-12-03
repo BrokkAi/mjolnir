@@ -104,10 +104,10 @@ func (s *harnessStartup) observeEvent(restarting bool, phase *startupPhase, read
 
 // runRelayCoordinatorWithShells runs the coordinator of a started harness,
 // with the completed-turn classifier this worker resolves for itself.
-func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, antigravityTasks *AntigravityTaskMonitor, capture *WorkObserver, startup harnessStartup) error {
+func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, taskMonitorTargets *core.Watch[taskMonitorGeneration], capture *WorkObserver, startup harnessStartup) error {
 	verdict := verdictClientResolve(ctx, nil)
 	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		&taskMonitors{kimi: kimiTasks, antigravity: antigravityTasks}, verdict, capture, &startup)
+		newTaskMonitors(taskMonitorTargets), verdict, capture, &startup)
 }
 
 // runRelayCoordinatorWithVerdict runs the coordinator with the given
@@ -119,13 +119,108 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil)
 }
 
-// taskMonitors are the native task trackers the coordinator serves.
+// taskMonitors are the native task trackers the coordinator serves, and the
+// versioned target that says which one the live harness needs.
 type taskMonitors struct {
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
+	// targets is the watch the credential endpoint publishes; nil when the
+	// coordinator follows no target.
+	targets           *core.Watch[taskMonitorGeneration]
+	appliedGeneration uint64
+	// wakePending is tokio's mark_changed: a target applied while preparing
+	// an event still wakes the coordinator to attach the replacement.
+	wakePending bool
+}
+
+func newTaskMonitors(targets *core.Watch[taskMonitorGeneration]) *taskMonitors {
+	monitors := &taskMonitors{targets: targets}
+	if targets != nil {
+		current := targets.Borrow()
+		monitors.applyTarget(current.generation, current.target)
+	}
+	return monitors
+}
+
+func (m *taskMonitors) applyTarget(generation uint64, target taskMonitorTarget) {
+	m.appliedGeneration = generation
+	switch target.kind {
+	case taskMonitorTargetKimi:
+		m.kimi, m.antigravity = newKimiTaskMonitor(target.home), nil
+	case taskMonitorTargetAntigravity:
+		m.kimi, m.antigravity = nil, newAntigravityTaskMonitor(target.home)
+	default:
+		m.kimi, m.antigravity = nil, nil
+	}
+}
+
+// syncTarget applies a target generation this coordinator has not applied
+// yet, and says whether it did.
+func (m *taskMonitors) syncTarget() bool {
+	if m.targets == nil {
+		return false
+	}
+	current := m.targets.Borrow()
+	if current.generation == m.appliedGeneration {
+		return false
+	}
+	m.applyTarget(current.generation, current.target)
+	return true
+}
+
+var taskMonitorTargetReady = func() <-chan struct{} {
+	ready := make(chan struct{})
+	close(ready)
+	return ready
+}()
+
+// targetChanged is ready when a target generation has not been applied, or
+// a wake is pending from one applied while preparing an event (Rust:
+// target_changed). nil without a target to follow.
+func (m *taskMonitors) targetChanged() <-chan struct{} {
+	if m.targets == nil {
+		return nil
+	}
+	changed := m.targets.Changed()
+	if m.wakePending || m.targets.Borrow().generation != m.appliedGeneration {
+		return taskMonitorTargetReady
+	}
+	return changed
+}
+
+// reconcileAndAttach applies the live target and, once the session is
+// configured, attaches its monitor to the live conversation.
+func (m *taskMonitors) reconcileAndAttach(ctx context.Context, relay *RelayCell, sessionConfigured bool) error {
+	m.syncTarget()
+	if !sessionConfigured {
+		return nil
+	}
+	guard := relay.Lock()
+	id := guard.OperationalState().NativeSessionID
+	guard.Unlock()
+	if id == nil {
+		return nil
+	}
+	if m.antigravity != nil {
+		if err := m.antigravity.attach(ctx, *id, relay); err != nil {
+			return err
+		}
+	}
+	if m.kimi != nil {
+		// Attaching a new conversation also refreshes its journal.
+		if err := m.kimi.attach(ctx, *id, relay); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
+	if m.syncTarget() {
+		// An unrelated event may see the update after SessionConfigured.
+		// Preserve the wake that attaches the replacement after the batch.
+		m.wakePending = true
+	}
 	if err := prepareKimiRuntimeEvent(ctx, m.kimi, relay, event); err != nil {
 		return err
 	}
@@ -270,18 +365,12 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	}
 	inFlight := map[string]core.RelayCommand{}
 	configuration := sessionConfigurationOpening
-	var kimiPoll <-chan time.Time
-	if monitors.kimi != nil {
-		ticker := time.NewTicker(kimiTaskPollInterval)
-		defer ticker.Stop()
-		kimiPoll = ticker.C
-	}
-	var antigravityPoll <-chan time.Time
-	if monitors.antigravity != nil {
-		ticker := time.NewTicker(antigravityTaskPollInterval)
-		defer ticker.Stop()
-		antigravityPoll = ticker.C
-	}
+	// The live target can add a monitor later, so both tickers run and each
+	// arm waits only while its monitor exists.
+	kimiTicker := time.NewTicker(kimiTaskPollInterval)
+	defer kimiTicker.Stop()
+	antigravityTicker := time.NewTicker(antigravityTaskPollInterval)
+	defer antigravityTicker.Stop()
 	loginReads := make(chan loginReadResult, 1)
 	loginPending := false
 	guard = relay.Lock()
@@ -497,9 +586,16 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			fired, stop := coordinatorTimerAt(stopTimer.wake)
 			stopC, stops = fired, append(stops, stop)
 		}
-		kimiC, antigravityC := kimiPoll, antigravityPoll
-		if held {
-			kimiC, antigravityC = nil, nil
+		var kimiC, antigravityC <-chan time.Time
+		var targetC <-chan struct{}
+		if !held {
+			if monitors.kimi != nil {
+				kimiC = kimiTicker.C
+			}
+			if monitors.antigravity != nil {
+				antigravityC = antigravityTicker.C
+			}
+			targetC = monitors.targetChanged()
 		}
 		var verdictC <-chan verdictTaskResult
 		if verdictPending > 0 && !held {
@@ -650,6 +746,22 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// A checkpoint barrier may have been waiting for this turn.
 			return false, dispatch()
 		}
+		onTargetChanged := func() (bool, error) {
+			monitors.wakePending = false
+			// A queued restart invalidates readiness for the old
+			// conversation.
+			stopped, err := recordQueuedRuntimeEvents(ctx, relay, inFlight, events, &configuration, userShells, monitors, len(events), capturing(), startup)
+			if err != nil || stopped {
+				return stopped, err
+			}
+			if err := monitors.reconcileAndAttach(ctx, relay, configuration.isReady()); err != nil {
+				return false, err
+			}
+			if err := recoverAuthentication(relay); err != nil {
+				return false, err
+			}
+			return false, dispatch()
+		}
 		onKimiPoll := func() (bool, error) {
 			return false, monitors.kimi.refresh(ctx, relay, false)
 		}
@@ -754,6 +866,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				action = onWake
 			case event, open := <-events:
 				action = func() (bool, error) { return onEvent(event, open) }
+			case <-targetC:
+				action = onTargetChanged
 			case <-mailboxC:
 				action = onMailboxLease
 			case <-capacityC:

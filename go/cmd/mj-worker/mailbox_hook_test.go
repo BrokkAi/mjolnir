@@ -595,3 +595,77 @@ func TestAntigravityMailboxHookFormatsInjectStepsAndFiltersConversationID(t *tes
 		t.Fatal("the antigravity hook did not deliver")
 	}
 }
+
+// Hard-won: a5eed662d: mj-worker-bin rejected --event Stop even though Antigravity hooks.json invokes it
+func TestAntigravityStopHookSettlesAnOpenAutonomousTurn(t *testing.T) {
+	fixture := newMailboxFixture(t)
+	listener := fixture.listen(t)
+	relay := openTestRelay(t, fixture.relayRoot)
+	relay.SetBackgroundWorkPolicy(worker.BackgroundWorkPolicyAntigravityTasks)
+	relay.SetHarnessTurnPolicy(worker.HarnessTurnPolicyAntigravity)
+	const nativeID = "agy-autonomous"
+	if _, err := relay.RecordObservation(core.RelayObservationSessionOpened{
+		NativeSessionID:               nativeID,
+		Resumed:                       false,
+		NativeContinuityLost:          false,
+		ReplacedUnusedNativeSessionID: nil,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conversationID := nativeID
+	relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "pre-invocation",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestDrainMailbox{
+			HookEvent:       "PostToolBatch",
+			ConversationID:  &conversationID,
+			InitialNumSteps: nil,
+		},
+	})
+	if relay.OperationalState().HarnessTurn == nil {
+		t.Fatal("the pre-invocation hook did not open a harness turn")
+	}
+	if relay.HasPendingAntigravityTurnSettle() {
+		t.Fatal("a turn settle is pending before Stop")
+	}
+
+	runStop := func(format string) []byte {
+		t.Helper()
+		command := core.NewCommandSpec(workerExecutable, []string{
+			"worker", "mailbox-hook", "--socket", fixture.socket, "--event", "Stop", "--format", format,
+		}).WithSensitiveStdin(mustJSON(t, map[string]any{
+			"conversationId":    nativeID,
+			"fullyIdle":         true,
+			"terminationReason": "NO_TOOL_CALL",
+		}))
+		command.ClearEnv = true
+		command.Env = map[string]string{"MJ_DATA_DIR": fixture.dataDir, "MJ_CONFIG_DIR": fixture.configDir}
+		output, err := core.CancellableProcessExecutorWithTimeout(20 * time.Second).Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 {
+			t.Fatalf("%s", output.Stderr)
+		}
+		var value any
+		if err := json.Unmarshal(output.Stdout, &value); err != nil {
+			t.Fatalf("mailbox hook writes JSON: %v: %s", err, output.Stdout)
+		}
+		if object, ok := value.(map[string]any); !ok || len(object) != 0 {
+			t.Fatalf("stdout %s", output.Stdout)
+		}
+		return output.Stderr
+	}
+
+	if stderr := runStop("standard"); !strings.Contains(string(stderr), "unsupported mailbox hook event") {
+		t.Fatalf("stderr %s", stderr)
+	}
+
+	done := serveConnections(t, listener, relay, 1)
+	if stderr := runStop("antigravity"); len(stderr) != 0 {
+		t.Fatalf("stderr %s", stderr)
+	}
+	if !(<-done).HasPendingAntigravityTurnSettle() {
+		t.Fatal("the Stop hook did not leave a pending Antigravity turn settle")
+	}
+}

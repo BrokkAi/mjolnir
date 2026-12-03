@@ -164,8 +164,7 @@ type harnessPreparationSetup struct {
 	config               core.WorkerLaunchConfig
 	relay                *RelayCell
 	restarting           bool
-	kimiTaskHome         *kimiHome
-	antigravityTaskHome  *kimiHome
+	taskMonitorTargets   *core.Watch[taskMonitorGeneration]
 	resumeSession        *string
 	nativeSessionHistory NativeSessionHistory
 	// capture is what a sub-agent's worker observes at the end of each turn.
@@ -647,7 +646,7 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // exists, and nothing after the publication can fail, so a Started worker
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
-func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, kimiTaskHome *kimiHome, antigravityTaskHome *kimiHome, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, taskMonitorTargets *core.Watch[taskMonitorGeneration], capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
 		reviewer:  setup.reviewer,
@@ -679,21 +678,13 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 		defer commands.closeReceiver()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
-	var kimiTasks *KimiTaskMonitor
-	if kimiTaskHome != nil {
-		kimiTasks = newKimiTaskMonitor(*kimiTaskHome)
-	}
-	var antigravityTasks *AntigravityTaskMonitor
-	if antigravityTaskHome != nil {
-		antigravityTasks = newAntigravityTaskMonitor(*antigravityTaskHome)
-	}
-	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, kimiTasks, antigravityTasks, capture)
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, taskMonitorTargets, capture)
 	return started, nil
 }
 
 // spawnEventCoordinator starts the relay coordinator on setup's runtime
 // events, outside any preparation's token, and returns its task and abort.
-func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, kimiTasks *KimiTaskMonitor, antigravityTasks *AntigravityTaskMonitor, capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, taskMonitorTargets *core.Watch[taskMonitorGeneration], capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
 	events := setup.eventsTx
 	task := core.Spawn(func() error {
@@ -702,7 +693,7 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, kimiTasks, antigravityTasks, capture, newHarnessStartup())
+			setup.userShells, taskMonitorTargets, capture, newHarnessStartup())
 	})
 	return task, eventAbort
 }
@@ -1075,14 +1066,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// ACP supervisor specification below.
 	endpoint, endpointErr := credentialEndpoint(&config)
 	credentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
-	var kimiTaskHome *kimiHome
-	if config.Harness == core.HarnessKindKimi {
-		kimiTaskHome = &kimiHome{path: endpoint.Home, err: endpointErr}
-	}
-	var antigravityTaskHome *kimiHome
-	if config.Harness == core.HarnessKindAntigravity {
-		antigravityTaskHome = &kimiHome{path: endpoint.Home, err: endpointErr}
-	}
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return fmt.Errorf("create worker root %s: %w", root, err)
 	}
@@ -1191,17 +1174,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// must already be protected from ACP steering during that window.
 	durableRelay.SetSteeringDeliveryMode(config.Harness, false)
 	durableRelay.SetHarnessTurnPolicy(harnessTurnPolicyFor(config.Harness))
-	// Both adapters publish their background command lifecycle through AIR.
-	switch config.Harness {
-	case core.HarnessKindClaude, core.HarnessKindCodex:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
-	case core.HarnessKindKimi:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-	case core.HarnessKindAntigravity:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
-	default:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyHostedTerminals)
-	}
+	durableRelay.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(config.Harness))
 	if err := recordImportedNativeIdentity(&config, durableRelay); err != nil {
 		return err
 	}
@@ -1401,12 +1374,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime.cpu = cpu
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
-	if antigravityTaskHome != nil && antigravityTaskHome.err == nil {
-		home := antigravityTaskHome.path
-		runtime.antigravityHome = &home
-	}
 	runtime.hasSubagentTools = hasSubagentRole
-	sharedCredentials := newSharedCredentials(credentials)
+	sharedCredentials := newSharedCredentials(config.Harness, credentials)
+	taskMonitorTargets := sharedCredentials.subscribeTaskMonitors()
 	clientContext, abortClients := context.WithCancel(context.Background())
 	clientTask := core.Spawn(func() error {
 		return acceptWorkerClients(clientContext, listener, guard, relay, dispatchWake, sharedCredentials, runtime, fatal)
@@ -1429,8 +1399,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		config:               config,
 		relay:                relay,
 		restarting:           restarting,
-		kimiTaskHome:         kimiTaskHome,
-		antigravityTaskHome:  antigravityTaskHome,
+		taskMonitorTargets:   taskMonitorTargets,
 		resumeSession:        resumeSession,
 		nativeSessionHistory: nativeSessionHistory,
 		capture:              capture,
@@ -2773,7 +2742,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
-	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.kimiTaskHome, setup.antigravityTaskHome, setup.capture, core.CurrentRuntime(), status)
+	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.taskMonitorTargets, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
 		if preparedACP.subagentSocketGuard != nil {
 			preparedACP.subagentSocketGuard.Release()
@@ -2890,9 +2859,7 @@ type connectionRuntime struct {
 	preparation *core.Watch[preparationSnapshot]
 	// preparationCancel cancels the harness preparation; nil without one.
 	preparationCancel context.CancelFunc
-	// antigravityHome is the Antigravity home an Antigravity Stop samples.
-	antigravityHome  *string
-	hasSubagentTools bool
+	hasSubagentTools  bool
 }
 
 func defaultConnectionRuntime() connectionRuntime {
@@ -2927,7 +2894,11 @@ func (f connectionFrame) disconnected() (bool, error) {
 
 // serveClientWithMemory serves one relay connection until it closes.
 func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error) error {
-	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
+	harness := core.HarnessKindCodex
+	if credentials.err == nil {
+		harness = credentials.endpoint.Harness
+	}
+	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(harness, credentials), runtime, fatal)
 }
 
 // serveClientWithSharedCredentials serves one relay connection with the
@@ -2949,7 +2920,6 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	preparation := runtime.preparation
 	preparationCancel := runtime.preparationCancel
 	hasSubagentTools := runtime.hasSubagentTools
-	antigravityHome := runtime.antigravityHome
 
 	guard := relay.Lock()
 	relayRoot := guard.Root()
@@ -3508,6 +3478,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			var response core.RelayResponseEnvelope
 			var err error
 			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
+				antigravityHome := credentials.antigravityHome()
 				response = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
@@ -3792,18 +3763,61 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 	}
 }
 
-// sharedCredentials is the worker-wide credential endpoint shared across all
-// active and future proxy connections. Credential requests hold a read guard
-// across both the in-place move hold check and the filesystem operation,
-// while HoldInPlaceMoveDispatch drains in-flight requests and
-// RestartHarnessInPlace swaps the endpoint under the write guard.
+// taskMonitorTargetKind is which native task monitor a harness has.
+type taskMonitorTargetKind int
+
+const (
+	taskMonitorTargetNone taskMonitorTargetKind = iota
+	taskMonitorTargetKimi
+	taskMonitorTargetAntigravity
+)
+
+// taskMonitorTarget is the native task monitor the live harness needs, and
+// the home it reads (Rust: TaskMonitorTarget).
+type taskMonitorTarget struct {
+	kind taskMonitorTargetKind
+	// home is the harness home; unused for taskMonitorTargetNone.
+	home kimiHome
+}
+
+func taskMonitorTargetFromHarness(harness core.HarnessKind, credentials credentialEndpointResult) taskMonitorTarget {
+	home := kimiHome{path: credentials.endpoint.Home, err: credentials.err}
+	if credentials.err != nil {
+		home.path = ""
+	}
+	switch harness {
+	case core.HarnessKindKimi:
+		return taskMonitorTarget{kind: taskMonitorTargetKimi, home: home}
+	case core.HarnessKindAntigravity:
+		return taskMonitorTarget{kind: taskMonitorTargetAntigravity, home: home}
+	}
+	return taskMonitorTarget{kind: taskMonitorTargetNone}
+}
+
+// taskMonitorGeneration is the versioned value of the task monitor watch:
+// each set publishes the next generation.
+type taskMonitorGeneration struct {
+	generation uint64
+	target     taskMonitorTarget
+}
+
+// sharedCredentials is the worker-wide credentials and monitor target shared
+// across proxy connections. Credential requests hold a read guard through
+// their filesystem operation. An in-place move drains those requests before
+// swapping the endpoint.
 type sharedCredentials struct {
 	mu    sync.RWMutex
 	value credentialEndpointResult
+	// monitorTargets is the task monitor the live harness needs, which the
+	// relay coordinator follows.
+	monitorTargets *core.Watch[taskMonitorGeneration]
 }
 
-func newSharedCredentials(initial credentialEndpointResult) *sharedCredentials {
-	return &sharedCredentials{value: initial}
+func newSharedCredentials(harness core.HarnessKind, initial credentialEndpointResult) *sharedCredentials {
+	return &sharedCredentials{
+		value:          initial,
+		monitorTargets: core.NewWatch(taskMonitorGeneration{target: taskMonitorTargetFromHarness(harness, initial)}),
+	}
 }
 
 // read takes the read guard; call release when the request is done with the
@@ -3819,16 +3833,51 @@ func (c *sharedCredentials) drain() {
 	c.mu.Unlock()
 }
 
-func (c *sharedCredentials) set(updated credentialEndpointResult) {
+// set swaps the endpoint and, under the same write guard, publishes the
+// next generation of the task monitor target.
+func (c *sharedCredentials) set(harness core.HarnessKind, updated credentialEndpointResult) {
+	target := taskMonitorTargetFromHarness(harness, updated)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.value = updated
-	c.mu.Unlock()
+	// Setters are serialized by the write guard, so the generation read
+	// here is the one this send replaces.
+	generation := c.monitorTargets.Borrow().generation
+	c.monitorTargets.SendReplace(taskMonitorGeneration{generation: generation + 1, target: target})
+}
+
+// antigravityHome is the live Antigravity home an Antigravity Stop samples;
+// nil when the live harness is not Antigravity or has no endpoint.
+func (c *sharedCredentials) antigravityHome() *string {
+	value, release := c.read()
+	defer release()
+	if value.err != nil || value.endpoint.Harness != core.HarnessKindAntigravity {
+		return nil
+	}
+	home := value.endpoint.Home
+	return &home
+}
+
+func (c *sharedCredentials) subscribeTaskMonitors() *core.Watch[taskMonitorGeneration] {
+	return c.monitorTargets
 }
 
 func (c *sharedCredentials) snapshot() credentialEndpointResult {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.value
+}
+
+func backgroundWorkPolicyFor(harness core.HarnessKind) BackgroundWorkPolicy {
+	switch harness {
+	case core.HarnessKindClaude, core.HarnessKindCodex:
+		return BackgroundWorkPolicyAirTasks
+	case core.HarnessKindKimi:
+		return BackgroundWorkPolicyKimiTasks
+	case core.HarnessKindAntigravity:
+		return BackgroundWorkPolicyAntigravityTasks
+	}
+	return BackgroundWorkPolicyHostedTerminals
 }
 
 func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
@@ -3956,18 +4005,23 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState, resolution.Error()))
 	}
 	// The replacement bridge is now live under the updated launch config.
-	// Refresh the shared credential endpoint and harness policies
-	// immediately so subsequent credential RPCs and relay state match the
-	// live harness.
-	credentials.set(updatedCredentials)
+	// Publish its relay policies before waking the new task monitor through
+	// the credential endpoint update.
 	guard = relay.Lock()
 	guard.SetTurnVerdictHarness(updatedHarness)
 	guard.authenticationLoginPath = updatedClaudeLoginPath
 	guard.SetSteeringDeliveryMode(updatedHarness, boundaryMailboxHookAvailable)
 	guard.updateMailboxDeliveryMode(updatedMailboxDeliveryMode)
 	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(updatedHarness))
+	guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(updatedHarness))
+	if err := guard.retireHarnessProcessState(); err != nil {
+		guard.Unlock()
+		return answer(compactionError(core.RelayErrorCodeInternal,
+			fmt.Sprintf("retire previous harness state after in-place restart: %v", err)))
+	}
 	loginIdentity := guard.loginIdentity
 	guard.Unlock()
+	credentials.set(updatedHarness, updatedCredentials)
 	if updatedEndpointErr == nil {
 		if err := observeInitialLogin(ctx, &updatedEndpoint, loginIdentity); err != nil {
 			slog.Warn("could not read staged login after in-place harness restart", "error", err)
