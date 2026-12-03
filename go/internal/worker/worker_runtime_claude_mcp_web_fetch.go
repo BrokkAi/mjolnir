@@ -23,12 +23,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPHTMLAngleProtect keeps `<` and `>` in text out of
+// claudeMCPHTMLAngleProtect keeps `<`, `>` and `&` in text out of
 // html-to-markdown's entity escaping, which htmd does not do; the placeholders
 // are private-use code points restored after rendering.
 var (
-	claudeMCPHTMLAngleProtect = strings.NewReplacer("<", "\uE000", ">", "\uE001")
-	claudeMCPHTMLAngleRestore = strings.NewReplacer("\uE000", "<", "\uE001", ">")
+	claudeMCPHTMLAngleProtect = strings.NewReplacer("<", "\uE000", ">", "\uE001", "&", "\uE002")
+	claudeMCPHTMLAngleRestore = strings.NewReplacer("\uE000", "<", "\uE001", ">", "\uE002", "&")
 )
 
 // claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
