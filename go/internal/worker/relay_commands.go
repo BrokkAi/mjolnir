@@ -139,6 +139,35 @@ func relayVerifyPromptAttachments(root string, prompt []acpschema.ContentBlock) 
 	return nil
 }
 
+// BeginPendingParkedMove claims destination ownership before recording its
+// identity or changing input.
+func (r *DurableRelay) BeginPendingParkedMove() error {
+	parked := r.pendingParkedMove
+	if parked == nil {
+		return nil
+	}
+	marker := "parked-move-started:" + parked.OperationID
+	if _, started := r.snapshot.HandledCommands[marker]; started {
+		return nil
+	}
+	next := r.snapshot.Clone()
+	if next.HandledCommands == nil {
+		next.HandledCommands = map[string]core.HandledRelayCommand{}
+	}
+	next.HandledCommands[marker] = r.parkedMoveReceipt()
+	return r.commitSnapshot(next)
+}
+
+func (r *DurableRelay) parkedMoveReceipt() core.HandledRelayCommand {
+	return core.HandledRelayCommand{
+		AcceptedOrdinal:  r.snapshot.LatestOrdinal,
+		TerminalIdentity: nil,
+		TerminalOrdinal:  nil,
+		Outcome:          nil,
+		Failure:          nil,
+	}
+}
+
 // ApplyParkedMoveLaunch applies the durable Move prefix before runtime
 // dispatch or control attachment. Each journal command tolerates a crash
 // before the final snapshot marker.
@@ -156,11 +185,6 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 			return fmt.Errorf("apply parked Move queue discard: %s", refusal.Message)
 		}
 	}
-	if parked.PromptContext != nil {
-		if err := r.InstallPromptContext(*parked.PromptContext); err != nil {
-			return err
-		}
-	}
 	if continuation := parked.QuotaContinuation; continuation != nil {
 		_, refusal, err := r.submitCommandInner(continuation.CommandID, continuation.Command, true)
 		if err != nil {
@@ -171,18 +195,49 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		}
 	}
 	next := r.snapshot.Clone()
+	if handoff := parked.PromptContext; handoff != nil {
+		if strings.TrimSpace(*handoff) == "" {
+			return errors.New("pending prompt context is empty")
+		}
+		if next.ActivePrompt != nil ||
+			(next.PendingPromptContext != nil && next.PendingPromptContext.AttachedCommandID != nil) {
+			return errors.New("cannot replace prompt context while its prompt is active")
+		}
+		switch context := next.PendingPromptContext; {
+		case context != nil && context.Text != *handoff:
+			context.Text += "\n\n" + *handoff
+		case context != nil:
+		default:
+			next.PendingPromptContext = &core.PendingPromptContext{Text: *handoff, AttachedCommandID: nil}
+		}
+	}
 	if next.HandledCommands == nil {
 		next.HandledCommands = map[string]core.HandledRelayCommand{}
 	}
-	// This receipt is a durable boot marker, not a dispatchable command.
-	next.HandledCommands[marker] = core.HandledRelayCommand{
-		AcceptedOrdinal:  next.LatestOrdinal,
-		TerminalIdentity: nil,
-		TerminalOrdinal:  nil,
-		Outcome:          nil,
-		Failure:          nil,
-	}
+	// Context and marker share this atomic snapshot: replay cannot append
+	// twice. This receipt is a durable boot marker, not a dispatchable
+	// command.
+	next.HandledCommands[marker] = r.parkedMoveReceipt()
 	return r.commitSnapshot(next)
+}
+
+// CompletePendingParkedMove: the destination has opened; commit the Move
+// before permitting any work.
+func (r *DurableRelay) CompletePendingParkedMove() error {
+	if r.pendingParkedMove == nil {
+		return nil
+	}
+	parked := *r.pendingParkedMove
+	if err := r.BeginPendingParkedMove(); err != nil {
+		return err
+	}
+	// Keep the pending envelope installed until its atomic commit succeeds.
+	if err := r.ApplyParkedMoveLaunch(&parked); err != nil {
+		return err
+	}
+	r.pendingParkedMove = nil
+	_, _, err := r.promoteNextQueuedCommand()
+	return err
 }
 
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
@@ -1746,7 +1801,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
-	if r.parkedMoveBootPending || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return nil
 	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
@@ -2609,7 +2664,7 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
-	if r.parkedMoveBootPending || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return 0, false, nil
 	}
 	var recovery *core.QueuedRelayPrompt

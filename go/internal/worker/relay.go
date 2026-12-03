@@ -362,9 +362,9 @@ type DurableRelay struct {
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
 	// from the journal: every bridge start records its own AgentInitialized.
-	sessionSetup          bool
-	checkpointOnly        bool
-	parkedMoveBootPending bool
+	sessionSetup      bool
+	checkpointOnly    bool
+	pendingParkedMove *core.ParkedMoveLaunch
 	// inPlaceHarnessRestartInFlight is the active in-place harness restart
 	// operation ID, serialized with the hold.
 	inPlaceHarnessRestartInFlight *string
@@ -787,8 +787,8 @@ func DurableRelayOpenForHarness(root, sessionID, relayVersion string, harness co
 	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, nil)
 }
 
-// DurableRelayOpenForHarnessWithParkedMove: a parked Move prefix must
-// precede even journal-side queue promotion.
+// DurableRelayOpenForHarnessWithParkedMove defers queue promotion until the
+// destination session commits its Move prefix.
 func DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
 	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, parkedMove)
 }
@@ -1126,6 +1126,13 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if !checkpointOnly {
 		startupCommands = slices.Clone(initialCommands)
 	}
+	var pendingParkedMove *core.ParkedMoveLaunch
+	if parkedMove != nil {
+		if _, done := snapshot.HandledCommands["parked-move:"+parkedMove.OperationID]; !done {
+			pending := *parkedMove
+			pendingParkedMove = &pending
+		}
+	}
 	workerBuild := core.WorkerBuildID()
 	relay := &DurableRelay{
 		operatorAway:           &OperatorAway{},
@@ -1134,7 +1141,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		workerBuild:            &workerBuild,
 		harnessReadyMs:         new(atomic.Int64),
 		checkpointOnly:         checkpointOnly,
-		parkedMoveBootPending:  parkedMove != nil,
+		pendingParkedMove:      pendingParkedMove,
 		reviewerAdmissions:     map[uint64]string{},
 		initialCommands:        startupCommands,
 		steeringDeliveryMode:   steeringDeliveryMode,
@@ -1222,12 +1229,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err := relay.ensureInitialCommandsSucceeded(); err != nil {
 		return nil, err
 	}
-	if parkedMove != nil {
-		if err := relay.ApplyParkedMoveLaunch(parkedMove); err != nil {
-			return nil, err
-		}
-	}
-	relay.parkedMoveBootPending = false
 	if _, _, err := relay.promoteNextQueuedCommand(); err != nil {
 		return nil, err
 	}

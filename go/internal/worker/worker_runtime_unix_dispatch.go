@@ -1595,12 +1595,18 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventSessionStarted:
 		RecordStartupStep(relay.Root(), "acp-session-open")
-		return observe(core.RelayObservationSessionOpened{
+		if err := relay.BeginPendingParkedMove(); err != nil {
+			return err
+		}
+		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
 			NativeContinuityLost:          event.NativeContinuityLost,
 			ReplacedUnusedNativeSessionID: event.ReplacedUnusedNativeSessionID,
-		})
+		}); err != nil {
+			return err
+		}
+		return relay.CompletePendingParkedMove()
 	case core.RuntimeEventSessionConfigured:
 		return observe(core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions})
 	case core.RuntimeEventNativeSessionUsed:
