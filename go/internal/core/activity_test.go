@@ -385,7 +385,19 @@ func TestAnUnrecognizedPublishedStateIsCautiousRatherThanFatal(t *testing.T) {
 	if !reflect.DeepEqual(state, ActivityState{Kind: ActivityStateUnrecognized}) {
 		t.Fatalf("state = %+v", state)
 	}
-	if state.IsIdle() || !state.HasWorkInFlight() || state.ChatPhase() != RelayExecutionStateRunning {
+	if state.IsIdle() {
+		t.Fatalf("state = %+v", state)
+	}
+	if !state.IsWorking() {
+		t.Fatal("an unrecognized state is working")
+	}
+	if !state.IsComputing(false, false) {
+		t.Fatal("an unrecognized state computes while nothing waits for input")
+	}
+	if state.IsComputing(true, false) {
+		t.Fatal("an unrecognized state waiting for input with no background work does not compute")
+	}
+	if !state.HasWorkInFlight() || state.ChatPhase() != RelayExecutionStateRunning {
 		t.Fatalf("state = %+v", state)
 	}
 

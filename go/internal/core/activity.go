@@ -362,7 +362,7 @@ func (s *ActivityState) IsWorking() bool {
 // waits for input.
 func (s *ActivityState) IsComputing(waitingForInput, hasBackground bool) bool {
 	switch s.Kind {
-	case ActivityStateTurn, ActivityStateTool:
+	case ActivityStateTurn, ActivityStateTool, ActivityStateUnrecognized:
 		return !waitingForInput || hasBackground
 	case ActivityStateBackground, ActivityStateClosing:
 		return true

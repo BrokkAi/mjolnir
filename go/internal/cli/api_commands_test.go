@@ -1121,11 +1121,12 @@ func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
 	}
 
 	session.IsIdle = false
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateTurn}
 	session.WorkingSubagents = 2
 	if got := listedState(&session); got != "running (working, 2 subagents working)" {
 		t.Fatalf("state = %q", got)
 	}
-	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is busy)" {
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is working)" {
 		t.Fatalf("report line = %q", got)
 	}
 
@@ -1133,6 +1134,16 @@ func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
 	if got := listedState(&session); got != "running (needs input) (working, 2 subagents working)" {
 		t.Fatalf("state = %q", got)
 	}
+
+	since := int64(1)
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateExpecting, SinceMs: &since}
+	if got := listedState(&session); got != "running (needs input) (not idle, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is not idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
 	session.IsIdle = true
 	session.WorkingSubagents = 1
 	if got := listedState(&session); got != "running (needs input) (idle, 1 subagent working)" {
