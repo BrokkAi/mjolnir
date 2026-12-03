@@ -160,6 +160,13 @@ func historyQueryInFor(conn store.Queryer, request *core.HistoryRequest, ownersh
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query_in_for")
 }
 
+// historyWaitForTokenizerIfSearching: only the full-text tools read the FTS
+// table, so only they wait for a tokenizer migration. The rest work on a
+// trigram index at once.
+func historyWaitForTokenizerIfSearching(conn store.Queryer, request *core.HistoryRequest, budget *historyQueryBudget) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs wait_for_tokenizer_if_searching")
+}
+
 // historyRunQuery is Rust's `run_query`: one request against an open index
 // under one query's visibility.
 func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility, callerSessionID *string) (any, error) {

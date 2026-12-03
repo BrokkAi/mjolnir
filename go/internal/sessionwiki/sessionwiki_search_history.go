@@ -34,8 +34,20 @@ type searchHistoryFileMeta struct {
 	row brokksessionwiki.SessionRow
 }
 
+// recency is the newest-first key. Live updates only raise `ended`, which
+// moves a session toward the front, never back past a cursor already issued.
 func (m *searchHistoryFileMeta) recency() string {
 	panic("unported: mj-sessionwiki/src/sessionwiki/search_history.rs FileMeta::recency")
+}
+
+// age is the oldest-first key. `started` never changes, so a live `ended`
+// update cannot move an already returned session past a cursor.
+func (m *searchHistoryFileMeta) age() string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/search_history.rs FileMeta::age")
+}
+
+func (m *searchHistoryFileMeta) orderKey(newest bool) string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/search_history.rs FileMeta::order_key")
 }
 
 // searchHistoryEncode is the unpadded base64url form of the opaque history
