@@ -5,6 +5,7 @@ package targets
 import (
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"time"
 
@@ -27,6 +28,11 @@ func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
 	arguments = append(arguments, command.Program)
 	arguments = append(arguments, command.Args...)
 	return core.SSHCommand(core.SshTrafficClassControl, &e.SSH, arguments).WithPurpose(command.Purpose)
+}
+
+func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
+	remote := e.remote(command)
+	return core.ExecuteCommandToFile(e.Executor, &remote, output)
 }
 
 func (e *RemoteGitExecutor) PauseDeadline() *core.DeadlinePause {

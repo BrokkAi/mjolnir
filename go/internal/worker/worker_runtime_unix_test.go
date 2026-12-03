@@ -234,9 +234,16 @@ func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rust's accept.abort() means the server is never polled again; here that
+	// is the abort and its join, which returns once every served connection
+	// has stopped writing the relay. Cleanups run last first, so the root's
+	// TempDir is removed after this.
 	t.Cleanup(func() {
 		abort()
 		_ = conn.Close()
+		if _, err := accept.Join(context.Background()); err != nil {
+			t.Error(err)
+		}
 	})
 	return preparationControlServer{accept: accept, abort: abort, reader: bufio.NewReader(conn), conn: conn}
 }
@@ -1227,8 +1234,8 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	sourceWrapper := filepath.Join(startup.gitSetup.path, "bin", "gh")
 	expected := startup.launch.Spec.Environment
 	expectedPath := filepath.SplitList(expected["PATH"])
-	if expectedPath[0] != filepath.Join(startup.gitSetup.path, "bin") {
-		t.Fatalf("PATH %q does not start with the Git setup's bin", expected["PATH"])
+	if !slices.Contains(expectedPath, filepath.Join(startup.gitSetup.path, "bin")) {
+		t.Fatalf("the accepted Git setup remains on PATH: %q", expectedPath)
 	}
 	if expected["GIT_CONFIG_GLOBAL"] != sourceConfig {
 		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", expected["GIT_CONFIG_GLOBAL"], sourceConfig)
@@ -1331,10 +1338,17 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			t.Fatalf("response = %#v", response.Body)
 		}
 		replacementPath := filepath.SplitList(environments.spec["PATH"])
-		if replacementPath[0] != filepath.Join(candidateDir, "bin") {
-			t.Fatalf("replacement PATH %q does not start with the candidate's bin", environments.spec["PATH"])
+		sourceIndex := slices.Index(expectedPath, filepath.Join(filepath.Dir(sourceConfig), "bin"))
+		if sourceIndex < 0 {
+			t.Fatalf("the accepted Git setup is on PATH: %q", expectedPath)
 		}
-		if !slices.Equal(replacementPath[1:], expectedPath[1:]) {
+		if replacementPath[sourceIndex] != filepath.Join(candidateDir, "bin") {
+			t.Fatalf("replacement PATH %q does not hold the candidate's bin where the startup PATH held the source's", environments.spec["PATH"])
+		}
+		if !slices.Equal(replacementPath[:sourceIndex], expectedPath[:sourceIndex]) {
+			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+		}
+		if !slices.Equal(replacementPath[sourceIndex+1:], expectedPath[sourceIndex+1:]) {
 			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
 		}
 		for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {

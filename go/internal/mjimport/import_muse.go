@@ -384,7 +384,7 @@ func museSummaryFromRecords(path string, records []checkpoint.MuseRecord) (museS
 	if err := core.ValidateID("Muse session", nativeSessionID); err != nil {
 		return museSummary{}, err
 	}
-	if !filepath.IsAbs(cwd) {
+	if !core.IsAbsoluteOnHostOrTarget(cwd) {
 		return museSummary{}, errors.New("Muse workspace root is not absolute")
 	}
 	for index := range records {

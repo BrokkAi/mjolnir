@@ -862,6 +862,180 @@ func TestIndependentPagesRunAtTheCompactionConcurrencyLimit(t *testing.T) {
 	}
 }
 
+// compactionRefillBackend holds the first page until a request beyond the
+// initial window starts, and records the one reduction it is asked for.
+type compactionRefillBackend struct {
+	CompactionBackendDefaults
+	laterPageStarted chan struct{}
+	mu               sync.Mutex
+	reductions       []string
+}
+
+func (b *compactionRefillBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	if strings.Contains(prompt, "<historical_transcript>") {
+		page := -1
+		for candidate := range CompactionConcurrency + 2 {
+			if strings.Contains(prompt, fmt.Sprintf("page-marker-%02d", candidate)) {
+				page = candidate
+				break
+			}
+		}
+		if page < 0 {
+			panic("each page has a marker")
+		}
+		if page == 0 {
+			select {
+			case <-b.laterPageStarted:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		} else if page == CompactionConcurrency {
+			close(b.laterPageStarted)
+		}
+		return fmt.Sprintf("summary-%02d", page), nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reductions = append(b.reductions, prompt)
+	return "merged", nil
+}
+
+func TestStalledFirstPageDoesNotBlockRefillOrReorderReduction(t *testing.T) {
+	backend := &compactionRefillBackend{laterPageStarted: make(chan struct{})}
+	pages := []string{}
+	for page := range CompactionConcurrency + 2 {
+		pages = append(pages, fmt.Sprintf("page-marker-%02d", page))
+	}
+	requests := newRequests(backend)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	summaries, err := summarizePages(ctx, pages, requests)
+	if err != nil {
+		t.Fatalf("the first page cannot finish until a request beyond the initial window starts: %v", err)
+	}
+	if _, err := reduceSummaries(ctx, summaries, MinContextBytes, requests); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := []string{}
+	for page := range CompactionConcurrency + 2 {
+		expected = append(expected, fmt.Sprintf("summary-%02d", page))
+	}
+	if len(backend.reductions) != 1 {
+		t.Fatalf("%d reductions, want one", len(backend.reductions))
+	}
+	if want := reductionPrompt(expected); backend.reductions[0] != want {
+		t.Fatalf("reduction prompt\n%s\nwant\n%s", backend.reductions[0], want)
+	}
+}
+
+// compactionPairBackend refuses to merge more than two summaries, as an
+// oversized prompt fails, and merges a pair by joining it with "+". The two
+// halves of the first split wait for each other, which only requests that
+// run concurrently can do.
+type compactionPairBackend struct {
+	CompactionBackendDefaults
+	splitBarrier *compactionBarrier
+	mu           sync.Mutex
+	prompts      []string
+}
+
+// compactionBarrier is tokio's Barrier: every one of its parties waits until
+// all of them have arrived.
+type compactionBarrier struct {
+	mu      sync.Mutex
+	waiting int
+	parties int
+	release chan struct{}
+}
+
+func newCompactionBarrier(parties int) *compactionBarrier {
+	return &compactionBarrier{parties: parties, release: make(chan struct{})}
+}
+
+func (b *compactionBarrier) wait(ctx context.Context) error {
+	b.mu.Lock()
+	b.waiting++
+	release := b.release
+	if b.waiting == b.parties {
+		close(b.release)
+		b.waiting = 0
+		b.release = make(chan struct{})
+	}
+	b.mu.Unlock()
+	select {
+	case <-release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *compactionPairBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	parts := []string{}
+	for _, part := range strings.Split(prompt, "</snapshot>") {
+		if _, summary, found := strings.Cut(part, "\">\n"); found {
+			parts = append(parts, strings.TrimSpace(summary))
+		}
+	}
+	var result string
+	var err error
+	if len(parts) > 2 {
+		err = errors.New("maximum context length exceeded")
+	} else {
+		if len(parts) != 2 {
+			panic(fmt.Sprintf("%d parts", len(parts)))
+		}
+		if !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, "+") }) {
+			// Proves the split halves run concurrently rather than
+			// serially inside one request.
+			if err := b.splitBarrier.wait(ctx); err != nil {
+				return "", err
+			}
+		}
+		result = strings.Join(parts, "+")
+	}
+	b.mu.Lock()
+	b.prompts = append(b.prompts, prompt)
+	b.mu.Unlock()
+	return result, err
+}
+
+func TestOversizeReductionSplitsIntoOrderedPairsThenMerges(t *testing.T) {
+	backend := &compactionPairBackend{splitBarrier: newCompactionBarrier(2)}
+	summaries := []string{"a", "b", "c", "d"}
+	full := reductionPrompt(summaries)
+	if len(full) >= MinContextBytes {
+		t.Fatalf("the full prompt is %d bytes", len(full))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	merged, err := reduceSummaries(ctx, slices.Clone(summaries), MinContextBytes, newRequests(backend))
+	if err != nil {
+		t.Fatalf("split reduction halves must run concurrently: %v", err)
+	}
+	if merged != "a+b+c+d" {
+		t.Fatalf("merged %q", merged)
+	}
+	prompts := backend.prompts
+	if len(prompts) != 4 {
+		t.Fatalf("%d prompts", len(prompts))
+	}
+	if prompts[0] != full {
+		t.Fatalf("first prompt\n%s\nwant\n%s", prompts[0], full)
+	}
+	if want := reductionPrompt([]string{"a+b", "c+d"}); prompts[3] != want {
+		t.Fatalf("last prompt\n%s\nwant\n%s", prompts[3], want)
+	}
+	splitPrompts := slices.Clone(prompts[1:3])
+	slices.Sort(splitPrompts)
+	expectedSplits := []string{reductionPrompt(summaries[:2]), reductionPrompt(summaries[2:])}
+	slices.Sort(expectedSplits)
+	if !slices.Equal(splitPrompts, expectedSplits) {
+		t.Fatalf("split prompts\n%q\nwant\n%q", splitPrompts, expectedSplits)
+	}
+}
+
 // Merging two summaries at a time cost one request per pair and a round per
 // level of the tree: 33 pages became 32 further requests, run two at a time.
 // Packing a whole round into one prompt is the fix.

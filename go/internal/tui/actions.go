@@ -2183,22 +2183,22 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 	case CommandIdCloseWorkspace:
 		return d.beginWorkspaceCommand(true)
 	case CommandIdSuspendSession:
-		if session := d.selectedSession(); session != nil {
-			sessionID := session.ID
-			childrenNotHandedBack := d.subagentsNotHandedBack(sessionID)
-			interrupting := d.hasActiveWork(sessionID)
-			dialog := newConfirmDialog(ConfirmationSuspendSession{
-				SessionID:             sessionID,
-				ChildrenNotHandedBack: childrenNotHandedBack,
-				Interrupting:          interrupting,
-				Preflight:             nil,
-				Checking:              true,
-				ViewingAllUntracked:   false,
-			}).namingSession(sessionName(session))
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionSuspendPreflight{SessionID: sessionID}
+		session := d.selectedSession()
+		if session == nil {
+			return DashboardActionNone{}
 		}
-		return DashboardActionNone{}
+		sessionID := session.ID
+		requestID := d.nextSuspendPreflightRequestID + 1
+		dialog := newConfirmDialog(ConfirmationSuspendSession{
+			SessionID:           sessionID,
+			RequestID:           requestID,
+			ChildWarningTitles:  []string{},
+			Preflight:           nil,
+			ViewingAllUntracked: false,
+		}).namingSession(sessionName(session))
+		d.mode = ModeConfirm{&dialog}
+		d.nextSuspendPreflightRequestID = requestID
+		return DashboardActionSuspendPreflight{SessionID: sessionID, RequestID: requestID}
 	case CommandIdResizePaneLeft:
 		return d.resizePaneCommand(NavDirectionLeft)
 	case CommandIdResizePaneDown:

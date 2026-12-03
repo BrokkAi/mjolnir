@@ -453,13 +453,12 @@ type ConfirmationCloseFailed struct {
 
 type ConfirmationSuspendSession struct {
 	SessionID string
-	// ChildrenNotHandedBack lists the titles of the sub-agents still at their
-	// task, which the suspend stops.
-	ChildrenNotHandedBack []string
-	Interrupting          bool
-	Preflight             *core.SuspendPreflight
-	Checking              bool
-	ViewingAllUntracked   bool
+	RequestID uint64
+	// ChildWarningTitles lists the titles (or IDs) for the unfinished
+	// children in the preflight.
+	ChildWarningTitles  []string
+	Preflight           *core.SuspendPreflight
+	ViewingAllUntracked bool
 }
 
 // ConfirmationInterruptWork is stop or restart asked for while the agent is
@@ -1863,12 +1862,9 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			}}
 		}
 	case ConfirmationSuspendSession:
-		if index == 1 && !c.Checking && (c.Preflight == nil || !c.Preflight.HasBlockers()) {
+		if index == 1 && c.Preflight != nil && !c.Preflight.HasBlockers() {
 			d.CancelModal()
-			consent := core.SuspendConsent{}
-			if c.Preflight != nil {
-				consent = c.Preflight.ShownConsent()
-			}
+			consent := c.Preflight.ShownConsent()
 			return DashboardActionSuspend{SessionID: c.SessionID, Consent: consent}
 		}
 	case ConfirmationRestartAgent:

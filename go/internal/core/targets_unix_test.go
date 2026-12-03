@@ -824,6 +824,35 @@ func TestStreamedStdinFinishesBeforeTheCommandExits(t *testing.T) {
 	}
 }
 
+func TestProcessExecutorStreamsStdoutLargerThanAPipeBuffer(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	command := NewCommandSpec("head", []string{"-c", "131072", "/dev/zero"})
+	result, err := ExecuteCommandToFile(ProcessExecutor{}, &command, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != 0 {
+		t.Fatalf("status %d", result.Status)
+	}
+	if len(result.Stdout) != 0 {
+		t.Fatalf("stdout %d bytes", len(result.Stdout))
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	received, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(received, make([]byte, 128*1024)) {
+		t.Fatalf("received %d bytes", len(received))
+	}
+}
+
 func TestFileOutputPreservesLargeSshStdoutAcrossRefusalsAndCancels(t *testing.T) {
 	fast := newFastRetries()
 	defer fast.close()

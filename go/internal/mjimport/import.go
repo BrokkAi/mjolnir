@@ -225,7 +225,7 @@ func NativeProjectDirectory(
 			cwd, present = importJSONPointer(record, "payload", "record", "workspace_root")
 		}
 		if text, ok := importJSONStr(cwd, present); ok {
-			if !filepath.IsAbs(text) {
+			if !core.IsAbsoluteOnHostOrTarget(text) {
 				return "", errors.New("native project directory is not absolute")
 			}
 			return text, nil

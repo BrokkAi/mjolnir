@@ -1640,21 +1640,30 @@ func acceptControlConnections(ctx context.Context, listener *net.UnixListener, a
 // accepting fails.
 func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socketGuard socketGuard, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
 	defer socketGuard.Close()
-	// Connections are detached: aborting the accept loop leaves served
-	// connections to end by themselves. A client that stops by panicking is
-	// reported, as Rust's JoinSet reports a failed client task.
-	connections := context.WithoutCancel(ctx)
+	// The accept loop owns its connections, as Rust's JoinSet belongs to the
+	// accept future: however the loop ends (aborted, or accept failed), every
+	// connection is aborted, and the loop returns only after they have all
+	// exited. No connection serves a request or writes the relay after this
+	// returns, so the caller may suspend, exit or remove the worker root. A
+	// client that stops by panicking is reported, as Rust's JoinSet reports a
+	// failed client task.
+	connections, abortConnections := context.WithCancel(ctx)
+	var clients sync.WaitGroup
+	defer clients.Wait()
+	defer abortConnections()
 	err := acceptControlConnections(ctx, listener, func(stream *net.UnixConn) {
-		go func() {
+		clients.Go(func() {
 			defer func() {
 				if payload := recover(); payload != nil {
 					slog.Warn("worker proxy client task stopped", "error", fmt.Sprintf("task panicked: %v", payload))
 				}
 			}()
-			if err := serveClientWithSharedCredentials(connections, stream, relay, dispatchWake, credentials, runtime, fatal); err != nil {
+			err := serveClientWithSharedCredentials(connections, stream, relay, dispatchWake, credentials, runtime, fatal)
+			// An aborted client ends silently, as a dropped Rust task does.
+			if err != nil && !errors.Is(err, context.Canceled) {
 				slog.Warn("relay proxy client disconnected", "error", err)
 			}
-		}()
+		})
 	})
 	return fmt.Errorf("accept worker proxy: %w", err)
 }
@@ -2923,8 +2932,15 @@ func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *Rel
 
 // serveClientWithSharedCredentials serves one relay connection with the
 // worker-wide credential endpoint until it closes.
+//
+// Cancelling ctx aborts the connection as dropping Rust's task does: the
+// stream closes, which ends any read or write in progress, no further
+// request starts, and the disconnect cleanup (releasing this connection's
+// checkpoint barriers) does not run. It returns ctx.Err() then.
 func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials *sharedCredentials, runtime connectionRuntime, fatal chan<- error) error {
 	defer stream.Close()
+	stopClosing := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	defer stopClosing()
 	projectMemory := runtime.projectMemory
 	commands := runtime.commands
 	reviewer := runtime.reviewer
@@ -2981,6 +2997,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			case frame = <-frames:
 			case <-ctx.Done():
 				return ctx.Err()
+			}
+			// An aborted task is never polled again: a frame that raced
+			// the abort is not served.
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			if frame.err != nil {
 				return frame.err
@@ -3568,6 +3589,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 		}
 	}()
+	// An aborted Rust task is dropped at an await inside the serving loop,
+	// so the cleanup below never runs for it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error

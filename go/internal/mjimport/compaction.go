@@ -165,62 +165,52 @@ func (r requests) run(ctx context.Context, prompt string) (requestOutcome, error
 	}
 }
 
-// compactionBuffered runs run for every index from 0 to count, at most
-// CompactionConcurrency at once, started in order, and collects the results
-// in order. It is futures' `try_buffered(CompactionConcurrency)` followed by
-// `try_collect`: a started request holds its slot until every earlier one
-// has been collected, and the first failure in order ends the batch. The
-// requests still running are then cancelled through their context (Rust
-// drops their futures), and the batch returns once they have stopped.
-//
-// Rust polls the buffered futures one after another, so a backend that
-// fails as soon as it is asked fails the batch before a second request is
-// sent. Goroutines would send them all at once; the first request therefore
-// runs alone, and the rest fan out only once it has succeeded, so a dead
-// backend is asked once.
-func compactionBuffered[T any](
+// compactionMapConcurrentOrdered runs run for every index from 0 to count,
+// at most CompactionConcurrency at once, started in index order, and returns
+// the results in index order. It is futures'
+// `buffer_unordered(CompactionConcurrency)` followed by `try_collect` and a
+// sort by index: a finished request frees its slot for the next one at once,
+// however long an earlier request takes, and the first failure to finish
+// ends the batch. The requests still running are then cancelled through
+// their context (Rust drops their futures), and the batch returns once they
+// have stopped.
+func compactionMapConcurrentOrdered[T any](
 	ctx context.Context,
 	count int,
 	run func(ctx context.Context, index int) (T, error),
 ) ([]T, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	type outcome struct {
+		index int
 		value T
 		err   error
-		done  chan struct{}
 	}
-	outcomes := make([]outcome, count)
 	var running sync.WaitGroup
 	defer running.Wait()
-	collected := make([]T, 0, count)
-	started := 0
-	for next := 0; next < count; next++ {
-		window := CompactionConcurrency
-		if next == 0 {
-			window = 1
-		}
-		for started < count && started-next < window {
-			slot := &outcomes[started]
-			slot.done = make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Buffered for every request, so a request that finishes after the
+	// batch has failed never blocks.
+	finished := make(chan outcome, count)
+	results := make([]T, count)
+	started, inFlight := 0, 0
+	for collected := 0; collected < count; collected++ {
+		for started < count && inFlight < CompactionConcurrency {
 			index := started
-			running.Add(1)
-			go func() {
-				defer running.Done()
-				defer close(slot.done)
-				slot.value, slot.err = run(ctx, index)
-			}()
+			running.Go(func() {
+				value, err := run(ctx, index)
+				finished <- outcome{index: index, value: value, err: err}
+			})
 			started++
+			inFlight++
 		}
-		slot := &outcomes[next]
-		<-slot.done
-		if slot.err != nil {
-			cancel()
-			return nil, slot.err
+		result := <-finished
+		inFlight--
+		if result.err != nil {
+			return nil, result.err
 		}
-		collected = append(collected, slot.value)
+		results[result.index] = result.value
 	}
-	return collected, nil
+	return results, nil
 }
 
 type turn struct {
@@ -330,9 +320,14 @@ func CompactSnapshotSince(
 	var turns []turn
 	var err error
 	if chosen != nil {
+		retained := make(map[uint64]struct{}, len(chosen.RetainedPositions))
+		for _, position := range chosen.RetainedPositions {
+			retained[position] = struct{}{}
+		}
 		kept := []transcript.SummaryEntry{}
 		for _, entry := range entries {
-			if entry.Position > chosen.ThroughPosition || slices.Contains(chosen.RetainedPositions, entry.Position) {
+			_, isRetained := retained[entry.Position]
+			if entry.Position > chosen.ThroughPosition || isRetained {
 				kept = append(kept, entry)
 			}
 		}
@@ -455,7 +450,7 @@ func buildTurnPages(turns []turn, limit int) []string {
 }
 
 func summarizePages(ctx context.Context, pages []string, requests requests) ([]string, error) {
-	nested, err := compactionBuffered(ctx, len(pages), func(ctx context.Context, index int) ([]string, error) {
+	nested, err := compactionMapConcurrentOrdered(ctx, len(pages), func(ctx context.Context, index int) ([]string, error) {
 		return summarizePageAdaptively(ctx, pages[index], requests)
 	})
 	if err != nil {
@@ -798,6 +793,22 @@ func packReductionGroups(summaries []string, pageBytes int) ([][]string, error) 
 	return groups, nil
 }
 
+// reductionOutcome is one group's reduction: its summary, or the two halves
+// an oversize group splits into. One of reductionOutcomeSummary or
+// reductionOutcomeSplit.
+type reductionOutcome interface {
+	isReductionOutcome()
+}
+
+type reductionOutcomeSummary string
+
+type reductionOutcomeSplit struct {
+	left, right []string
+}
+
+func (reductionOutcomeSummary) isReductionOutcome() {}
+func (reductionOutcomeSplit) isReductionOutcome()   {}
+
 func reduceSummaries(ctx context.Context, summaries []string, pageBytes int, requests requests) (string, error) {
 	for len(summaries) > 1 {
 		groups, err := packReductionGroups(summaries, pageBytes)
@@ -809,25 +820,58 @@ func reduceSummaries(ctx context.Context, summaries []string, pageBytes int, req
 		if len(groups) >= len(summaries) {
 			return "", errors.New("compaction cannot merge these snapshots within the page byte budget")
 		}
-		summaries, err = compactionBuffered(ctx, len(groups), func(ctx context.Context, index int) (string, error) {
-			group := groups[index]
-			if len(group) == 1 {
-				return group[0], nil
-			}
-			outcome, err := requests.run(ctx, reductionPrompt(group))
+		previousLen := len(summaries)
+		for {
+			outcomes, err := compactionMapConcurrentOrdered(ctx, len(groups), func(ctx context.Context, index int) (reductionOutcome, error) {
+				group := groups[index]
+				if len(group) == 1 {
+					return reductionOutcomeSummary(group[0]), nil
+				}
+				outcome, err := requests.run(ctx, reductionPrompt(group))
+				if err != nil {
+					return nil, err
+				}
+				switch outcome := outcome.(type) {
+				case requestOutcomeSummary:
+					return reductionOutcomeSummary(outcome), nil
+				case requestOutcomeSplittable:
+					if len(group) <= 2 {
+						return nil, outcome.err
+					}
+					middle := len(group) / 2
+					return reductionOutcomeSplit{left: slices.Clone(group[:middle]), right: slices.Clone(group[middle:])}, nil
+				}
+				panic(fmt.Sprintf("unknown request outcome %T", outcome))
+			})
 			if err != nil {
 				return "", err
 			}
-			switch outcome := outcome.(type) {
-			case requestOutcomeSummary:
-				return string(outcome), nil
-			case requestOutcomeSplittable:
-				return "", outcome.err
+			allSummaries := true
+			for _, outcome := range outcomes {
+				if _, ok := outcome.(reductionOutcomeSummary); !ok {
+					allSummaries = false
+					break
+				}
 			}
-			panic(fmt.Sprintf("unknown request outcome %T", outcome))
-		})
-		if err != nil {
-			return "", err
+			if allSummaries {
+				summaries = make([]string, 0, len(outcomes))
+				for _, outcome := range outcomes {
+					summaries = append(summaries, string(outcome.(reductionOutcomeSummary)))
+				}
+				break
+			}
+			groups = [][]string{}
+			for _, outcome := range outcomes {
+				switch outcome := outcome.(type) {
+				case reductionOutcomeSummary:
+					groups = append(groups, []string{string(outcome)})
+				case reductionOutcomeSplit:
+					groups = append(groups, outcome.left, outcome.right)
+				}
+			}
+		}
+		if len(summaries) >= previousLen {
+			return "", errors.New("compaction cannot merge these snapshots within the page byte budget")
 		}
 	}
 	if len(summaries) == 0 {

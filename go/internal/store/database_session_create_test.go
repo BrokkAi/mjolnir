@@ -4,11 +4,171 @@ package store
 
 import (
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// Hard-won: #1675: interrupted Create reused its retired worker projection
+func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
+	const child = "MJ_TEST_CREATE_PROJECTION_RESET"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::session_create::tests",
+			"TestCreateRetryResetsOnlyTheRetiredWorkerProjection")).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "create-projection-reset").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+
+	writer := InstallIsolatedTestWriter()
+	record := session("retry", "project")
+	record.State = core.SessionStateDisconnected
+	retiredTitle, retiredNative := "Retired title", "retired-native"
+	record.ACPSessionTitle = &retiredTitle
+	record.NativeSessionID = &retiredNative
+	if err := SaveNewSession(&record, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := LoadSessionCreateIntents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intents) != 1 {
+		t.Fatalf("intents = %#v", intents)
+	}
+
+	if _, err := submitDatabaseWrite("seed legacy Create projection", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`UPDATE materialized_sessions SET applied_event_ordinal=42,
+                    applied_event_digest=replace(applied_event_digest,'0','a'),
+                    session_title='Retired title', last_activity_at_ms=7,
+                    input_required_event_frontier=42, operator_away_event_frontier=41
+                    WHERE session_id='retry';
+                 INSERT INTO materialized_transcript_items(session_id,stable_id,position,
+                    created_at_ms,last_changed_at_ms,body_json)
+                    VALUES ('retry','first',1,1,1,'{}');
+                 INSERT INTO materialized_queued_prompts(session_id,ordinal,command_id,
+                    content_json,queued_at_ms) VALUES ('retry',0,'queued','[]',1);
+                 INSERT INTO api_config_results VALUES ('retry','config',NULL);
+                 INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase)
+                    VALUES ('retry','worker-start','{}','old','prepared');
+                 INSERT INTO startup_steps(session_id,command_id,step_json)
+                    VALUES ('retry','startup','{}');
+                 INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at)
+                    VALUES ('mail','retry','{}',0,'now');
+                 INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,saved_at,text)
+                    SELECT 'draft',workspace_id,'retry','terminal','now','unsent'
+                    FROM session_contexts WHERE session_id='retry';
+                 INSERT INTO session_turn_usage VALUES ('retry','usage',2,1,'{}');
+                 INSERT INTO session_provider_cost VALUES ('retry','{}');`)
+		return struct{}{}, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	record.State = core.SessionStateProvisioning
+	if err := ResetSessionForCreateRetry(&record); err != nil {
+		t.Fatal(err)
+	}
+
+	ordinal, digest, found, err := MaterializedEventFrontier("retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || ordinal != 0 || digest != core.RelayEventGenesisDigest {
+		t.Fatalf("frontier = %d %q (found %t)", ordinal, digest, found)
+	}
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	var cleared bool
+	if err := connection.QueryRow(`SELECT session_title IS NULL AND last_activity_at_ms IS NULL
+                    AND input_required_event_frontier=0 AND operator_away_event_frontier=0
+             FROM materialized_sessions WHERE session_id='retry'`).Scan(&cleared); err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("the retired projection's session fields survived")
+	}
+	for _, table := range []struct {
+		name     string
+		expected int64
+	}{
+		{"materialized_transcript_items", 0},
+		{"materialized_queued_prompts", 0},
+		{"api_config_results", 0},
+		{"worker_restart_intents", 0},
+		{"startup_steps", 1},
+		{"mailbox_outbox", 1},
+		{"detached_drafts", 1},
+		{"session_turn_usage", 1},
+		{"session_provider_cost", 1},
+	} {
+		var count int64
+		if err := connection.QueryRow("SELECT count(*) FROM " + table.name).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != table.expected {
+			t.Fatalf("%s: %d rows, want %d", table.name, count, table.expected)
+		}
+	}
+	reset, err := LoadSessionRecord("retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset == nil {
+		t.Fatal("the reset session is missing")
+	}
+	if reset.State != core.SessionStateProvisioning {
+		t.Fatalf("state = %v", reset.State)
+	}
+	if reset.ACPSessionTitle != nil {
+		t.Fatalf("acp session title = %q", *reset.ACPSessionTitle)
+	}
+	if reset.NativeSessionID != nil {
+		t.Fatalf("native session id = %q", *reset.NativeSessionID)
+	}
+	unchanged, err := LoadSessionCreateIntents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unchanged, intents) {
+		t.Fatalf("intents = %#v, want %#v", unchanged, intents)
+	}
+
+	if err := DiscardSessionCreateIntent("retry", intents[0].OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetSessionForCreateRetry(&record); err == nil {
+		t.Fatal("a settled Create was reset")
+	}
+	running := *reset
+	running.State = core.SessionStateRunning
+	newNative := "new-native"
+	running.NativeSessionID = &newNative
+	if err := SaveSession(&running); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetSessionForCreateRetry(&record); err == nil {
+		t.Fatal("a running session was reset for Create")
+	}
+	committed, err := LoadSessionRecord("retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed == nil || committed.State != core.SessionStateRunning ||
+		committed.NativeSessionID == nil || *committed.NativeSessionID != "new-native" {
+		t.Fatalf("committed = %#v", committed)
+	}
+	if err := writer.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Hard-won: 4e82c9302e: session_create_end mixed an SQL intent check with a stale cached session record
 func TestSessionCreateEndReadsFailureBeforeCachePublication(t *testing.T) {

@@ -74,6 +74,9 @@ type WizardDraft interface {
 	SetStep(step WizardStep)
 	Profile() int
 	SetProfile(index int)
+	// SelectionPending says a background profile selection holds the page;
+	// false for drafts that never make one.
+	SelectionPending() bool
 	Target() int
 	SetTarget(index int)
 	LaunchError() (string, bool)
@@ -212,6 +215,9 @@ func declareReviewAttachments(form *chat.Dialog[WizardControl], mounts *MountWiz
 func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	targets := dashboard.config.Get().Targets
 	targetID := nthKey(targets, wizard.Target())
+	if wizard.SelectionPending() {
+		return false
+	}
 	if _, rejected := wizard.TargetRejection(dashboard, targetID); rejected {
 		return false
 	}
@@ -222,13 +228,19 @@ func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	return !ok || !targetIsSized(target)
 }
 
-func (w *NewWizard) Step() WizardStep        { return w.step }
-func (w *NewWizard) SetStep(step WizardStep) { w.step = step }
-func (w *NewWizard) Profile() int            { return w.profile }
+func (w *NewWizard) Step() WizardStep { return w.step }
+func (w *NewWizard) SetStep(step WizardStep) {
+	w.profileSelectionRequest = nil
+	w.step = step
+}
+func (w *NewWizard) Profile() int { return w.profile }
 func (w *NewWizard) SetProfile(index int) {
 	w.profile = index
 	w.focusedProvider = nil
+	w.profileSelectionRequest = nil
+	w.resolvedProfile = nil
 }
+func (w *NewWizard) SelectionPending() bool             { return w.profileSelectionRequest != nil }
 func (w *NewWizard) Target() int                        { return w.target }
 func (w *NewWizard) SetTarget(index int)                { w.target = index }
 func (w *NewWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
@@ -517,8 +529,7 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 		})
 		if position >= 0 && position+1 < len(items) {
 			if profile, ok := items[position+1].(ProfilePickerItemProfile); ok {
-				w.focusedProvider = nil
-				w.profile = profile.ProfileIndex
+				w.SetProfile(profile.ProfileIndex)
 			}
 		}
 	case tea.KeyLeft, 'h':
@@ -600,10 +611,13 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 
 func (w *NewWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 	provider := w.effectiveFocusedProvider(dashboard)
-	return provider == nil || !newWizardIsResolvingProvider(provider)
+	return w.profileSelectionRequest == nil &&
+		(provider == nil || !newWizardIsResolvingProvider(provider))
 }
 
 func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
+	w.profileSelectionRequest = nil
+	w.resolvedProfile = nil
 	items := newWizardProfileItems(dashboard, w.expandedProviders)
 	if row < 0 || row >= len(items) {
 		return
@@ -731,6 +745,7 @@ func (w *ResumeWizard) Step() WizardStep                   { return w.step }
 func (w *ResumeWizard) SetStep(step WizardStep)            { w.step = step }
 func (w *ResumeWizard) Profile() int                       { return w.profile }
 func (w *ResumeWizard) SetProfile(index int)               { w.profile = index }
+func (w *ResumeWizard) SelectionPending() bool             { return false }
 func (w *ResumeWizard) Target() int                        { return w.target }
 func (w *ResumeWizard) SetTarget(index int)                { w.target = index }
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }

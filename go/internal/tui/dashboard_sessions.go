@@ -907,41 +907,6 @@ func (d *DashboardState) AttentionLevel(sessionID string) AttentionLevel {
 	return d.sessionFacts().attentionLevel(sessionID)
 }
 
-// subagentsNotHandedBack is the listed titles of this parent's Mjolnir
-// sub-agents that are still working or waiting on a question, oldest first.
-// That is what the dashboard can see of a child that has not handed back
-// its report; a child that finished its turn is taken to have handed it
-// back.
-func (d *DashboardState) subagentsNotHandedBack(parentID string) []string {
-	ids := []string{}
-	for _, id := range d.managedActiveChildIDs(parentID) {
-		if owns, known := d.state.Get().OwnsEnvironment(id); !known || !owns {
-			ids = append(ids, id)
-		}
-	}
-	ids = append(ids, slices.Sorted(maps.Keys((*d.nativeByParent.Get())[parentID]))...)
-	children := []*core.SessionRecord{}
-	for _, id := range ids {
-		if !d.verdict(id).Unfinished {
-			continue
-		}
-		if session := d.state.Get().Sessions.GetShared(id); session != nil {
-			children = append(children, session)
-		}
-	}
-	slices.SortStableFunc(children, func(left, right *core.SessionRecord) int {
-		if c := strings.Compare(left.CreatedAt, right.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(left.ID, right.ID)
-	})
-	titles := make([]string, 0, len(children))
-	for _, child := range children {
-		titles = append(titles, child.ListedTitle())
-	}
-	return titles
-}
-
 // InterruptFailure is one turn "Interrupt all" could not end: the session
 // and why.
 type InterruptFailure struct {
@@ -1811,38 +1776,46 @@ func (d *DashboardState) invalidateSessionPreflight() {
 	d.sessionPreflightGeneration++
 }
 
-func (d *DashboardState) ApplySuspendPreflight(preflight core.SuspendPreflight) DashboardAction {
-	shouldQuickSuspend := false
-	if confirm, ok := d.mode.(ModeConfirm); ok {
-		if suspend, ok := confirm.confirmation.(ConfirmationSuspendSession); ok && suspend.SessionID == preflight.SessionID {
-			quick := !preflight.HasBlockers() && !preflight.HasWarnings() &&
-				!suspend.Interrupting && len(suspend.ChildrenNotHandedBack) == 0
-			received := preflight
-			suspend.Preflight = &received
-			suspend.Checking = false
-			confirm.confirmation = suspend
-			if !quick {
-				confirm.refreshForm()
-			}
-			shouldQuickSuspend = quick
-		}
+func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.SuspendPreflight) DashboardAction {
+	confirm, ok := d.mode.(ModeConfirm)
+	if !ok {
+		return DashboardActionNone{}
 	}
-	if shouldQuickSuspend {
-		sessionID := preflight.SessionID
+	suspend, ok := confirm.confirmation.(ConfirmationSuspendSession)
+	if !ok || suspend.Preflight != nil {
+		return DashboardActionNone{}
+	}
+	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
+		return DashboardActionNone{}
+	}
+	if !preflight.HasBlockers() && !preflight.HasWarnings() {
 		d.CancelModal()
-		return DashboardActionSuspend{SessionID: sessionID, Consent: core.SuspendConsent{}}
+		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
 	}
+
+	titles := make([]string, 0, len(preflight.ChildrenNotHandedBack))
+	for _, id := range preflight.ChildrenNotHandedBack {
+		title := id
+		if session := d.state.Get().Sessions.GetShared(id); session != nil {
+			title = session.ListedTitle()
+		}
+		titles = append(titles, title)
+	}
+	suspend.ChildWarningTitles = titles
+	received := preflight
+	suspend.Preflight = &received
+	confirm.confirmation = suspend
+	confirm.refreshForm()
 	return DashboardActionNone{}
 }
 
 // DismissSuspendPreflight closes the suspend confirmation dialog if it is
-// still waiting on sessionID's preflight, leaving any unrelated modal
-// untouched.
-func (d *DashboardState) DismissSuspendPreflight(sessionID string) bool {
+// still waiting on this request.
+func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uint64) bool {
 	matches := false
 	if confirm, ok := d.mode.(ModeConfirm); ok {
 		if suspend, ok := confirm.confirmation.(ConfirmationSuspendSession); ok {
-			matches = suspend.Checking && suspend.SessionID == sessionID
+			matches = suspend.Preflight == nil && suspend.SessionID == sessionID && suspend.RequestID == requestID
 		}
 	}
 	if matches {
