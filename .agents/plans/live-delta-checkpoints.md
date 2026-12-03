@@ -34,7 +34,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) Advisor review of the first draft. It replaced the mirrored-journal restore with seed restore and corrected ownership, Git, migration and rsync details (Decision Log).
 - [x] (2026-12-03) Prototype A (seed restore from a Running projection plus stale worker fields): works end to end through attach at F, with three gaps that need restore-time steps. Commit fcc467d9d in worktree `.worktrees/proto-journal`; test `live_ckpt_seed` (1 passed).
 - [x] (2026-12-03) Transfer settled: mj's own sync engine with four sync types (AppendLog, CompressedAppendLog, WholeFile, SqlitePages), no rsync.
-- [ ] Prototype B: remaining per-harness recovery results (Codex, DSH and Claude pass; Antigravity, OpenCode and Muse reruns in progress; Grok and Kimi untested).
+- [x] (2026-12-03) Prototype B: Codex 0.170.0, Claude 2.1.326, DSH 0.2.2-rc.5, OpenCode 2.2.7, Antigravity 1.5.16 and Muse 1.4.25 all recall an established fact after a live copy and a fresh worker. Kimi (quota), Grok (no login) and mcode (not yet on master) are untested. Driver `tests/e2e/live_checkpoint_native_copy.py` and helper `mj-checkpoint/examples/live_native_copy.rs` kept on master (7f400f3a9, c87ca2bed); Prototype A's `live_ckpt_seed` test kept (5212ae00b).
 - [x] (2026-12-03) Milestone 1: live Git capture, `capture_live_workspace_snapshot(runner, checkout, pack_path, origin_override)` in `mj-checkpoint/src/snapshot.rs`; 4 `live_capture` and 55 `snapshot::` tests pass. An in-progress operation records HEAD and refs only (no tracked edits), with a notice; external worktrees and submodule commits are reported as omitted.
 - [ ] Milestone 2: session mirror (store table, compatible), sync through the session actor, transport, triggers.
 - [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
@@ -99,6 +99,17 @@ To see it working, in an isolated test instance named `live-ckpt`:
 
 - Observation: Antigravity's per-conversation SQLite database is the conversation itself: `steps` (13,346 rows of blob payloads in one sample), `gen_metadata`, `executor_metadata` and more. On this host such databases are typically 5–35 MB, with 150 MB, 493 MB and 531 MB at the top (plus a 34 MB WAL on the 493 MB one). OpenCode keeps all sessions of its data directory in one database. Codex's goal store and mcode's metadata are small. Sending the online backup whole per turn is therefore not viable.
   Evidence: `du` and read-only `sqlite3` queries on this host.
+
+- Observation (Prototype B, final):
+  - **Recovery:** all six tested harnesses recover from a live copy with a fresh worker.
+  - **Truncated last line:** Codex and Claude also recover from a truncated final JSONL record. Muse fails with a truncated last record ("event log storage failed: the retained Workflow authoring binding is unavailable") and recovers once the file is trimmed to the last complete line, so the AppendLog restore trim is required. Every tested JSONL ends complete records with a newline.
+  - **Restart continuation:** it can re-run the interrupted work (it repeated a `sleep`). Duplicate side effects were not tested; this is existing crash-recovery behavior.
+  - **Per-turn AppendLog bytes against totals:**
+    - Claude: 5,337 of 191,637; 19,822 of 211,459; 4,978 of 216,437
+    - Codex: 47,134 of 175,461; 26,125 of 201,586; 17,744 of 219,330
+    - Muse: 32,721 of 213,373; 75,656 of 289,029; 33,000 of 322,029
+  - **SqlitePages:** OpenCode 32–49 KB per turn against 13.56 MB; Antigravity 295–360 KB per turn on a new conversation; 3,080,192 bytes over 3.5 minutes on a live 506 MB database (75 pages changed and 19 appended, of 15,473).
+  Evidence: `.mj/agents/694b966e1bdcd30cb5a1d60c9feb3293/findings.md`, `page-deltas.jsonl`, `large-db-delta.json`.
 
 ## Decision Log
 
@@ -359,3 +370,5 @@ Revision note (2026-12-03, old workers): reworded the old-worker step to say it 
 Revision note (2026-12-03, SQLite): Antigravity databases reach 500 MB, so SQLite stores move by page delta; recorded Milestone 1 and Codex's Prototype B result.
 
 Revision note (2026-12-03, sync types): settled the transfer as mj's own engine keyed by sync type, after Prototype B's measurements; the rsync decisions no longer apply.
+
+Revision note (2026-12-03, Prototype B final): recorded the final per-harness results and measurements; kept the prototypes on master.
