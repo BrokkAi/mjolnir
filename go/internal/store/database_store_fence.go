@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -163,6 +164,63 @@ func FenceConfiguredStore(destination string, note *string) (StoreFenceRecord, *
 		return StoreFenceRecord{}, nil, err
 	}
 	return record, previous, nil
+}
+
+// ReadStoreFenceFile is the fence of the store file at path, read without
+// creating, migrating, or writing it. A missing database is unfenced.
+func ReadStoreFenceFile(path string) (*StoreFenceRecord, error) {
+	return readStoreFenceAt(path)
+}
+
+// SetStoreFenceFile writes record as the fence of the store file at path.
+// The caller holds that store's controller lock, so no daemon writes it.
+func SetStoreFenceFile(path string, record *StoreFenceRecord) error {
+	connection, err := openWritableIgnoringFence(path)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	return setStoreFence(connection, record)
+}
+
+// ClearStoreFenceFile removes the fence from the store file at path in one
+// SQLite commit, only if it is exactly expected, then folds and truncates
+// the WAL (best effort). The commit is a migration's activation: once this
+// returns nil or the commit returns, the store is unfenced.
+func ClearStoreFenceFile(path string, expected *StoreFenceRecord) error {
+	connection, err := openWritableIgnoringFence(path)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	transaction, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	fence, err := readStoreFence(transaction)
+	if err != nil {
+		return err
+	}
+	if fence == nil {
+		return errors.New("store is not fenced")
+	}
+	if !fence.MatchesSnapshot(expected) {
+		return errors.New("store fence does not match the migration being activated")
+	}
+	if _, err := clearStoreFence(transaction); err != nil {
+		return err
+	}
+	if err := transaction.Commit(); err != nil {
+		return fmt.Errorf("commit store unfence: %w", err)
+	}
+	// The unfence is durable. Folding the WAL only tidies the file, so a
+	// failure must not look like a failed activation.
+	var busy int64
+	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, new(int64), new(int64)); err != nil {
+		slog.Warn("could not truncate store WAL after unfence", "error", err)
+	}
+	return nil
 }
 
 // UnfenceConfiguredStore removes the fence from the configured store. A store

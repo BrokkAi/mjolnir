@@ -182,6 +182,70 @@ func TestMigrationRewriteIsFencedAndRollsBackMissingManagedCheckpoint(t *testing
 	}
 }
 
+func TestMigrationRewriteIsIdempotentWhenRetriedAfterCommit(t *testing.T) {
+	_, path, spec := rewriteFixture(t)
+	record := session("one", "project")
+	record.Checkpoint = nil
+	record.Target = rewriteTestLocalBare(&spec, "one")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	record.TargetRuntime = &runtime
+	projectDirectory := "/work/project"
+	record.ProjectDirectory = &projectDirectory
+	schemaTestSaveSession(t, path, record)
+	connection := schemaTestOpen(t, path)
+	schemaTestMust(t, setStoreFence(connection, &spec.ExpectedFence))
+	schemaTestMust(t, connection.Close())
+	snapshot := func() []string {
+		t.Helper()
+		connection := schemaTestOpen(t, path)
+		defer connection.Close()
+		var rows []string
+		for _, query := range []string{
+			"SELECT kind||host||machine_id||hex(data_root) FROM session_targets",
+			"SELECT target_template_id||coalesce(target_runtime_json,'') FROM sessions",
+			"SELECT session_id||memory_key FROM session_memory_keys",
+			"SELECT sequence||target_template_id FROM project_discovery_changes",
+			"SELECT destination||fenced_host FROM store_fence",
+		} {
+			result, err := connection.Query(query)
+			schemaTestMust(t, err)
+			for result.Next() {
+				var row string
+				schemaTestMust(t, result.Scan(&row))
+				rows = append(rows, row)
+			}
+			schemaTestMust(t, result.Err())
+			schemaTestMust(t, result.Close())
+		}
+		return rows
+	}
+	first, err := ApplyStoreMigration(path, &spec)
+	schemaTestMust(t, err)
+	afterFirst := snapshot()
+	// A crash after the commit but before the rename leaves this state
+	// behind.
+	second, err := ApplyStoreMigration(path, &spec)
+	schemaTestMust(t, err)
+	if first.SessionTargets != 1 {
+		t.Fatalf("%+v", first)
+	}
+	if second.PinnedMemoryKeys != first.PinnedMemoryKeys {
+		t.Fatalf("%+v, then %+v", first, second)
+	}
+	if got := snapshot(); !slices.Equal(got, afterFirst) {
+		t.Fatalf("%q, then %q", afterFirst, got)
+	}
+	// Truncation alone is repeatable and leaves an empty WAL.
+	schemaTestMust(t, CheckpointTruncateFencedStore(path))
+	schemaTestMust(t, CheckpointTruncateFencedStore(path))
+	wal := filepath.Join(filepath.Dir(path), "mj.sqlite3-wal")
+	if info, err := os.Stat(wal); err == nil && info.Size() != 0 {
+		t.Fatalf("the WAL holds %d bytes", info.Size())
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
 func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t *testing.T) {
 	_, path, spec := rewriteFixture(t)
 	spec.SourceTemplates["local"]["local-docker"] = "source-docker"

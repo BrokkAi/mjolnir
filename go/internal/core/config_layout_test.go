@@ -17,6 +17,7 @@ func TestAttachmentAndLegacyEntriesKeepTheirMigrationSemantics(t *testing.T) {
 		{"git-seeds/x", knownClassification(MigrateActionSkip)},
 		{"update-check.json", knownClassification(MigrateActionSkip)},
 		{"node.log", knownClassification(MigrateActionSkip)},
+		{".mj-migrate-stage/raw/data/mj.sqlite3", knownClassification(MigrateActionSkip)},
 		{"sessions/id/user-file", Classification{Kind: ClassificationUnknown}},
 		{"user-file", Classification{Kind: ClassificationUnknown}},
 	} {

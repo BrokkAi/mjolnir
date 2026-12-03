@@ -1073,12 +1073,37 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 	if err := tx.Commit(); err != nil {
 		return summary, err
 	}
-	var busy, logFrames, checkpointed int64
-	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+	connection.Close()
+	// The rewrite is committed; a crash or failure here leaves it durable,
+	// so the caller can repeat this function or only the truncation.
+	if err := CheckpointTruncateFencedStore(path); err != nil {
 		return summary, err
 	}
-	if busy != 0 {
-		return summary, errors.New("could not truncate staged store WAL: another connection holds it")
-	}
 	return summary, nil
+}
+
+// CheckpointTruncateFencedStore folds the staged store's WAL into its main
+// file and truncates it, so the file can be moved alone. The store stays
+// fenced. Safe to repeat.
+func CheckpointTruncateFencedStore(path string) error {
+	connection, err := openWritableIgnoringFence(path)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	fence, err := readStoreFence(connection)
+	if err != nil {
+		return err
+	}
+	if fence == nil {
+		return errors.New("staged store is not fenced")
+	}
+	var busy, logFrames, checkpointed int64
+	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return errors.New("could not truncate staged store WAL: another connection holds it")
+	}
+	return nil
 }
