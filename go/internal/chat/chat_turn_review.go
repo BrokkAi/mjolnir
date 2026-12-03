@@ -8,7 +8,6 @@ import (
 	"iter"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,8 +15,7 @@ import (
 
 // TurnReview is one open review the daemon projected into this conversation.
 type TurnReview struct {
-	view    client.RuntimeReviewView
-	failure *string
+	view client.RuntimeReviewView
 }
 
 func newTurnReview(view client.RuntimeReviewView) TurnReview {
@@ -29,13 +27,6 @@ func (r *TurnReview) update(view client.RuntimeReviewView) bool {
 	changed := !reflect.DeepEqual(r.view, view)
 	r.view = view
 	return changed
-}
-
-func (r *TurnReview) status() string {
-	if r.failure != nil {
-		return *r.failure
-	}
-	return r.view.Status
 }
 
 // reviewerElicitation is a pending form and the reviewer child session that
@@ -60,16 +51,6 @@ func (r *TurnReview) pendingElicitations() []reviewerElicitation {
 		}
 	}
 	return pending
-}
-
-// reportFailure records message as the review's status, reporting whether
-// that changed anything.
-func (r *TurnReview) reportFailure(message string) bool {
-	if r.failure != nil && *r.failure == message {
-		return false
-	}
-	r.failure = &message
-	return true
 }
 
 // TurnReviewIntent is what a review control asks for. chat.rs re-exports it
@@ -100,48 +81,8 @@ func (s *ChatState) hasTurnReview() bool {
 	return len(s.turnReviews) > 0
 }
 
-// turnReviewStatus is the one line the footer shows for the reviews: the
-// status of a single review, or each review's status after its repositories
-// when there are several.
-func (s *ChatState) turnReviewStatus() (string, bool) {
-	switch len(s.turnReviews) {
-	case 0:
-		return "", false
-	case 1:
-		return s.turnReviews[0].status(), true
-	}
-	// One row has room for each review's repository and state, not for each
-	// review's full status.
-	parts := make([]string, 0, len(s.turnReviews))
-	for index := range s.turnReviews {
-		review := &s.turnReviews[index]
-		state := "Reviewing"
-		if review.failure != nil {
-			state = *review.failure
-		} else if label, ok := review.view.ActivityLabel(); ok {
-			state = label
-		}
-		if roots := review.view.RootsLabel(); roots != "" {
-			state = roots + ": " + state
-		}
-		parts = append(parts, state)
-	}
-	return strings.Join(parts, " · "), true
-}
-
-// reportTurnReviewFailure reports a refusal on the review it is about when
-// exactly one is open; with several, a refusal cannot be tied to one of
-// them, so it is a notice.
-func (s *ChatState) reportTurnReviewFailure(message string) {
-	if len(s.turnReviews) == 1 {
-		s.turnReviews[0].reportFailure(message)
-		return
-	}
-	s.SetNotice(message)
-}
-
 // setTurnReviews replaces the open reviews with the daemon's latest
-// projection. A review that stays open keeps the failure it reported.
+// projection.
 func (s *ChatState) setTurnReviews(views []client.RuntimeReviewView) {
 	s.reviewProjectionKnown = true
 	previous := s.turnReviews
