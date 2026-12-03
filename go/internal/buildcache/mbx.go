@@ -152,7 +152,8 @@ type flightState int
 const (
 	flightRunning flightState = iota
 	flightDone
-	// flightAbandoned: the inspection ended without an answer, by panic.
+	// flightAbandoned: the inspection left no answer for these waiters (it
+	// panicked, its caller was cancelled, or a fresher answer replaced it).
 	// Waiters ask again.
 	flightAbandoned
 )
@@ -179,25 +180,33 @@ func (f *mbxFlight) settle(state flightState, answer resolutionAnswer) {
 }
 
 // flightOwner is held by the caller that owns an in-flight slot (Rust
-// FlightOwner). Leaving without finish (a panic in the inspection; see
-// abandon, which the owner defers) frees the slot and wakes the waiters, so a
-// pending slot cannot outlive its owner.
+// FlightOwner). Leaving without finish (a panic in the inspection, or a
+// cancelled owner; see abandon, which the owner defers) frees the slot and
+// wakes the waiters, so a pending slot cannot outlive its owner.
 type flightOwner struct {
 	key      string
 	flight   *mbxFlight
 	finished bool
 }
 
-// finish publishes result to the waiters, and to later callers unless a
-// fresher answer already replaced this slot.
+// finish publishes result to the waiters and to later callers. If a fresher
+// answer replaced this slot meanwhile, it publishes nothing: the waiters are
+// told to ask again, and find the fresher answer in the map instead of this
+// older one.
 func (o *flightOwner) finish(result resolutionAnswer) {
 	o.finished = true
 	resolutions.Lock()
-	if current, ok := resolutions.byKey[o.key]; ok && current.flight == o.flight {
+	current, ok := resolutions.byKey[o.key]
+	isCurrent := ok && current.flight == o.flight
+	if isCurrent {
 		resolutions.byKey[o.key] = resolution{recorded: time.Now(), answer: result}
 	}
 	resolutions.Unlock()
-	o.flight.settle(flightDone, result)
+	if isCurrent {
+		o.flight.settle(flightDone, result)
+	} else {
+		o.flight.settle(flightAbandoned, resolutionAnswer{})
+	}
 }
 
 // abandon is Rust's `Drop for FlightOwner`: unless finish ran, it frees the
@@ -251,9 +260,12 @@ func inspect(host CacheHost, settings *core.TargetBuildCache, freshness freshnes
 	key := resolutionKey(host, settings)
 	if freshness == freshnessFresh {
 		inspected, err := inspectHost(host, settings, executor)
-		resolutions.Lock()
-		resolutions.byKey[key] = resolution{recorded: time.Now(), answer: recordedAnswer(inspected, err)}
-		resolutions.Unlock()
+		// A cancelled caller's failure says nothing about the host.
+		if err == nil || !executor.CancellationRequested() {
+			resolutions.Lock()
+			resolutions.byKey[key] = resolution{recorded: time.Now(), answer: recordedAnswer(inspected, err)}
+			resolutions.Unlock()
+		}
 		return inspected, err
 	}
 	for {
@@ -280,7 +292,8 @@ func inspect(host CacheHost, settings *core.TargetBuildCache, freshness freshnes
 		if ok {
 			return answered(answer)
 		}
-		// The owner panicked: ask again, as a new owner or a new waiter.
+		// The owner left no answer: ask again, as a new owner or a new
+		// waiter, and see any fresher answer that replaced its slot.
 	}
 }
 
@@ -288,7 +301,11 @@ func inspect(host CacheHost, settings *core.TargetBuildCache, freshness freshnes
 func ownFlight(owner *flightOwner, host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) (inspection, error) {
 	defer owner.abandon()
 	inspected, err := inspectHost(host, settings, executor)
-	owner.finish(recordedAnswer(inspected, err))
+	// A cancelled caller's failure says nothing about the host: abandon the
+	// flight so waiters ask it themselves, and never remember that error.
+	if err == nil || !executor.CancellationRequested() {
+		owner.finish(recordedAnswer(inspected, err))
+	}
 	return inspected, err
 }
 

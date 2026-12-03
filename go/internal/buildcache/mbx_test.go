@@ -4,6 +4,7 @@
 package buildcache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1024,6 +1025,22 @@ type gatedExecutor struct {
 	inner          *probeExecutor
 	cancelled      bool
 	panicAfterGate bool
+	// cancelAfterGate: cancelled once the gate opens: the caller is
+	// cancelled while its inspection is running, and the discovery command
+	// then fails.
+	cancelAfterGate bool
+}
+
+func (g gatedExecutor) isCancelled() bool {
+	if g.cancelled {
+		return true
+	}
+	if !g.cancelAfterGate {
+		return false
+	}
+	g.gate.mu.Lock()
+	defer g.gate.mu.Unlock()
+	return g.gate.isOpen
 }
 
 func (g gatedExecutor) executor() *funcExecutor {
@@ -1035,10 +1052,13 @@ func (g gatedExecutor) executor() *funcExecutor {
 				if g.panicAfterGate {
 					panic("the host inspection panicked")
 				}
+				if g.cancelAfterGate {
+					return core.CommandOutput{}, errors.New("cancelled while inspecting the host")
+				}
 			}
 			return g.inner.answer(command)
 		},
-		cancelled: func() bool { return g.cancelled },
+		cancelled: g.isCancelled,
 	}
 }
 
@@ -1214,10 +1234,14 @@ func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T
 	openGate := newGate()
 	openGate.open()
 	slow := ownerRef(gate, stale).executor()
+	joined := ownerRef(gate, stale).executor()
 	t.Cleanup(gate.open)
 
 	memoized := spawnInspectedDirectory(slow)
 	gate.waitUntilStarted(t, 1)
+	// A session that joined the slow inspection while it ran.
+	waiter := spawnInspectedDirectory(joined)
+	time.Sleep(300 * time.Millisecond)
 	// The settings screen reads the host while the session's inspection is
 	// still running, and its answer wins.
 	screen, err := inspect(sshHost(), &core.TargetBuildCache{}, freshnessFresh, ownerRef(openGate, fresh).executor())
@@ -1230,11 +1254,71 @@ func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T
 	gate.open()
 	// The session still gets the answer its own inspection found.
 	requireDirectory(t, memoized.join(t), "/mnt/fast/mbx-cache")
+	// The one that joined it is not handed that older answer: it looks again
+	// and finds the fresher one.
+	requireDirectory(t, waiter.join(t), "/mnt/repaired")
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("the waiter did not ask the host itself: %d", got)
+	}
 	directory, err := inspectedDirectory(ownerRef(openGate, fresh).executor())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if directory == nil || *directory != "/mnt/repaired" {
 		t.Fatalf("the slow inspection did not overwrite the fresher answer: %v", directory)
+	}
+}
+
+func TestACancelledInspectionIsNeverRememberedAndItsWaitersAskTheHostThemselves(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	healthy := ownerRef(gate, probe).executor()
+	cancelledOwnerRef := ownerRef(gate, probe)
+	cancelledOwnerRef.cancelAfterGate = true
+	cancelledOwner := cancelledOwnerRef.executor()
+	t.Cleanup(gate.open)
+
+	owner := spawnInspectedDirectory(cancelledOwner)
+	gate.waitUntilStarted(t, 1)
+	waiter := spawnInspectedDirectory(healthy)
+	time.Sleep(300 * time.Millisecond)
+	if waiter.finished() {
+		t.Fatal("the waiter waits for the owner")
+	}
+	gate.open()
+	<-owner.done
+	if owner.panicked != nil {
+		t.Fatalf("panicked: %v", owner.panicked)
+	}
+	if owner.err == nil || !strings.Contains(alternate(owner.err), "cancelled") {
+		t.Fatalf("%v", owner.err)
+	}
+	// The waiter was not handed the owner's cancellation: it asked the
+	// healthy host itself.
+	requireDirectory(t, waiter.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 2 {
+		t.Fatal(got)
+	}
+
+	// With nobody waiting, the cancellation is not cached for later callers
+	// either, on the memoized path or the fresh one.
+	for _, freshness := range []freshness{freshnessMemoized, freshnessFresh} {
+		clearResolutions()
+		if _, err := inspect(sshHost(), &core.TargetBuildCache{}, freshness, cancelledOwner); err == nil {
+			t.Fatalf("%v: the cancelled inspection succeeded", freshness)
+		}
+		resolutions.Lock()
+		remembered := len(resolutions.byKey)
+		resolutions.Unlock()
+		if remembered != 0 {
+			t.Fatalf("%v remembered a cancelled caller's failure", freshness)
+		}
+		directory, err := inspectedDirectory(healthy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireDirectory(t, directory, "/mnt/fast/mbx-cache")
 	}
 }
