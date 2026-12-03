@@ -6310,8 +6310,8 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 // Hard-won: #1704: cross-harness Move left the old harness's model in the worker journal
 func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	temp := t.TempDir()
-	accepted := func(model string, effort *string) core.AcceptedSessionConfig {
-		return core.AcceptedSessionConfig{Model: &model, Effort: effort}
+	pair := func(model, effort *string) core.AcceptedSessionConfig {
+		return core.AcceptedSessionConfig{Model: model, Effort: effort}
 	}
 	record := func(relay *DurableRelay, key, value string) {
 		t.Helper()
@@ -6331,41 +6331,51 @@ func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	expect := func(got, want core.AcceptedSessionConfig) {
 		t.Helper()
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("accepted %+v, want %+v", runtimeRelayAcceptedText(got), runtimeRelayAcceptedText(want))
+			t.Fatalf("accepted %s, want %s", runtimeRelayAcceptedText(got), runtimeRelayAcceptedText(want))
 		}
 	}
-	high := "high"
-	relay := runtimeRelayOpen(t, temp, "1.0.0")
-	relay.SetTurnVerdictHarness(core.HarnessKindAntigravity)
-	record(relay, "model", "gemini-4-neon")
-	record(relay, "effort", "high")
+	open := func() *DurableRelay { return runtimeRelayOpen(t, temp, "1.0.0") }
+	// Worker start: adopt the committed launch, then seed the shared view.
+	start := func(relay *DurableRelay, launch *core.WorkerLaunchConfig, thread string) core.AcceptedSessionConfig {
+		t.Helper()
+		runtimeRelayMust(t, relay.AdoptLaunch(launch))
+		accepted := acceptedConfigForBoot(launch, relay, &thread)
+		setShared(relay, accepted)
+		return accepted
+	}
+	text := runtimeRelayString
+
 	launch := launchConfig("/var/lib/hel/profiles/session")
 	launch.Harness = core.HarnessKindAntigravity
-	// Seed the shared view as worker startup does.
-	setShared(relay, acceptedConfigForBoot(&launch, relay, runtimeRelayString("gemini-thread")))
-	expect(shared(relay), accepted("gemini-4-neon", &high))
-
-	// A same-harness reload that names its own model supersedes only the
-	// model.
-	launch.InitialModel = runtimeRelayString("gemini-next")
-	runtimeRelayMust(t, relay.RetireAcceptedSelectorsForReload(&launch))
-	effortOnly := core.AcceptedSessionConfig{Model: nil, Effort: &high}
-	expect(shared(relay), effortOnly)
-	expect(acceptedConfigForBoot(&launch, relay, runtimeRelayString("gemini-thread")), effortOnly)
+	relay := open()
+	start(relay, &launch, "gemini-thread")
 	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	setShared(relay, pair(text("gemini-4-neon"), text("high")))
 
-	// The live sequence: an in-place Move to Claude with no model chosen,
-	// then a later worker start (an upgrade) from the same journal.
-	setShared(relay, accepted("gemini-4-neon", &high))
-	launch.Harness = core.HarnessKindClaude
+	// A reload that names a new initial model supersedes only the model, in
+	// the journal and in the running worker's view.
+	launch.InitialModel = text("gemini-next")
+	runtimeRelayMust(t, relay.AdoptLaunch(&launch))
+	expect(shared(relay), pair(nil, text("high")))
+	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")), pair(nil, text("high")))
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	// A later launch that names no initial model keeps the accepted model.
 	launch.InitialModel = nil
-	runtimeRelayMust(t, relay.RetireAcceptedSelectorsForReload(&launch))
-	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
-	expect(shared(relay), core.AcceptedSessionConfig{})
-	runtimeRelaySessionOpened(t, relay, "claude-thread", false)
 	relay.Shutdown()
-	relay = runtimeRelayOpen(t, temp, "1.0.0")
-	expect(acceptedConfigForBoot(&launch, relay, runtimeRelayString("claude-thread")), core.AcceptedSessionConfig{})
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(text("gemini-4-neon"), text("high")))
+
+	// The live sequence: an in-place Move to Claude commits its launch, and
+	// the worker exits before adopting it. The next start settles it.
+	launch.Harness = core.HarnessKindClaude
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(nil, nil))
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "claude-thread"), pair(nil, nil))
 
 	// A parked Move that discards the native thread boots without the pair;
 	// committing the Move retires it for every later start too.
@@ -6373,16 +6383,15 @@ func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	record(relay, "effort", "xhigh")
 	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&core.ParkedMoveLaunch{
 		OperationID:            "parked-move",
-		DiscardNativeSessionID: runtimeRelayString("claude-thread"),
+		DiscardNativeSessionID: text("claude-thread"),
 		PromptContext:          nil,
 		DiscardQueuedPrompts:   false,
 		QuotaContinuation:      nil,
 	}))
 	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
 	relay.Shutdown()
-	relay = runtimeRelayOpen(t, temp, "1.0.0")
-	launch.Harness = core.HarnessKindCodex
-	expect(acceptedConfigForBoot(&launch, relay, runtimeRelayString("destination-thread")), core.AcceptedSessionConfig{})
+	relay = open()
+	expect(start(relay, &launch, "destination-thread"), pair(nil, nil))
 }
 
 // runtimeRelayAcceptedText renders an accepted pair for a failure message.

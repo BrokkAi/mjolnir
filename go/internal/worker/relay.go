@@ -1895,7 +1895,7 @@ func (r *DurableRelay) TurnContext() *transcript.TurnContext {
 }
 
 // AcceptedConfig is the accepted model and effort shared with the ACP
-// runtime. See RetireAcceptedSelectorsForReload.
+// runtime. See AdoptLaunch.
 func (r *DurableRelay) AcceptedConfig() *Shared[core.AcceptedSessionConfig] {
 	return r.acceptedConfig
 }

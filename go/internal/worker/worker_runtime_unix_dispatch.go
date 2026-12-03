@@ -1293,16 +1293,6 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			// Rust keeps the setup before it publishes, so a failure leaves it.
 			return nil, err
 		}
-		// The launch is committed; the replacement bridge starts from what is
-		// left of the accepted pair. The running harness is still the old
-		// one.
-		if err := func() error {
-			guard := relay.Lock()
-			defer guard.Unlock()
-			return guard.RetireAcceptedSelectorsForReload(&launchConfig)
-		}(); err != nil {
-			return nil, err
-		}
 		before := maps.Clone(launchConfig.Environment)
 		// Rust runs the configurators under a fresh cancellation token.
 		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
@@ -1320,6 +1310,15 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			if err := action.diskLaunch.Write(filepath.Join(root, "launch.json")); err != nil {
 				return nil, err
 			}
+		}
+		// Both paths have committed the launch. A crash before this line is
+		// settled when the next worker start adopts the same launch.
+		if err := func() error {
+			guard := relay.Lock()
+			defer guard.Unlock()
+			return guard.AdoptLaunch(&launchConfig)
+		}(); err != nil {
+			return nil, err
 		}
 		supervisorPath := filepath.Join(root, "acp-supervisor.json")
 		written, err := core.SpawnBlocking(func() error {

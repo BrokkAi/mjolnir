@@ -253,20 +253,47 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	return r.commitSnapshot(next)
 }
 
-// RetireAcceptedSelectorsForReload retires the accepted selectors a reload to
-// launch makes stale, from the journal and from the runtime's shared view in
-// one step. Another harness cannot restore this harness's model or effort,
-// and a launch that names its own initial model supersedes the accepted
-// model. Call before the reload records its harness as the running one.
-func (r *DurableRelay) RetireAcceptedSelectorsForReload(launch *core.WorkerLaunchConfig) error {
-	harnessChanged := r.verdictHarness == nil || *r.verdictHarness != launch.Harness
-	model := harnessChanged || launch.InitialModel != nil
-	effort := harnessChanged
+// AdoptLaunch makes launch the launch the accepted model and effort belong
+// to, retiring whatever it makes stale from the journal and from the
+// runtime's shared view in one step. Another harness cannot restore this
+// harness's model or effort, and a launch that names a new initial model
+// supersedes the accepted model.
+//
+// Call with every committed launch: at worker start, after any committed
+// reload has rolled forward, and when a reload commits in this process. The
+// journal records the launch it last adopted, so a crash between a reload's
+// commit and this call is settled by the next start (#1704).
+func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
+	previous := r.snapshot.AcceptedLaunch
+	var model, effort bool
+	switch {
+	case previous == nil:
+		// A journal from before the record: which launch accepted its pair
+		// is unknown, so keep it and start recording.
+	case previous.Harness != launch.Harness:
+		model, effort = true, true
+	default:
+		model = launch.InitialModel != nil &&
+			(previous.InitialModel == nil || *launch.InitialModel != *previous.InitialModel)
+	}
+	adopted := core.AcceptedLaunch{Harness: launch.Harness}
+	if launch.InitialModel != nil {
+		initial := *launch.InitialModel
+		adopted.InitialModel = &initial
+	} else if previous != nil && previous.Harness == launch.Harness && previous.InitialModel != nil {
+		initial := *previous.InitialModel
+		adopted.InitialModel = &initial
+	}
+	if previous != nil && previous.Harness == adopted.Harness &&
+		(previous.InitialModel == nil) == (adopted.InitialModel == nil) &&
+		(previous.InitialModel == nil || *previous.InitialModel == *adopted.InitialModel) {
+		return nil
+	}
 	next := r.snapshot.Clone()
-	if retireSelectorValues(next.Config, next.ConfigOptions, model, effort) {
-		if err := r.commitSnapshot(next); err != nil {
-			return err
-		}
+	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	next.AcceptedLaunch = &adopted
+	if err := r.commitSnapshot(next); err != nil {
+		return err
 	}
 	accepted, unlock := r.acceptedConfig.Lock()
 	defer unlock()

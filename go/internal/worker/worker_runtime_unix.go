@@ -439,6 +439,11 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	guard := relay.Lock()
+	// Any committed reload has rolled forward into config by now.
+	if err := guard.AdoptLaunch(&config); err != nil {
+		guard.Unlock()
+		return nil, err
+	}
 	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
 	guard.Unlock()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
