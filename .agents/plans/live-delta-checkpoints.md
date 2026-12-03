@@ -245,6 +245,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: one naming scheme shared with archive restore (raised by the handlers slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: Milestone 3 restores a mirror generation by synthesizing a transient archive in the existing format and running the existing restore path. The archive's canonical session is built from the daemon's store at restore time and settled by the three restore-time steps. Its files are read from the generation through the shared length-limited reader, with each sync type's restore helper applied (AppendLog trim, CompressedAppendLog frame trim, SqlitePages reconstruction, WholeFile as is). Paths are mapped by stripping `LIVE_SYNC_NATIVE_PREFIX`, and the Git part comes from `git/`. The existing transfer, relocation, verification and seed writer are unchanged. Mirror-sourced archives carry a marker that skips only the dropped quiescence checks (Idle execution, no streaming items). The transient archive is never installed as a checkpoint, lives in a temporary directory removed on every exit path, and is swept at startup.
+  Rationale: the advisor's review found that a narrower restore input would need a new worker spec, transport and entry point. Building an archive once per restore costs one pass over the session's files, and restore is rare.
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
