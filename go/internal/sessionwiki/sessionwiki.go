@@ -223,7 +223,6 @@ func (a *MjolnirAdapter) newestArchives() (map[string]archiveFile, bool) {
 type indexedTranscript struct {
 	messages []brokksessionwiki.Message
 	title    *string
-	evidence provenanceEvidence
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -284,7 +283,6 @@ type legacyTool struct {
 // the tool row.
 type transcriptIndex[R core.TerminalRecord] struct {
 	messages     []positionedMessage
-	evidence     provenanceEvidence
 	contextStart uint64
 	terminals    *core.TerminalOutputs[R]
 	legacyTools  []legacyTool

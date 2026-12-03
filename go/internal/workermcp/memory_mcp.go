@@ -1,6 +1,6 @@
 // Port of mj-worker-mcp/src/memory_mcp.rs.
 
-// MCP server for project history search and code provenance.
+// MCP server for project history search and transcript reading.
 
 package workermcp
 

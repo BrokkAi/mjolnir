@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,5 +120,22 @@ func TestWorkersWithContextClearButWithoutHistoryDoNotReceiveHistoryQueries(t *t
 	}
 	if !RelayRequestSupportedAt(RelayRequestHistoryRequests{}, RelayProtocolVersion) {
 		t.Fatal("history requests are not supported")
+	}
+}
+
+func TestHistoryRequestAcceptsOlderWorkerBlameNullField(t *testing.T) {
+	var request HistoryRequest
+	if err := json.Unmarshal([]byte(`{
+		"request_id": "older-worker",
+		"query": {"tool": "get_session_brief", "arguments": {"session_id": "session"}},
+		"blame": null
+	}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.RequestID != "older-worker" {
+		t.Fatal(request.RequestID)
+	}
+	if _, ok := request.Query.(HistoryQueryGetSessionBrief); !ok {
+		t.Fatalf("%T", request.Query)
 	}
 }

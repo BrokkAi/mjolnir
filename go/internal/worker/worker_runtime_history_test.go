@@ -7,8 +7,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,59 +14,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestBlameReadsTheTargetCheckoutIncludingUncommittedLinesAndReportsErrors(t *testing.T) {
-	repo := t.TempDir()
-	testSupportGit(repo, "init", "-q")
-	testSupportGit(repo, "config", "user.name", "Test")
-	testSupportGit(repo, "config", "user.email", "test@example.test")
-	if err := os.WriteFile(filepath.Join(repo, "a.rs"), []byte("committed\nold\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	testSupportGit(repo, "add", "a.rs")
-	testSupportGit(repo, "commit", "-qm", "initial")
-	if err := os.WriteFile(filepath.Join(repo, "a.rs"), []byte("committed\nuncommitted\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	evidence, err := captureBlame(ctx, repo, "a.rs", 1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if evidence.RelativePath != "a.rs" {
-		t.Fatalf("relative path = %s", evidence.RelativePath)
-	}
-	if !strings.Contains(evidence.Porcelain, "\tcommitted") {
-		t.Fatalf("porcelain = %s", evidence.Porcelain)
-	}
-	if !strings.Contains(evidence.Porcelain, "0000000000000000000000000000000000000000") {
-		t.Fatalf("porcelain = %s", evidence.Porcelain)
-	}
-	if _, err := captureBlame(ctx, repo, "missing.rs", 1, 1); err == nil {
-		t.Fatal("a missing file must fail")
-	}
-	if _, err := captureBlame(ctx, repo, "a.rs", 9, 10); err == nil {
-		t.Fatal("lines past the end must fail")
-	}
-}
-
 // TestDisconnectedControllerQueriesExpireAndReleaseCapacity: Rust runs this
 // on tokio's paused clock and advances it past QUERY_TIMEOUT; here the
 // endpoint's timeout is shortened instead.
 func TestDisconnectedControllerQueriesExpireAndReleaseCapacity(t *testing.T) {
 	endpoint := defaultHistoryEndpoint()
 	endpoint.queryTimeout = 2 * time.Second
-	query := core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}
+	query := core.HistoryQueryGetSessionBrief{SessionID: "session", MaxChars: 16_000}
 	results := make(chan error, core.MaxPending)
 	for range core.MaxPending {
 		go func() {
-			_, err := endpoint.Query(context.Background(), query, "/")
+			_, err := endpoint.Query(context.Background(), query)
 			results <- err
 		}()
 	}
 	for len(endpoint.Requests()) != core.MaxPending {
 		time.Sleep(time.Millisecond)
 	}
-	_, err := endpoint.Query(context.Background(), query, "/")
+	_, err := endpoint.Query(context.Background(), query)
 	if err == nil || !strings.Contains(err.Error(), "too many") {
 		t.Fatalf("err = %v", err)
 	}
@@ -95,7 +58,7 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 	}
 	pending := make(chan outcome, 1)
 	go func() {
-		result, err := endpoint.Query(context.Background(), request, "/")
+		result, err := endpoint.Query(context.Background(), request)
 		pending <- outcome{result, err}
 	}()
 	var requests []core.HistoryRequest
@@ -128,7 +91,7 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	cancelled := make(chan error, 1)
 	go func() {
-		_, err := endpoint.Query(ctx, core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}, "/")
+		_, err := endpoint.Query(ctx, core.HistoryQueryGetSessionBrief{SessionID: "session", MaxChars: 16_000})
 		cancelled <- err
 	}()
 	for len(endpoint.Requests()) == 0 {
@@ -159,12 +122,12 @@ func TestOlderControllersGetSearchHistoryFailedAndStillPollLegacyRequests(t *tes
 	go func() {
 		result, err := endpoint.Query(context.Background(), core.HistoryQuerySearchHistory{
 			Query: "needle", Limit: 20, ContextMessages: 0, MaxChars: 16_000,
-		}, "/")
+		})
 		search <- outcome{result, err}
 	}()
 	legacy := make(chan outcome, 1)
 	go func() {
-		result, err := endpoint.Query(context.Background(), core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}, "/")
+		result, err := endpoint.Query(context.Background(), core.HistoryQuerySearchSessions{Query: "needle", Limit: 20})
 		legacy <- outcome{result, err}
 	}()
 	for len(endpoint.Requests()) != 2 {
@@ -175,7 +138,7 @@ func TestOlderControllersGetSearchHistoryFailedAndStillPollLegacyRequests(t *tes
 	if len(listed) != 1 {
 		t.Fatalf("listed %d", len(listed))
 	}
-	if _, ok := listed[0].Query.(core.HistoryQueryTraceFile); !ok {
+	if _, ok := listed[0].Query.(core.HistoryQuerySearchSessions); !ok {
 		t.Fatalf("%T", listed[0].Query)
 	}
 	// The reply serializes with only variants an older controller knows.

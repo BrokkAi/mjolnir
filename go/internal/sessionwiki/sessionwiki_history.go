@@ -3,8 +3,8 @@
 // Bounded, read-only history operations for target-side MCP clients.
 //
 // JSON values are built in acp-go's jsonvalue representation (`any`). The
-// module's functions carry the module name, since resolve, query, limit and
-// blame would say nothing in this flat package.
+// module's functions carry the module name, since resolve, query and limit
+// would say nothing in this flat package.
 
 package sessionwiki
 
@@ -195,10 +195,4 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 // within count messages and chars characters. role nil reads every role.
 func historyReadPage(sessionID string, messages []indexedMessage, start int, offset int, role *string, count int, chars int) any {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs read_page")
-}
-
-// historyBlame is Rust's `blame`: the sessions Git blame evidence attributes
-// each run of lines to.
-func historyBlame(conn store.Queryer, evidence *core.BlameEvidence, visibility *queryVisibility) (any, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs blame")
 }

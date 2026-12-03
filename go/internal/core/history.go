@@ -15,7 +15,6 @@ import (
 const QueryTimeout = 60 * time.Second
 const MaxPending = 8
 const MaxResponseBytes = 1024 * 1024
-const MaxBlameBytes = 512 * 1024
 
 func PageDefault() int { return 20 }
 func TextDefault() int { return 16_000 }
@@ -47,7 +46,7 @@ type HistoryQuerySearchHistory struct {
 
 // HistoryQuerySearchSessions is retained for resumed transcripts and older
 // workers. Delete this variant, HistoryQuerySearchSession, and
-// transcript_grep's grep_session once MinimumWorkerProtocol >=
+// transcript_grep's grep_session once MinimumWorkerProtocol >
 // RelaySearchHistoryProtocol.
 type HistoryQuerySearchSessions struct {
 	Query string `json:"query"`
@@ -79,31 +78,11 @@ type HistoryQueryReadSession struct {
 	MaxChars  int     `json:"max_chars" serde:"default"`
 }
 
-type HistoryQueryTraceFile struct {
-	Path  string `json:"path"`
-	Limit int    `json:"limit" serde:"default"`
-}
-
-type HistoryQuerySessionFiles struct {
-	SessionID string `json:"session_id"`
-	Start     int    `json:"start" serde:"default"`
-	Limit     int    `json:"limit" serde:"default"`
-}
-
-type HistoryQueryBlameFile struct {
-	Path      string `json:"path"`
-	StartLine int    `json:"start_line"`
-	EndLine   int    `json:"end_line"`
-}
-
 func (HistoryQuerySearchHistory) isHistoryQuery()   {}
 func (HistoryQuerySearchSessions) isHistoryQuery()  {}
 func (HistoryQueryGetSessionBrief) isHistoryQuery() {}
 func (HistoryQuerySearchSession) isHistoryQuery()   {}
 func (HistoryQueryReadSession) isHistoryQuery()     {}
-func (HistoryQueryTraceFile) isHistoryQuery()       {}
-func (HistoryQuerySessionFiles) isHistoryQuery()    {}
-func (HistoryQueryBlameFile) isHistoryQuery()       {}
 
 func (q HistoryQuerySearchHistory) MarshalJSON() ([]byte, error) {
 	type plain HistoryQuerySearchHistory
@@ -128,21 +107,6 @@ func (q HistoryQuerySearchSession) MarshalJSON() ([]byte, error) {
 func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
 	type plain HistoryQueryReadSession
 	return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
-}
-
-func (q HistoryQueryTraceFile) MarshalJSON() ([]byte, error) {
-	type plain HistoryQueryTraceFile
-	return transcriptMarshalAdjacent("tool", "trace_file", "arguments", plain(q))
-}
-
-func (q HistoryQuerySessionFiles) MarshalJSON() ([]byte, error) {
-	type plain HistoryQuerySessionFiles
-	return transcriptMarshalAdjacent("tool", "session_files", "arguments", plain(q))
-}
-
-func (q HistoryQueryBlameFile) MarshalJSON() ([]byte, error) {
-	type plain HistoryQueryBlameFile
-	return transcriptMarshalAdjacent("tool", "blame_file", "arguments", plain(q))
 }
 
 // DecodeHistoryQuery reads a HistoryQuery, filling serde's defaults for
@@ -182,24 +146,9 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
 		err = transcriptStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryReadSession(v), err
-	case "trace_file":
-		type plain HistoryQueryTraceFile
-		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQueryTraceFile(v), err
-	case "session_files":
-		type plain HistoryQuerySessionFiles
-		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQuerySessionFiles(v), err
-	case "blame_file":
-		type plain HistoryQueryBlameFile
-		var v plain
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQueryBlameFile(v), err
 	}
 	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
-		"search_session", "read_session", "trace_file", "session_files", "blame_file")
+		"search_session", "read_session")
 }
 
 func historyValidateQuery(query string) error {
@@ -268,56 +217,27 @@ func (q HistoryQueryReadSession) Validate() error {
 	return nil
 }
 
-func (q HistoryQueryTraceFile) Validate() error {
-	if strings.TrimSpace(q.Path) == "" || len(q.Path) > 4096 {
-		return errors.New("path must contain 1–4096 bytes")
-	}
-	return nil
-}
-
-func (q HistoryQuerySessionFiles) Validate() error { return nil }
-
-func (q HistoryQueryBlameFile) Validate() error {
-	if q.Path == "" || len(q.Path) > 4096 {
-		return errors.New("invalid file path")
-	}
-	if !(q.StartLine > 0 && q.EndLine >= q.StartLine && q.EndLine-q.StartLine < 1000) {
-		return errors.New("request an inclusive range of 1–1000 lines")
-	}
-	return nil
-}
-
-type BlameEvidence struct {
-	Repository   string `json:"repository"`
-	RelativePath string `json:"relative_path"`
-	Porcelain    string `json:"porcelain"`
-}
-
-func (e *BlameEvidence) UnmarshalJSON(data []byte) error {
-	type plain BlameEvidence
-	return transcriptStrictDecode(data, (*plain)(e), true)
-}
-
+// HistoryRequest is one queued history query. Unknown members are
+// accepted: older workers still send "blame": null on surviving history
+// requests.
 type HistoryRequest struct {
-	RequestID string         `json:"request_id"`
-	Query     HistoryQuery   `json:"query"`
-	Blame     *BlameEvidence `json:"blame"`
+	RequestID string       `json:"request_id"`
+	Query     HistoryQuery `json:"query"`
 }
 
 func (r *HistoryRequest) UnmarshalJSON(data []byte) error {
 	var v struct {
 		RequestID string          `json:"request_id"`
 		Query     json.RawMessage `json:"query"`
-		Blame     *BlameEvidence  `json:"blame"`
 	}
-	if err := transcriptStrictDecode(data, &v, true); err != nil {
+	if err := transcriptStrictDecode(data, &v, false); err != nil {
 		return err
 	}
 	query, err := DecodeHistoryQuery(v.Query)
 	if err != nil {
 		return err
 	}
-	*r = HistoryRequest{RequestID: v.RequestID, Query: query, Blame: v.Blame}
+	*r = HistoryRequest{RequestID: v.RequestID, Query: query}
 	return nil
 }
 

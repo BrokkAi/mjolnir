@@ -241,11 +241,11 @@ func (r *historyShutdownReader) Close() error {
 	return nil
 }
 
-// historyToolDefinitions is the MCP definitions of the history tools. Six
-// tools are advertised. `search_sessions` and
-// `search_session` still dispatch through historyClient.Call for resumed
-// transcripts, but are no longer listed. Retire them with
-// HistoryQuerySearchSessions/SearchSession once MinimumWorkerProtocol >=
+// historyToolDefinitions is the MCP definitions of the history tools:
+// `search_history`, `get_session_brief`, and `read_session`.
+// `search_sessions` and `search_session` still dispatch through
+// historyClient.call for resumed transcripts and older workers; retire
+// their variants and handlers once MinimumWorkerProtocol >
 // RelaySearchHistoryProtocol.
 func historyToolDefinitions() []any {
 	type member = jsonvalue.Member
@@ -255,7 +255,6 @@ func historyToolDefinitions() []any {
 	page := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 100}, member{Key: "default", Value: 20})
 	chars := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 64000}, member{Key: "default", Value: 16000})
 	id := jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: "A session ID, a unique prefix of one, or a native session UUID, as returned by search_history or another history tool."}}
-	text := jsonvalue.Object{{Key: "type", Value: "string"}}
 	index := integer(member{Key: "minimum", Value: 0}, member{Key: "default", Value: 0})
 	tool := func(name, description string, properties jsonvalue.Object, required ...string) any {
 		requiredValues := make([]any, len(required))
@@ -335,28 +334,6 @@ func historyToolDefinitions() []any {
 				{Key: "max_chars", Value: chars},
 			},
 			"session_id",
-		),
-		tool(
-			"trace_file",
-			"Find sessions that edited a recorded path or repository-relative suffix. Returns matched paths; equal suffixes do not establish repository identity.",
-			jsonvalue.Object{{Key: "path", Value: text}, {Key: "limit", Value: page}},
-			"path",
-		),
-		tool(
-			"session_files",
-			"List recorded files changed by one session, to judge whether its conversation is relevant. Empty evidence does not prove no files changed. session_id accepts a session ID, a unique prefix, or a native session UUID.",
-			jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "start", Value: index}, {Key: "limit", Value: page}},
-			"session_id",
-		),
-		tool(
-			"blame_file",
-			"Attribute an inclusive range of up to 1000 lines using Git on this target and indexed session evidence. Paths are relative to the session working directory. Confidence is heuristic; inspect candidates' conversations.",
-			jsonvalue.Object{
-				{Key: "path", Value: text},
-				{Key: "start_line", Value: integer(member{Key: "minimum", Value: 1})},
-				{Key: "end_line", Value: integer(member{Key: "minimum", Value: 1})},
-			},
-			"path", "start_line", "end_line",
 		),
 	}
 }

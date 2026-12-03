@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -98,14 +99,7 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 			t.Fatalf("unexpected document tool %s", name)
 		}
 	}
-	if !slices.Equal(names, []string{
-		"search_history",
-		"get_session_brief",
-		"read_session",
-		"trace_file",
-		"session_files",
-		"blame_file",
-	}) {
+	if !slices.Equal(names, []string{"search_history", "get_session_brief", "read_session"}) {
 		t.Fatalf("%q", names)
 	}
 	search := mcpField(mcpField(reply, "result", "tools").([]any)[0], "inputSchema", "properties").(map[string]any)
@@ -220,5 +214,19 @@ func TestSearchHistoryAcceptsBothSessionSpellingsAndLegacyToolsStillDispatch(t *
 	}
 	if _, ok := forwardedQuery(t, jsonvalue.Object{{Key: "session_id", Value: "s"}, {Key: "query", Value: "x"}}, "search_session").(core.HistoryQuerySearchSession); !ok {
 		t.Fatal("search_session no longer dispatches")
+	}
+	client := newHistoryClient(nil)
+	for _, removed := range []struct {
+		name      string
+		arguments jsonvalue.Object
+	}{
+		{"trace_file", jsonvalue.Object{{Key: "path", Value: "src/lib.rs"}}},
+		{"session_files", jsonvalue.Object{{Key: "session_id", Value: "s"}}},
+		{"blame_file", jsonvalue.Object{{Key: "path", Value: "src/lib.rs"}, {Key: "start_line", Value: 1}, {Key: "end_line", Value: 1}}},
+	} {
+		_, _, err := client.call(jsonvalue.Object{{Key: "name", Value: removed.name}, {Key: "arguments", Value: removed.arguments}})
+		if err == nil || !strings.Contains(err.Error(), "unknown variant") {
+			t.Fatalf("%s: %v", removed.name, err)
+		}
 	}
 }

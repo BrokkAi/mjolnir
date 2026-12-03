@@ -3574,7 +3574,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					}
 					results := make(chan queried, 1)
 					go func() {
-						result, err := projectMemory.history.Query(queryCtx, request.Query, projectMemory.cwd)
+						result, err := projectMemory.history.Query(queryCtx, request.Query)
 						results <- queried{result, err}
 					}()
 					select {

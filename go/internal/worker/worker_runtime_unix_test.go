@@ -168,7 +168,7 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	}
 	// Disconnect while another request is waiting for the controller.
 	runtimeUnixSend(t, clients[0], "request", core.RelayRequestHistoryQuery{
-		Query: core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20},
+		Query: core.HistoryQuerySearchSessions{Query: "a", Limit: 20},
 	})
 	for len(memory.history.Requests()) == 0 {
 		time.Sleep(time.Millisecond)
