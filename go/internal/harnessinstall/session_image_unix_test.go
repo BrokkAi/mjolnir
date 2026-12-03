@@ -59,12 +59,23 @@ func TestFallbackWrappersRunBakedToolsWithFirstDirectoryWinning(t *testing.T) {
 	}
 	listing := fmt.Sprintf("%s\n%s\n\n%s", first, missing, second)
 
+	// Building from an earlier session image leaves its wrappers behind;
+	// they must neither win over the new recipe's tools nor survive it.
+	bin := filepath.Join(root, "out bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	sessionImageExecutable(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho stale-gh\n")
+	sessionImageExecutable(t, filepath.Join(bin, "removed"), "#!/bin/sh\necho stale-removed\n")
+
 	if output, err := sessionImageRunSnippet(t, root, listing, 0); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
-	bin := filepath.Join(root, "out bin")
 	if _, err := os.Stat(filepath.Join(bin, "data")); !os.IsNotExist(err) {
 		t.Fatalf("a non-executable got a wrapper: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "removed")); !os.IsNotExist(err) {
+		t.Fatalf("a stale wrapper survived: %v", err)
 	}
 	for _, name := range []string{"gh", "node"} {
 		info, err := os.Stat(filepath.Join(bin, name))
@@ -130,7 +141,7 @@ func TestContainerfilePutsFallbackWrappersAfterShimsAndBeforeChown(t *testing.T)
 	if !strings.Contains(text, "PATH=/opt/mise/shims:/opt/mj-image/bin:$PATH\n") {
 		t.Fatal(text)
 	}
-	install := strings.Index(text, "&& mise install && mkdir -p '/opt/mj-image/bin'")
+	install := strings.Index(text, "&& mise install && rm -rf '/opt/mj-image/bin' && mkdir -p '/opt/mj-image/bin'")
 	chown := strings.Index(text, "&& chown -R hel")
 	if install < 0 || chown < 0 || install >= chown {
 		t.Fatalf("install at %d, chown at %d:\n%s", install, chown, text)
