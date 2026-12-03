@@ -90,9 +90,11 @@ fn parse_windows(body: &[u8]) -> Result<Vec<QuotaWindow>> {
     };
     let mut windows = Vec::new();
     for (label, scope, status, percent, start, end) in [
+        // MiniMax's usage rules: M4 (and image and video models) count only
+        // toward the weekly limit; every other model counts toward both.
         (
             "5H",
-            Some("m3"),
+            Some("minimax,!m4"),
             row.current_interval_status,
             row.current_interval_remaining_percent,
             row.start_time,
@@ -154,7 +156,9 @@ mod tests {
         assert_eq!(windows[0].duration_seconds, Some(18000));
         assert_eq!(windows[0].resets_at_epoch_seconds, Some(1796348427));
         assert!(windows[0].applies_to_model("MiniMax-M3.1-Flash"));
+        assert!(windows[0].applies_to_model("MiniMax-M3"));
         assert!(!windows[0].applies_to_model("MiniMax-M4"));
+        assert!(!windows[0].applies_to_model("m:minimax:MiniMax-M4:v:thinking"));
         assert_eq!(windows[1].duration_seconds, Some(604800));
         assert_eq!(windows[1].remaining_percent, Some(99));
         assert_eq!(windows[1].resets_at_epoch_seconds, Some(1796926537));
