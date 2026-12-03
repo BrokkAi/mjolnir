@@ -99,10 +99,14 @@ func (s *ChatState) turnReviewFailure() (string, bool) {
 	var failures []string
 	for index := range s.turnReviews {
 		review := &s.turnReviews[index]
-		if review.failure == nil {
+		var failure string
+		if review.failure != nil {
+			failure = *review.failure
+		} else if verdict, ok := review.view.Phase.(core.TurnReviewPhaseVerdict); ok && turnReviewVerdictFailed(verdict.Verdict) {
+			failure = review.view.Status
+		} else {
 			continue
 		}
-		failure := *review.failure
 		if roots := review.view.RootsLabel(); len(s.turnReviews) > 1 && roots != "" {
 			failure = roots + ": " + failure
 		}
@@ -112,6 +116,12 @@ func (s *ChatState) turnReviewFailure() (string, bool) {
 		return "", false
 	}
 	return strings.Join(failures, " · "), true
+}
+
+// turnReviewVerdictFailed is whether a verdict is ReviewVerdict::Failed.
+func turnReviewVerdictFailed(verdict core.ReviewVerdict) bool {
+	_, failed := verdict.(core.ReviewVerdictFailed)
+	return failed
 }
 
 // reportTurnReviewFailure reports a refusal on the review it is about when

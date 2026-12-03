@@ -2771,6 +2771,14 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	buffer = activeGoldenBuffer(chat, 100, 24)
 	appendActiveGoldenState(&output, "review refusal survives composer edit", buffer, nil)
 
+	failed := chat.turnReviews[0].view
+	failed.ReviewID = "failed-review"
+	failed.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "reviewer could not start"}}
+	failed.Status = "the review failed: reviewer could not start"
+	chat.setTurnReviews([]client.RuntimeReviewView{failed})
+	buffer = activeGoldenBuffer(chat, 100, 24)
+	appendActiveGoldenState(&output, "failed review reason remains visible", buffer, nil)
+
 	// Several reviews at once leave the composer free of passive status text.
 	chat = activeTestSnapshotChat()
 	chat.setTurnReviews([]client.RuntimeReviewView{
