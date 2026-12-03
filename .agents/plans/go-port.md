@@ -213,10 +213,8 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Date/Author: 2026-12-02, agent with the owner.
 
 
-- Decision: from 2026-12-03 (after batch 26) the replay runs without the independent reviewer of gate (c): no review agent per batch. Each replayed commit still passes gate (a) and the tests it touches before it is pushed, and the slow packages still run whole on every pushed batch in a separate checkout, with failures fixed forward.
-  Rationale: the owner's choice, to speed the replay up and cut its cost; reviews took about 40% of the tokens and their findings about a third of the writer's commits.
+- Decision (2026-12-03, owner): keep the independent per-batch review of gate (c), run on Claude Opus 5.5 at high effort like the writer. A brief decision earlier the same day to drop it was withdrawn before it took effect.
   Date/Author: 2026-12-03, agent with the owner.
-
 
 ## Outcomes & Retrospective
 
