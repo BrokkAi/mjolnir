@@ -430,7 +430,7 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 	// an entry before the link, so that explicitly unaccepted installation
 	// retries with fresh bytes.
 	command := func(mode string) core.CommandSpec {
-		return script(core.SshTrafficClassBulk, locator, linkSharedWorkerScript,
+		return script(core.SshTrafficClassControl, locator, linkSharedWorkerScript,
 			[]string{cached, temporary, destination, digest, mode}, "link shared Mjolnir worker into session")
 	}
 	publish := false
@@ -587,7 +587,7 @@ func ensurePublished(executor core.CommandExecutor, locator *core.TargetsTargetL
 			core.NewCommandStep("discard private worker store upload",
 				[]string{"rm", "-rf", "--", upload}).BestEffortCleanup(),
 		}
-		command := core.LocatorCommand(core.SshTrafficClassBulk, locator, core.StepScript(steps)).
+		command := core.LocatorCommand(core.SshTrafficClassControl, locator, core.StepScript(steps)).
 			WithPurpose("publish shared Mjolnir worker")
 		// A failed or disconnected batch may not have reached its EXIT trap.
 		// Retry its idempotent discard through the executor's cleanup path.

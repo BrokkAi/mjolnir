@@ -183,7 +183,11 @@ func scpCommand(ssh *SshTarget, args []string) CommandSpec {
 // its last channel closes. The master is an `ssh` process that outlives the
 // daemon by this long, so it is kept short enough to be unsurprising and
 // long enough to cover a whole provision.
-const controlPersist = "60"
+//
+// A 14.5-hour EC2 daemon audit measured 151 Bulk master reopens per host,
+// with 230–277 s median inter-burst gaps. 600 s spans normal intervals;
+// masterKeepalive (15 s × 4 = 60 s) still cleans up dead hosts.
+const controlPersist = "600"
 
 // masterKeepalive is the master's `ServerAliveInterval` seconds and
 // `ServerAliveCountMax`: a host silent for a minute is gone. Patient enough
