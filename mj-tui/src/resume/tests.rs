@@ -884,10 +884,16 @@ fn enter_in_the_search_box_opens_the_live_match() {
     open_resume_dialog(&mut dashboard, 1, Vec::new());
     drawn(&mut dashboard, 120, 40);
 
+    dashboard.resume_build_auto = false;
     dashboard.handle_key(key(KeyCode::Char('/')));
-    for character in "mast".chars() {
+    dashboard.handle_key(key(KeyCode::Char('m')));
+    assert!(dashboard.selected_resume_row().is_none());
+    dashboard.handle_key(key(KeyCode::Enter));
+    assert!(matches!(dashboard.mode, Mode::ResumeDialog(_)));
+    for character in "ast".chars() {
         dashboard.handle_key(key(KeyCode::Char(character)));
     }
+    dashboard.finish_resume_rows_for_test();
     assert_eq!(titles(&rows(&dashboard)), ["Raise the mast"]);
     drawn(&mut dashboard, 120, 40);
     dashboard.handle_key(key(KeyCode::Enter));
@@ -904,7 +910,11 @@ fn enter_in_the_search_box_opens_the_live_match() {
 #[test]
 fn an_index_answer_leaves_the_focused_control_unchanged() {
     let mut dashboard = dashboard_with_session(running_session());
+    dashboard.resume_build_auto = false;
     open_resume_dialog(&mut dashboard, 1, Vec::new());
+    drawn(&mut dashboard, 120, 40);
+    dashboard.finish_resume_rows_for_test();
+    assert_eq!(dialog_focus(&dashboard), ResumeFocus::Sessions);
     let Mode::ResumeDialog(dialog) = &dashboard.mode else {
         panic!("expected the resume dialog");
     };
@@ -1895,6 +1905,21 @@ fn the_live_tab_shows_each_sessions_last_activity() {
         .find(|row| row.key == ResumeRowKey::Live(session_id.clone()))
         .expect("the session is listed");
     assert_eq!(row.last_activity_ms, active);
+
+    let mut projection = crate::test_support::materialized_session_for(&session_id, Vec::new());
+    projection.last_activity_at_ms = Some(active + 60_000);
+    dashboard.apply_prepared_materialized_session(
+        crate::ingest::PreparedMaterializedSessionDetail::from_materialized(
+            projection,
+            0,
+            Default::default(),
+        ),
+    );
+    let updated = rows(&dashboard)
+        .into_iter()
+        .find(|row| row.key == ResumeRowKey::Live(session_id.clone()))
+        .expect("the session remains listed");
+    assert_eq!(updated.last_activity_ms, active + 60_000);
 }
 
 /// The arrows go on walking the strip after landing on a tab with nothing in
@@ -2110,7 +2135,6 @@ fn batched_scan_updates_keep_selection_on_the_same_session() {
         vec![codex_profile(vec![native("old", "Older", 1)])],
     );
     switch_to_import(&mut dashboard);
-    dashboard.begin_resume_rows_batch();
     dashboard.apply_resume_profile(
         1,
         codex_profile(vec![native("old", "Older", 1), native("new", "Newer", 2)]),
@@ -2123,7 +2147,6 @@ fn batched_scan_updates_keep_selection_on_the_same_session() {
             native("newest", "Newest", 3),
         ]),
     );
-    dashboard.end_resume_rows_batch();
     let dialog = resume_dialog(&dashboard.mode).unwrap();
     assert_eq!(
         dialog.selected,
@@ -2131,6 +2154,47 @@ fn batched_scan_updates_keep_selection_on_the_same_session() {
     );
     assert_eq!(dialog.row_index, 2);
     assert_eq!(titles(&rows(&dashboard)), ["Newest", "Newer", "Older"]);
+}
+
+#[test]
+fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
+    let mut dashboard = DashboardState::new(config(), state_with(Vec::new()), BTreeMap::new());
+    open_resume_dialog(
+        &mut dashboard,
+        1,
+        vec![codex_profile(vec![native("old", "Older", 1)])],
+    );
+    switch_to_import(&mut dashboard);
+    dashboard.resume_build_auto = false;
+    dashboard.rebuild_resume_rows();
+    let older = dashboard.take_resume_rows_build().unwrap();
+    let older_generation = older.generation;
+    dashboard.apply_resume_profile(
+        1,
+        codex_profile(vec![native("old", "Older", 1), native("new", "Newer", 2)]),
+    );
+    // Multiple feed changes while the builder runs must not starve its answer.
+    dashboard.resume_rows.clear();
+    dashboard.rebuild_resume_rows();
+    dashboard.rebuild_resume_rows();
+    let old_answer = older.build();
+    dashboard.apply_resume_rows_build(older_generation, Ok(old_answer.clone()));
+    assert_eq!(titles(&rows(&dashboard)), ["Older"]);
+    assert!(dashboard.resume_build_dirty);
+    let newer = dashboard.take_resume_rows_build().unwrap();
+    let newer_generation = newer.generation;
+    // A duplicate older completion cannot clear the newer in-flight request.
+    dashboard.apply_resume_rows_build(older_generation, Err("late".into()));
+    assert_eq!(dashboard.resume_build_in_flight, Some(newer_generation));
+    dashboard.apply_resume_rows_build(newer_generation, Ok(newer.build()));
+    dashboard.apply_resume_rows_build(older_generation, Ok(old_answer));
+    let dialog = resume_dialog(&dashboard.mode).unwrap();
+    assert_eq!(
+        dialog.selected,
+        Some(ResumeRowKey::Native(HarnessKind::Codex, "old".into()))
+    );
+    assert_eq!(dialog.row_index, 1);
+    assert_eq!(titles(&rows(&dashboard)), ["Newer", "Older"]);
 }
 
 #[test]
@@ -2516,7 +2580,7 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
         built += build_resume_rows(
             &dashboard.config,
             &dashboard.state,
-            &dialog,
+            &ResumeRowsQuery::from(&dialog),
             &dashboard.checkpoint_archive_sizes,
         )
         .0
@@ -2545,6 +2609,54 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
         rebuild / ROUNDS as u32,
         keypresses,
         keypresses / ROUNDS as u32,
+    );
+    dashboard.handle_key(key(KeyCode::Char('/')));
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        dashboard.handle_key(key(KeyCode::Char('x')));
+    }
+    println!(
+        "synchronous real-builder typed key {:?}",
+        started.elapsed() / ROUNDS as u32
+    );
+    dashboard.resume_build_auto = false;
+    if let Mode::ResumeDialog(dialog) = &mut dashboard.mode {
+        dialog.search.clear();
+    }
+    dashboard.rebuild_resume_rows();
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    let previous_rows = dashboard.resume_rows.len();
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        dashboard.handle_key(key(KeyCode::Char('x')));
+    }
+    println!(
+        "loop typed key with {previous_rows} previous rows {:?}",
+        started.elapsed() / ROUNDS as u32
+    );
+    dashboard.rebuild_resume_rows();
+    let _ = &mut *dashboard.state;
+    let started = Instant::now();
+    let first = dashboard.take_resume_rows_build().unwrap();
+    println!("snapshot after fixture updates {:?}", started.elapsed());
+    dashboard.apply_resume_rows_build(first.generation, Ok(first.build()));
+    let mut snapshots = std::time::Duration::ZERO;
+    let mut loop_keys = std::time::Duration::ZERO;
+    for _ in 0..ROUNDS {
+        dashboard.rebuild_resume_rows();
+        let started = Instant::now();
+        let build = dashboard.take_resume_rows_build().unwrap();
+        snapshots += started.elapsed();
+        let started = Instant::now();
+        dashboard.handle_key(key(KeyCode::Char('x')));
+        loop_keys += started.elapsed();
+        dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    }
+    println!(
+        "snapshot per build {:?} loop per typed key {:?}",
+        snapshots / ROUNDS as u32,
+        loop_keys / ROUNDS as u32
     );
 }
 

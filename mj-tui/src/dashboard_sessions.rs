@@ -34,6 +34,83 @@ impl AttentionLevel {
     }
 }
 
+/// Admission facts shared by the Sessions pane and resume search.
+pub(crate) fn listed_top_level_session(
+    session: &SessionRecord,
+    workspace_id: &str,
+    is_subagent: bool,
+    verdict: mj_client::runtime_feed::SessionVerdict,
+    transition: Option<SessionTransitionKind>,
+    attention: impl FnOnce() -> AttentionLevel,
+) -> bool {
+    session.workspace_id == workspace_id
+        && !is_subagent
+        && (verdict.live_dashboard
+            || transition.is_some()
+            || (verdict.needs_person && attention().needs_person()))
+}
+
+pub(crate) fn openable_workspace_session(
+    session: &SessionRecord,
+    is_subagent: bool,
+    verdict: mj_client::runtime_feed::SessionVerdict,
+    transition: Option<SessionTransitionKind>,
+    attention: impl FnOnce() -> AttentionLevel,
+) -> bool {
+    transition.is_none()
+        && listed_top_level_session(
+            session,
+            &session.workspace_id,
+            is_subagent,
+            verdict,
+            transition,
+            attention,
+        )
+}
+
+pub(crate) fn matches_session_metadata(
+    session: &SessionRecord,
+    source: &ProjectSourceIdentity,
+    branch: &str,
+    query: &str,
+) -> bool {
+    [
+        session.listed_title().to_lowercase(),
+        branch.to_lowercase(),
+        session.id.to_lowercase(),
+        source.short.to_lowercase(),
+        source.full.to_lowercase(),
+        session.last_profile.to_lowercase(),
+        session.target_template_id.to_lowercase(),
+    ]
+    .iter()
+    .any(|field| field.contains(query))
+}
+
+pub(crate) fn session_project_source(
+    session: &SessionRecord,
+    state: &State,
+    config: &Config,
+    sources: &SnapshotMap<String, ProjectSourceIdentity>,
+) -> ProjectSourceIdentity {
+    let session = state.project_identity_session(session);
+    sources
+        .get(&session.id)
+        .cloned()
+        .unwrap_or_else(|| session.project_source(config))
+}
+
+pub(crate) fn session_search_branch<'a>(session: &'a SessionRecord, state: &'a State) -> &'a str {
+    match state.checkout(&session.id) {
+        Ok(mj_core::state::Checkout::ManagedWorktree { worktree, .. }) => {
+            Some(worktree.branch.as_str())
+        }
+        _ => None,
+    }
+    .or(session.launch_branch.as_deref())
+    .unwrap_or_default()
+}
+
 /// One session the attention queue would take a person to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttentionEntry {
@@ -314,8 +391,13 @@ impl DashboardState {
 
     /// The workspace rows Open can focus, shared with the cross-workspace count.
     pub(crate) fn is_openable_workspace_session(&self, session: &SessionRecord) -> bool {
-        self.is_listed_top_level_session(session, &session.workspace_id)
-            && self.transition_kind(&session.id).is_none()
+        openable_workspace_session(
+            session,
+            self.state.is_subagent_session(&session.id),
+            self.verdict(&session.id),
+            self.transition_kind(&session.id),
+            || self.attention_level(&session.id),
+        )
     }
 
     /// Matching workspace sessions not already shown by the Sessions pane.
@@ -355,26 +437,8 @@ impl DashboardState {
     /// profile, target, or branch.
     pub(crate) fn session_matches_metadata(&self, session: &SessionRecord, query: &str) -> bool {
         let source = self.project_source(session);
-        let branch = match self.state.checkout(&session.id) {
-            Ok(mj_core::state::Checkout::ManagedWorktree { worktree, .. }) => {
-                Some(worktree.branch.as_str())
-            }
-            _ => None,
-        }
-        .or(session.launch_branch.as_deref())
-        .unwrap_or_default()
-        .to_lowercase();
-        [
-            session.listed_title().to_lowercase(),
-            branch,
-            session.id.to_lowercase(),
-            source.short.to_lowercase(),
-            source.full.to_lowercase(),
-            session.last_profile.to_lowercase(),
-            session.target_template_id.to_lowercase(),
-        ]
-        .iter()
-        .any(|field| field.contains(query))
+        let branch = session_search_branch(session, &self.state);
+        matches_session_metadata(session, &source, branch, query)
     }
 
     /// Where a filtered session sorts: name and branch matches, then user
@@ -630,12 +694,14 @@ impl DashboardState {
         session: &SessionRecord,
         workspace_id: &str,
     ) -> bool {
-        session.workspace_id == workspace_id
-            && !self.state.is_subagent_session(&session.id)
-            && (self.verdict(&session.id).live_dashboard
-                || self.transition_kind(&session.id).is_some()
-                || (self.verdict(&session.id).needs_person
-                    && self.attention_level(&session.id).needs_person()))
+        listed_top_level_session(
+            session,
+            workspace_id,
+            self.state.is_subagent_session(&session.id),
+            self.verdict(&session.id),
+            self.transition_kind(&session.id),
+            || self.attention_level(&session.id),
+        )
     }
 
     fn ordered_sessions_unfiltered(&self) -> Vec<&SessionRecord> {
@@ -726,11 +792,7 @@ impl DashboardState {
     }
 
     pub fn project_source(&self, session: &SessionRecord) -> ProjectSourceIdentity {
-        let session = self.state.project_identity_session(session);
-        self.project_sources
-            .get(&session.id)
-            .cloned()
-            .unwrap_or_else(|| session.project_source(&self.config))
+        session_project_source(session, &self.state, &self.config, &self.project_sources)
     }
 
     pub fn has_resolved_project_source(&self, session_id: &str) -> bool {
@@ -739,7 +801,10 @@ impl DashboardState {
 
     pub fn set_project_source(&mut self, session_id: &str, source: ProjectSourceIdentity) {
         if self.state.owns_environment(session_id) == Some(true) {
-            self.project_sources.insert(session_id.to_owned(), source);
+            if self.project_sources.get(session_id) != Some(&source) {
+                self.project_sources.insert(session_id.to_owned(), source);
+                self.rebuild_resume_rows();
+            }
             self.clamp_selections();
         }
     }

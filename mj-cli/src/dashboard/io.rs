@@ -39,6 +39,10 @@ use crate::pollers::{DashboardLifecycleFailure, DashboardLifecycleUpdate, Lifecy
 
 /// Everything the dashboard learns from a background job.
 pub(crate) enum DashboardIoUpdate {
+    ResumeRows {
+        generation: u64,
+        result: std::result::Result<mj_tui::ResumeRowsAnswer, String>,
+    },
     GuardianStats {
         generation: u64,
         result: std::result::Result<mj_core::guardian::GuardianStatsResponse, String>,
@@ -703,6 +707,7 @@ impl DashboardContext {
             return;
         }
         match update {
+            DashboardIoUpdate::ResumeRows { generation, result } => self.dashboard.apply_resume_rows_build(generation, result),
             DashboardIoUpdate::GuardianStats { generation, result } => self.dashboard.guardian_stats_finished(generation, result),
             DashboardIoUpdate::OperatorAway { away, revision, result } => {
                 self.dashboard.operator_away_request_finished(away, revision, result);
