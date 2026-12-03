@@ -359,19 +359,6 @@ func (m *PermissionMode) UnmarshalText(text []byte) error {
 	return serdeUnknownVariant(string(text), "guardian", "yolo")
 }
 
-// GuardianReviewer is who answers a harness's tool approvals on a target that
-// keeps configured approvals. See HarnessKind.Guardian.
-type GuardianReviewer int
-
-const (
-	// GuardianReviewerHarness is the harness's own reviewer (Codex's
-	// guardian, Claude's Auto mode, ...).
-	GuardianReviewerHarness GuardianReviewer = iota
-	// GuardianReviewerMjolnir: the Mjolnir worker reviews each permission
-	// request the harness sends.
-	GuardianReviewerMjolnir
-)
-
 // ClaudePermissionMode is the Claude Code permission mode a Claude profile's
 // sessions run in on targets that keep configured approvals (localhost,
 // guardian SSH). Unconstrained targets always run Claude in
@@ -1352,16 +1339,6 @@ func applyExecutionEnforcementEnvironment(enforcement ExecutionEnforcement, envi
 	if key, value, ok := enforcement.LaunchEnvironment(); ok {
 		environment[key] = value
 	}
-}
-
-// Guardian is whether the harness ships a native reviewer under configured
-// approvals. Kimi Code, OpenCode and DSH rely on Mjolnir's reviewer.
-func (k HarnessKind) Guardian() GuardianReviewer {
-	switch k {
-	case HarnessKindKimi, HarnessKindOpenCode, HarnessKindDsh:
-		return GuardianReviewerMjolnir
-	}
-	return GuardianReviewerHarness
 }
 
 // MjolnirGuardianReviews reports whether requests that reach Mjolnir are

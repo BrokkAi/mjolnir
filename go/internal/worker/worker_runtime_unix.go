@@ -439,9 +439,8 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	guard := relay.Lock()
-	state := guard.OperationalState()
+	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
 	guard.Unlock()
-	acceptedConfig := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	if err := setup.supervisorSpec.writeSpec(supervisorPath); err != nil {
 		return nil, err
@@ -1229,7 +1228,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	if checkpointOnly {
 		durableRelay, err = DurableRelayOpenForCheckpointWithInitialCommands(root, config.SessionID, core.PackageVersion, config.InitialCommands)
 	} else {
-		durableRelay, err = DurableRelayOpenForHarness(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands)
+		durableRelay, err = DurableRelayOpenForHarnessWithParkedMove(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands, config.ParkedMove)
 	}
 	if err != nil {
 		return err

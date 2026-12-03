@@ -72,7 +72,7 @@ func mailboxDeliveryStateWith(conn Queryer, sessionID, eventKey string) (Mailbox
 
 // clearMailboxWith records a /clear receipt. The receipt survives projection
 // rebuilds. Cleanup and its completion frontier commit together, so
-// historical replay cannot discard newer mail.
+// historical replay cannot discard newer mail or GitHub subscriptions.
 func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 	result, err := conn.Exec(`INSERT INTO mailbox_reset_frontiers(session_id, through_ordinal) VALUES (?1, ?2)
          ON CONFLICT(session_id) DO UPDATE SET through_ordinal=excluded.through_ordinal
@@ -85,6 +85,9 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		return err
 	}
 	if changed > 0 {
+		if err := clearGithubSubscriptionsWith(conn, sessionID); err != nil {
+			return err
+		}
 		if _, err := conn.Exec(`UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
              WHERE target_session_id=?1 AND accepted_at IS NULL`,
 			sessionID, core.FormatChronoRFC3339(time.Now()), MailboxClearedReason); err != nil {

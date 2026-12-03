@@ -426,6 +426,143 @@ func TestAWatchOutlivesItsCreatorWhileALiveSessionIsInterested(t *testing.T) {
 	}
 }
 
+func TestClearGithubSubscriptionsCommitsWithProjectionAndReplayPreservesNewerInterest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	for _, id := range []string{"cleared", "other"} {
+		record := session(id, "project")
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	name := func(text string) *string { return &text }
+	// Creator alone, shared creator, shared follower, last follower,
+	// and a follower of another session's item.
+	for _, item := range []struct {
+		number  int64
+		creator *string
+	}{
+		{1, name("cleared")},
+		{2, name("cleared")},
+		{3, nil},
+		{4, nil},
+		{5, name("other")},
+	} {
+		mailboxTestExec(t, connection, `INSERT INTO github_watch_items(owner, repo, number, creator_session_id, kind,
+                         title, url, created_at, timeline_at, review_comments_at, processed_at)
+                     VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', 'c', 'c', 'c')`, item.number, item.creator)
+		for _, sessionID := range []string{"cleared", "other"} {
+			if sessionID == "other" && (item.number == 1 || item.number == 4) {
+				continue
+			}
+			created := item.creator != nil && *item.creator == sessionID
+			mailboxTestExec(t, connection, `INSERT INTO github_watch_classifications(owner, repo, number, session_id,
+                             kind, title, url, created_at, interested, created)
+                         VALUES ('acme', 'repo', ?1, ?2, 'pull_request', 't', 'u', 'c', ?3, ?4)`,
+				item.number, sessionID, !created, created)
+		}
+	}
+	type subscription struct {
+		number    int64
+		sessionID string
+	}
+	subscriptions := func() []subscription {
+		rows, err := connection.Query(`SELECT number, session_id FROM github_watch_classifications
+                     WHERE interested=1 OR created=1 ORDER BY number, session_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var result []subscription
+		for rows.Next() {
+			var row subscription
+			if err := rows.Scan(&row.number, &row.sessionID); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	type watch struct {
+		number  int64
+		creator *string
+	}
+	watches := func() []watch {
+		rows, err := connection.Query("SELECT number, creator_session_id FROM github_watch_items ORDER BY number")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var result []watch
+		for rows.Next() {
+			var row watch
+			if err := rows.Scan(&row.number, &row.creator); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	beforeSubscriptions, beforeWatches := subscriptions(), watches()
+	if err := mailboxCompleteClear(path, true); err == nil {
+		t.Fatal("the injected failure must roll the clear back")
+	}
+	if got := subscriptions(); !reflect.DeepEqual(got, beforeSubscriptions) {
+		t.Fatalf("subscriptions after rollback: %#v", got)
+	}
+	if got := watches(); !reflect.DeepEqual(got, beforeWatches) {
+		t.Fatalf("watches after rollback: %#v", got)
+	}
+	if err := mailboxCompleteClear(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := subscriptions(), []subscription{{2, "other"}, {3, "other"}, {5, "other"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("subscriptions: %#v", got)
+	}
+	if got, want := watches(), []watch{{2, nil}, {3, nil}, {5, name("other")}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("watches: %#v", got)
+	}
+	// Retained receipts keep the next poll from classifying these items again.
+	var receipts int64
+	if err := connection.QueryRow("SELECT count(*) FROM github_watch_classifications WHERE session_id='cleared'").Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	if receipts != 5 {
+		t.Fatalf("receipts: %d", receipts)
+	}
+	mailboxTestExec(t, connection, `UPDATE github_watch_classifications SET interested=1
+                 WHERE session_id='cleared' AND number=5`)
+	newer := subscriptions()
+	empty := core.MaterializedSessionEmpty("cleared")
+	if err := SaveMaterializedSessionTo(path, &empty); err != nil {
+		t.Fatal(err)
+	}
+	if err := mailboxCompleteClear(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := subscriptions(); !reflect.DeepEqual(got, newer) {
+		t.Fatalf("replay must preserve newer interest: %#v", got)
+	}
+	if err := mailboxCompleteClear(path, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range subscriptions() {
+		if row.sessionID == "cleared" {
+			t.Fatalf("subscriptions still name the cleared session: %#v", subscriptions())
+		}
+	}
+}
+
 func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
 	for _, id := range []string{"cleared", "other"} {

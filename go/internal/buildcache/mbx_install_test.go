@@ -41,6 +41,27 @@ type fakeInstallExecutor struct {
 	commands     []core.CommandSpec
 	probeAnswers []core.CommandOutput
 	setupError   *string
+	sshInstall   bool
+	uploaded     []byte
+}
+
+// uploadingExecutor is the fake's executor with an upload that keeps what
+// it was sent.
+type uploadingExecutor struct {
+	*funcExecutor
+	fake *fakeInstallExecutor
+}
+
+func (e *uploadingExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	e.fake.mu.Lock()
+	defer e.fake.mu.Unlock()
+	e.fake.commands = append(e.fake.commands, *command)
+	e.fake.uploaded = append(e.fake.uploaded, data...)
+	return output(0, "", ""), nil
 }
 
 func fakeWithProbes(probes ...core.CommandOutput) *fakeInstallExecutor {
@@ -64,6 +85,23 @@ func (f *fakeInstallExecutor) executor() *funcExecutor {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.commands = append(f.commands, *command)
+		switch {
+		case f.sshInstall && command.Purpose == "discover the mbx installation host":
+			return core.CommandOutput{Status: 0, Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
+				{Name: "platform", Status: 0, Stdout: "Linux x86_64\n"},
+				{Name: "arch", Status: 0, Stdout: "x86_64\n"},
+				{Name: "home", Status: 0, Stdout: "/home/build\n/home/build/.local/share/mbx/bin\n"},
+				{Name: "native", Status: 1},
+			}), Stderr: []byte{}}, nil
+		case f.sshInstall && command.Purpose == "publish and configure the pinned mbx binary":
+			version := "/home/build/.local/bin/mbx\nmbx " + MbxVersion + "\n"
+			return core.CommandOutput{Status: 0, Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
+				{Name: "publish", Status: 0},
+				{Name: "setup", Status: 0},
+				{Name: "profile", Status: 0, Stdout: "changed\n~/.profile\nposix\n/home/build/.local/share/mbx/bin\n"},
+				{Name: "native", Status: 0, Stdout: version},
+			}), Stderr: []byte{}}, nil
+		}
 		switch command.Purpose {
 		case "detect build cache host platform":
 			return output(0, "Linux x86_64\n", ""), nil
@@ -88,6 +126,54 @@ func (f *fakeInstallExecutor) executor() *funcExecutor {
 		}
 		return output(0, "", ""), nil
 	}}
+}
+
+func TestSshInstallPreservesPosixPathsInDiscoveryUploadAndPublication(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "mbx")
+	payload := slices.Repeat([]byte("x"), 128*1024)
+	if err := os.WriteFile(binary, payload, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeInstallExecutor{sshInstall: true}
+
+	result, err := installMbxWith(sshMachine(), &uploadingExecutor{funcExecutor: fake.executor(), fake: fake}, nil,
+		func(string) (string, error) { return binary, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.Program != "/home/build/.local/bin/mbx" {
+		t.Fatalf("program %q", result.Program)
+	}
+	if result.Kind != MbxInstallKindInstall {
+		t.Fatalf("kind %v", result.Kind)
+	}
+	if result.ProfileFile != "~/.profile" {
+		t.Fatalf("profile %q", result.ProfileFile)
+	}
+	fake.mu.Lock()
+	uploaded := slices.Clone(fake.uploaded)
+	fake.mu.Unlock()
+	if !slices.Equal(uploaded, payload) {
+		t.Fatalf("uploaded %d bytes, want %d", len(uploaded), len(payload))
+	}
+	commands := fake.recorded()
+	if len(commands) != 3 {
+		t.Fatalf("%d commands", len(commands))
+	}
+	if !commands[1].SSHGzipStdin {
+		t.Fatal("the upload is not compressed")
+	}
+	upload := commands[1].Args[len(commands[1].Args)-1]
+	if !strings.Contains(upload, "/home/build/.local/bin/.mbx.mjolnir-") {
+		t.Fatalf("upload %q", upload)
+	}
+	publish := commands[2].Args[len(commands[2].Args)-1]
+	for _, path := range []string{"/home/build/.local/bin/mbx", "/home/build/.mbx.lock", "/home/build/.local/share/mbx/bin"} {
+		if !strings.Contains(publish, path) {
+			t.Fatalf("publish lacks %s: %q", path, publish)
+		}
+	}
 }
 
 func localMachine() core.Machine { return core.MachineLocal{} }

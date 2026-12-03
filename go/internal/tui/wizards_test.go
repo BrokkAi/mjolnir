@@ -5815,11 +5815,7 @@ func newSessionWizardKeepsItsFrameAcrossSteps(t *testing.T) {
 	}
 }
 
-// reviewWarnsOnceAndOffersASandboxedTarget: an agent using the Mjolnir
-// guardian on a raw machine is warned about once, at the review, with the
-// sandboxed target one press away; without one the warning says what is
-// missing instead.
-func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
+func newReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	build := func(withPodman bool) *DashboardState {
 		configuration := config()
 		configuration.Profiles = map[string]core.HarnessProfile{"kimi-1": wzKimiProfile()}
@@ -5846,41 +5842,16 @@ func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 
-	without := build(false)
-	screen := draw(without)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "No compatible sandbox is available")
-
-	with := build(true)
-	screen = draw(with)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "Use podman instead (sandboxed)")
-	// Activating the offer returns to the target step with the sandbox
-	// chosen.
-	wzClick(with, point(strings.Split(screen, "\n"), "Use podman instead"))
-	screen = draw(with)
-	if !strings.Contains(screen, "TARGET") || !strings.Contains(screen, "STATUS") {
-		t.Fatalf("the offer opens the target step:\n%s", screen)
-	}
-	wizard := newWizard(with)
-	if wizard.step != WizardStepTarget {
-		t.Fatalf("step %v, want Target", wizard.step)
-	}
-	if wizard.target == "localhost" {
-		t.Fatal("the sandbox is chosen")
+	for _, withPodman := range []bool{false, true} {
+		screen := draw(build(withPodman))
+		wzContains(t, screen, "kimi-1")
+		if strings.Contains(screen, "sandbox") || strings.Contains(screen, "runs directly on the host") {
+			t.Fatalf("a raw host is not warned about:\n%s", screen)
+		}
 	}
 }
 
-// Hard-won: 01a64d2e8: trimming blank lines could remove the sandbox button row.
-// resumeReviewKeepsTheSandboxButtonAsItsLastRow: resuming on a bare target
-// an agent using the Mjolnir guardian: the review carries the sandbox
-// button, and no worktree, sub-agent or attachment control follows it, so
-// its row is the last control row.
-func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
+func resumeReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	session := stoppedSession()
 	session.TargetTemplateID = "localhost"
 	session.ProjectDirectory = wzPtr("/work/project")
@@ -5902,13 +5873,16 @@ func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
 	wizard.targetStepSkipped = false
 	wizard.step = WizardStepReview
 	review := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
-	wzContains(t, review, "sandboxed")
+	wzContains(t, review, "kimi-1")
+	if strings.Contains(review, "sandbox") {
+		t.Fatalf("a raw host is not warned about:\n%s", review)
+	}
 }
 
 func TestGoldenWizardTargetStep(t *testing.T) {
 	wzCaptureGolden(t, "wizard-target-step", []wzScenario{
-		{"review_warns_once_and_offers_a_sandboxed_target", reviewWarnsOnceAndOffersASandboxedTarget},
-		{"resume_review_keeps_the_sandbox_button_as_its_last_row", resumeReviewKeepsTheSandboxButtonAsItsLastRow},
+		{"new_review_allows_mjolnir_guardian_on_raw_hosts", newReviewAllowsMjolnirGuardianOnRawHosts},
+		{"resume_review_allows_mjolnir_guardian_on_raw_hosts", resumeReviewAllowsMjolnirGuardianOnRawHosts},
 		{"new_session_wizard_keeps_its_frame_across_steps", newSessionWizardKeepsItsFrameAcrossSteps},
 		{"new_session_prefers_interactive_choices_over_newer_unattended_sessions", newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions},
 		{"new_session_skips_the_target_step_when_only_one_target_is_offered", newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered},
@@ -6433,5 +6407,89 @@ func TestNewSessionLikeWaitsForTheGitIdentityCheck(t *testing.T) {
 	}, nil)
 	if _, ok := dashboard.TakeGitIdentityFollowup().(DashboardActionCreateSession); !ok {
 		t.Fatal("the copied launch runs once the identity is known")
+	}
+}
+
+func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
+	for _, orchestrator := range []bool{false, true} {
+		session := runningSession()
+		session.TargetTemplateID = "localhost"
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false}
+		session.AdditionalMounts = []core.AdditionalMount{{
+			Source:      "/shared",
+			Destination: "/shared",
+			Access:      core.MountAccessRo,
+		}}
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+		mounts := slices.Clone(session.AdditionalMounts)
+		resources := session.ResourceAllocation
+		dashboard := dashboardWithSession(session)
+		dashboard.config.Set(standardLocalTargetsConfig())
+		configuration := dashboard.config.Mut()
+		configuration.Subagents.Primary = append(configuration.Subagents.Primary, core.SubagentChoice{Model: "claude-sonnet"})
+		configuration.Subagents.Straightforward = slices.Clone(configuration.Subagents.Primary)
+		relation := wzWorkerRelation(&session, "parent")
+		relation.Orchestrator = orchestrator
+		state := *dashboard.state.Get()
+		state.Subagents.Insert(session.ID, relation)
+		dashboard.SetState(state)
+		configuration = dashboard.config.Mut()
+		configuration.DisabledTargets = map[string]struct{}{}
+		for id := range configuration.Targets {
+			configuration.DisabledTargets[id] = struct{}{}
+		}
+		if offered := dashboard.offeredTargetIndices(); len(offered) != 0 {
+			t.Fatalf("offered targets %v", offered)
+		}
+		state = *dashboard.state.Get()
+		state.EnvironmentOwners.Insert(session.ID, "parent")
+		dashboard.SetState(state)
+		dashboard.FocusSessions()
+		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+		if target := nthKey(dashboard.config.Get().Targets, resumeWizard(dashboard).target); target != "localhost" {
+			t.Fatalf("orchestrator %v: target %q", orchestrator, target)
+		}
+		move, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionMoveSession)
+		if !ok {
+			t.Fatal("subagent Move prepares directly from Profile")
+		}
+		if move.TargetTemplateID != "localhost" {
+			t.Fatalf("target %q", move.TargetTemplateID)
+		}
+		if !wzEqual(move.AdditionalMounts, mounts) {
+			t.Fatalf("mounts %#v", move.AdditionalMounts)
+		}
+		if !wzEqual(move.ResourceAllocation, resources) {
+			t.Fatalf("allocation %s", wzDebugAllocation(move.ResourceAllocation))
+		}
+		if move.ClearResourceAllocation {
+			t.Fatal("a sub-agent Move must keep its resources")
+		}
+		dashboard.takeSubagentDiscovery()
+		wizard := resumeWizard(dashboard)
+		if wizard.subagents.orchestratorsAvailable() {
+			t.Fatal("a sub-agent cannot add another orchestrator level")
+		}
+		if wizard.step != WizardStepReview {
+			t.Fatalf("step %v", wizard.step)
+		}
+		if !wizard.targetStepSkipped {
+			t.Fatal("the target step is skipped")
+		}
+		if got := wizard.subagentChoiceApplies(dashboard); got != orchestrator {
+			t.Fatalf("subagent choice applies = %v, want %v", got, orchestrator)
+		}
+		if !orchestrator {
+			if move.Subagents != nil {
+				t.Fatalf("subagents %#v", *move.Subagents)
+			}
+			if move.Oracle != nil {
+				t.Fatalf("oracle %v", *move.Oracle)
+			}
+		}
+		pressBack(t, dashboard)
+		if step := resumeWizard(dashboard).step; step != WizardStepProfile {
+			t.Fatalf("step after back %v", step)
+		}
 	}
 }

@@ -360,8 +360,14 @@ func (d *DashboardState) beginMove() DashboardAction {
 	}
 	session := *selected
 	d.wantAvailabilityCheck()
+	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
+	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)
 	compatible := d.compatibleProfiles(session.ID)
-	if len(compatible) == 0 || len(d.offeredTargetIndices()) == 0 {
+	noTarget := len(d.offeredTargetIndices()) == 0
+	if isSubagent {
+		noTarget = lockedTarget < 0
+	}
+	if len(compatible) == 0 || noTarget {
 		notice, ok := d.missingProfilesNotice()
 		if !ok {
 			notice = "Move needs a profile and a target template."
@@ -372,7 +378,12 @@ func (d *DashboardState) beginMove() DashboardAction {
 	profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool {
 		return candidate.ID == session.LastProfile
 	}), 0)
-	target := d.offeredTargetIndexOrFirst(session.TargetTemplateID)
+	var target int
+	if isSubagent {
+		target = lockedTarget
+	} else {
+		target = d.offeredTargetIndexOrFirst(session.TargetTemplateID)
+	}
 	var policy core.SubagentPolicy
 	if session.Subagents != nil {
 		policy = *session.Subagents
@@ -441,6 +452,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		d.SetFailureNotice(fmt.Sprintf("Move target %s is no longer configured.", targetID))
 		return
 	}
+	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
 	var policy core.SubagentPolicy
 	switch {
 	case operation.Selection.Subagents != nil:
@@ -450,12 +462,12 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	}
 	delegation := newSubagentDraft(policy)
 	mounts := session.AdditionalMounts
-	if operation.Selection.AdditionalMounts != nil {
+	if !isSubagent && operation.Selection.AdditionalMounts != nil {
 		mounts = *operation.Selection.AdditionalMounts
 	}
-	allocation := operation.Selection.ResourceAllocation
-	if allocation == nil {
-		allocation = session.ResourceAllocation
+	allocation := session.ResourceAllocation
+	if !isSubagent && operation.Selection.ResourceAllocation != nil {
+		allocation = operation.Selection.ResourceAllocation
 	}
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {

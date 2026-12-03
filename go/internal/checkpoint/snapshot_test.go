@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2306,9 +2307,11 @@ func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *te
 	}
 	for _, symlinkDotMj := range []bool{false, true} {
 		repo := newSnapRepo(t)
-		outside := filepath.Join(repo.temp, "outside-target")
+		// Git reports canonical worktree paths, including macOS /private/var.
+		fixtureRoot := snapMust(filepath.EvalSymlinks(repo.temp))
+		outside := filepath.Join(fixtureRoot, "outside-target")
 		snapMustDo(os.Mkdir(outside, 0o777))
-		external := filepath.Join(repo.temp, "external/lane")
+		external := filepath.Join(fixtureRoot, "external/lane")
 		snapMustDo(os.MkdirAll(filepath.Dir(external), 0o777))
 		snapGit(repo.checkout, "worktree", "add", "--detach", external, "HEAD")
 		if symlinkDotMj {
@@ -2336,13 +2339,36 @@ func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *te
 	}
 }
 
+// nonUTF8Index answers `git ls-files -v -z` with one hidden entry whose
+// name is not UTF-8.
+type nonUTF8Index struct{ t *testing.T }
+
+func (r nonUTF8Index) Run(_ string, command *GitCommand) (GitOutput, error) {
+	if !slices.Equal(command.Arguments, []string{"ls-files", "-v", "-z"}) {
+		r.t.Errorf("unexpected git %q", command.Arguments)
+	}
+	return GitOutput{Status: 0, Stdout: []byte("S non-utf8-\xff\x00"), Stderr: []byte{}}, nil
+}
+
 func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("raw path bytes are a Unix property")
 	}
+	listed := snapMust(HiddenTrackedPaths(nonUTF8Index{t}, "/"))
+	if len(listed) != 1 || listed[0] != "non-utf8-\xff" {
+		t.Fatalf("%q", listed)
+	}
+
 	repo := newSnapRepo(t)
 	name := "non-utf8-\xff"
-	snapMustDo(os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644))
+	if err := os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644); errors.Is(err, syscall.EILSEQ) {
+		// Some filesystems require valid UTF-8 names. Still exercise
+		// remediation with a real Unicode path after checking raw Git bytes.
+		name = "unicode-資料"
+		snapMustDo(os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644))
+	} else if err != nil {
+		t.Fatalf("create non-UTF-8 fixture: %v", err)
+	}
 	snapGit(repo.checkout, "add", name)
 	snapGit(repo.checkout, "commit", "-m", "non utf8")
 	snapGit(repo.checkout, "update-index", "--skip-worktree", "--", name)
@@ -2362,6 +2388,8 @@ func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 
 func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
 	root := newSnapRepo(t)
+	fixtureRoot := snapMust(filepath.EvalSymlinks(root.temp))
+	checkoutRoot := snapMust(filepath.EvalSymlinks(root.checkout))
 	module := newSnapRepo(t)
 	sub := addSubmodule(root, module)
 	inside := filepath.Join(root.checkout, ".mj/worktrees/inside")
@@ -2376,9 +2404,9 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 		snapGit(checkout, "update-index", "--assume-unchanged", "--", "another")
 	}
 	external := []string{
-		filepath.Join(root.temp, "a/lane"),
-		filepath.Join(root.temp, "b/lane"),
-		filepath.Join(root.temp, "locked"),
+		filepath.Join(fixtureRoot, "a/lane"),
+		filepath.Join(fixtureRoot, "b/lane"),
+		filepath.Join(fixtureRoot, "locked"),
 	}
 	for _, path := range external {
 		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o777))
@@ -2394,7 +2422,7 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 		t.Fatal("two worktrees moved to one place")
 	}
 	for _, tree := range fixed.MovedWorktrees {
-		if _, inside := snapshotStripPrefix(tree.To, filepath.Join(root.checkout, ".mj/worktrees")); !inside {
+		if _, inside := snapshotStripPrefix(tree.To, filepath.Join(checkoutRoot, ".mj/worktrees")); !inside {
 			t.Fatalf("%s moved outside the clone", tree.To)
 		}
 		if _, err := os.Stat(filepath.Join(tree.To, "file")); err != nil {

@@ -235,7 +235,8 @@ func TestVertexFindsTheHostsApplicationDefaultCredentialsAndAPIKeyProfilesGetNon
 
 	inherited := claudeInheritedEnvironment(host, vertex)
 
-	if want := core.Join(gcloud, "application_default_credentials.json"); inherited["GOOGLE_APPLICATION_CREDENTIALS"] != want {
+	// Compared as paths, as Rust's Path equality compares components.
+	if want := filepath.Join(gcloud, "application_default_credentials.json"); filepath.Clean(inherited["GOOGLE_APPLICATION_CREDENTIALS"]) != want {
 		t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS %q, want %q", inherited["GOOGLE_APPLICATION_CREDENTIALS"], want)
 	}
 	if inherited["CLOUD_ML_REGION"] != "us-east5" {
@@ -367,6 +368,7 @@ func TestBedrockSSOTokensAreCopiedIntoTheSandboxAndTheHostsCacheIsLeftAlone(t *t
 }
 
 func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T) {
+	absolute := filepath.Join(os.TempDir(), "already", "absolute.json")
 	backend := newClaudePrintCompactionBackend(context.Background(), "/pinned/claude", map[string]string{}, map[string]string{}, nil, nil)
 	candidate := claudeCandidate{
 		profileID: "profile",
@@ -374,7 +376,7 @@ func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T)
 			"CLAUDE_CODE_USE_BEDROCK":        "1",
 			"AWS_SHARED_CREDENTIALS_FILE":    "relative/credentials",
 			"CLOUDSDK_CONFIG":                "relative/gcloud",
-			"GOOGLE_APPLICATION_CREDENTIALS": "/already/absolute.json",
+			"GOOGLE_APPLICATION_CREDENTIALS": absolute,
 		},
 		auth:        claudeAuthEnvironment,
 		chooseModel: true,
@@ -388,10 +390,10 @@ func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T)
 			t.Fatalf("%s = %q", name, environment[name])
 		}
 	}
-	if !strings.HasSuffix(environment["AWS_SHARED_CREDENTIALS_FILE"], "relative/credentials") {
+	if !strings.HasSuffix(environment["AWS_SHARED_CREDENTIALS_FILE"], string(filepath.Separator)+filepath.Join("relative", "credentials")) {
 		t.Fatalf("AWS_SHARED_CREDENTIALS_FILE %q", environment["AWS_SHARED_CREDENTIALS_FILE"])
 	}
-	if environment["GOOGLE_APPLICATION_CREDENTIALS"] != "/already/absolute.json" {
+	if environment["GOOGLE_APPLICATION_CREDENTIALS"] != absolute {
 		t.Fatalf("GOOGLE_APPLICATION_CREDENTIALS %q", environment["GOOGLE_APPLICATION_CREDENTIALS"])
 	}
 }
@@ -399,7 +401,7 @@ func TestCloudCredentialPathsAreAbsoluteOnceTheCLIRunsInTheSandbox(t *testing.T)
 func TestAProfileCannotReplaceThePinnedCLIOrDropItsNodeFromPath(t *testing.T) {
 	managed := map[string]string{
 		"CLAUDE_CODE_EXECUTABLE": "/pinned/claude",
-		"PATH":                   "/pinned/node/bin:/usr/bin",
+		"PATH":                   strings.Join([]string{"/pinned/node/bin", "/usr/bin"}, string(os.PathListSeparator)),
 	}
 	candidate := claudeCandidate{
 		profileID: "profile",

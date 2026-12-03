@@ -218,11 +218,8 @@ func ParseBakedLabels(labels any) (*string, map[string]string) {
 	return node, harnesses
 }
 
-// emitEmbeddedFile writes bytes to dest in the image. Linux limits each exec
-// argument to 32 pages (MAX_ARG_STRLEN in include/uapi/linux/binfmts.h).
-// 48 KiB encodes to 64 KiB, leaving room for the shell program even with
-// 4 KiB pages. This chunks the transfer rather than limiting the file's
-// total size.
+// emitEmbeddedFile writes bytes to dest in the image, in chunks rather than
+// limiting the file's total size.
 func emitEmbeddedFile(text *strings.Builder, dest string, data []byte, mode string) {
 	parent := "."
 	if index := strings.LastIndex(dest, "/"); index > 0 {

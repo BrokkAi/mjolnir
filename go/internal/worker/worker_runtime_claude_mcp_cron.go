@@ -13,28 +13,21 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/adhocore/gronx"
 )
 
 // claudeMCPCronParse checks a strict five-field local-time cron expression
 // (croner with seconds and years disallowed).
-func claudeMCPCronParse(expression string) error {
+func claudeMCPCronParse(expression string) (*cronPattern, error) {
 	if len(strings.Fields(expression)) != 5 {
-		return errors.New("cron requires five fields")
+		return nil, errors.New("cron requires five fields")
 	}
-	if !gronx.New().IsValid(expression) {
-		return fmt.Errorf("invalid cron pattern: %s", expression)
-	}
-	return nil
+	return cronParse(expression)
 }
 
-// claudeMCPCronNext is croner's `find_next_occurrence(&Local::now(), false)`:
-// the first matching local minute strictly after now.
-func claudeMCPCronNext(expression string, after time.Time) (time.Time, error) {
-	if err := claudeMCPCronParse(expression); err != nil {
-		return time.Time{}, err
-	}
-	return gronx.NextTickAfter(expression, after.In(time.Local), false)
+// claudeMCPCronNext is croner's `find_next_occurrence(&Local::now(), false)`
+// with now = after.
+func claudeMCPCronNext(schedule *cronPattern, after time.Time) (time.Time, error) {
+	return schedule.findNextOccurrence(after, false, time.Local)
 }
 
 // claudeMCPJob is one session-scoped cron job; task stops its timer.
@@ -138,9 +131,11 @@ func claudeMCPCronArm(s *claudeMCPService, id string) context.CancelFunc {
 					return false, true
 				}
 				if !expired && job.Recurring {
-					if next, err := claudeMCPCronNext(job.Cron, time.Now()); err == nil {
-						job.NextFireAtMs = next.UnixMilli()
-						return false, false
+					if schedule, err := claudeMCPCronParse(job.Cron); err == nil {
+						if next, err := claudeMCPCronNext(schedule, time.Now()); err == nil {
+							job.NextFireAtMs = next.UnixMilli()
+							return false, false
+						}
 					}
 				}
 				delete(s.jobs, id)
@@ -172,14 +167,15 @@ func claudeMCPCronCreate(s *claudeMCPService, arguments any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := claudeMCPCronParse(cron); err != nil {
+	schedule, err := claudeMCPCronParse(cron)
+	if err != nil {
 		return nil, err
 	}
 	recurring, ok := claudeMCPBool(arguments, "recurring")
 	if !ok {
 		recurring = true
 	}
-	next, err := claudeMCPCronNext(cron, time.Now())
+	next, err := claudeMCPCronNext(schedule, time.Now())
 	if err != nil {
 		return nil, err
 	}

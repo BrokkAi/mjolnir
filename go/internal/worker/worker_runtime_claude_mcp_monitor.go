@@ -161,8 +161,10 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		{Key: "persistent", Value: timeout == 0},
 	}
 	s.monitors[taskID] = &claudeMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
+	s.supervisors.Add(1)
 	s.monitorsMu.Unlock()
 	go func() {
+		defer s.supervisors.Done()
 		// closeReads ends both pipe readers, as dropping Rust's read
 		// futures does.
 		var closeOnce sync.Once

@@ -1233,20 +1233,7 @@ var ReleaseContainerImage = ContainerImageRepository + ":latest"
 
 // DefaultSessionImage is the session image used when neither its project nor
 // target selects one.
-const DefaultSessionImage = "docker.io/library/buildpack-deps:noble"
-
-// LegacyDefaultContainerImage is the image name every configuration up to
-// legacyDefaultImageLastVersion wrote into a container target a user had
-// touched.
-//
-// Loading such a file replaces this literal with DefaultSessionImage, so an
-// upgraded install follows the current default session image instead of
-// pinning whatever was current when the file was written.
-const LegacyDefaultContainerImage = "ghcr.io/brokkai/mjolnir/agent-dev:latest"
-
-// legacyDefaultImageLastVersion is the last configuration version that wrote
-// the default image into a file.
-const legacyDefaultImageLastVersion = 14
+const DefaultSessionImage = "ghcr.io/brokkai/mjolnir/session-base:latest"
 
 // ContainerImageFor is the rule ReleaseContainerImage is resolved from.
 //
@@ -1256,21 +1243,6 @@ func ContainerImageFor(version string, release bool) string {
 		return ContainerImageRepository + ":" + version
 	}
 	return ContainerImageRepository + ":latest"
-}
-
-// migrateLegacyDefaultImage moves a container target still carrying the
-// historical default image onto defaultImage.
-//
-// A target the user customized -- any other image -- is left alone. Split from
-// configFromStored to exercise legacy config migration directly.
-func migrateLegacyDefaultImage(target *TargetTemplate, defaultImage string) {
-	container := (*target).Container()
-	if container == nil || container.Image != LegacyDefaultContainerImage {
-		return
-	}
-	updated := *container
-	updated.Image = defaultImage
-	*target = (*target).withContainer(updated)
 }
 
 // refuseUnreadKeys refuses a configuration file that carries keys no setting
@@ -2077,15 +2049,6 @@ func configFromStored(stored storedConfig) (Config, error) {
 			return Config{}, err
 		}
 		resolved[id] = target
-	}
-	// Up to version 14, a container target the user had touched carried the
-	// then-current default image in the file. Move that literal back onto the
-	// current session default; a customized image is left alone.
-	if stored.Version <= legacyDefaultImageLastVersion {
-		for id, target := range resolved {
-			migrateLegacyDefaultImage(&target, DefaultSessionImage)
-			resolved[id] = target
-		}
 	}
 	// Versions 1 through 23 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from

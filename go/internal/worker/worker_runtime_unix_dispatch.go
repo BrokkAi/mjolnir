@@ -1595,12 +1595,18 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventSessionStarted:
 		RecordStartupStep(relay.Root(), "acp-session-open")
-		return observe(core.RelayObservationSessionOpened{
+		if err := relay.BeginPendingParkedMove(); err != nil {
+			return err
+		}
+		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
 			NativeContinuityLost:          event.NativeContinuityLost,
 			ReplacedUnusedNativeSessionID: event.ReplacedUnusedNativeSessionID,
-		})
+		}); err != nil {
+			return err
+		}
+		return relay.CompletePendingParkedMove()
 	case core.RuntimeEventSessionConfigured:
 		return observe(core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions})
 	case core.RuntimeEventNativeSessionUsed:
@@ -2126,13 +2132,37 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	return nil
 }
 
+// parkedMoveDiscardNativeSessionID is the native identity a parked Move
+// launch discards, if any.
+func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
+	if config.ParkedMove == nil {
+		return nil
+	}
+	return config.ParkedMove.DiscardNativeSessionID
+}
+
+// acceptedConfigForBoot is the model settings the harness opens with: none
+// when the launch discards the recorded native identity and nothing else is
+// resumed, so a harness change does not carry the previous harness's model.
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
+		return core.AcceptedSessionConfig{}
+	}
+	state := relay.OperationalState()
+	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+}
+
 // selectResumeSession is which native thread this worker should try to
 // resume: always the identity the journal recorded last, if there is one.
 // The launch configuration can still name a thread this session already
 // replaced. ACP decides how to open that identity using
 // DurableRelay.nativeSessionHistory as evidence.
 func selectResumeSession(config *core.WorkerLaunchConfig, relay *DurableRelay) *string {
-	if recorded := relay.OperationalState().NativeSessionID; recorded != nil {
+	recorded := relay.OperationalState().NativeSessionID
+	if discarded := parkedMoveDiscardNativeSessionID(config); recorded != nil && discarded != nil && *recorded == *discarded {
+		return nil
+	}
+	if recorded != nil {
 		return recorded
 	}
 	if config.NativeSessionID != nil {

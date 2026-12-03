@@ -849,6 +849,9 @@ func (c *apiClient) usageReport(ctx context.Context, query *core.SessionUsageQue
 	if query.HourStartMs != nil {
 		request.withQuery([2]string{"hour_start_ms", strconv.FormatInt(*query.HourStartMs, 10)})
 	}
+	if query.HourStartsMs != nil {
+		request.withQuery([2]string{"hour_starts_ms", query.HourStartsMs.String()})
+	}
 	request.withQuery([2]string{"include_suspended", strconv.FormatBool(query.IncludeSuspended)}).
 		withTimeout(requestTimeout)
 	response, err := c.send(ctx, request)

@@ -77,6 +77,29 @@ func TestCreationOutputComesOnlyFromCallsRunningAtCreation(t *testing.T) {
 	if strings.Contains(output, "later") {
 		t.Fatalf("creation output includes later work: %q", output)
 	}
+	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
+             VALUES ('session-1', ?1, 5, 8000, 8000, ?2)`,
+		core.ContextBoundaryPrefix+"clear", `{"kind":"system","text":"Context cleared"}`); err != nil {
+		t.Fatal(err)
+	}
+	lines, err = loadGithubSessionCreationOutputFrom(path, "session-1", 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("late-discovered items must not claim creation from the discarded conversation: %q", lines)
+	}
+	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
+             VALUES ('session-1', 'fresh-tool', 6, 3000, 6000, ?1)`, tool("fresh", "new conversation output")); err != nil {
+		t.Fatal(err)
+	}
+	lines, err = loadGithubSessionCreationOutputFrom(path, "session-1", 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(lines, "\n"); got != "new conversation output\nexited 0" {
+		t.Fatalf("creation output = %q", got)
+	}
 }
 
 // Hard-won: b4476dc76: comments a session posted in turns the harness started on its own still came back to it.
@@ -173,6 +196,15 @@ func TestGithubHistorySnapshotRetainsCutoffMetadataAndRawCallOrder(t *testing.T)
 		t.Fatal(err)
 	}
 	defer connection.Close()
+	// Archived evidence must not affect either the rendered history or
+	// its cutoff counts, even if discovery happens after the clear.
+	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
+             VALUES ('session-1', 'archived', 1, 1000, 1000, ?1), ('session-1', ?2, 2, 1500, 1500, ?3)`,
+		`{"kind":"user","content":[{"type":"text","text":"discarded interest"}]}`,
+		core.ContextBoundaryPrefix+"clear",
+		`{"kind":"system","text":"Context cleared"}`); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		id               string
 		position         int64
@@ -187,7 +219,7 @@ func TestGithubHistorySnapshotRetainsCutoffMetadataAndRawCallOrder(t *testing.T)
 		{"notice", 5, 1000, 1000, `{"kind":"message","event":{"body":{"type":"new_github_item","number":42,"repo":"OWNER/REPO"}}}`},
 	} {
 		if _, err := connection.Exec("INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session-1',?1,?2,?3,?4,?5)",
-			row.id, row.position, row.created, row.changed, row.body); err != nil {
+			row.id, row.position+2, row.created, row.changed, row.body); err != nil {
 			t.Fatal(err)
 		}
 	}

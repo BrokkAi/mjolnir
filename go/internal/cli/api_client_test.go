@@ -160,6 +160,69 @@ func serveAPI(t *testing.T, versionHeader *string) (string, *seenRequests) {
 	return listening.URL, seen
 }
 
+// The client serializer and the server's Axum extractor share this query:
+// the client writes what serde_urlencoded writes, and the query decodes back
+// to the same value.
+func TestUsageReportQueryRoundTripsThroughHttpFormEncoding(t *testing.T) {
+	var raw atomic.Pointer[string]
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/usage/report", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.RawQuery
+		raw.Store(&query)
+		body, err := core.SerdeJSON(core.SessionUsageReport{CostUsdTicks: core.KnownCost(0)})
+		if err != nil {
+			t.Errorf("encode report: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	})
+	listening := httptest.NewServer(withVersion(pointer("1"), mux))
+	t.Cleanup(listening.Close)
+	client, err := newAPIClient(listening.URL, "secret-token")
+	check(t, err)
+	empty := core.NewUsageHours()
+	pair := core.NewUsageHours(0, 7_200_001)
+	for _, hours := range []struct {
+		set  *core.UsageHours
+		wire string
+	}{
+		{nil, "hour_start_ms=3600000&include_suspended=false"},
+		{&empty, "hour_start_ms=3600000&hour_starts_ms=&include_suspended=false"},
+		{&pair, "hour_start_ms=3600000&hour_starts_ms=0%2C7200001&include_suspended=false"},
+	} {
+		hour := int64(3_600_000)
+		query := core.SessionUsageQuery{HourStartMs: &hour, HourStartsMs: hours.set}
+		_, err := client.usageReport(t.Context(), &query)
+		check(t, err)
+		sent := raw.Load()
+		if sent == nil || *sent != hours.wire {
+			t.Fatalf("query %v, want %q", sent, hours.wire)
+		}
+		values, err := url.ParseQuery(*sent)
+		check(t, err)
+		var decoded core.SessionUsageQuery
+		if values.Has("profile") {
+			profile := values.Get("profile")
+			decoded.Profile = &profile
+		}
+		if values.Has("hour_start_ms") {
+			start, err := strconv.ParseInt(values.Get("hour_start_ms"), 10, 64)
+			check(t, err)
+			decoded.HourStartMs = &start
+		}
+		if values.Has("hour_starts_ms") {
+			starts, err := core.ParseUsageHours(values.Get("hour_starts_ms"))
+			check(t, err)
+			decoded.HourStartsMs = &starts
+		}
+		decoded.IncludeSuspended, err = strconv.ParseBool(values.Get("include_suspended"))
+		check(t, err)
+		if !reflect.DeepEqual(decoded, query) {
+			t.Fatalf("decoded %+v, want %+v", decoded, query)
+		}
+	}
+}
+
 func TestDiffMetadataRequestsEncodeTheRevisionAndPreserveResolvedCommits(t *testing.T) {
 	url, seen := serveAPI(t, pointer("1"))
 	client, err := newAPIClient(url, "secret-token")

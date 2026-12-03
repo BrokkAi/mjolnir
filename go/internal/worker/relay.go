@@ -362,8 +362,9 @@ type DurableRelay struct {
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
 	// from the journal: every bridge start records its own AgentInitialized.
-	sessionSetup   bool
-	checkpointOnly bool
+	sessionSetup      bool
+	checkpointOnly    bool
+	pendingParkedMove *core.ParkedMoveLaunch
 	// inPlaceHarnessRestartInFlight is the active in-place harness restart
 	// operation ID, serialized with the hold.
 	inPlaceHarnessRestartInFlight *string
@@ -777,13 +778,19 @@ func relaySortedSetInsert(values []string, value string) []string {
 // DurableRelayOpen is DurableRelay::open. The Unix worker is the only
 // production caller.
 func DurableRelayOpen(root, sessionID, relayVersion string) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil, nil)
 }
 
 // DurableRelayOpenForHarness opens a live relay with its harness delivery
 // mode established before restart recovery can settle interrupted turns.
 func DurableRelayOpenForHarness(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, nil)
+}
+
+// DurableRelayOpenForHarnessWithParkedMove defers queue promotion until the
+// destination session commits its Move prefix.
+func DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, parkedMove)
 }
 
 // DurableRelayOpenForCheckpoint opens existing durable state without
@@ -798,11 +805,11 @@ func DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVers
 	if info, err := os.Stat(filepath.Join(root, core.RelayStateFile)); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("checkpoint recovery requires existing relay state")
 	}
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, nil)
 }
 
 func durableRelayDiscardQueuedPromptsBeforeStart(root, sessionID, commandID string) error {
-	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil)
+	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -871,6 +878,12 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	// start, exactly as it does after a restart.
 	for key, value := range restored.AcceptedConfig {
 		snapshot.Config[key] = value
+	}
+	// The cut has settled or recovered the old dispatch. Its command
+	// attachment is local to that dispatch, not the seed.
+	snapshot.PendingPromptContext = nil
+	if restored.PendingPromptContext != nil {
+		snapshot.PendingPromptContext = &core.PendingPromptContext{Text: *restored.PendingPromptContext, AttachedCommandID: nil}
 	}
 	snapshot.RestoredNativeSessionUnused = restored.NativeSessionUnused
 	if evidence := restored.NativeUseEvidence; evidence != nil {
@@ -993,7 +1006,7 @@ func relayPromptText(command core.RelayCommand) (string, bool) {
 	return strings.Join(texts, "\n"), true
 }
 
-func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
+func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
 	if err := validateIdentifier(sessionID, "session ID"); err != nil {
 		return nil, err
 	}
@@ -1119,6 +1132,13 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if !checkpointOnly {
 		startupCommands = slices.Clone(initialCommands)
 	}
+	var pendingParkedMove *core.ParkedMoveLaunch
+	if parkedMove != nil {
+		if _, done := snapshot.HandledCommands["parked-move:"+parkedMove.OperationID]; !done {
+			pending := *parkedMove
+			pendingParkedMove = &pending
+		}
+	}
 	workerBuild := core.WorkerBuildID()
 	relay := &DurableRelay{
 		operatorAway:           &OperatorAway{},
@@ -1127,6 +1147,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		workerBuild:            &workerBuild,
 		harnessReadyMs:         new(atomic.Int64),
 		checkpointOnly:         checkpointOnly,
+		pendingParkedMove:      pendingParkedMove,
 		reviewerAdmissions:     map[uint64]string{},
 		initialCommands:        startupCommands,
 		steeringDeliveryMode:   steeringDeliveryMode,
@@ -2005,8 +2026,14 @@ func (r *DurableRelay) MarkNativeSessionUsed() error {
 		evidence.Usage == core.NativeSessionUseUsed {
 		return nil
 	}
+	oldEvidence := core.DeepClone(r.snapshot.NativeUseEvidence)
 	r.snapshot.NativeSessionUsed = true
 	r.snapshot.RecordNativeUse(core.NativeSessionUseUsed)
+	if !reflect.DeepEqual(r.snapshot.NativeUseEvidence, oldEvidence) {
+		if err := r.spoilCheckpointCut(); err != nil {
+			return err
+		}
+	}
 	return r.persistSnapshot()
 }
 

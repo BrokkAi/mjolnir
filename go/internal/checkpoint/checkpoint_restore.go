@@ -115,6 +115,10 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 		evidence := *canonical.NativeUseEvidence
 		seed.NativeUseEvidence = &evidence
 	}
+	if canonical.PendingPromptContext != nil {
+		context := *canonical.PendingPromptContext
+		seed.PendingPromptContext = &context
+	}
 	if err := seed.Validate(); err != nil {
 		return core.RestoredRelaySeed{}, err
 	}

@@ -103,14 +103,6 @@ func (s *TargetRuntimeSettings) IsYolo() bool {
 type ContainerSettings struct {
 	AdditionalMounts   []AdditionalMount         `json:"additional_mounts"`
 	ResourceAllocation SessionResourceAllocation `json:"resource_allocation"`
-	// DefaultImage is which image the container was created from, as far as
-	// upgrades care: non-nil to a non-nil string for the default image of
-	// the Mjolnir that created it, non-nil to nil for a configured image, and
-	// nil for a container recorded before Mjolnir tracked this. Old
-	// release-image strings remain readable. An explicit upgrade can use the
-	// retained agent-dev tag for sessions created on that default. This
-	// snapshot never authorizes container replacement.
-	DefaultImage **string `json:"default_image,omitempty"`
 }
 
 func (s ContainerSettings) MarshalJSON() ([]byte, error) {
@@ -126,35 +118,12 @@ func (s *ContainerSettings) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		*plain
 		ResourceAllocation stateUnionJSON[SessionResourceAllocation] `json:"resource_allocation"`
-		DefaultImage       json.RawMessage                           `json:"default_image"`
 	}{plain: (*plain)(s)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	s.ResourceAllocation = aux.ResourceAllocation.V
-	s.DefaultImage = nil
-	if aux.DefaultImage != nil {
-		image, err := recordedDefaultImage(aux.DefaultImage)
-		if err != nil {
-			return err
-		}
-		s.DefaultImage = image
-	}
 	return nil
-}
-
-// recordedDefaultImage: a present default_image, null included, is a
-// recorded answer; only a missing one is unknown.
-func recordedDefaultImage(raw json.RawMessage) (**string, error) {
-	var image *string
-	if string(bytes.TrimSpace(raw)) != "null" {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, err
-		}
-		image = &text
-	}
-	return &image, nil
 }
 
 // ContainerSettingsUpgradeSupported is a candidate for an explicit engine
@@ -172,59 +141,10 @@ func ContainerSettingsUpgradeSupported(session *SessionRecord) bool {
 }
 
 func ContainerSettingsRequested(session *SessionRecord) ContainerSettings {
-	settings := ContainerSettings{
+	return ContainerSettings{
 		AdditionalMounts:   slices.Clone(session.AdditionalMounts),
 		ResourceAllocation: session.ResourceAllocation,
 	}
-	// A container on the default image follows the default to the one this
-	// Mjolnir names; a configured image stays as it was.
-	if applied := containerSettingsAppliedTo(session); applied != nil && applied.DefaultImage != nil {
-		var image *string
-		if *applied.DefaultImage != nil {
-			family := defaultFamilyImage(**applied.DefaultImage)
-			image = &family
-		}
-		settings.DefaultImage = &image
-	}
-	return settings
-}
-
-// ContainerSettingsApplied is the snapshot to record for a container just
-// created from image.
-func ContainerSettingsApplied(session *SessionRecord, image string) ContainerSettings {
-	settings := ContainerSettingsRequested(session)
-	marker := ContainerSettingsDefaultMarker(image)
-	settings.DefaultImage = &marker
-	return settings
-}
-
-// ContainerSettingsDefaultMarker is the default_image marker for a container
-// running image: the image when it is the session default, nil for a
-// configured image.
-func ContainerSettingsDefaultMarker(image string) *string {
-	if image == DefaultSessionImage {
-		return &image
-	}
-	return nil
-}
-
-// ContainerSettingsUpgradeImage is the image an explicit upgrade replaces
-// this session's container with. Sessions created on the old default follow
-// the retained agent-dev tag when the target resolves to the session default,
-// preserving their user, home and tools.
-func ContainerSettingsUpgradeImage(session *SessionRecord, resolved string) string {
-	applied := containerSettingsAppliedTo(session)
-	if applied != nil && applied.DefaultImage != nil && *applied.DefaultImage != nil && resolved == DefaultSessionImage {
-		return defaultFamilyImage(**applied.DefaultImage)
-	}
-	return resolved
-}
-
-func containerSettingsAppliedTo(session *SessionRecord) *ContainerSettings {
-	if session.TargetRuntime == nil {
-		return nil
-	}
-	return session.TargetRuntime.ContainerSettings
 }
 
 func containerSettingsOwnsContainer(session *SessionRecord) bool {
@@ -403,13 +323,4 @@ func (s TargetRuntimeSettings) MarshalJSON() ([]byte, error) {
 		s.Environment = map[string]string{}
 	}
 	return json.Marshal(plain(s))
-}
-
-// defaultFamilyImage normalizes recorded defaults to the current session
-// default or the retained agent-dev tag.
-func defaultFamilyImage(recorded string) string {
-	if recorded == DefaultSessionImage {
-		return DefaultSessionImage
-	}
-	return LegacyDefaultContainerImage
 }

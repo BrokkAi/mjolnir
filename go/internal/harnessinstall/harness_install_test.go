@@ -32,6 +32,12 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// This package's tests choose the baked harness root themselves (Rust's
+// cfg(test) in baked_harness_store_root).
+func init() {
+	bakedHarnessRootForTests = true
+}
+
 // harnessTestExecutable installs body as an executable stand-in at path.
 func harnessTestExecutable(t *testing.T, path, body string) {
 	t.Helper()

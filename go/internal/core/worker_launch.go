@@ -248,6 +248,7 @@ func (m *WorkerRunMode) UnmarshalJSON(data []byte) error {
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {
+	ParkedMove                *ParkedMoveLaunch
 	AcceptedReloadOperationID *string
 	// CPUAccounting is chosen from the target locator, never from ambient
 	// container detection.
@@ -383,6 +384,7 @@ type WorkerLaunchConfig struct {
 }
 
 type workerLaunchConfigWireOut struct {
+	ParkedMove                *ParkedMoveLaunch          `json:"parked_move,omitempty"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
@@ -424,6 +426,7 @@ type workerLaunchConfigWireOut struct {
 
 func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 	out := workerLaunchConfigWireOut{
+		ParkedMove:                c.ParkedMove,
 		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
 		NoGithubCredentials:       c.NoGithubCredentials,
 		InitialCommands:           c.InitialCommands,
@@ -478,6 +481,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 }
 
 type workerLaunchConfigWireIn struct {
+	ParkedMove                *ParkedMoveLaunch          `json:"parked_move"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials"`
@@ -538,6 +542,9 @@ func workerLaunchPathList(raw json.RawMessage, field string) ([]string, error) {
 	for _, entry := range entries {
 		if bytes.Equal(bytes.TrimSpace(entry), []byte("null")) {
 			return nil, fmt.Errorf("invalid type: null in field `%s`, expected a path string", field)
+		}
+		if err := SerdeStringLiteralError(entry); err != nil {
+			return nil, fmt.Errorf("field `%s`: %w", field, err)
 		}
 		var path string
 		if err := json.Unmarshal(entry, &path); err != nil {
@@ -602,6 +609,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := WorkerLaunchConfig{
+		ParkedMove:                in.ParkedMove,
 		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
 		CPUAccounting:             CpuAccountingModeProcessTree,
 		NoGithubCredentials:       in.NoGithubCredentials,
@@ -663,6 +671,39 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		out.ObservePolicy = &struct{}{}
 	}
 	*c = out
+	return nil
+}
+
+// ParkedMoveLaunch is serialized with deny_unknown_fields.
+type ParkedMoveLaunch struct {
+	OperationID            string                `json:"operation_id"`
+	DiscardNativeSessionID *string               `json:"discard_native_session_id,omitempty"`
+	PromptContext          *string               `json:"prompt_context,omitempty"`
+	DiscardQueuedPrompts   bool                  `json:"discard_queued_prompts,omitempty"`
+	QuotaContinuation      *InitialWorkerCommand `json:"quota_continuation,omitempty"`
+}
+
+func (p *ParkedMoveLaunch) UnmarshalJSON(data []byte) error {
+	type wire ParkedMoveLaunch
+	structType := reflect.TypeFor[ParkedMoveLaunch]()
+	// serde refuses a repeated field, null for every field that is not an
+	// Option, and an unknown or differently cased member
+	// (deny_unknown_fields).
+	known, _ := transcriptFields(structType)
+	if _, err := serdeObjectMembers(data, known); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, structType, "operation_id"); err != nil {
+		return err
+	}
+	if err := workerLaunchRequireExactKeys(data, structType); err != nil {
+		return err
+	}
+	var decoded wire
+	if err := workerLaunchDecodeStrict(data, &decoded); err != nil {
+		return err
+	}
+	*p = ParkedMoveLaunch(decoded)
 	return nil
 }
 

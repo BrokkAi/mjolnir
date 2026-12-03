@@ -5,7 +5,9 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 )
 
@@ -88,6 +90,35 @@ func ClaudeMcpServerArgs(socket string, harness HarnessKind) []string {
 type ClaudeMcpRpcRequest struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
+}
+
+// UnmarshalJSON decodes as serde does: both members are required, names
+// match exactly, and `tool` must be a string. Other members are ignored.
+func (r *ClaudeMcpRpcRequest) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	if members == nil {
+		return errors.New("invalid type: null, expected struct ClaudeMcpRpcRequest")
+	}
+	tool, ok := members["tool"]
+	if !ok {
+		return errors.New("missing field `tool`")
+	}
+	arguments, ok := members["arguments"]
+	if !ok {
+		return errors.New("missing field `arguments`")
+	}
+	if bytes.Equal(bytes.TrimSpace(tool), []byte("null")) {
+		return errors.New("invalid type: null, expected a string")
+	}
+	var name string
+	if err := json.Unmarshal(tool, &name); err != nil {
+		return err
+	}
+	*r = ClaudeMcpRpcRequest{Tool: name, Arguments: arguments}
+	return nil
 }
 
 // ClaudeMcpRpcResponse is the worker's answer to one tool call.

@@ -190,7 +190,11 @@ func TestPinChangesRebuildOnlyChangedSubtreesAfterMiseInstall(t *testing.T) {
 		return text
 	}
 	initial := build(base, kinds)
-	if !strings.Contains(initial, " AS mj-harnesses") || strings.Index(initial, "mise install") >= strings.Index(initial, "COPY --from") ||
+	miseInstall, copyFrom := strings.Index(initial, "mise install"), strings.Index(initial, "COPY --from")
+	if miseInstall < 0 || copyFrom < 0 {
+		t.Fatalf("missing `mise install` or `COPY --from`:\n%s", initial)
+	}
+	if !strings.Contains(initial, " AS mj-harnesses") || miseInstall >= copyFrom ||
 		!strings.Contains(initial, "--cache /tmp/mj-npm-cache") || !strings.Contains(initial, "createZstdDecompress") {
 		t.Fatal(initial)
 	}

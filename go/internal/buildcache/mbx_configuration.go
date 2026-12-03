@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -59,7 +58,7 @@ func configurationDirectoryFromProbe(output core.CommandOutput) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("decode mbx configuration path: %w", err)
 	}
-	if !filepath.IsAbs(path) {
+	if !core.IsAbsolute(path) {
 		return "", errors.New("host mbx configuration directory is not absolute")
 	}
 	return path, nil
@@ -68,7 +67,7 @@ func configurationDirectoryFromProbe(output core.CommandOutput) (string, error) 
 // configurationReadFile is the machine mbx configuration file at path, or
 // nil when it does not exist.
 func configurationReadFile(host CacheHost, path string, executor core.CommandExecutor) (*string, error) {
-	command := host.ShellCommand(readConfigScript, label, []string{path}, configurationReadPurpose)
+	command := host.ShellCommand(readConfigScript, label, []string{core.Text(path)}, configurationReadPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err

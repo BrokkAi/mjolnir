@@ -4620,6 +4620,33 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 160 is breaking: session_checkpoints.archive_path holds a bare
+	// file name for archives under sessions/ so the store resolves them in
+	// whatever directory it now lives in. Older binaries read the column
+	// verbatim and reject a relative archive path on resume.
+	// O(1) on large tables: session_checkpoints has one small row per
+	// suspended session.
+	if version < 160 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if err := relativizeCheckpointArchivePaths(transaction); err != nil {
+				return err
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 160 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (160, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=160;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
@@ -4661,25 +4688,9 @@ func migrateSchema(connection *Connection) error {
 // classification rows are deleted last because the follower tests read them.
 func goneSessionRowsSQL(gone string) string {
 	id := gone + ".session_id"
-	otherLiveFollower := `EXISTS (SELECT 1 FROM github_watch_classifications c
-                     JOIN sessions s ON s.session_id = c.session_id
-                     WHERE c.owner = github_watch_items.owner
-                       AND c.repo = github_watch_items.repo
-                       AND c.number = github_watch_items.number
-                       AND c.interested = 1 AND c.created = 0
-                       AND c.session_id <> ` + id + `
-                       AND s.state <> 'destroyed-with-data-loss')`
+	watches := detachGithubWatchesSQL(id)
 	return `DELETE FROM mailbox_outbox WHERE target_session_id = ` + id + `;
-             DELETE FROM github_watch_items
-                 WHERE (creator_session_id = ` + id + `
-                        OR (creator_session_id IS NULL
-                            AND EXISTS (SELECT 1 FROM github_watch_classifications f
-                                        WHERE f.owner = github_watch_items.owner
-                                          AND f.repo = github_watch_items.repo
-                                          AND f.number = github_watch_items.number
-                                          AND f.session_id = ` + id + `)))
-                   AND NOT ` + otherLiveFollower + `;
-             UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = ` + id + `;
+             ` + strings.Join(watches[:], "\n") + `
              DELETE FROM github_watch_classifications WHERE session_id = ` + id + `;
              DELETE FROM github_watch_classification_failures WHERE session_id = ` + id + `;`
 }

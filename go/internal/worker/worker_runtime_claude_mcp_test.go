@@ -24,8 +24,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// startClaudeMCPService starts a service with its own cron file lock (Rust's
-// test-only start_claude_mcp_service).
+// startClaudeMCPService starts a service for a test (Rust's test-only
+// start_claude_mcp_service).
 func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
 	return claudeMCPStartService(workerRoot, cwd, environment, harness, relay, dispatchWake)
 }
@@ -270,38 +270,57 @@ func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for deadline := time.Now().Add(2 * time.Second); ; {
-			guard.service.jobsMu.Lock()
-			empty := len(guard.service.jobs) == 0
-			guard.service.jobsMu.Unlock()
-			if empty {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("jobs remain")
-			}
-			time.Sleep(5 * time.Millisecond)
+		// The wake is delivered under jobsMu, and the job is removed in the
+		// same hold, so the map is empty as soon as the lock is free.
+		guard.service.jobsMu.Lock()
+		remaining := len(guard.service.jobs)
+		guard.service.jobsMu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("%d jobs remain", remaining)
 		}
 	}
 }
 
 func TestCronCalendarRules(t *testing.T) {
-	at := time.Date(2025, 3, 1, 0, 0, 0, 0, time.Local)
-	leap, err := claudeMCPCronNext("0 0 29 2 *", at)
-	if err != nil || leap.Year() != 2028 || leap.Month() != time.February || leap.Day() != 29 {
-		t.Fatalf("%v %v", leap, err)
+	next := func(expression string, at time.Time) time.Time {
+		t.Helper()
+		schedule, err := claudeMCPCronParse(expression)
+		if err != nil {
+			t.Fatalf("%s: %v", expression, err)
+		}
+		next, err := claudeMCPCronNext(schedule, at)
+		if err != nil {
+			t.Fatalf("%s: %v", expression, err)
+		}
+		return next
 	}
-	at = time.Date(2026, 11, 25, 0, 0, 0, 0, time.Local)
+	leap := next("0 0 29 2 *", time.Date(2025, 3, 1, 0, 0, 0, 0, time.Local))
+	if year, month, day := leap.In(time.Local).Date(); year != 2028 || month != time.February || day != 29 {
+		t.Fatalf("leap day: %v", leap)
+	}
+	at := time.Date(2026, 11, 25, 0, 0, 0, 0, time.Local)
 	for _, dow := range []int{0, 7} {
-		next, err := claudeMCPCronNext(fmt.Sprintf("0 0 1 * %d", dow), at)
-		if err != nil || next.Weekday() != time.Sunday {
-			t.Fatalf("%d: %v %v", dow, next, err)
+		if weekday := next(fmt.Sprintf("0 0 1 * %d", dow), at).In(time.Local).Weekday(); weekday != time.Sunday {
+			t.Fatalf("%d: %v", dow, weekday)
 		}
 	}
 	for _, bad := range []string{"* * *", "* * * * * *", "* * * * * * *", "*/0 * * * *", "60 * * * *", "* * 0 * *", "* * * * 8"} {
-		if err := claudeMCPCronParse(bad); err == nil {
+		if _, err := claudeMCPCronParse(bad); err == nil {
 			t.Fatal(bad)
 		}
+	}
+}
+
+// Icon fonts put their glyphs at U+E000 and up. Page text holding those code
+// points comes through the Markdown conversion unchanged, beside real `<`,
+// `>` and `&` and the entity text `&amp;`.
+func TestClaudeMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
+	got, err := claudeMCPHTMLToMarkdown("<p>&#xE001; icon glyph</p><p>\uE000a\uE002b\uE001\uE003 &lt;tag&gt; &amp;amp; x &gt; y</p>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\uE001 icon glyph\n\n\uE000a\uE002b\uE001\uE003 <tag> &amp; x > y"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
@@ -412,6 +431,40 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+// Shutdown returns only after every monitor has killed and reaped its
+// process group, so a worker that exits right after leaves no persistent
+// monitor running (Rust kills the group when the runtime drops the task).
+func TestClaudeMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
+	root := t.TempDir()
+	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	defer guard.Shutdown()
+	if _, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+		{Key: "description", Value: "persistent"},
+		{Key: "command", Value: "echo $$ > leader.pid; exec tail -f /dev/null"},
+		{Key: "persistent", Value: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	group := 0
+	for deadline := time.Now().Add(3 * time.Second); group == 0; {
+		if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+				group = parsed
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no monitor pid")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	guard.Shutdown()
+	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
+		syscall.Kill(-group, syscall.SIGKILL)
+		t.Fatalf("the monitor's process group %d outlived Shutdown: %v", group, err)
 	}
 }
 

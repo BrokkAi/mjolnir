@@ -523,6 +523,32 @@ func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
 	return false
 }
 
+// FormatSuspendBlockers is the human-readable refusal for a direct
+// `mj suspend` that still has blockers.
+func FormatSuspendBlockers(blockers []SuspendBlocker) string {
+	var text strings.Builder
+	text.WriteString("Cannot suspend until these blockers are resolved:\n")
+	for index := range blockers {
+		blocker := &blockers[index]
+		text.WriteByte('\n')
+		number := index + 1
+		title := blocker.Title()
+		switch count := len(blocker.Paths); count {
+		case 0:
+			fmt.Fprintf(&text, "%d. %s\n", number, title)
+		case 1:
+			fmt.Fprintf(&text, "%d. %s (1 item)\n", number, title)
+		default:
+			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
+		}
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&text, "  - %s\n", path)
+		}
+		fmt.Fprintf(&text, "  Fix: %s\n", blocker.Remedy)
+	}
+	return text.String()
+}
+
 // FormatBlockerCleanupPrompt is the prompt that asks a session to resolve
 // its suspend blockers.
 func FormatBlockerCleanupPrompt(blockers []SuspendBlocker) string {

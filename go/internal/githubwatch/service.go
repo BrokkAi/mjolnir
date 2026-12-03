@@ -586,15 +586,29 @@ type evidenceOutcome struct {
 	err      error
 }
 
+// classificationTarget is the session a pair classifies for, with the clear
+// generation captured before its evidence was read.
+type classificationTarget struct {
+	id           string
+	clearOrdinal uint64
+}
+
 // classificationSlot is a pair with its place in the never-attempted /
 // oldest-retry order; outcome is nil while its evidence is still to be built
 // from the session's history scan.
 type classificationSlot struct {
 	index    int
 	item     store.GithubSeenItem
-	session  core.SessionRecord
+	session  classificationTarget
 	attempts int64
 	outcome  *evidenceOutcome
+}
+
+// indexedClassification is a pending pair with its place in the
+// never-attempted / oldest-retry order.
+type indexedClassification struct {
+	index int
+	pair  pendingClassification
 }
 
 // compareLastAttempt orders Rust's Option<i64>: never attempted first.
@@ -624,6 +638,25 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 		return err
 	}
 	now := core.EpochMillis()
+	boundaries := map[string]uint64{}
+	for _, session := range sessions {
+		if session.NoGithubEvents {
+			continue
+		}
+		id := session.ID
+		boundary, err := blockingDB(func() (*uint64, error) {
+			return store.LoadGithubClassificationFrontier(id)
+		})
+		if err != nil {
+			return err
+		}
+		if boundary != nil {
+			boundaries[session.ID] = *boundary
+		} else {
+			slog.Debug("deferring GitHub classification until the session projection catches up after /clear",
+				"session_id", session.ID)
+		}
+	}
 	var pending []pendingClassification
 	for _, item := range items {
 		if ctx.Err() != nil {
@@ -645,6 +678,9 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 		for _, session := range sessions {
 			if _, done := classified[session.ID]; session.NoGithubEvents ||
 				timestampPrecedes(item.CreatedAt, session.CreatedAt) || done {
+				continue
+			}
+			if _, ok := boundaries[session.ID]; !ok {
 				continue
 			}
 			failure, failed := failures[store.GithubClassificationFailureKey{Number: item.Number, SessionID: session.ID}]
@@ -678,11 +714,9 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 		return err
 	}
 	concurrency := len(pending)
-	bySession := map[string][]classificationSlot{}
+	bySession := map[string][]indexedClassification{}
 	for index, pair := range pending {
-		bySession[pair.session.ID] = append(bySession[pair.session.ID], classificationSlot{
-			index: index, item: pair.item, session: pair.session, attempts: pair.attempts,
-		})
+		bySession[pair.session.ID] = append(bySession[pair.session.ID], indexedClassification{index: index, pair: pair})
 	}
 	prepared := make([]classificationSlot, 0, concurrency)
 	for _, sessionID := range slices.Sorted(maps.Keys(bySession)) {
@@ -692,20 +726,30 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 		if err := api.control.checkEnabled(); err != nil {
 			return err
 		}
+		boundary := boundaries[sessionID]
 		// One pass over the session's stored transcript feeds every item of
 		// the session; no transcript text is held beyond a row at a time.
 		digest, digestErr := sessionDigestForEvidence(sessionID)
 		pairs := bySession[sessionID]
 		slots := make([]classificationSlot, 0, len(pairs))
 		var inputs []preparedPair
-		for _, slot := range pairs {
+		for _, indexed := range pairs {
 			if ctx.Err() != nil {
 				return nil
+			}
+			slot := classificationSlot{
+				index: indexed.index,
+				item:  indexed.pair.item,
+				session: classificationTarget{
+					id:           indexed.pair.session.ID,
+					clearOrdinal: boundary,
+				},
+				attempts: indexed.pair.attempts,
 			}
 			var pair *preparedPair
 			var err error
 			if digestErr == nil {
-				pair, err = prepareSessionEvidence(owner, repo, &slot.item, &slot.session, digest, login, api.control)
+				pair, err = prepareSessionEvidence(owner, repo, &slot.item, &indexed.pair.session, digest, login, api.control)
 			} else {
 				err = errors.New(digestErr.Error())
 			}
@@ -793,7 +837,8 @@ func classifyPreparedPair(ctx context.Context, owner, repo string, slot classifi
 		return nil
 	}
 	number := slot.item.Number
-	sessionID := slot.session.ID
+	sessionID := slot.session.id
+	clearOrdinal := slot.session.clearOrdinal
 	err := slot.outcome.err
 	if err == nil {
 		err = classifyForSession(ctx, owner, repo, slot.item, slot.session, slot.outcome.evidence, classifier, control)
@@ -816,7 +861,7 @@ func classifyPreparedPair(ctx context.Context, owner, repo string, slot classifi
 	slog.Warn("GitHub classification failed; retrying with backoff", "owner", owner, "repo", repo, "number", number,
 		"session_id", sessionID, "attempt", attempt, "error", err.Error())
 	_, err = blockingDB(func() (struct{}, error) {
-		return struct{}{}, store.RecordGithubClassificationFailure(owner, repo, number, sessionID)
+		return struct{}{}, store.RecordGithubClassificationFailure(owner, repo, number, sessionID, clearOrdinal)
 	})
 	return err
 }
@@ -967,7 +1012,7 @@ func buildSessionEvidence(ctx context.Context, sessionID string, pairs []prepare
 
 // classifyForSession classifies item for session; a nil evidence means the
 // session created the item, which is stored as not interested.
-func classifyForSession(ctx context.Context, owner, repo string, item store.GithubSeenItem, session core.SessionRecord, evidence *core.GithubItemEvidence, classifier githubClassifier, control pollControl) error {
+func classifyForSession(ctx context.Context, owner, repo string, item store.GithubSeenItem, session classificationTarget, evidence *core.GithubItemEvidence, classifier githubClassifier, control pollControl) error {
 	repoLabel := owner + "/" + repo
 	kind := itemKindFromWatch(item.Kind)
 	if err := control.checkEnabled(); err != nil {
@@ -987,7 +1032,7 @@ func classifyForSession(ctx context.Context, owner, repo string, item store.Gith
 	}
 	var event *store.GithubClassificationEvent
 	if interested {
-		key := fmt.Sprintf("github:%s#%d:interest:%s", repoLabel, item.Number, session.ID)
+		key := fmt.Sprintf("github:%s#%d:interest:%s", repoLabel, item.Number, session.id)
 		encoded, err := jsonvalue.Marshal(core.MailboxEvent{
 			Key:         key,
 			Source:      "github",
@@ -1006,16 +1051,17 @@ func classifyForSession(ctx context.Context, owner, repo string, item store.Gith
 		event = &store.GithubClassificationEvent{Key: key, JSON: string(encoded), Wake: false}
 	}
 	classification := store.GithubItemClassification{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     item.Number,
-		SessionID:  session.ID,
-		Kind:       item.Kind,
-		Title:      item.Title,
-		URL:        item.URL,
-		CreatedAt:  item.CreatedAt,
-		Interested: interested,
-		Created:    created,
+		Owner:        owner,
+		Repo:         repo,
+		Number:       item.Number,
+		SessionID:    session.id,
+		ClearOrdinal: session.clearOrdinal,
+		Kind:         item.Kind,
+		Title:        item.Title,
+		URL:          item.URL,
+		CreatedAt:    item.CreatedAt,
+		Interested:   interested,
+		Created:      created,
 	}
 	_, err := blockingDB(func() (struct{}, error) {
 		_, err := store.CommitGithubItemClassification(classification, event)

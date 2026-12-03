@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 159
+const minimumCompatibleVersion int64 = 160
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1630,6 +1630,128 @@ func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *te
 	}
 }
 
+func checkpointArchiveColumn(t testing.TB, connection Queryer, id string) string {
+	t.Helper()
+	var blob []byte
+	schemaTestRow(t, connection, "SELECT archive_path FROM session_checkpoints WHERE session_id = ?1", []any{id}, &blob)
+	return blobToPath(blob)
+}
+
+func checkpointSession(id, archive string) core.SessionRecord {
+	record := session(id, "project")
+	record.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   archive,
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-11-25T00:00:00Z",
+		EventFrontier: 3,
+	}
+	return record
+}
+
+func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision159(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	sessions := filepath.Join(directory, "sessions")
+	external := "/srv/elsewhere/external.hel.zip"
+	nested := filepath.Join(sessions, "nested", "deep.hel.zip")
+	for _, row := range []struct{ id, archive string }{
+		{"managed", filepath.Join(sessions, "managed.hel.zip")},
+		{"external", external},
+		{"nested", nested},
+	} {
+		schemaTestSaveSession(t, path, checkpointSession(row.id, row.archive))
+	}
+	stampSchemaVersion(t, path, 159)
+	// Revision 159 stored the raw absolute path for every row.
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, "UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
+		"managed", pathToBlob(filepath.Join(sessions, "managed.hel.zip")))
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	schemaTestExpectState(t, state, schemaVersion, 160)
+	if state.ensureSupportedBy(159) == nil {
+		t.Fatal("revision 159 can still open the store")
+	}
+	if got := checkpointArchiveColumn(t, upgraded, "managed"); got != "managed.hel.zip" {
+		t.Fatalf("managed column %q", got)
+	}
+	if got := checkpointArchiveColumn(t, upgraded, "external"); got != external {
+		t.Fatalf("external column %q", got)
+	}
+	if got := checkpointArchiveColumn(t, upgraded, "nested"); got != nested {
+		t.Fatalf("nested column %q", got)
+	}
+	loaded, err := LoadStateFrom(path)
+	schemaTestMust(t, err)
+	archive := func(id string) string {
+		record, ok := loaded.Sessions.Get(id)
+		if !ok || record.Checkpoint == nil {
+			t.Fatalf("session %s has no checkpoint", id)
+		}
+		return record.Checkpoint.ArchivePath
+	}
+	if got := archive("managed"); got != filepath.Join(sessions, "managed.hel.zip") {
+		t.Fatalf("managed archive %q", got)
+	}
+	if got := archive("external"); got != external {
+		t.Fatalf("external archive %q", got)
+	}
+	if got := archive("nested"); got != nested {
+		t.Fatalf("nested archive %q", got)
+	}
+}
+
+func TestCopiedDataDirectoryResolvesAndSwapsManagedCheckpointArchives(t *testing.T) {
+	first := t.TempDir()
+	firstDB := filepath.Join(first, "mj.sqlite3")
+	archivePath := filepath.Join(first, "sessions", "moved.hel.zip")
+	schemaTestSaveSession(t, firstDB, checkpointSession("moved", archivePath))
+	opened := schemaTestWriter(t, firstDB)
+	schemaTestMust(t, opened.Close())
+
+	second := t.TempDir()
+	entries, err := os.ReadDir(first)
+	schemaTestMust(t, err)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(first, entry.Name()))
+		schemaTestMust(t, err)
+		schemaTestMust(t, os.WriteFile(filepath.Join(second, entry.Name()), data, 0o600))
+	}
+	secondDB := filepath.Join(second, "mj.sqlite3")
+	loaded, err := LoadStateFrom(secondDB)
+	schemaTestMust(t, err)
+	record, ok := loaded.Sessions.Get("moved")
+	if !ok || record.Checkpoint == nil {
+		t.Fatal("the copied store lost the checkpoint")
+	}
+	moved := *record.Checkpoint
+	if want := filepath.Join(second, "sessions", "moved.hel.zip"); moved.ArchivePath != want {
+		t.Fatalf("archive %q, want %q", moved.ArchivePath, want)
+	}
+
+	replacement := moved
+	replacement.ArchivePath = filepath.Join(second, "sessions", "swapped.hel.zip")
+	replacement.Sha256 = strings.Repeat("b", 64)
+	connection := schemaTestWriter(t, secondDB)
+	swapped, err := replaceCheckpointArchiveIfCurrentOn(connection, "moved", moved.ArchivePath, moved.Sha256, &replacement)
+	schemaTestMust(t, err)
+	if !swapped {
+		t.Fatal("the swap did not match the copied row")
+	}
+	if got := checkpointArchiveColumn(t, connection, "moved"); got != "swapped.hel.zip" {
+		t.Fatalf("swapped column %q", got)
+	}
+	// The original store still holds its own, unswapped row.
+	if got := checkpointArchiveColumn(t, schemaTestWriter(t, firstDB), "moved"); got != "moved.hel.zip" {
+		t.Fatalf("original column %q", got)
+	}
+}
+
 func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1637,7 +1759,7 @@ func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing
 	stampSchemaVersion(t, path, 158)
 	connection := schemaTestWriter(t, path)
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 159, 159)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	if state.ensureSupportedBy(158) == nil {
 		t.Fatal("revision 158 can still open the store")
 	}

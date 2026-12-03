@@ -111,6 +111,9 @@ func AcceptMoveOperation(operation *core.MoveOperation) error {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
+		if err := ensureNoPeerContainerUpgrade(tx, operation.Selection.SessionID); err != nil {
+			return struct{}{}, err
+		}
 		if err := updateMoveRequests(tx, &operation.Selection); err != nil {
 			return struct{}{}, err
 		}

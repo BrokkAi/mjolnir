@@ -23,13 +23,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPHTMLAngleProtect keeps `<` and `>` in text out of
-// html-to-markdown's entity escaping, which htmd does not do; the placeholders
-// are private-use code points restored after rendering.
-var (
-	claudeMCPHTMLAngleProtect = strings.NewReplacer("<", "\uE000", ">", "\uE001")
-	claudeMCPHTMLAngleRestore = strings.NewReplacer("\uE000", "<", "\uE001", ">")
-)
+// claudeMCPHTMLEntityRestore undoes the base plugin's text transformer,
+// which writes `<`, `>` and `&` in text as `&lt;`, `&gt;` and `&amp;`; htmd
+// leaves them as they are. The base plugin replaces every `&` in text, so in
+// its output each `&` starts one of these three entities, and one
+// left-to-right pass over them restores the text exactly, whatever else it
+// holds. None of their characters is one the converter marks for Markdown
+// escaping, so the marks it adds between the two transformers leave them
+// whole.
+var claudeMCPHTMLEntityRestore = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 // claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
 // noscript and template skipped.
@@ -38,12 +40,10 @@ func claudeMCPHTMLToMarkdown(html string) (string, error) {
 	for _, tag := range []string{"script", "style", "noscript", "template"} {
 		conv.Register.TagType(tag, converter.TagTypeRemove, converter.PriorityStandard)
 	}
+	// After the base plugin's transformer, which runs at PriorityStandard.
 	conv.Register.TextTransformer(func(_ converter.Context, content string) string {
-		return claudeMCPHTMLAngleProtect.Replace(content)
-	}, converter.PriorityEarly)
-	conv.Register.PostRenderer(func(_ converter.Context, result []byte) []byte {
-		return []byte(claudeMCPHTMLAngleRestore.Replace(string(result)))
-	}, converter.PriorityLate)
+		return claudeMCPHTMLEntityRestore.Replace(content)
+	}, converter.PriorityStandard+10)
 	return conv.ConvertString(html)
 }
 
@@ -150,7 +150,7 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 		{Key: "url", Value: address},
 		{Key: "final_url", Value: finalURL},
 		{Key: "status", Value: int64(response.StatusCode)},
-		{Key: "status_text", Value: http.StatusText(response.StatusCode)},
+		{Key: "status_text", Value: claudeMCPCanonicalReasons[response.StatusCode]},
 		{Key: "content_type", Value: contentType},
 		{Key: "bytes", Value: int64(len(body))},
 		{Key: "duration_ms", Value: time.Since(started).Milliseconds()},
@@ -161,4 +161,72 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 		{Key: "total_chars", Value: total},
 		{Key: "truncated", Value: next < total},
 	}, nil
+}
+
+// claudeMCPCanonicalReasons is the http crate's StatusCode::canonical_reason
+// table (http 1.4.1), which differs from Go's http.StatusText for 203, 413,
+// 414 and 416. An unlisted status has no reason ("").
+var claudeMCPCanonicalReasons = map[int]string{
+	100: "Continue",
+	101: "Switching Protocols",
+	102: "Processing",
+	103: "Early Hints",
+	200: "OK",
+	201: "Created",
+	202: "Accepted",
+	203: "Non Authoritative Information",
+	204: "No Content",
+	205: "Reset Content",
+	206: "Partial Content",
+	207: "Multi-Status",
+	208: "Already Reported",
+	226: "IM Used",
+	300: "Multiple Choices",
+	301: "Moved Permanently",
+	302: "Found",
+	303: "See Other",
+	304: "Not Modified",
+	305: "Use Proxy",
+	307: "Temporary Redirect",
+	308: "Permanent Redirect",
+	400: "Bad Request",
+	401: "Unauthorized",
+	402: "Payment Required",
+	403: "Forbidden",
+	404: "Not Found",
+	405: "Method Not Allowed",
+	406: "Not Acceptable",
+	407: "Proxy Authentication Required",
+	408: "Request Timeout",
+	409: "Conflict",
+	410: "Gone",
+	411: "Length Required",
+	412: "Precondition Failed",
+	413: "Payload Too Large",
+	414: "URI Too Long",
+	415: "Unsupported Media Type",
+	416: "Range Not Satisfiable",
+	417: "Expectation Failed",
+	418: "I'm a teapot",
+	421: "Misdirected Request",
+	422: "Unprocessable Entity",
+	423: "Locked",
+	424: "Failed Dependency",
+	425: "Too Early",
+	426: "Upgrade Required",
+	428: "Precondition Required",
+	429: "Too Many Requests",
+	431: "Request Header Fields Too Large",
+	451: "Unavailable For Legal Reasons",
+	500: "Internal Server Error",
+	501: "Not Implemented",
+	502: "Bad Gateway",
+	503: "Service Unavailable",
+	504: "Gateway Timeout",
+	505: "HTTP Version Not Supported",
+	506: "Variant Also Negotiates",
+	507: "Insufficient Storage",
+	508: "Loop Detected",
+	510: "Not Extended",
+	511: "Network Authentication Required",
 }

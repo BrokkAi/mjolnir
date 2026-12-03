@@ -22,6 +22,78 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// detachGithubWatchesSQL detaches a session without removing watches that
+// other live followers need. The caller supplies a SQL expression (`?1` or a
+// trigger's session ID).
+func detachGithubWatchesSQL(id string) [2]string {
+	otherLiveFollower := `EXISTS (SELECT 1 FROM github_watch_classifications c
+                     JOIN sessions s ON s.session_id = c.session_id
+                     WHERE c.owner = github_watch_items.owner
+                       AND c.repo = github_watch_items.repo
+                       AND c.number = github_watch_items.number
+                       AND c.interested = 1 AND c.created = 0
+                       AND c.session_id <> ` + id + `
+                       AND s.state <> 'destroyed-with-data-loss')`
+	return [2]string{
+		`DELETE FROM github_watch_items
+                 WHERE (creator_session_id = ` + id + `
+                        OR (creator_session_id IS NULL
+                            AND EXISTS (SELECT 1 FROM github_watch_classifications f
+                                        WHERE f.owner = github_watch_items.owner
+                                          AND f.repo = github_watch_items.repo
+                                          AND f.number = github_watch_items.number
+                                          AND f.session_id = ` + id + `)))
+                   AND NOT ` + otherLiveFollower + `;`,
+		`UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = ` + id + `;`,
+	}
+}
+
+func clearGithubSubscriptionsWith(conn Queryer, sessionID string) error {
+	for _, statement := range detachGithubWatchesSQL("?1") {
+		if _, err := conn.Exec(statement, sessionID); err != nil {
+			return err
+		}
+	}
+	// Keep classification receipts so the next poll cannot rediscover the
+	// old conversation's items and immediately subscribe the session again.
+	if _, err := conn.Exec("UPDATE github_watch_classifications SET interested=0, created=0 WHERE session_id=?1", sessionID); err != nil {
+		return err
+	}
+	_, err := conn.Exec("DELETE FROM github_watch_classification_failures WHERE session_id=?1", sessionID)
+	return err
+}
+
+// LoadGithubClassificationFrontier is captured before reading classification
+// evidence. The writer checks this generation again in the transaction that
+// creates subscriptions and mail. nil defers a session whose projection is
+// rebuilding behind its receipt.
+func LoadGithubClassificationFrontier(sessionID string) (*uint64, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	tx, err := connection.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return githubClassificationFrontierWith(tx, sessionID)
+}
+
+func githubClassificationFrontierWith(connection Queryer, sessionID string) (*uint64, error) {
+	var clearOrdinal, appliedOrdinal uint64
+	if err := connection.QueryRow(`SELECT COALESCE((SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=?1), 0),
+                COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 0)`,
+		sessionID).Scan(&clearOrdinal, &appliedOrdinal); err != nil {
+		return nil, err
+	}
+	if appliedOrdinal < clearOrdinal {
+		return nil, nil
+	}
+	return &clearOrdinal, nil
+}
+
 type GithubRepoCursor struct {
 	UpdatedAt         string
 	WatchStartedAt    string
@@ -40,16 +112,17 @@ type GithubSeenItem struct {
 }
 
 type GithubItemClassification struct {
-	Owner      string
-	Repo       string
-	Number     int64
-	SessionID  string
-	Kind       string
-	Title      string
-	URL        string
-	CreatedAt  string
-	Interested bool
-	Created    bool
+	Owner        string
+	Repo         string
+	Number       int64
+	SessionID    string
+	ClearOrdinal uint64
+	Kind         string
+	Title        string
+	URL          string
+	CreatedAt    string
+	Interested   bool
+	Created      bool
 }
 
 type GithubItemWatch struct {
@@ -124,13 +197,20 @@ func LoadGithubClassificationFailures(owner string, repo string) (map[GithubClas
 	return failures, rows.Err()
 }
 
-func RecordGithubClassificationFailure(owner string, repo string, number int64, sessionID string) error {
+func RecordGithubClassificationFailure(owner string, repo string, number int64, sessionID string, clearOrdinal uint64) error {
 	_, err := submitDatabaseWrite("record_github_classification_failure", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
+		frontier, err := githubClassificationFrontierWith(tx, sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if frontier == nil || *frontier != clearOrdinal {
+			return struct{}{}, nil
+		}
 		var classified bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM github_watch_classifications WHERE owner=?1 AND repo=?2 AND number=?3 AND session_id=?4)",
 			owner, repo, number, sessionID).Scan(&classified); err != nil {
@@ -288,7 +368,8 @@ func LoadGithubItemClassifiedSessions(owner string, repo string, number int64) (
 	}
 	defer connection.Close()
 	sessions, err := queryTextColumn(connection, `SELECT session_id FROM github_watch_classifications
-         WHERE owner=?1 AND repo=?2 AND number=?3`, owner, repo, number)
+         WHERE owner=?1 AND repo=?2 AND number=?3
+`, owner, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +401,18 @@ func CommitGithubItemClassification(classification GithubItemClassification, eve
 			return outcome{}, err
 		}
 		defer tx.Rollback()
+		clearOrdinal, err := githubClassificationFrontierWith(tx, classification.SessionID)
+		if err != nil {
+			return outcome{}, err
+		}
+		if clearOrdinal == nil {
+			return outcome{}, nil
+		}
+		// SQLite serializes this decision with /clear. Evidence from an older
+		// conversation cannot restore a watch or deliver a notification.
+		if *clearOrdinal != classification.ClearOrdinal {
+			return outcome{}, nil
+		}
 		enqueuedLifecycle := false
 		inserted, err := tx.Exec(`INSERT INTO github_watch_classifications(owner, repo, number, session_id,
                     kind, title, url, created_at, interested, created)
@@ -952,11 +1045,15 @@ func loadGithubSessionCreationOutputFrom(path string, sessionID string, atMs int
 		return nil, err
 	}
 	defer connection.Close()
+	after, err := lastMaterializedContextBoundary(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := connection.Query(`SELECT stable_id, body_json FROM materialized_transcript_items
-         WHERE session_id=?1 AND created_at_ms <= ?2 + 1000
+         WHERE session_id=?1 AND (?3 IS NULL OR position > ?3) AND created_at_ms <= ?2 + 1000
            AND (last_changed_at_ms >= ?2 - 1000
                 OR json_extract(body_json, '$.call.status') IN ('pending', 'in_progress'))
-           AND json_extract(body_json, '$.kind') = 'tool'`, sessionID, atMs)
+           AND json_extract(body_json, '$.kind') = 'tool'`, sessionID, atMs, after)
 	if err != nil {
 		return nil, err
 	}
@@ -1204,9 +1301,13 @@ func scanGithubHistoryFrom[D any, S transcript.HistorySink[D]](path string, sess
 		return nil, err
 	}
 	defer connection.Rollback()
+	after, err := lastMaterializedContextBoundary(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	err = func() error {
 		rows, err := connection.Query(`SELECT created_at_ms, last_changed_at_ms FROM materialized_transcript_items
-             WHERE session_id=?1 AND (created_at_ms > ?2 OR last_changed_at_ms > ?2)`, sessionID, latest)
+             WHERE session_id=?1 AND (?3 IS NULL OR position > ?3) AND (created_at_ms > ?2 OR last_changed_at_ms > ?2)`, sessionID, latest, after)
 		if err != nil {
 			return err
 		}
@@ -1245,7 +1346,7 @@ func scanGithubHistoryFrom[D any, S transcript.HistorySink[D]](path string, sess
              FROM (SELECT created_at_ms, last_changed_at_ms, body_json,
                           json_extract(body_json, '$.kind') AS kind
                    FROM materialized_transcript_items
-                   WHERE session_id=?1 AND created_at_ms <= ?2 AND last_changed_at_ms <= ?2)`, sessionID, latest)
+                   WHERE session_id=?1 AND (?3 IS NULL OR position > ?3) AND created_at_ms <= ?2 AND last_changed_at_ms <= ?2)`, sessionID, latest, after)
 		if err != nil {
 			return err
 		}
@@ -1296,9 +1397,9 @@ func scanGithubHistoryFrom[D any, S transcript.HistorySink[D]](path string, sess
 		// never decoded.
 		rows, err := connection.Query(`SELECT rowid, created_at_ms, last_changed_at_ms, body_json
              FROM materialized_transcript_items
-             WHERE session_id=?1 AND created_at_ms <= ?2 AND last_changed_at_ms <= ?2
+             WHERE session_id=?1 AND (?3 IS NULL OR position > ?3) AND created_at_ms <= ?2 AND last_changed_at_ms <= ?2
                AND json_extract(body_json, '$.kind') IN ('user', 'agent', 'tool', 'message')
-             ORDER BY position, stable_id`, sessionID, latest)
+             ORDER BY position, stable_id`, sessionID, latest, after)
 		if err != nil {
 			return err
 		}

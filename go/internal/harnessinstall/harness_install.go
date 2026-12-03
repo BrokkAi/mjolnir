@@ -1772,10 +1772,16 @@ func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environ
 	return ensureNodeRuntimeWithMinimum(ctx, environment, core.HarnessNodeMinimumVersion(harness))
 }
 
-// bakedHarnessStoreRoot is where a session image bakes harnesses; tests
-// point it at a fixture with MJ_TEST_BAKED_HARNESS_ROOT, or have none.
+// bakedHarnessRootForTests is set by this package's own tests, as Rust's
+// cfg(test) is on only for the crate's own tests; other packages' tests read
+// the real root.
+var bakedHarnessRootForTests bool
+
+// bakedHarnessStoreRoot is where a session image bakes harnesses; this
+// package's tests point it at a fixture with MJ_TEST_BAKED_HARNESS_ROOT, or
+// have none.
 func bakedHarnessStoreRoot(environment map[string]string) (string, bool) {
-	if testing.Testing() {
+	if bakedHarnessRootForTests {
 		root := environment["MJ_TEST_BAKED_HARNESS_ROOT"]
 		return root, root != ""
 	}

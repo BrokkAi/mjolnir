@@ -479,7 +479,7 @@ func dshACPLaunchScriptWithBaked(includeBaked bool) string {
 	nodeCheck := NodeVersionCheckScript(DshACPMinimumNodeVersion)
 	bakedCheck := ""
 	if includeBaked {
-		baked := filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint)
+		baked := Text(filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint))
 		bakedCheck = "elif [ -x '" + baked + "' ] && command -v node >/dev/null 2>&1 && " + nodeCheck + "; then set -- '" + baked + "'; "
 	}
 	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + DshACPVersionSupportedScript() + "; then " +
