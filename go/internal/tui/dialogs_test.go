@@ -1007,6 +1007,20 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			}},
 		}},
 		{"suspend dialog with raw checkout", core.SuspendPreflight{SessionID: "session-1", Raw: true}},
+		{"suspend dialog with blockers", core.SuspendPreflight{
+			SessionID: "session-1",
+			Blockers: []core.SuspendBlocker{{
+				Kind: "hidden_tracked_edits",
+				Paths: func() []string {
+					var paths []string
+					for i := 1; i <= 7; i++ {
+						paths = append(paths, fmt.Sprintf("linked/file-%d.txt", i))
+					}
+					return paths
+				}(),
+				Remedy: "Clear index flags in the linked checkout before suspending.",
+			}},
+		}},
 		// Hard-won: #1679: backend-only warnings showed Continue anyway without a reason.
 		{"suspend dialog with backend-only warnings", core.SuspendPreflight{
 			SessionID:             "session-1",
@@ -1029,6 +1043,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		}
 		lines := drawn(dashboard, 100, 28)
 		appendDialogRender(&output, preflight.label, 100, 28, lines)
+		if preflight.label == "suspend dialog with blockers" {
+			dashboard.HandleKey(key('v'))
+			lines := drawn(dashboard, 100, 28)
+			appendDialogRender(&output, "suspend blockers expanded", 100, 28, lines)
+		}
 	}
 
 	targets := dashboardWithSession(runningSession())

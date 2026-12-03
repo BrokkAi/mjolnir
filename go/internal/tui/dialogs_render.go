@@ -1725,8 +1725,26 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			"Cannot suspend until these blockers are resolved:",
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		))
-		for _, blocker := range preflight.Blockers {
-			lines = append(lines, chat.RawLine(fmt.Sprintf("  %s — %s", blocker.Kind, blocker.Remedy)))
+		for index := range preflight.Blockers {
+			blocker := &preflight.Blockers[index]
+			if index > 0 {
+				lines = append(lines, chat.RawLine(""))
+			}
+			lines = append(lines, chat.StyledLine(
+				fmt.Sprintf("%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
+				chat.Style{}.Foreground(chat.ThemePalette().Warning),
+			))
+			limit := 5
+			if c.ViewingAllUntracked {
+				limit = len(blocker.Paths)
+			}
+			for _, path := range blocker.Paths[:min(limit, len(blocker.Paths))] {
+				lines = append(lines, chat.RawLine("  - "+path))
+			}
+			if len(blocker.Paths) > limit {
+				lines = append(lines, chat.RawLine(fmt.Sprintf("  and %d more (v to view all)", len(blocker.Paths)-limit)))
+			}
+			lines = append(lines, chat.RawLine("  Fix: "+blocker.Remedy))
 		}
 	default:
 		lines = append(lines,

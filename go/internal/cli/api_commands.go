@@ -3173,7 +3173,11 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 	if len(preflight.Blockers) > 0 {
 		out.WriteString("blockers:\n")
 		for _, blocker := range preflight.Blockers {
-			fmt.Fprintf(&out, "  - %s: %s\n", blocker.Kind, blocker.Remedy)
+			fmt.Fprintf(&out, "  %s\n", blocker.Title())
+			for _, path := range blocker.Paths {
+				fmt.Fprintf(&out, "    - %s\n", path)
+			}
+			fmt.Fprintf(&out, "    fix: %s\n", blocker.Remedy)
 		}
 	}
 	if len(preflight.Operations) > 0 {

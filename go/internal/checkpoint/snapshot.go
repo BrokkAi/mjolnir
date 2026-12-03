@@ -394,6 +394,10 @@ func (SnapshotRefusedUntrackedSubmoduleRegistration) refusedKind() string {
 }
 func (SnapshotRefusedTrackedKeepFiles) refusedKind() string { return "tracked_keep_files" }
 
+// SnapshotRefusedKindCode is a refusal's snake_case kind code, which titles
+// a suspend blocker.
+func SnapshotRefusedKindCode(refused SnapshotRefused) string { return refused.refusedKind() }
+
 // SnapshotRefusedDebug is Rust's derived Debug of a refusal (`{:?}`), the
 // form suspend preflight reports a blocker's kind in.
 func SnapshotRefusedDebug(refused SnapshotRefused) string {
@@ -603,9 +607,47 @@ func snapshotCheckoutDirectory(checkout CheckoutKey) string {
 	return " -C " + core.PosixQuote(checkout.CheckoutPath)
 }
 
+// formatCheckoutKey is a checkout's `repository:path` name, without an empty
+// half.
+func formatCheckoutKey(key CheckoutKey) string {
+	switch {
+	case key.CheckoutPath == "":
+		return key.RepositoryID
+	case key.RepositoryID == "":
+		return key.CheckoutPath
+	}
+	return key.RepositoryID + ":" + key.CheckoutPath
+}
+
+// formatScopedPath is a path inside a checkout, named after it.
+func formatScopedPath(key CheckoutKey, path string) string {
+	name := formatCheckoutKey(key)
+	if name == "" {
+		return path
+	}
+	return name + ":" + path
+}
+
+// worktreeGitInvocation is the git command that addresses a worktree's
+// repository: `git -C <clone>` for a clone's `.git`, `git --git-dir` for any
+// other Git directory, never `--work-tree`.
+func worktreeGitInvocation(gitDir string) string {
+	trimmed := strings.TrimRight(gitDir, "/")
+	if index := strings.LastIndex(trimmed, "/"); index >= 0 && trimmed[index+1:] == ".git" {
+		parent := trimmed[:index]
+		if parent == "" && strings.HasPrefix(trimmed, "/") {
+			parent = "/"
+		}
+		if parent != "" {
+			return "git -C " + core.PosixQuote(parent)
+		}
+	}
+	return "git --git-dir " + core.PosixQuote(gitDir)
+}
+
 func (r SnapshotRefusedMissingManagedOrigin) Error() string {
-	return fmt.Sprintf("managed checkout %s:%s has no origin remote or source override; restore its origin with `git remote add origin <url>`",
-		r.RepositoryID, r.CheckoutPath)
+	return fmt.Sprintf("managed checkout %s has no origin remote or source override; restore its origin with `git remote add origin <url>`",
+		formatCheckoutKey(CheckoutKey(r)))
 }
 
 func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
@@ -621,7 +663,7 @@ func (r SnapshotRefusedOriginRemovedByTeardown) Error() string {
 			continue
 		}
 		directory := snapshotCheckoutDirectory(origin.Checkout)
-		fmt.Fprintf(&text, "origin route %s for %s:%s depends on the managed teardown; ", origin.Value.Route, origin.Checkout.RepositoryID, origin.Checkout.CheckoutPath)
+		fmt.Fprintf(&text, "origin route %s for %s depends on the managed teardown; ", origin.Value.Route, formatCheckoutKey(origin.Checkout))
 		setting := "remote set-url origin"
 		if origin.Value.ModuleURLKey != nil {
 			setting = "config -f .gitmodules " + core.PosixQuote(*origin.Value.ModuleURLKey)
@@ -641,33 +683,56 @@ func (r SnapshotRefusedTrackedKeepFiles) Error() string {
 		len(r.Paths), r.KeepDir)
 }
 
-func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
-	items := make([]string, 0, len(r))
-	for _, entry := range r {
-		items = append(items, fmt.Sprintf("submodule registration %s:%s:%s is untracked and would not survive discard; run `git%s add %s` to preserve it before suspending",
-			entry.Checkout.RepositoryID, entry.Checkout.CheckoutPath, entry.Value, snapshotCheckoutDirectory(entry.Checkout), core.PosixQuote(entry.Value)))
+// snapshotGroupedPathsError writes one remedy per checkout for paths, in
+// the order the checkouts first appear.
+func snapshotGroupedPathsError(paths []Scoped[string], remedy func(names, directory, args string) string) string {
+	type group struct {
+		checkout CheckoutKey
+		paths    []string
+	}
+	var groups []group
+	for _, entry := range paths {
+		found := false
+		for index := range groups {
+			if groups[index].checkout == entry.Checkout {
+				groups[index].paths = append(groups[index].paths, entry.Value)
+				found = true
+				break
+			}
+		}
+		if !found {
+			groups = append(groups, group{checkout: entry.Checkout, paths: []string{entry.Value}})
+		}
+	}
+	items := make([]string, 0, len(groups))
+	for _, group := range groups {
+		quoted := make([]string, len(group.paths))
+		names := make([]string, len(group.paths))
+		for index, path := range group.paths {
+			quoted[index] = core.PosixQuote(path)
+			names[index] = formatScopedPath(group.checkout, path)
+		}
+		items = append(items, remedy(strings.Join(names, ", "), snapshotCheckoutDirectory(group.checkout), strings.Join(quoted, " ")))
 	}
 	return strings.Join(items, "; ")
+}
+
+func (r SnapshotRefusedUntrackedSubmoduleRegistration) Error() string {
+	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
+		return fmt.Sprintf("submodule registration %s is untracked and would not survive discard; run `git%s add -- %s` to preserve it before suspending", names, directory, args)
+	})
 }
 
 func (r SnapshotRefusedIntentToAdd) Error() string {
-	items := make([]string, 0, len(r))
-	for _, entry := range r {
-		directory := snapshotCheckoutDirectory(entry.Checkout)
-		path := core.PosixQuote(entry.Value)
-		items = append(items, fmt.Sprintf("intent-to-add %s:%s:%s cannot be captured; run `git%s add %s` to stage its contents, or `git%s reset -- %s` to leave it untracked",
-			entry.Checkout.RepositoryID, entry.Checkout.CheckoutPath, entry.Value, directory, path, directory, path))
-	}
-	return strings.Join(items, "; ")
+	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
+		return fmt.Sprintf("intent-to-add %s cannot be captured; run `git%s add -- %s` to stage contents, or `git%s reset -- %s` to leave them untracked", names, directory, args, directory, args)
+	})
 }
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
-	items := make([]string, 0, len(r))
-	for _, path := range r {
-		items = append(items, fmt.Sprintf("%s:%s:%s", path.Checkout.RepositoryID, path.Checkout.CheckoutPath, path.Value))
-	}
-	return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; clear those flags before suspending or moving so all tracked edits can be verified",
-		strings.Join(items, ", "))
+	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
+		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s` before suspending or moving", names, directory, args, directory, args)
+	})
 }
 
 func (r SnapshotRefusedUnrepresentedGitState) Error() string {
@@ -675,32 +740,93 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	for _, item := range r.Directories {
 		items = append(items, fmt.Sprintf("unsupported Git state at %s; finish or remove it through Git before suspending", item.Value))
 	}
+	type groupKey struct {
+		gitDir  string
+		movable bool
+	}
+	groups := map[groupKey][]UnrepresentedWorktree{}
+	var keys []groupKey
 	for _, item := range r.Worktrees {
-		repo := core.PosixQuote(item.Value.GitDir)
-		path := core.PosixQuote(item.Value.Path)
+		tree := item.Value
+		if tree.Locked {
+			git := worktreeGitInvocation(tree.GitDir)
+			path := core.PosixQuote(tree.Path)
+			items = append(items, fmt.Sprintf("locked unrepresented worktree %s; once it is available, push or copy out anything wanted, then run `%s worktree unlock %s` followed by `%s worktree remove --force %s` before suspending",
+				tree.Path, git, path, git, path))
+			continue
+		}
+		key := groupKey{tree.GitDir, tree.CanMoveInside}
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
+		}
+		groups[key] = append(groups[key], tree)
+	}
+	// Rust's BTreeMap order: Git directory by path components, then
+	// immovable before movable.
+	slices.SortFunc(keys, func(a, b groupKey) int {
+		if order := snapshotPathCompare(a.gitDir, b.gitDir); order != 0 {
+			return order
+		}
+		switch {
+		case a.movable == b.movable:
+			return 0
+		case !a.movable:
+			return -1
+		}
+		return 1
+	})
+	for _, key := range keys {
+		trees := groups[key]
+		git := worktreeGitInvocation(key.gitDir)
 		alternative := ""
-		if item.Value.CanMoveInside && !item.Value.Locked {
-			alternative = " or move it inside the clone"
+		if key.movable {
+			alternative = " or move each inside the clone"
 		}
-		locked := ""
-		if item.Value.Locked {
-			locked = fmt.Sprintf("; this worktree is locked: once it is available and its contents are safe, deliberately run `git --git-dir %s --work-tree %s worktree unlock %s` first", repo, repo, path)
+		if len(trees) == 1 {
+			path := core.PosixQuote(trees[0].Path)
+			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s before suspending",
+				trees[0].Path, git, path, alternative))
+		} else {
+			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s before suspending",
+				len(trees), git, alternative))
 		}
-		items = append(items, fmt.Sprintf("unrepresented worktree %s%s; push or copy out anything wanted, then run `git --git-dir %s --work-tree %s worktree remove --force %s`%s before suspending",
-			item.Value.Path, locked, repo, repo, path, alternative))
 	}
 	return strings.Join(items, "; ")
 }
 
+// snapshotPathCompare is Rust's Path ordering: component by component.
+func snapshotPathCompare(a, b string) int {
+	split := func(path string) []string {
+		var parts []string
+		if strings.HasPrefix(path, "/") {
+			parts = append(parts, "/")
+		}
+		for index, part := range strings.Split(path, "/") {
+			if part == "" || (part == "." && index > 0) {
+				continue
+			}
+			parts = append(parts, part)
+		}
+		return parts
+	}
+	left, right := split(a), split(b)
+	for index := range min(len(left), len(right)) {
+		if order := strings.Compare(left[index], right[index]); order != 0 {
+			return order
+		}
+	}
+	return len(left) - len(right)
+}
+
 func (r SnapshotRefusedDirtySubmodule) Error() string {
-	return fmt.Sprintf("submodule %s:%s:%s has tracked changes or an origin-relative delta; commit and push the work (including wanted refs and stashes)",
-		r.Checkout.RepositoryID, r.Checkout.CheckoutPath, r.Value)
+	return fmt.Sprintf("submodule %s has tracked changes or an origin-relative delta; commit and push the work (including wanted refs and stashes)",
+		formatScopedPath(r.Checkout, r.Value))
 }
 
 func (r SnapshotRefusedOperationInProgress) Error() string {
 	arguments := abortOperationArguments(r.Kind)
-	return fmt.Sprintf("%s in progress at %s:%s; finish it or run `git %s %s` there before suspending",
-		string(r.Kind), r.Checkout.RepositoryID, r.Checkout.CheckoutPath, arguments[0], arguments[1])
+	return fmt.Sprintf("%s in progress at %s; finish it or run `git %s %s` there before suspending",
+		string(r.Kind), formatCheckoutKey(r.Checkout), arguments[0], arguments[1])
 }
 
 func (r SnapshotRefusedUntracked) Error() string {
@@ -709,13 +835,13 @@ func (r SnapshotRefusedUntracked) Error() string {
 	for _, item := range r {
 		switch item.Kind {
 		case core.UntrackedItemPath:
-			fmt.Fprintf(&text, " %s:%s:%s", item.Checkout.RepositoryID, item.Checkout.CheckoutPath, item.Path)
+			fmt.Fprintf(&text, " %s", formatScopedPath(item.Checkout, item.Path))
 		case core.UntrackedItemNestedRepository:
-			fmt.Fprintf(&text, " %s:%s nested repository %s", item.Checkout.RepositoryID, item.Checkout.CheckoutPath, item.Path)
+			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), item.Path)
 		case core.UntrackedItemStash:
-			fmt.Fprintf(&text, " %s:%s stash %s (%s)", item.Checkout.RepositoryID, item.Checkout.CheckoutPath, item.Commit, item.Message)
+			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, item.Message)
 		case core.UntrackedItemKeepDirFile:
-			fmt.Fprintf(&text, " %s:%s .mj/keep/%s", item.Checkout.RepositoryID, item.Checkout.CheckoutPath, item.Path)
+			fmt.Fprintf(&text, " %s .mj/keep/%s", formatCheckoutKey(item.Checkout), item.Path)
 		}
 	}
 	text.WriteString(". Commit wanted files, move them outside the clone, or remove them before suspending. Preserve wanted stash contents outside the clone before dropping those stashes.")

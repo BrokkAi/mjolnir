@@ -1460,7 +1460,7 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 	if _, ok := refusedAs[SnapshotRefusedDirtySubmodule](refused); !ok {
 		t.Fatalf("%v", refused)
 	}
-	if !strings.Contains(refused.Error(), "submodule workspace::sub") {
+	if !strings.Contains(refused.Error(), "submodule workspace:sub") {
 		t.Fatal(refused)
 	}
 	raw := snapMust(capture(CheckoutOwnershipRaw(nil)))
@@ -2216,5 +2216,57 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 	}
 	if !strings.Contains(notice, "late-scratch.txt") || !strings.Contains(notice, ".mj/keep/note.txt") {
 		t.Fatal(notice)
+	}
+}
+
+func TestHiddenTrackedFlagsAreDetectedAndRemedyUsesSeparateCommands(t *testing.T) {
+	root := newSnapRepo(t)
+	snapGit(root.checkout, "update-index", "--skip-worktree", "--", "file")
+	hidden := snapMust(HiddenTrackedPaths(fileGit{}, root.checkout))
+	if len(hidden) == 0 {
+		t.Fatal("no hidden tracked path")
+	}
+	checkout := CheckoutKey{RepositoryID: "project", CheckoutPath: root.checkout}
+	var paths []Scoped[string]
+	for _, path := range hidden {
+		paths = append(paths, scoped(checkout, path))
+	}
+	remedy := SnapshotRefusedHiddenTrackedEdits(paths).Error()
+	for _, wanted := range []string{" update-index --no-skip-worktree -- ", " update-index --no-assume-unchanged -- ", " then `git -C "} {
+		if !strings.Contains(remedy, wanted) {
+			t.Fatalf("%q lacks %q", remedy, wanted)
+		}
+	}
+	if strings.Contains(remedy, "--no-skip-worktree --no-assume-unchanged") {
+		t.Fatal(remedy)
+	}
+}
+
+func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
+	var trees []Scoped[UnrepresentedWorktree]
+	for i := range 4 {
+		trees = append(trees, scoped(CheckoutKey{}, UnrepresentedWorktree{
+			Locked:        i == 3,
+			CanMoveInside: true,
+			GitDir:        "/clone/.git",
+			Path:          fmt.Sprintf("/outside/%d", i),
+		}))
+	}
+	remedy := SnapshotRefusedUnrepresentedGitState{Directories: nil, Worktrees: trees}.Error()
+	for _, wanted := range []string{
+		"3 unrepresented worktrees",
+		"locked unrepresented worktree /outside/3",
+		"git -C '/clone' worktree unlock '/outside/3'",
+		"git -C '/clone' worktree remove --force <path>",
+	} {
+		if !strings.Contains(remedy, wanted) {
+			t.Fatalf("%q lacks %q", remedy, wanted)
+		}
+	}
+	if strings.Contains(remedy, "--work-tree") {
+		t.Fatal(remedy)
+	}
+	if got := worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
+		t.Fatal(got)
 	}
 }

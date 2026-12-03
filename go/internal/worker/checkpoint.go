@@ -193,10 +193,14 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		for _, blocker := range inventory.Blockers {
 			paths := make([]string, 0, len(blocker.Paths))
 			for _, path := range blocker.Paths {
-				paths = append(paths, path.Value)
+				if !filepath.IsAbs(path.Value) && path.Checkout.CheckoutPath != "" {
+					paths = append(paths, core.Join(path.Checkout.CheckoutPath, path.Value))
+				} else {
+					paths = append(paths, path.Value)
+				}
 			}
 			result.Blockers = append(result.Blockers, core.SuspendBlocker{
-				Kind:   checkpoint.SnapshotRefusedDebug(blocker.Kind),
+				Kind:   checkpoint.SnapshotRefusedKindCode(blocker.Kind),
 				Paths:  paths,
 				Remedy: blocker.Remedy,
 			})

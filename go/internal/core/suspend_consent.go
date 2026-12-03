@@ -431,6 +431,66 @@ type SuspendBlocker struct {
 	Remedy string   `json:"remedy"`
 }
 
+// Title is the blocker's human title; an unknown (or legacy Debug) kind is
+// shown as it is.
+func (b *SuspendBlocker) Title() string {
+	switch b.Kind {
+	case "untracked":
+		return "Untracked items"
+	case "operation_in_progress":
+		return "Git operation in progress"
+	case "dirty_submodule":
+		return "Dirty submodule"
+	case "missing_managed_origin":
+		return "Missing Git origin"
+	case "origin_removed_by_teardown":
+		return "Origin depends on clone"
+	case "unrepresented_git_state":
+		return "External worktrees & Git state"
+	case "hidden_tracked_edits":
+		return "Hidden tracked edits"
+	case "intent_to_add":
+		return "Intent-to-add files"
+	case "untracked_submodule_registration":
+		return "Untracked submodule registration"
+	case "tracked_keep_files":
+		return "Tracked .mj/keep files"
+	}
+	return b.Kind
+}
+
+// IsAutoFixable says whether Mjolnir can repair the blocker itself.
+func (b *SuspendBlocker) IsAutoFixable() bool {
+	return b.Kind == "hidden_tracked_edits" || b.Kind == "unrepresented_git_state"
+}
+
+// HasAutoFixableBlockers says whether any blocker can be repaired by
+// Mjolnir.
+func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
+	for index := range p.Blockers {
+		if p.Blockers[index].IsAutoFixable() {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatBlockerCleanupPrompt is the prompt that asks a session to resolve
+// its suspend blockers.
+func FormatBlockerCleanupPrompt(blockers []SuspendBlocker) string {
+	var text strings.Builder
+	text.WriteString("Inspect and resolve these suspend blockers. Preserve or push wanted work, then report when ready to suspend.\n")
+	for index := range blockers {
+		blocker := &blockers[index]
+		fmt.Fprintf(&text, "\n%s\n", blocker.Title())
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&text, "- %s\n", path)
+		}
+		fmt.Fprintf(&text, "Fix: %s\n", blocker.Remedy)
+	}
+	return text.String()
+}
+
 func (b SuspendBlocker) MarshalJSON() ([]byte, error) {
 	type plain SuspendBlocker
 	b.Paths = workerLaunchNonNilSlice(b.Paths)

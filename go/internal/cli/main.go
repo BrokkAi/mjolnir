@@ -1982,7 +1982,11 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 		if preflight.HasBlockers() {
 			out.WriteString("Blockers:\n")
 			for _, blocker := range preflight.Blockers {
-				fmt.Fprintf(&out, "  - %s\n", blocker.Remedy)
+				fmt.Fprintf(&out, "  %s\n", blocker.Title())
+				for _, path := range blocker.Paths {
+					fmt.Fprintf(&out, "    - %s\n", path)
+				}
+				fmt.Fprintf(&out, "    fix: %s\n", blocker.Remedy)
 			}
 		}
 	}
