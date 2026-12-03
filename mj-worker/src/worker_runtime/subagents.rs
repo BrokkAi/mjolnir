@@ -8846,7 +8846,9 @@ mod colocated_lifecycle_tests {
     }
 
     async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // A hang detector, not a latency assertion: a loaded macOS CI runner
+        // runs this whole package's tests in one process.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while !condition() {
             assert!(
                 tokio::time::Instant::now() < deadline,
