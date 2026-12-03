@@ -36,7 +36,7 @@ func TestProviderFailureAndUnknownStopRetainDifferentEvidence(t *testing.T) {
 	}
 }
 
-func TestAProviderRefusalIsNotAnUnrecognizedStop(t *testing.T) {
+func TestARefusalIsAProviderFailureNotAnUnrecognizedStop(t *testing.T) {
 	accepted, start := uint64(1), uint64(2)
 	turn := MaterializedTurnOutcome{
 		WorkFacts:         nil,
@@ -60,7 +60,7 @@ func TestAProviderRefusalIsNotAnUnrecognizedStop(t *testing.T) {
 	if result.Kind != TurnResultKindFailed {
 		t.Fatalf("kind = %v", result.Kind)
 	}
-	if result.Reason == nil || *result.Reason != OutcomeReasonProviderRefusal {
+	if result.Reason == nil || *result.Reason != OutcomeReasonProviderFailure {
 		t.Fatalf("reason = %v", result.Reason)
 	}
 }
