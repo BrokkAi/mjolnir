@@ -1617,16 +1617,19 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 		}
 		mustNil(t, store.RecordGithubPage("acme", "repo", items, store.GithubFeedProgressMain{Through: created}))
 	}
-	recordItems(1, 2, at(-60))
+	// Include more pending pairs than one poll can classify, with GitHub's
+	// clock ahead of the worker, plus a failed pair that is due to retry.
+	recordItems(1, uint64(maxClassificationsPerPoll)+2, at(60))
 	mustNil(t, store.RecordGithubClassificationFailure("acme", "repo", 2, "cleared"))
 	mustNil(t, store.SeedGithubRetryDue("acme", "repo", 2, "cleared"))
 	classifier := clearingClassifier{clearNext: new(atomic.Bool), calls: new(atomic.Int64)}
 	classifier.clearNext.Store(true)
 	api := must(newGithubAPI("http://127.0.0.1:1", nil))
 	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
-	assertEqual(t, classifier.calls.Load(), int64(2))
+	assertEqual(t, classifier.calls.Load(), int64(maxClassificationsPerPoll))
 	assertEqual(t, len(githubWatches(t)), 0)
 	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
+	assertEqual(t, len(must(store.LoadGithubClassificationFailures("acme", "repo"))), 0)
 
 	// Generation fencing also rejects an old verdict for an item whose
 	// timestamp is later than the clear (clock skew cannot bypass it).
@@ -1636,7 +1639,6 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 
 	// More old pairs than the per-poll batch must not crowd out new work.
 	fresh := uint64(maxClassificationsPerPoll) + 4
-	recordItems(3, fresh-1, at(-60))
 	cleared := must(store.LoadMaterializedSession("cleared"))
 	if cleared == nil {
 		t.Fatal("the cleared session has a projection")
@@ -1650,26 +1652,31 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 	clearSecond := secondsTimestamp(time.UnixMilli(cleared.Transcript[clearIndex].CreatedAtMs))
 	// A PR opened after the clear can carry the same whole-second timestamp.
 	recordItems(fresh, fresh, clearSecond)
+	// First-seen items remain eligible when GitHub's clock is behind too.
+	recordItems(fresh+1, fresh+1, at(-60))
 	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
-	assertEqual(t, classifier.calls.Load(), int64(3))
+	assertEqual(t, classifier.calls.Load(), int64(maxClassificationsPerPoll+2))
 	watches := githubWatches(t)
 	numbers := make([]int64, 0, len(watches))
 	for _, watch := range watches {
 		numbers = append(numbers, watch.Number)
 	}
-	assertTrue(t, slices.Equal(numbers, []int64{int64(fresh)}), "watches ", numbers)
+	assertTrue(t, slices.Equal(numbers, []int64{int64(fresh), int64(fresh) + 1}), "watches ", numbers)
 	mail := pendingMailboxEvents(t, 100)
-	assertEqual(t, len(mail), 1)
-	assertTrue(t, strings.Contains(mail[0].EventKey, fmt.Sprintf("#%d:interest:", fresh)), "event key ", mail[0].EventKey)
+	assertEqual(t, len(mail), 2)
+	assertTrue(t, slices.ContainsFunc(mail, func(entry store.MailboxOutboxEntry) bool {
+		return strings.Contains(entry.EventKey, fmt.Sprintf("#%d:interest:", fresh))
+	}), "mail ", mail)
 
 	// Rebuilding one session must not prevent another from receiving mail.
 	empty := core.MaterializedSessionEmpty("cleared")
 	mustNil(t, store.SaveMaterializedSession(&empty))
 	healthy := store.TestSession("healthy", "project")
-	healthy.CreatedAt = clearSecond
+	healthy.CreatedAt = at(90)
 	mustNil(t, store.SaveSession(&healthy))
+	recordItems(fresh+2, fresh+2, at(120))
 	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session, healthy}, classifier, at(-120), api))
-	assertEqual(t, classifier.calls.Load(), int64(4))
+	assertEqual(t, classifier.calls.Load(), int64(maxClassificationsPerPoll+3))
 	assertTrue(t, slices.ContainsFunc(pendingMailboxEvents(t, 100), func(entry store.MailboxOutboxEntry) bool {
 		return entry.TargetSessionID == "healthy"
 	}), "healthy has mail")

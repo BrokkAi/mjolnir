@@ -56,38 +56,28 @@ func clearGithubSubscriptionsWith(conn Queryer, sessionID string) error {
 	}
 	// Keep classification receipts so the next poll cannot rediscover the
 	// old conversation's items and immediately subscribe the session again.
-	_, err := conn.Exec("UPDATE github_watch_classifications SET interested=0, created=0 WHERE session_id=?1", sessionID)
+	if _, err := conn.Exec("UPDATE github_watch_classifications SET interested=0, created=0 WHERE session_id=?1", sessionID); err != nil {
+		return err
+	}
+	// Feed recording, reset, and classification share the writer. Give every
+	// already-recorded item a neutral receipt, including pending and failed
+	// pairs, without comparing GitHub timestamps to the worker's clock.
+	if _, err := conn.Exec(`INSERT INTO github_watch_classifications(owner, repo, number, session_id,
+             kind, title, url, created_at, interested, created)
+         SELECT owner, repo, number, ?1, kind, title, url, created_at, 0, 0
+         FROM github_seen_items WHERE true
+         ON CONFLICT(owner, repo, number, session_id) DO NOTHING`, sessionID); err != nil {
+		return err
+	}
+	_, err := conn.Exec("DELETE FROM github_watch_classification_failures WHERE session_id=?1", sessionID)
 	return err
 }
 
-type GithubClassificationBoundary struct {
-	ClearOrdinal uint64
-	startedAtMs  *int64
-}
-
-func (b GithubClassificationBoundary) AcceptsCreatedAt(createdAt string) (bool, error) {
-	if b.startedAtMs == nil {
-		return true, nil
-	}
-	// GitHub timestamps have whole-second precision. Overlap the clear's
-	// second so an item opened just after it is not lost permanently.
-	parsed, ok := core.ParseChronoRFC3339(createdAt)
-	if !ok {
-		return false, errors.New("invalid GitHub item creation time")
-	}
-	startedAtSecond := *b.startedAtMs / 1000
-	if *b.startedAtMs%1000 < 0 {
-		// Rust's div_euclid rounds toward negative infinity.
-		startedAtSecond--
-	}
-	return parsed.Unix() >= startedAtSecond, nil
-}
-
-// LoadGithubClassificationBoundary is captured before reading classification
+// LoadGithubClassificationFrontier is captured before reading classification
 // evidence. The writer checks this generation again in the transaction that
 // creates subscriptions and mail. nil defers a session whose projection is
 // rebuilding behind its receipt.
-func LoadGithubClassificationBoundary(sessionID string) (*GithubClassificationBoundary, error) {
+func LoadGithubClassificationFrontier(sessionID string) (*uint64, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
@@ -98,10 +88,10 @@ func LoadGithubClassificationBoundary(sessionID string) (*GithubClassificationBo
 		return nil, err
 	}
 	defer tx.Rollback()
-	return githubClassificationBoundaryWith(tx, sessionID)
+	return githubClassificationFrontierWith(tx, sessionID)
 }
 
-func githubClassificationBoundaryWith(connection Queryer, sessionID string) (*GithubClassificationBoundary, error) {
+func githubClassificationFrontierWith(connection Queryer, sessionID string) (*uint64, error) {
 	var clearOrdinal, appliedOrdinal uint64
 	if err := connection.QueryRow(`SELECT COALESCE((SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=?1), 0),
                 COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 0)`,
@@ -111,16 +101,7 @@ func githubClassificationBoundaryWith(connection Queryer, sessionID string) (*Gi
 	if appliedOrdinal < clearOrdinal {
 		return nil, nil
 	}
-	boundary, err := lastMaterializedContextBoundaryWithTime(connection, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	result := &GithubClassificationBoundary{ClearOrdinal: clearOrdinal}
-	if boundary != nil {
-		atMs := boundary.atMs
-		result.startedAtMs = &atMs
-	}
-	return result, nil
+	return &clearOrdinal, nil
 }
 
 type GithubRepoCursor struct {
@@ -422,20 +403,16 @@ func CommitGithubItemClassification(classification GithubItemClassification, eve
 			return outcome{}, err
 		}
 		defer tx.Rollback()
-		boundary, err := githubClassificationBoundaryWith(tx, classification.SessionID)
+		clearOrdinal, err := githubClassificationFrontierWith(tx, classification.SessionID)
 		if err != nil {
 			return outcome{}, err
 		}
-		if boundary == nil {
+		if clearOrdinal == nil {
 			return outcome{}, nil
 		}
-		// SQLite serializes this decision with /clear. Neither evidence from
-		// an older conversation nor an older pending item can restore a watch.
-		accepts, err := boundary.AcceptsCreatedAt(classification.CreatedAt)
-		if err != nil {
-			return outcome{}, err
-		}
-		if boundary.ClearOrdinal != classification.ClearOrdinal || !accepts {
+		// SQLite serializes this decision with /clear. Evidence from an older
+		// conversation cannot restore a watch or deliver a notification.
+		if *clearOrdinal != classification.ClearOrdinal {
 			return outcome{}, nil
 		}
 		enqueuedLifecycle := false

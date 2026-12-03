@@ -330,32 +330,10 @@ func materializedUserMessage(connection Queryer, sessionID string, oldestFirst b
 // lastMaterializedContextBoundary is where the newest /clear boundary sits,
 // if the session has one.
 func lastMaterializedContextBoundary(connection Queryer, sessionID string) (*uint64, error) {
-	boundary, err := lastMaterializedContextBoundaryWithTime(connection, sessionID)
-	if err != nil || boundary == nil {
-		return nil, err
-	}
-	return &boundary.position, nil
-}
-
-// materializedContextBoundary is a /clear boundary's position and creation
-// time.
-type materializedContextBoundary struct {
-	position uint64
-	atMs     int64
-}
-
-func lastMaterializedContextBoundaryWithTime(connection Queryer, sessionID string) (*materializedContextBoundary, error) {
-	var boundary materializedContextBoundary
-	err := connection.QueryRow(`SELECT position, created_at_ms FROM materialized_transcript_items
-             WHERE session_id = ?1 AND stable_id GLOB ?2 ORDER BY position DESC LIMIT 1`,
-		sessionID, core.ContextBoundaryPrefix+"*").Scan(&boundary.position, &boundary.atMs)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &boundary, nil
+	var position *uint64
+	err := connection.QueryRow(`SELECT MAX(position) FROM materialized_transcript_items
+         WHERE session_id = ?1 AND stable_id GLOB ?2`, sessionID, core.ContextBoundaryPrefix+"*").Scan(&position)
+	return position, err
 }
 
 // turnStartSQL is the SQL form of TranscriptItem::is_turn_start: a user

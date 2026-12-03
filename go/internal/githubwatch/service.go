@@ -638,14 +638,14 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 		return err
 	}
 	now := core.EpochMillis()
-	boundaries := map[string]store.GithubClassificationBoundary{}
+	boundaries := map[string]uint64{}
 	for _, session := range sessions {
 		if session.NoGithubEvents {
 			continue
 		}
 		id := session.ID
-		boundary, err := blockingDB(func() (*store.GithubClassificationBoundary, error) {
-			return store.LoadGithubClassificationBoundary(id)
+		boundary, err := blockingDB(func() (*uint64, error) {
+			return store.LoadGithubClassificationFrontier(id)
 		})
 		if err != nil {
 			return err
@@ -680,15 +680,7 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 				timestampPrecedes(item.CreatedAt, session.CreatedAt) || done {
 				continue
 			}
-			boundary, ok := boundaries[session.ID]
-			if !ok {
-				continue
-			}
-			accepts, err := boundary.AcceptsCreatedAt(item.CreatedAt)
-			if err != nil {
-				return err
-			}
-			if !accepts {
+			if _, ok := boundaries[session.ID]; !ok {
 				continue
 			}
 			failure, failed := failures[store.GithubClassificationFailureKey{Number: item.Number, SessionID: session.ID}]
@@ -750,7 +742,7 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 				item:  indexed.pair.item,
 				session: classificationTarget{
 					id:           indexed.pair.session.ID,
-					clearOrdinal: boundary.ClearOrdinal,
+					clearOrdinal: boundary,
 				},
 				attempts: indexed.pair.attempts,
 			}
