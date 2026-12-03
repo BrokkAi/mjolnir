@@ -2185,15 +2185,11 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 	case CommandIdSuspendSession:
 		if session := d.selectedSession(); session != nil {
 			sessionID := session.ID
-			childrenNotHandedBack := d.subagentsNotHandedBack(sessionID)
-			interrupting := d.hasActiveWork(sessionID)
 			dialog := newConfirmDialog(ConfirmationSuspendSession{
-				SessionID:             sessionID,
-				ChildrenNotHandedBack: childrenNotHandedBack,
-				Interrupting:          interrupting,
-				Preflight:             nil,
-				Checking:              true,
-				ViewingAllUntracked:   false,
+				SessionID:           sessionID,
+				ChildWarningTitles:  []string{},
+				Preflight:           nil,
+				ViewingAllUntracked: false,
 			}).namingSession(sessionName(session))
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionSuspendPreflight{SessionID: sessionID}

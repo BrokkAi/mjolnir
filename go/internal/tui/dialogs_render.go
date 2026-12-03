@@ -63,12 +63,9 @@ func confirmationButtons(confirmation Confirmation) []string {
 	case ConfirmationCloseFailed:
 		return []string{"Cancel", "Retry suspension", "Suspend without checkpoint…"}
 	case ConfirmationSuspendSession:
-		if c.Checking {
-			return []string{"Cancel"}
-		}
 		preflight := c.Preflight
 		if preflight == nil {
-			return []string{"Cancel", "Suspend session"}
+			return []string{"Cancel"}
 		}
 		if preflight.HasBlockers() {
 			return []string{"Cancel"}
@@ -80,7 +77,7 @@ func confirmationButtons(confirmation Confirmation) []string {
 			}
 			return []string{"Cancel", fmt.Sprintf("Discard %d %s and continue", untracked, noun)}
 		}
-		if preflight.HasWarnings() || c.Interrupting || len(c.ChildrenNotHandedBack) > 0 {
+		if preflight.HasWarnings() {
 			return []string{"Cancel", "Continue anyway"}
 		}
 		return []string{"Cancel", "Suspend session"}
@@ -1720,9 +1717,10 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
 	switch {
-	case c.Checking:
+	case preflight == nil:
 		lines = append(lines, chat.RawLine("Checking workspace…"))
-	case preflight != nil && preflight.HasBlockers():
+		return lines
+	case preflight.HasBlockers():
 		lines = append(lines, chat.StyledLine(
 			"Cannot suspend until these blockers are resolved:",
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
@@ -1730,7 +1728,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		for _, blocker := range preflight.Blockers {
 			lines = append(lines, chat.RawLine(fmt.Sprintf("  %s — %s", blocker.Kind, blocker.Remedy)))
 		}
-	case preflight != nil:
+	default:
 		lines = append(lines,
 			chat.RawLine("Save a recovery copy and release the environment."),
 			chat.RawLine("You can resume this session later."),
@@ -1777,21 +1775,14 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		if preflight.KeepDirBytes > 0 {
 			lines = append(lines, chat.RawLine(fmt.Sprintf(".mj/keep/ size: %d bytes (not saved on suspend)", preflight.KeepDirBytes)))
 		}
-	default:
-		lines = append(lines,
-			chat.RawLine("Save a recovery copy and release the environment."),
-			chat.RawLine("You can resume this session later."),
-		)
 	}
-	if preflight != nil {
-		if warningText, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
-			lines = append(lines, chat.StyledLine(warningText, warning))
-		}
+	if warningText, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
+		lines = append(lines, chat.StyledLine(warningText, warning))
 	}
-	if c.Interrupting {
+	if preflight.Interrupting {
 		lines = append(lines, chat.RawLine("The current turn will be interrupted."))
 	}
-	if warningText, ok := core.SuspendWarningNaming(c.ChildrenNotHandedBack); ok {
+	if warningText, ok := core.SuspendWarningNaming(c.ChildWarningTitles); ok {
 		lines = append(lines, chat.StyledLine(warningText+".", warning))
 	}
 	return lines

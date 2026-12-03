@@ -1006,14 +1006,24 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			}},
 		}},
 		{"suspend dialog with raw checkout", core.SuspendPreflight{SessionID: "session-1", Raw: true}},
+		// Hard-won: #1679: backend-only warnings showed Continue anyway without a reason.
+		{"suspend dialog with backend-only warnings", core.SuspendPreflight{
+			SessionID:             "session-1",
+			ChildrenNotHandedBack: []string{"native-child"},
+			Interrupting:          true,
+		}},
 	} {
 		dashboard := dashboardWithSession(runningSession())
-		check := preflight.preflight
 		dialog := newConfirmDialog(ConfirmationSuspendSession{
-			SessionID: "session-1",
-			Preflight: &check,
+			SessionID:           "session-1",
+			ChildWarningTitles:  []string{},
+			Preflight:           nil,
+			ViewingAllUntracked: false,
 		})
 		dashboard.mode = ModeConfirm{&dialog}
+		if action := dashboard.ApplySuspendPreflight(preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+			t.Fatalf("%s: action %#v, want None", preflight.label, action)
+		}
 		lines := drawn(dashboard, 100, 28)
 		appendDialogRender(&output, preflight.label, 100, 28, lines)
 	}
