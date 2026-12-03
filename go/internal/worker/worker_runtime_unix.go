@@ -2186,21 +2186,18 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	}
 }
 
-// preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
-// launch.
 // harnessSandbox is what the harness's own sandbox profile is built from:
 // the directories the ACP session is given, and the roots whose Git
 // directories it needs.
-func harnessSandbox(config *core.WorkerLaunchConfig, baseEnvironment map[string]string) gitHarnessSandbox {
-	environment := maps.Clone(baseEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	maps.Copy(environment, config.Environment)
+//
+// launchEnvironment is the environment the harness launches with, so tool
+// caches come from exactly the variables the ACP launch sees, with
+// ExcludedEnvironment already removed.
+func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[string]string) gitHarnessSandbox {
 	roots := append([]string{config.Cwd}, config.AdditionalDirectories...)
 	roots = append(roots, config.WritableDirectories...)
 	return gitHarnessSandbox{
-		directories: acpSessionDirectories(config, environment),
+		directories: acpSessionDirectories(config, launchEnvironment),
 		gitRoots:    roots,
 	}
 }
@@ -2215,6 +2212,8 @@ func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[stri
 	return directories
 }
 
+// preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
+// launch.
 type preparedHarnessEnvironment struct {
 	launch *PreparedHarnessLaunch
 	// gitSetup is the launch's Git setup generation, which the holder

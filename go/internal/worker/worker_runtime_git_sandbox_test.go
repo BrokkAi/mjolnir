@@ -131,12 +131,14 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 	for _, writable := range []string{repositories.clone, memory, inherited, gitDir, worktreeDir} {
 		expected[writable] = "write"
 	}
-	// A clone and a worktree both have hooks and configuration to protect.
-	// Missing paths (`config.lock`, `config.worktree`) are not listed: Codex
-	// would mount an empty file there, and an empty `commondir` breaks Git.
+	// A clone and a worktree both have hooks and configuration to protect,
+	// and a worktree its (here absent) `config.worktree`. Other missing
+	// paths (`config.lock`) are not listed: Codex mounts an empty file
+	// there, and an empty `commondir` breaks Git.
 	for _, protected := range []string{
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
+		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
 	} {
 		expected[protected] = "read"
@@ -147,6 +149,167 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 	// A gitfile is not a directory Codex can mount over.
 	if _, ok := filesystem[filepath.Join(repositories.worktree, ".git")]; ok {
 		t.Fatal("the gitfile was granted")
+	}
+}
+
+func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	worktreeDir := filepath.Join(gitDir, "worktrees/linked")
+	if err := os.RemoveAll(filepath.Join(gitDir, "hooks")); err != nil {
+		t.Fatal(err)
+	}
+	profile := func(roots []string) []string {
+		t.Helper()
+		config := map[string]any{}
+		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(roots, nil)); err != nil {
+			t.Fatal(err)
+		}
+		filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
+		var read []string
+		for path, access := range filesystem {
+			if access == "read" {
+				read = append(read, path)
+			}
+		}
+		slices.Sort(read)
+		return read
+	}
+	sorted := func(paths ...string) []string {
+		slices.Sort(paths)
+		return paths
+	}
+
+	// Without them the sandbox could create a hook or a worktree config
+	// that Git later runs outside it.
+	if got, want := profile([]string{repositories.worktree}), sorted(
+		filepath.Join(gitDir, "hooks"),
+		filepath.Join(gitDir, "config"),
+		filepath.Join(worktreeDir, "config.worktree"),
+		filepath.Join(worktreeDir, "commondir"),
+	); !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	// A clone has no `commondir`, and an empty one breaks Git; its
+	// optional files are listed only when they exist.
+	if got, want := profile([]string{repositories.clone}), sorted(
+		filepath.Join(gitDir, "hooks"),
+		filepath.Join(gitDir, "config"),
+	); !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+func TestCodexProfileKeepsAPersonsNetworkRefusal(t *testing.T) {
+	network := func(sandboxWorkspaceWrite string) bool {
+		t.Helper()
+		config, err := core.TOMLTableFromStr(sandboxWorkspaceWrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
+			t.Fatal(err)
+		}
+		return config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["network"].(map[string]any)["enabled"].(bool)
+	}
+	if !network("") {
+		t.Fatal("no setting must keep the network")
+	}
+	if !network("[sandbox_workspace_write]\nnetwork_access = true\n") {
+		t.Fatal("network_access = true must keep the network")
+	}
+	if network("[sandbox_workspace_write]\nnetwork_access = false\n") {
+		t.Fatal("network_access = false must be kept")
+	}
+}
+
+func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *testing.T) {
+	repositories := gitSandboxTestRepositories(t)
+	admin := filepath.Join(repositories.clone, ".git/worktrees/linked")
+	other := filepath.Join(repositories.base, "other")
+	testSupportGit(repositories.clone, "worktree", "add", "-q", "-b", "other", other)
+	workspace := filepath.Join(repositories.base, "workspace")
+	plant := func(name, gitfile string) string {
+		t.Helper()
+		root := filepath.Join(workspace, name)
+		if err := os.MkdirAll(root, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".git"), []byte(gitfile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	resolve := func(root string) []gitSandboxTarget { return resolveGitSandboxTargets([]string{root}) }
+	pointingAt := func(directory string) string { return fmt.Sprintf("gitdir: %s\n", directory) }
+
+	// A directory that is no repository (an `.ssh`).
+	ssh := filepath.Join(repositories.base, "victim/.ssh")
+	if err := os.MkdirAll(ssh, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(plant("ssh", pointingAt(ssh))); len(got) != 0 {
+		t.Fatalf("an .ssh directory was granted: %+v", got)
+	}
+
+	// An unrelated real repository, named directly or by one of its
+	// worktrees' administrative directories that points back elsewhere.
+	if got := resolve(plant("direct", pointingAt(filepath.Join(repositories.clone, ".git")))); len(got) != 0 {
+		t.Fatalf("an unrelated repository was granted: %+v", got)
+	}
+	if got := resolve(plant("stolen", pointingAt(filepath.Join(repositories.clone, ".git/worktrees/other")))); len(got) != 0 {
+		t.Fatalf("another worktree's directory was granted: %+v", got)
+	}
+
+	// A fake Git directory inside the workspace whose `commondir` leads to a
+	// real repository outside it.
+	forged := plant("forged", "gitdir: fake\n")
+	for _, directory := range []string{"fake/objects", "fake/refs"} {
+		if err := os.MkdirAll(filepath.Join(forged, directory), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(forged, "fake/HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(forged, "fake/commondir"), []byte(filepath.Join(repositories.clone, ".git")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(forged); len(got) != 0 {
+		t.Fatalf("a forged commondir was granted: %+v", got)
+	}
+
+	// A `.git` symlink into a real repository outside the workspace.
+	linked := filepath.Join(workspace, "linked-dotgit")
+	if err := os.MkdirAll(linked, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repositories.clone, ".git"), filepath.Join(linked, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(linked); len(got) != 0 {
+		t.Fatalf("a .git symlink was granted: %+v", got)
+	}
+
+	// A real external worktree proves ownership both ways and is accepted;
+	// so is one whose directory moved when its repository is in the
+	// workspace's approved roots.
+	accepted := resolve(repositories.worktree)
+	if len(accepted) != 1 || accepted[0].gitDir != admin {
+		t.Fatalf("%+v", accepted)
+	}
+	moved := filepath.Join(repositories.base, "moved")
+	if err := os.Rename(other, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve(moved); len(got) != 0 {
+		t.Fatalf("the backlink no longer matches: %+v", got)
+	}
+	trusted := resolveGitSandboxTargets([]string{moved, repositories.clone})
+	if !slices.ContainsFunc(trusted, func(target gitSandboxTarget) bool {
+		return target.isWorktree && target.gitDir == filepath.Join(repositories.clone, ".git/worktrees/other")
+	}) {
+		t.Fatalf("%+v", trusted)
 	}
 }
 

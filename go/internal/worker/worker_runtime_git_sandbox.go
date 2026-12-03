@@ -76,6 +76,31 @@ func (t *gitSandboxTarget) protectedPaths() []string {
 	}
 }
 
+// codexReadOnlyPaths are the read-only entries of a Codex profile. Hooks,
+// configuration and a worktree's `config.worktree` are listed even when
+// absent, so the sandbox cannot create one that later runs outside it.
+// `commondir` (read by Git, so an empty mount breaks it) and `config.lock`
+// are listed only when present.
+func (t *gitSandboxTarget) codexReadOnlyPaths() []string {
+	configWorktree := filepath.Join(t.gitDir, "config.worktree")
+	paths := []string{
+		filepath.Join(t.commonDir, "hooks"),
+		filepath.Join(t.commonDir, "config"),
+	}
+	if t.isWorktree || gitSandboxExists(configWorktree) {
+		paths = append(paths, configWorktree)
+	}
+	for _, path := range []string{
+		filepath.Join(t.commonDir, "config.lock"),
+		filepath.Join(t.gitDir, "commondir"),
+	} {
+		if gitSandboxExists(path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
 // gitSandboxPathCompare is Rust's Path ordering: component by component.
 func gitSandboxPathCompare(a, b string) int {
 	left, right := workerRuntimePathComponents(a), workerRuntimePathComponents(b)
@@ -117,8 +142,20 @@ func gitSandboxAncestors(path string) []string {
 }
 
 // resolveGitSandboxTargets resolves the Git directories enclosing roots. A
-// root that does not exist or lies in no repository contributes nothing.
+// root that does not exist, lies in no repository, or names Git directories
+// the workspace has no claim to contributes nothing.
+//
+// A workspace controls its own `.git` file and the `commondir` file of a Git
+// directory inside it, so neither is trusted to point anywhere. Every target
+// must be a real Git directory; one outside roots must also be the
+// administrative directory its own repository made for this working tree
+// (`<common>/worktrees/<name>`, whose `gitdir` file points back at the
+// `.git` file that names it).
 func resolveGitSandboxTargets(roots []string) []gitSandboxTarget {
+	approved := make([]string, len(roots))
+	for index, root := range roots {
+		approved[index] = gitSandboxCanonical(root)
+	}
 	var targets []gitSandboxTarget
 	for _, root := range roots {
 		if !filepath.IsAbs(root) {
@@ -138,7 +175,7 @@ func resolveGitSandboxTargets(roots []string) []gitSandboxTarget {
 		if dotgit == "" {
 			continue
 		}
-		target, ok, err := resolveDotgit(dotgit, base)
+		target, ok, err := resolveDotgit(dotgit, base, approved)
 		switch {
 		case err != nil:
 			slog.Warn("skipping a Git directory the harness sandbox cannot be told about",
@@ -153,13 +190,55 @@ func resolveGitSandboxTargets(roots []string) []gitSandboxTarget {
 	return targets
 }
 
-func resolveDotgit(dotgit, base string) (gitSandboxTarget, bool, error) {
+func gitSandboxIsFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func gitSandboxIsDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func isGitDirectory(directory string) bool {
+	return gitSandboxIsFile(filepath.Join(directory, "HEAD"))
+}
+
+func isCommonDirectory(directory string) bool {
+	return isGitDirectory(directory) &&
+		gitSandboxIsDir(filepath.Join(directory, "objects")) &&
+		gitSandboxIsDir(filepath.Join(directory, "refs"))
+}
+
+// gitSandboxInside is whether directory lies at or below one of approved,
+// compared by component as Rust's Path::starts_with does.
+func gitSandboxInside(approved []string, directory string) bool {
+	return slices.ContainsFunc(approved, func(root string) bool {
+		_, ok := workerRuntimeStripPrefix(directory, root)
+		return ok
+	})
+}
+
+func resolveDotgit(dotgit, base string, approved []string) (gitSandboxTarget, bool, error) {
 	info, err := os.Stat(dotgit)
 	if err != nil {
 		return gitSandboxTarget{}, false, err
 	}
 	if info.IsDir() {
 		gitDir := gitSandboxCanonical(dotgit)
+		if !isCommonDirectory(gitDir) {
+			return gitSandboxTarget{}, false, fmt.Errorf("%s is not a Git directory", dotgit)
+		}
+		// A `.git` symlink is the workspace's to plant, so it may lead only
+		// to a Git directory inside the approved roots; a real directory
+		// found above a subdirectory session is the repository itself.
+		link, err := os.Lstat(dotgit)
+		if err != nil {
+			return gitSandboxTarget{}, false, err
+		}
+		if link.Mode()&fs.ModeSymlink != 0 && !gitSandboxInside(approved, gitDir) {
+			return gitSandboxTarget{}, false, fmt.Errorf("%s is a symlink to a Git directory outside the workspace", dotgit)
+		}
 		return gitSandboxTarget{gitDir: gitDir, commonDir: gitDir, isWorktree: false}, true, nil
 	}
 	// A gitfile is never a writable directory: Codex's sandbox cannot mount
@@ -178,21 +257,34 @@ func resolveDotgit(dotgit, base string) (gitSandboxTarget, bool, error) {
 	if pointer == "" {
 		return gitSandboxTarget{}, false, fmt.Errorf("gitfile %s has no gitdir line", dotgit)
 	}
-	gitDir := pointer
-	if !filepath.IsAbs(pointer) {
-		gitDir = filepath.Join(base, pointer)
-	}
-	gitDir, err = core.Canonicalize(gitDir)
+	gitDir, err := core.Canonicalize(core.Join(base, pointer))
 	if err != nil {
 		return gitSandboxTarget{}, false, nil
 	}
 	commonDir := gitDir
 	if text, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		common := strings.TrimSpace(string(text))
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(gitDir, common)
+		common, err := core.Canonicalize(core.Join(gitDir, strings.TrimSpace(string(text))))
+		if err != nil {
+			return gitSandboxTarget{}, false, fmt.Errorf("commondir of %s names no directory", gitDir)
 		}
-		commonDir = gitSandboxCanonical(common)
+		commonDir = common
+	}
+	if !isGitDirectory(gitDir) || !isCommonDirectory(commonDir) {
+		return gitSandboxTarget{}, false, fmt.Errorf("%s does not lead to a Git directory", dotgit)
+	}
+	if !gitSandboxInside(approved, gitDir) || !gitSandboxInside(approved, commonDir) {
+		parent, hasParent := workerRuntimePathParent(gitDir)
+		administrative := hasParent && core.PathEqual(parent, filepath.Join(commonDir, "worktrees"))
+		backlink := ""
+		if text, err := os.ReadFile(filepath.Join(gitDir, "gitdir")); err == nil {
+			if resolved, err := core.Canonicalize(core.Join(gitDir, strings.TrimSpace(string(text)))); err == nil {
+				backlink = resolved
+			}
+		}
+		named, namedErr := core.Canonicalize(dotgit)
+		if !administrative || backlink == "" || namedErr != nil || !core.PathEqual(backlink, named) {
+			return gitSandboxTarget{}, false, fmt.Errorf("%s points outside the workspace at a Git directory that does not belong to it", dotgit)
+		}
 	}
 	return gitSandboxTarget{gitDir: gitDir, commonDir: commonDir, isWorktree: true}, true, nil
 }
@@ -288,14 +380,17 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 			grants[directory] = "write"
 		}
 	}
-	// An entry for a missing path is skipped, but Codex mounts an empty file
-	// there for a read-only one, and an empty `commondir` breaks Git. Only
-	// protect what exists.
 	for index := range targets {
-		for _, protected := range targets[index].protectedPaths() {
-			if gitSandboxExists(protected) {
-				grants[protected] = "read"
-			}
+		for _, protected := range targets[index].codexReadOnlyPaths() {
+			grants[protected] = "read"
+		}
+	}
+	// Codex's `workspace-write` sandbox has no network unless the person
+	// asked for it; keeping their explicit `network_access = false` is theirs.
+	network := true
+	if table, ok := config["sandbox_workspace_write"].(map[string]any); ok {
+		if value, ok := table["network_access"].(bool); ok {
+			network = value
 		}
 	}
 	filesystem := map[string]any{}
@@ -304,7 +399,7 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 	}
 	profile := map[string]any{
 		"extends":    ":workspace",
-		"network":    map[string]any{"enabled": true},
+		"network":    map[string]any{"enabled": network},
 		"filesystem": filesystem,
 	}
 	config["default_permissions"] = codexSandboxProfile

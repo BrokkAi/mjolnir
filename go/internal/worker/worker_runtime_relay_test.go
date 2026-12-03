@@ -6746,6 +6746,20 @@ func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(
 	}
 }
 
+func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing.T) {
+	config := launchConfig("/profile")
+	config.Harness = core.HarnessKindCodex
+	// The configuration still names a tool cache that the launch removed as
+	// excluded; the sandbox must not grant it back.
+	config.Environment["MJ_TOOL_CACHE_DIR"] = "/cache/excluded"
+	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
+	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": "/cache/nx"}
+
+	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{"/cache/nx"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
 // Hard-won: #1305: one file over 100 KiB blocked every memory snapshot and checkpoint.
 func TestProjectMemoryConnectionRequestsRoundTripReplicaAndBaseline(t *testing.T) {
 	directory := t.TempDir()
