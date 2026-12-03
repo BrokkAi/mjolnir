@@ -5,6 +5,8 @@
 package core
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -69,5 +71,24 @@ func TestSpawnDetachedChildKeepsNoStandardHandleOfItsLauncher(t *testing.T) {
 	}
 	if _, err := RunWithInput(exec.Command("taskkill", "/PID", pid, "/F"), nil); err != nil {
 		t.Fatalf("stop the detached child: %v", err)
+	}
+}
+
+func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
+	output, err := CaptureWithStdoutFile(context.Background(), exec.Command("powershell.exe",
+		"-NoProfile", "-NonInteractive", "-Command",
+		"[Console]::OpenStandardOutput().Write([Text.Encoding]::ASCII.GetBytes('o' * 262144), 0, 262144); "+
+			"[Console]::OpenStandardError().Write([Text.Encoding]::ASCII.GetBytes('e' * 262144), 0, 262144); exit 23"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := output.Status.ExitCode(); code != 23 {
+		t.Fatalf("exit code %d", code)
+	}
+	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
+		t.Fatalf("stderr %d bytes", len(output.Stderr))
 	}
 }

@@ -69,6 +69,23 @@ func TestCaptureDrainsBothPipesBeyondPipeCapacity(t *testing.T) {
 	}
 }
 
+func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
+	output, err := CaptureWithStdoutFile(context.Background(), exec.Command("python3", "-c",
+		"import os, sys; os.write(1, b'o'*262144); os.write(2, b'e'*262144); sys.exit(23)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := output.Status.ExitCode(); code != 23 {
+		t.Fatalf("exit code %d", code)
+	}
+	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
+		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+}
+
 func TestSupervisedChildDrainsLargeStderrAndReapsOnCancel(t *testing.T) {
 	child, err := SupervisedChildSpawn(exec.Command("sh", "-c", "head -c 131072 /dev/zero >&2; sleep 60 & wait"))
 	if err != nil {

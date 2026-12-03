@@ -464,6 +464,56 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 	}
 }
 
+// CaptureWithStdoutFile captures stdout in an unnamed file. Inbox Win32
+// OpenSSH 9.5p2 can hang at channel EOF in `chan_shutdown_write` while
+// closing a piped stdout handle (PowerShell/Win32-OpenSSH#1748 and #2305).
+// A regular file avoids `FILE_TYPE_PIPE` and leaves no file behind.
+func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	stdoutFile, err := subprocessAnonymousFile()
+	if err != nil {
+		return ProcessOutput{}, fmt.Errorf("create subprocess stdout file: %w", err)
+	}
+	defer stdoutFile.Close()
+	var stderr bytes.Buffer
+	command.Stdin = nil
+	command.Stdout, command.Stderr = stdoutFile, &stderr
+	prepareOwnedGroup(command)
+	if err := SpawnChild(command); err != nil {
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	job, err := childJobAttach(command.Process)
+	if err != nil {
+		killAndReap(command)
+		return ProcessOutput{}, err
+	}
+	defer job.close()
+	group := NewProcessGroupGuard(command.Process.Pid)
+	defer group.Close()
+	waited := make(chan waitResult, 1)
+	go func() { waited <- waitForExit(command) }()
+	var status *os.ProcessState
+	select {
+	case outcome := <-waited:
+		if outcome.err != nil {
+			return ProcessOutput{}, fmt.Errorf("capture subprocess stderr and exit status: %w", outcome.err)
+		}
+		status = outcome.state
+	case <-ctx.Done():
+		group.Kill()
+		_ = command.Process.Kill()
+		<-waited
+		return ProcessOutput{}, ctx.Err()
+	}
+	if _, err := stdoutFile.Seek(0, io.SeekStart); err != nil {
+		return ProcessOutput{}, fmt.Errorf("read subprocess stdout file: %w", err)
+	}
+	stdout, err := io.ReadAll(stdoutFile)
+	if err != nil {
+		return ProcessOutput{}, fmt.Errorf("read subprocess stdout file: %w", err)
+	}
+	return ProcessOutput{Status: status, Stdout: stdout, Stderr: stderr.Bytes()}, nil
+}
+
 // RunToFileAsync streams combined output straight to a log without a
 // deadline or pipe buffers. Cancelling ctx kills the process group, including
 // package-manager children.
