@@ -365,3 +365,31 @@ exec '%s' -e 'require("vm").runInNewContext(process.argv[1], {process: {versions
 		}
 	}
 }
+
+// Hard-won: cffa9ef4f: BuildKit rejects Containerfile lines longer than 65,535 bytes; 48 KiB chunks base64-encoded to 65,536 bytes.
+func TestGeneratedContainerfileLinesStayWithinBuildkitLineLimit(t *testing.T) {
+	const buildkitMaxLineBytes = 65_535
+	base := ImageBase{Reference: "example.invalid/base@sha256:" + strings.Repeat("a", 64)}
+	mise, err := PinnedMise("x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"mise.toml": "# " + strings.Repeat("x", 70_000) + "\n"}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		project, err := Containerfile(&base, platform, &mise, files, core.HarnessKindAll[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		generic, err := SessionBaseContainerfile(&base, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{project, generic} {
+			for index, line := range strings.Split(text, "\n") {
+				if len(line) > buildkitMaxLineBytes {
+					t.Fatalf("%s line %d is %d bytes (max %d)", platform, index+1, len(line), buildkitMaxLineBytes)
+				}
+			}
+		}
+	}
+}

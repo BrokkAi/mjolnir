@@ -230,7 +230,12 @@ func emitEmbeddedFile(text *strings.Builder, dest string, data []byte, mode stri
 	} else if index == 0 {
 		parent = "/"
 	}
-	const chunkSize = 48 * 1024
+	// BuildKit's Dockerfile line scanner rejects lines longer than 65,535
+	// bytes (64 KiB - 1), which is tighter than Linux's MAX_ARG_STRLEN
+	// (128 KiB). 36 KiB raw base64-encodes to 48 KiB (49,152 bytes), leaving
+	// >16 KiB of headroom for the surrounding RUN command and destination
+	// paths.
+	const chunkSize = 36 * 1024
 	var chunks [][]byte
 	for len(data) > 0 {
 		n := min(chunkSize, len(data))
