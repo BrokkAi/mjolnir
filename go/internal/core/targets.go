@@ -1527,6 +1527,81 @@ func (v *ShutdownOnly) EndResumableWork(label string) error {
 	return v.executor.EndResumableWork(label)
 }
 
+// CleanupTimeout is a view of an executor that bounds each command it runs
+// by timeout, as ExecuteCleanupWithTimeout does, and otherwise leaves the
+// executor's cancellation, reporting and admission as they are. Over
+// ShutdownOnly the bound is the only limit besides daemon shutdown. Streamed
+// stdin has no per-command cleanup bound and runs as the executor runs it.
+type CleanupTimeout struct {
+	executor CommandExecutor
+	timeout  time.Duration
+}
+
+// NewCleanupTimeout is the view of executor that bounds each command by
+// timeout, keeping its cancellation, reporting and admission (Rust:
+// CommandExecutor::with_cleanup_timeout).
+func NewCleanupTimeout(executor CommandExecutor, timeout time.Duration) *CleanupTimeout {
+	return &CleanupTimeout{executor: executor, timeout: timeout}
+}
+
+func (v *CleanupTimeout) Execute(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(command, v.timeout)
+}
+
+func (v *CleanupTimeout) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
+	return v.Execute(command)
+}
+
+func (v *CleanupTimeout) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(command, timeout)
+}
+
+func (v *CleanupTimeout) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(v.executor, command, output)
+}
+
+func (v *CleanupTimeout) ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdin(command, input)
+}
+
+func (v *CleanupTimeout) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteWithoutDeadline(command)
+}
+
+func (v *CleanupTimeout) ExecuteWithStdinWithoutDeadline(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdinWithoutDeadline(command, input)
+}
+
+func (v *CleanupTimeout) CancellationRequested() bool { return v.executor.CancellationRequested() }
+
+func (v *CleanupTimeout) CancellationRequestedWithoutDeadline() bool {
+	return v.executor.CancellationRequestedWithoutDeadline()
+}
+
+func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.PauseDeadline() }
+
+func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
+func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
+func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+
+func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
+	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+}
+
+func (v *CleanupTimeout) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+
+func (v *CleanupTimeout) BeginResumableWork() error { return v.executor.BeginResumableWork() }
+
+func (v *CleanupTimeout) YieldAdmissionIfResumable() bool {
+	return v.executor.YieldAdmissionIfResumable()
+}
+
+func (v *CleanupTimeout) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *CleanupTimeout) EndResumableWork(label string) error {
+	return v.executor.EndResumableWork(label)
+}
+
 // ProvisionStageGuard is a scoped lifecycle-stage report for controller-side
 // work or a sequence of commands. Ending the guard reports completion even
 // when the work returns early with an error; call End on every path

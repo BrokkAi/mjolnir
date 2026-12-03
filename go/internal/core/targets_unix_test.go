@@ -1408,6 +1408,67 @@ func TestShutdownOnlyViewSurvivesAPersonCancelAndStopsForShutdown(t *testing.T) 
 	}
 }
 
+// The cleanup bound applies on top of the shutdown-only view: it ignores a
+// person's cancel, still stops for shutdown, and still times out a wedged
+// command. On the unrestricted executor the same bound keeps the person's
+// cancel.
+func TestCleanupTimeoutBoundsTheShutdownOnlyViewWithoutLosingItsStops(t *testing.T) {
+	quick := NewCommandSpec("sh", []string{"-c", "printf ok"})
+	stalled := NewCommandSpec("sh", []string{"-c", "sleep 30"})
+	cancelledExecutor := func(token context.Context) CancellableProcessExecutor {
+		cancelled := new(atomic.Bool)
+		cancelled.Store(true)
+		return NewCancellableProcessExecutor(cancelled).
+			WithShutdownCancellation(token).
+			WithDeadline(0)
+	}
+	started := time.Now()
+
+	// A person's cancel and the spent operation deadline do not apply.
+	token, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := cancelledExecutor(token)
+	view := NewShutdownOnly(executor)
+	bounded := NewCleanupTimeout(view, 20*time.Second)
+	output, err := bounded.Execute(&quick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(output.Stdout) != "ok" {
+		t.Fatalf("stdout %q", output.Stdout)
+	}
+
+	// The explicit bound still ends a wedged command.
+	_, err = NewCleanupTimeout(NewShutdownOnly(executor), 300*time.Millisecond).Execute(&stalled)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 0.3 s") {
+		t.Fatalf("%v", err)
+	}
+
+	// Shutdown ends it well before a long bound.
+	canceller := make(chan struct{})
+	go func() {
+		defer close(canceller)
+		time.Sleep(300 * time.Millisecond)
+		cancel()
+	}()
+	_, err = bounded.Execute(&stalled)
+	<-canceller
+	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+		t.Fatalf("%v", err)
+	}
+
+	// Without the view, the bound keeps the person's cancel.
+	token, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	_, err = NewCleanupTimeout(cancelledExecutor(token), 20*time.Second).Execute(&quick)
+	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= 20*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+}
+
 func TestAbortableStdinUnblocksOnEarlyChildExitAndCancellation(t *testing.T) {
 	// 1. The child exits non-zero before reading stdin while the reader
 	// blocks.
