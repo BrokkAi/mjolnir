@@ -1073,7 +1073,8 @@ func hostConfigFile(host CacheHost, executor core.CommandExecutor) (*string, err
 	if err != nil {
 		return nil, err
 	}
-	return configurationReadFile(host, pathJoin(directory, "config.toml"), executor)
+	path := core.Join(directory, "config.toml")
+	return configurationReadFile(host, path, executor)
 }
 
 // LocalStoragePaths is the local directories mbx uses for its cache and

@@ -343,7 +343,6 @@ func TestFailedPlatformProbeDoesNotAttemptCacheOperations(t *testing.T) {
 }
 
 func TestInstalledWorkerReadsCacheConfigurationFromItsRecordedHost(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	probes := newProbeExecutor([]probeAnswer{
 		{"XDG_CONFIG_HOME", 0, "/home/builder/.config/mbx"},
 		{"$HOME", 0, "/home/builder"},
@@ -364,6 +363,11 @@ func TestInstalledWorkerReadsCacheConfigurationFromItsRecordedHost(t *testing.T)
 	}
 	if !strings.Contains(*config, "50GB") {
 		t.Fatal(*config)
+	}
+	if !slices.ContainsFunc(probes.ran(), func(command string) bool {
+		return strings.Contains(command, "/home/builder/.config/mbx/config.toml")
+	}) {
+		t.Fatalf("%q", probes.ran())
 	}
 	if !all(probes.ran(), func(command string) bool { return strings.Contains(command, "builder@recorded-cache.test") }) {
 		t.Fatalf("%q", probes.ran())

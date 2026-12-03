@@ -67,7 +67,7 @@ func configurationDirectoryFromProbe(output core.CommandOutput) (string, error) 
 // configurationReadFile is the machine mbx configuration file at path, or
 // nil when it does not exist.
 func configurationReadFile(host CacheHost, path string, executor core.CommandExecutor) (*string, error) {
-	command := host.ShellCommand(readConfigScript, label, []string{path}, configurationReadPurpose)
+	command := host.ShellCommand(readConfigScript, label, []string{core.Text(path)}, configurationReadPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
