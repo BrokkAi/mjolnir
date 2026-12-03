@@ -279,6 +279,42 @@ func kimiAgentDescription(title *string, rawInput json.RawMessage, taskID *strin
 	return "Kimi background agent"
 }
 
+// antigravityNeedsFastPoll reports whether the Antigravity task state may be
+// changing, so the monitor polls at its fast interval rather than backing
+// off while settled idle.
+func (r *DurableRelay) antigravityNeedsFastPoll(lastSyncedHookEpoch *uint64) bool {
+	work := &r.antigravityWork
+	return r.backgroundWork == BackgroundWorkPolicyAntigravityTasks &&
+		(lastSyncedHookEpoch == nil || *lastSyncedHookEpoch != work.hookEpoch ||
+			r.backgroundWorkKnown == nil || !*r.backgroundWorkKnown ||
+			r.snapshot.ActivePrompt != nil ||
+			r.snapshot.AutonomousHarnessTurn() != nil ||
+			len(work.runningTasks) != 0 ||
+			work.pendingStopWork != nil ||
+			work.pendingTurnSettle != nil ||
+			((work.hookIdleGen == nil || *work.hookIdleGen != work.summaryCommitGen) &&
+				(work.summaryNotFullyIdle ||
+					(work.summaryStatus != nil && work.summaryStatus.IsActive()) ||
+					work.summaryHasRunningSubagents)))
+}
+
+// hasHandledCommand reports whether the relay already answered commandID.
+func (r *DurableRelay) hasHandledCommand(commandID string) bool {
+	_, handled := r.snapshot.HandledCommands[commandID]
+	return handled
+}
+
+// needsAntigravityRefreshBeforeReserveIdle reports whether an idle
+// reservation must wait for a fresh Antigravity task scan first.
+func (r *DurableRelay) needsAntigravityRefreshBeforeReserveIdle(commandID string) bool {
+	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) ||
+		len(r.reviewerAdmissions) != 0 || r.snapshot.NativeSessionID == nil || r.verdictHarness == nil {
+		return false
+	}
+	state := r.OperationalState()
+	return state.SafeToReplace(*r.verdictHarness)
+}
+
 // SetBackgroundWorkPolicy chooses where commands the agent left running are
 // read from.
 func (r *DurableRelay) SetBackgroundWorkPolicy(policy BackgroundWorkPolicy) {

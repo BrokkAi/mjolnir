@@ -160,6 +160,9 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
+	// antigravityRefresh is the receiving side of the idle reservations'
+	// refresh requests, handed to the coordinator the harness starts.
+	antigravityRefresh   *antigravityRefreshChannel
 	root                 string
 	config               core.WorkerLaunchConfig
 	relay                *RelayCell
@@ -646,7 +649,7 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // exists, and nothing after the publication can fail, so a Started worker
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
-func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
 		reviewer:  setup.reviewer,
@@ -678,13 +681,13 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 		defer commands.closeReceiver()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
-	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture)
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh)
 	return started, nil
 }
 
 // spawnEventCoordinator starts the relay coordinator on setup's runtime
 // events, outside any preparation's token, and returns its task and abort.
-func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, antigravityRefresh *antigravityRefreshChannel) (*core.JoinHandle[error], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
 	events := setup.eventsTx
 	task := core.Spawn(func() error {
@@ -693,7 +696,7 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, monitors, capture, newHarnessStartup())
+			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh)
 	})
 	return task, eventAbort
 }
@@ -1382,6 +1385,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
 	runtime.hasSubagentTools = hasSubagentRole
+	antigravityRefresh := newAntigravityRefreshChannel()
+	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
 	sharedCredentials := newSharedCredentials(credentials)
 	clientContext, abortClients := context.WithCancel(context.Background())
@@ -1406,6 +1411,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 
 	preparationSetup := harnessPreparationSetup{
+		antigravityRefresh:   antigravityRefresh,
 		root:                 root,
 		config:               config,
 		relay:                relay,
@@ -2683,6 +2689,14 @@ func (h *stepHandoff[T]) abandon() {
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
 func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *core.Watch[preparationSnapshot]) (*runningHarness, error) {
+	// The refresh requests are the coordinator's once the bridge starts;
+	// until then a failure ends them, as dropping Rust's setup does.
+	refreshHandedOff := false
+	defer func() {
+		if !refreshHandedOff && setup.antigravityRefresh != nil {
+			setup.antigravityRefresh.closeReceiver()
+		}
+	}()
 	root := setup.root
 	config := setup.config
 	relay := setup.relay
@@ -2766,13 +2780,14 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
-	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
+	started, err := startBridge(ctx, cancel, preparedACP, setup.antigravityRefresh, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
 		if preparedACP.subagentSocketGuard != nil {
 			preparedACP.subagentSocketGuard.Release()
 		}
 		return nil, err
 	}
+	refreshHandedOff = true
 	running := started.intoRunning()
 	leasesTaken = true
 	running.managedHarness = preparedHarness.managed
@@ -2871,7 +2886,10 @@ func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *
 // beyond the durable relay: everything answered on the connection instead of
 // being journaled.
 type connectionRuntime struct {
-	projectMemory projectMemoryEndpoint
+	// antigravityRefresh sends idle reservations' refresh requests to the
+	// relay coordinator; nil where no coordinator serves them.
+	antigravityRefresh *antigravityRefreshChannel
+	projectMemory      projectMemoryEndpoint
 	// commands is the ACP coordinator's command channel, or nil once the
 	// session is sealed and no ACP runtime is left to serve scratch prompts.
 	commands *commandChannel
@@ -2932,6 +2950,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	defer stream.Close()
 	stopClosing := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stopClosing()
+	antigravityRefresh := runtime.antigravityRefresh
 	projectMemory := runtime.projectMemory
 	commands := runtime.commands
 	reviewer := runtime.reviewer
@@ -3519,7 +3538,28 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			var response core.RelayResponseEnvelope
 			var err error
-			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
+			refreshOK := true
+			if reserve, ok := envelope.Request.(core.RelayRequestReserveIdle); ok {
+				guard := relay.Lock()
+				needsRefresh := guard.needsAntigravityRefreshBeforeReserveIdle(reserve.CommandID)
+				guard.Unlock()
+				if needsRefresh && antigravityRefresh != nil {
+					refreshOK = antigravityRefresh.request(ctx)
+				}
+				// A retry of a reservation already accepted keeps its answer.
+				if !refreshOK {
+					guard := relay.Lock()
+					refreshOK = guard.hasHandledCommand(reserve.CommandID)
+					guard.Unlock()
+				}
+			}
+			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); !refreshOK {
+				response = core.RelayResponseEnvelope{
+					RequestID:       envelope.RequestID,
+					ProtocolVersion: envelope.ProtocolVersion,
+					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{}},
+				}
+			} else if stop {
 				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)

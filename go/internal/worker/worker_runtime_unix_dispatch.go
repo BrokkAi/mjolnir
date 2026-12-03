@@ -104,10 +104,10 @@ func (s *harnessStartup) observeEvent(restarting bool, phase *startupPhase, read
 
 // runRelayCoordinatorWithShells runs the coordinator of a started harness,
 // with the completed-turn classifier this worker resolves for itself.
-func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, capture *WorkObserver, startup harnessStartup) error {
+func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, capture *WorkObserver, startup harnessStartup, antigravityRefresh *antigravityRefreshChannel) error {
 	verdict := verdictClientResolve(ctx, nil)
 	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		monitors, verdict, capture, &startup)
+		monitors, verdict, capture, &startup, antigravityRefresh)
 }
 
 // runRelayCoordinatorWithVerdict runs the coordinator with the given
@@ -116,7 +116,7 @@ func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events
 // arguments.
 func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, verdict *VerdictClient, capture *WorkObserver) error {
 	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil)
+		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil, nil)
 }
 
 // taskMonitors are the native task trackers the coordinator serves.
@@ -210,10 +210,16 @@ func coordinatorTimerAt(at time.Time) (<-chan time.Time, func()) {
 // runRelayCoordinator records runtime events and dispatches commands until
 // the ACP runtime stops, the harness fails to start, or ctx is cancelled
 // (Rust: the task is aborted).
-func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup) error {
+func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup, antigravityRefresh *antigravityRefreshChannel) error {
 	// The coordinator owns the receiving side of the dispatch wakes: once it
 	// stops, a sender sees the closed channel.
 	defer dispatchWakes.closeReceiver()
+	// It owns the idle reservations' refresh requests the same way.
+	var antigravityRefreshes <-chan chan bool
+	if antigravityRefresh != nil {
+		defer antigravityRefresh.closeReceiver()
+		antigravityRefreshes = antigravityRefresh.requests
+	}
 	// Rust moves the user shell registry into the coordinator, so it drops
 	// (cancels the shells still running) when the coordinator returns.
 	if userShells != nil {
@@ -671,6 +677,20 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		onAntigravityPoll := func() (bool, error) {
 			return false, monitors.antigravity.refresh(ctx, relay, false)
 		}
+		onAntigravityRefresh := func(reply chan bool) (bool, error) {
+			ok := true
+			if held {
+				ok = false
+			} else if monitors.antigravity != nil {
+				refreshed, err := monitors.antigravity.refreshForIdleReservation(ctx, relay)
+				if err != nil {
+					return false, err
+				}
+				ok = refreshed
+			}
+			reply <- ok
+			return false, nil
+		}
 		onLoginRead := func(result loginReadResult) (bool, error) {
 			loginPending = false
 			switch {
@@ -777,6 +797,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				action = onStop
 			case <-kimiC:
 				action = onKimiPoll
+			case reply := <-antigravityRefreshes:
+				action = func() (bool, error) { return onAntigravityRefresh(reply) }
 			case <-antigravityC:
 				action = onAntigravityPoll
 			case <-verdictPoll:

@@ -3,11 +3,14 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func antigravityVarint(n uint64, out *[]byte) {
@@ -74,6 +77,105 @@ func antigravityRefresh(t *testing.T, follower *AntigravityStateFollower) Antigr
 		t.Fatal(err)
 	}
 	return snapshot
+}
+
+// antigravityReadTasks reads a task database's running tasks on its own
+// connection (Rust: a cfg(test) read_tasks).
+func antigravityReadTasks(path string) ([]AntigravityBackgroundTask, error) {
+	return antigravityReadTasksWithTimeout(path, antigravitySqliteBusyTimeout)
+}
+
+// setBusyTimeout shortens how long the follower waits for a locked
+// database, including on the summary connection it already holds (Rust: a
+// cfg(test) method).
+func (f *AntigravityStateFollower) setBusyTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	f.busyTimeout = timeout
+	if f.summary != nil {
+		if _, err := f.summary.conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", timeout.Milliseconds())); err != nil {
+			t.Fatalf("configure test summary busy timeout: %v", err)
+		}
+	}
+}
+
+func antigravityRefreshPendingWithForce(t *testing.T, follower *AntigravityStateFollower, force bool) AntigravityRefreshCursor {
+	t.Helper()
+	_, cursor, err := follower.RefreshPendingWithForce(force)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cursor
+}
+
+func antigravityRequireBusy(t *testing.T, follower *AntigravityStateFollower, force bool) {
+	t.Helper()
+	_, _, err := follower.RefreshPendingWithForce(force)
+	if err == nil || !isSqliteBusy(err) {
+		t.Fatalf("expected a busy database, got %v", err)
+	}
+}
+
+func TestAntigravityTaskStampsOnlySkipCleanCommittedUnchangedDatabases(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(antigravityDirs(t, temp), "conversations/c1.db")
+	writer := antigravityOpenWriter(t, path)
+	antigravityExec(t, writer, "CREATE TABLE steps (idx INTEGER,status INTEGER,task_details BLOB);")
+	old := time.Now().Add(-5 * time.Second)
+	setMtime := func(at time.Time) {
+		t.Helper()
+		if err := os.Chtimes(path, time.Time{}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMtime(old)
+	follower := NewAntigravityStateFollower(temp, "c1")
+	t.Cleanup(follower.Close)
+	follower.setBusyTimeout(t, 10*time.Millisecond)
+	rejected := antigravityRefreshPendingWithForce(t, follower, false)
+	antigravityExec(t, writer, "BEGIN EXCLUSIVE")
+	antigravityRequireBusy(t, follower, false)
+	follower.CommitRefresh(rejected)
+	antigravityRefreshPendingWithForce(t, follower, false)
+	antigravityRequireBusy(t, follower, true)
+	setMtime(time.Now())
+	antigravityRequireBusy(t, follower, false)
+	antigravityExec(t, writer, "ROLLBACK")
+	fresh := antigravityRefreshPendingWithForce(t, follower, false)
+	follower.CommitRefresh(fresh)
+	antigravityExec(t, writer, "BEGIN EXCLUSIVE")
+	antigravityRequireBusy(t, follower, false)
+	antigravityExec(t, writer, "ROLLBACK")
+	setMtime(old)
+	clean := antigravityRefreshPendingWithForce(t, follower, false)
+	follower.CommitRefresh(clean)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "c1.db-wal"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	antigravityExec(t, writer, "BEGIN EXCLUSIVE")
+	antigravityRequireBusy(t, follower, false)
+	antigravityExec(t, writer, "ROLLBACK")
+}
+
+func TestAntigravityShortExclusiveLockClearsInsideBusyTimeout(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(antigravityDirs(t, temp), "conversations/c1.db")
+	writer := antigravityOpenWriter(t, path)
+	antigravityExec(t, writer, "CREATE TABLE steps (idx INTEGER,status INTEGER,task_details BLOB); BEGIN EXCLUSIVE")
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		_, err := writer.Exec("ROLLBACK")
+		released <- err
+	}()
+	follower := NewAntigravityStateFollower(temp, "c1")
+	t.Cleanup(follower.Close)
+	_, _, err := follower.RefreshPending()
+	if releaseErr := <-released; releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAntigravityWalDataVersionOnlyAdvancesSummaryForTheParentRow(t *testing.T) {
