@@ -717,20 +717,24 @@ func resolvedEqual(left, right ResolvedBuildCache) bool {
 }
 
 func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	// Ahead of the configuration read, which tests the same `[ -f ]`.
 	answers := []probeAnswer{{
-		"tally.json", 0,
+		"/mnt/fast/mbx-cache/actions/savings/v1/tally.json", 0,
 		`{"version":1,"since_secs":1789824719,"builds":155,"cached_compilations":12050,"avoided_compiler_ns":6004997818721,"reflinked_bytes":47612059386}`,
 	}}
+	answers = append(answers, probeAnswer{"hel-home", 0, "/home/builder"})
 	probes := newProbeExecutor(append(answers, nativeHost()...))
-	preview, err := PreviewBuildCache(configuredLocalMachine(t), probes.executor())
+	machine, err := core.UnmarshalMachineJSON([]byte(`{"kind": "ssh", "host": "linux.test", "user": "builder"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewBuildCache(machine, probes.executor())
 	if err != nil {
 		t.Fatalf("the host answers: %v", err)
 	}
 	if preview == nil {
-		t.Fatal("a local machine can hold a cache")
+		t.Fatal("an SSH machine can hold a cache")
 	}
 	want := core.BuildCacheStats{
 		Builds:             155,

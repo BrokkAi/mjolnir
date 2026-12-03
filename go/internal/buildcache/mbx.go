@@ -782,8 +782,8 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 // A newer mbx may add counters; unknown ones are ignored rather than costing
 // the whole report, exactly as mbx reads the file itself.
 func readStats(host CacheHost, directory string, executor core.CommandExecutor) *core.BuildCacheStats {
-	path := pathJoin(directory, tallyRelative)
-	command := host.ShellCommand(readConfigScript, label, []string{path}, "read the container host build cache totals")
+	path := core.Join(directory, tallyRelative)
+	command := host.ShellCommand(readConfigScript, label, []string{core.Text(path)}, "read the container host build cache totals")
 	output, err := executor.Execute(&command)
 	if err != nil || output.Status != 0 {
 		return nil
@@ -1030,7 +1030,7 @@ const cacheDirectoryPurpose = "read the container host mbx cache directory"
 // prints the store, which is the `actions` directory inside the cache
 // directory.
 func nativeCacheDirectory(host CacheHost, native *NativeMbx, executor core.CommandExecutor) (string, error) {
-	command := host.Command([]string{native.Program, "cache", "dir", "--json"}, cacheDirectoryPurpose)
+	command := host.Command([]string{core.Text(native.Program), "cache", "dir", "--json"}, cacheDirectoryPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
@@ -1214,7 +1214,7 @@ func EffectiveTargetRoot(configFile string, directory string) string {
 	if configured != nil {
 		path = core.Normalize(core.Join(directory, *configured))
 	} else {
-		path = core.Normalize(pathJoin(directory, "targets"))
+		path = core.Normalize(core.Join(directory, "targets"))
 	}
 	return core.Text(path)
 }
@@ -1233,7 +1233,7 @@ printf '%s' "$d"`
 // directory. The cache directory may not exist yet, and both `df` and the
 // reflink probe need a real one.
 func nearestExistingAncestor(host CacheHost, directory string, executor core.CommandExecutor) (string, error) {
-	command := host.ShellCommand(nearestAncestorScript, label, []string{directory}, "locate the build cache volume")
+	command := host.ShellCommand(nearestAncestorScript, label, []string{core.Text(directory)}, "locate the build cache volume")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
@@ -1263,7 +1263,7 @@ exit $status`
 // copying their bytes. Reflinks are what make restoring a cached output
 // nearly free, so a host without them defaults to running without the cache.
 func reflinksSupported(host CacheHost, volume string, executor core.CommandExecutor) (bool, error) {
-	command := host.ShellCommand(reflinkScript, label, []string{volume}, "probe the build cache volume for reflinks")
+	command := host.ShellCommand(reflinkScript, label, []string{core.Text(volume)}, "probe the build cache volume for reflinks")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return false, err
@@ -1285,7 +1285,7 @@ exit $status`
 // across two mounts even when both are the same filesystem, so this asks the
 // pair rather than each side.
 func crossReflinksSupported(host CacheHost, storeDirectory, targetRoot string, executor core.CommandExecutor) (bool, error) {
-	command := host.ShellCommand(crossReflinkScript, label, []string{storeDirectory, targetRoot},
+	command := host.ShellCommand(crossReflinkScript, label, []string{core.Text(storeDirectory), core.Text(targetRoot)},
 		"probe the managed target root for reflinks from the build cache")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1295,7 +1295,7 @@ func crossReflinksSupported(host CacheHost, storeDirectory, targetRoot string, e
 }
 
 func createDirectory(host CacheHost, directory string, executor core.CommandExecutor) error {
-	command := host.Command([]string{"mkdir", "-p", "--", directory}, "create the build cache directory")
+	command := host.Command([]string{"mkdir", "-p", "--", core.Text(directory)}, "create the build cache directory")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
