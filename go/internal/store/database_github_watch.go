@@ -22,6 +22,44 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// detachGithubWatchesSQL detaches a session without removing watches that
+// other live followers need. The caller supplies a SQL expression (`?1` or a
+// trigger's session ID).
+func detachGithubWatchesSQL(id string) [2]string {
+	otherLiveFollower := `EXISTS (SELECT 1 FROM github_watch_classifications c
+                     JOIN sessions s ON s.session_id = c.session_id
+                     WHERE c.owner = github_watch_items.owner
+                       AND c.repo = github_watch_items.repo
+                       AND c.number = github_watch_items.number
+                       AND c.interested = 1 AND c.created = 0
+                       AND c.session_id <> ` + id + `
+                       AND s.state <> 'destroyed-with-data-loss')`
+	return [2]string{
+		`DELETE FROM github_watch_items
+                 WHERE (creator_session_id = ` + id + `
+                        OR (creator_session_id IS NULL
+                            AND EXISTS (SELECT 1 FROM github_watch_classifications f
+                                        WHERE f.owner = github_watch_items.owner
+                                          AND f.repo = github_watch_items.repo
+                                          AND f.number = github_watch_items.number
+                                          AND f.session_id = ` + id + `)))
+                   AND NOT ` + otherLiveFollower + `;`,
+		`UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = ` + id + `;`,
+	}
+}
+
+func clearGithubSubscriptionsWith(conn Queryer, sessionID string) error {
+	for _, statement := range detachGithubWatchesSQL("?1") {
+		if _, err := conn.Exec(statement, sessionID); err != nil {
+			return err
+		}
+	}
+	// Keep classification receipts so the next poll cannot rediscover the
+	// old conversation's items and immediately subscribe the session again.
+	_, err := conn.Exec("UPDATE github_watch_classifications SET interested=0, created=0 WHERE session_id=?1", sessionID)
+	return err
+}
+
 type GithubRepoCursor struct {
 	UpdatedAt         string
 	WatchStartedAt    string
