@@ -196,6 +196,15 @@ func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) er
 	return transcriptStrictDecode(data, v, deny, extraKnown...)
 }
 
+// SerdeDecodeStruct decodes a JSON object into the struct v points at as
+// serde's derived Deserialize does: a field that is neither a pointer, nor
+// tagged omitempty, nor tagged `serde:"default"` is required; a field given
+// twice and null for a field that is not a pointer are refused; and with
+// denyUnknown, so is a member the struct does not declare.
+func SerdeDecodeStruct(data []byte, v any, denyUnknown bool) error {
+	return historyStrictDecode(data, v, denyUnknown)
+}
+
 // serdeObjectMembers reads the members of a JSON object, failing on a
 // repeated name in known, the struct's fields, as serde's derived
 // Deserialize does; a repeated member it ignores is not an error. A value

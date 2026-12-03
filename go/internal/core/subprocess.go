@@ -149,25 +149,58 @@ type SupervisedChild struct {
 // SupervisedChildSpawn starts command with null stdin/stdout and
 // concurrently captured stderr.
 func SupervisedChildSpawn(command *exec.Cmd) (*SupervisedChild, error) {
+	child, _, _, err := supervisedChildSpawnWithStdio(command, false)
+	return child, err
+}
+
+// supervisedChildSpawnWithStdio starts command with concurrently captured
+// stderr and, when piped, the caller's ends of its stdin and stdout pipes.
+func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedChild, *os.File, *os.File, error) {
 	command.Stdin = nil
 	command.Stdout = nil
+	// childEnds are closed in this process once the child holds them.
+	var childEnds []*os.File
+	var stdin, stdout *os.File
+	closeAll := func(files ...*os.File) {
+		for _, file := range files {
+			if file != nil {
+				_ = file.Close()
+			}
+		}
+	}
+	if piped {
+		stdinReader, stdinWriter, err := os.Pipe()
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
+		}
+		stdoutReader, stdoutWriter, err := os.Pipe()
+		if err != nil {
+			closeAll(stdinReader, stdinWriter)
+			return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
+		}
+		command.Stdin, command.Stdout = stdinReader, stdoutWriter
+		childEnds = append(childEnds, stdinReader, stdoutWriter)
+		stdin, stdout = stdinWriter, stdoutReader
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("start supervised subprocess: %w", err)
+		closeAll(append(childEnds, stdin, stdout)...)
+		return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
 	}
 	command.Stderr = writer
 	prepareOwnedGroup(command)
 	err = SpawnChild(command)
 	_ = writer.Close()
+	closeAll(childEnds...)
 	if err != nil {
-		_ = reader.Close()
-		return nil, fmt.Errorf("start supervised subprocess: %w", err)
+		closeAll(reader, stdin, stdout)
+		return nil, nil, nil, fmt.Errorf("start supervised subprocess: %w", err)
 	}
 	job, err := childJobAttach(command.Process)
 	if err != nil {
 		killAndReap(command)
-		_ = reader.Close()
-		return nil, err
+		closeAll(reader, stdin, stdout)
+		return nil, nil, nil, err
 	}
 	group := NewProcessGroupGuard(command.Process.Pid)
 	child := &SupervisedChild{stop: make(chan struct{}), done: make(chan struct{})}
@@ -225,7 +258,7 @@ func SupervisedChildSpawn(command *exec.Cmd) (*SupervisedChild, error) {
 		}
 		close(child.done)
 	}()
-	return child, nil
+	return child, stdin, stdout, nil
 }
 
 // Stderr is the diagnostics captured so far, including output received
@@ -234,6 +267,20 @@ func (c *SupervisedChild) Stderr() []byte {
 	c.stderrM.Lock()
 	defer c.stderrM.Unlock()
 	return append([]byte(nil), c.stderr...)
+}
+
+// TryExited is the exit outcome if the supervisor has already reaped the
+// child; exited is false while it runs.
+func (c *SupervisedChild) TryExited() (state *os.ProcessState, err error, exited bool) {
+	select {
+	case <-c.done:
+		if c.failure != "" {
+			return nil, errors.New(c.failure), true
+		}
+		return c.state, nil, true
+	default:
+		return nil, nil, false
+	}
 }
 
 // Wait observes exit without cancelling the child if this wait is
@@ -259,6 +306,83 @@ func (c *SupervisedChild) Terminate(ctx context.Context) (*os.ProcessState, erro
 // Close requests cleanup without waiting for it (Rust's Drop).
 func (c *SupervisedChild) Close() {
 	c.stopOnce.Do(func() { close(c.stop) })
+}
+
+// SupervisedPipeChild is a SupervisedChild with piped stdin and stdout for
+// full-duplex streaming. Stderr is drained concurrently, so a child that
+// writes diagnostics while the caller streams through stdin and stdout
+// cannot stall on a full pipe. Close (Rust's Drop) kills the child's
+// process group.
+type SupervisedPipeChild struct {
+	child  *SupervisedChild
+	stdin  *os.File
+	stdout *os.File
+}
+
+// SupervisedPipeChildSpawn starts command with piped stdin and stdout.
+func SupervisedPipeChildSpawn(command *exec.Cmd) (*SupervisedPipeChild, error) {
+	child, stdin, stdout, err := supervisedChildSpawnWithStdio(command, true)
+	if err != nil {
+		return nil, err
+	}
+	return &SupervisedPipeChild{child: child, stdin: stdin, stdout: stdout}, nil
+}
+
+// TakeStdin hands over the child's stdin; nil once taken.
+func (c *SupervisedPipeChild) TakeStdin() io.WriteCloser {
+	if c.stdin == nil {
+		return nil
+	}
+	stdin := c.stdin
+	c.stdin = nil
+	return stdin
+}
+
+// TakeStdout hands over the child's stdout; nil once taken.
+func (c *SupervisedPipeChild) TakeStdout() io.ReadCloser {
+	if c.stdout == nil {
+		return nil
+	}
+	stdout := c.stdout
+	c.stdout = nil
+	return stdout
+}
+
+// Stderr is the diagnostics captured so far, including output received
+// before exit.
+func (c *SupervisedPipeChild) Stderr() []byte { return c.child.Stderr() }
+
+// TryExited is the exit outcome if the child has already exited and been
+// reaped.
+func (c *SupervisedPipeChild) TryExited() (*os.ProcessState, error, bool) {
+	return c.child.TryExited()
+}
+
+// Wait observes exit without cancelling the child if this wait is
+// cancelled.
+func (c *SupervisedPipeChild) Wait(ctx context.Context) (*os.ProcessState, error) {
+	return c.child.Wait(ctx)
+}
+
+// Terminate kills the process group and reaps the child before returning.
+func (c *SupervisedPipeChild) Terminate(ctx context.Context) (*os.ProcessState, error) {
+	if c.stdin != nil {
+		_ = c.stdin.Close()
+		c.stdin = nil
+	}
+	return c.child.Terminate(ctx)
+}
+
+// Close kills the child's process group without waiting for it, and closes
+// the pipe ends not handed over (Rust's Drop).
+func (c *SupervisedPipeChild) Close() {
+	for _, file := range []*os.File{c.stdin, c.stdout} {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+	c.stdin, c.stdout = nil, nil
+	c.child.Close()
 }
 
 // ProcessBirthScript is a process birth identity, shared with remote

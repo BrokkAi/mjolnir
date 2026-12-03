@@ -134,7 +134,7 @@ func gateTarget(locator *core.TargetsTargetLocator) string {
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker,
 		core.TargetsTargetLocatorAppleContainer:
 		return "local container " + locator.ContainerID
-	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorAwsEc2:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare, core.TargetsTargetLocatorAwsEc2:
 		return "host " + locator.SSH.Destination
 	default:
 		return "this host"
@@ -596,7 +596,7 @@ if [ "$mode" != hit ]; then
         fi
     fi
 fi
-chmod 700 -- "$temporary"
+chmod -- 700 "$temporary"
 promote_worker_binary "$temporary" "$destination"
 case "$destination" in */hel) rm -f -- "${destination%/*}"/hel-control* ;; esac
 collect_worker_store "$store" "$digest" || echo 'worker binary store collection failed' >&2
@@ -834,12 +834,12 @@ func cleanupResult(output core.CommandOutput, err error) string {
 // bytes during engine cp.
 func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, source, destination string) error {
 	switch locator.Kind {
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		// This path already belongs to the private store upload. Stream the
 		// worker, compressed, without the deadline reserved for the
 		// surrounding commands.
 		command := core.SSHCommand(core.SshTrafficClassBulk, locator.SSH, []string{
-			"sh", "-c", `umask 077; cat > "$1" && chmod 700 -- "$1"`, "mj-upload", destination,
+			"sh", "-c", `umask 077; cat > "$1" && chmod -- 700 "$1"`, "mj-upload", destination,
 		}).GzipSSHStdin().WithPurpose("stage replacement Mjolnir worker")
 		input, err := os.Open(source)
 		if err != nil {

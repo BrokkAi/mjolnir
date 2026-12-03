@@ -549,6 +549,8 @@ kind = "podman"
 
 fn container(image: &str) -> ContainerTemplate {
     ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: image.to_owned(),
         pull_policy: Default::default(),

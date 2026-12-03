@@ -1212,6 +1212,9 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
 	guard := relay.Lock()
 	defer guard.Unlock()
+	if existing, ok := guard.failedAfterCommitReloadMessage(); ok {
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: existing}, nil
+	}
 	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
 	pendingExists := statErr == nil
 	operation, store, committed := guard.committedReloadOperation()
@@ -2087,6 +2090,11 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		prompt := slices.Clone(blocks)
 		if claimed.HiddenPromptContext != nil {
 			prompt = slices.Insert(prompt, 0, hiddenContextBlock(*claimed.HiddenPromptContext))
+		}
+		if len(claimed.QuotaInterruptedInput) > 0 {
+			retained := []acpschema.ContentBlock{relayTextBlock(core.QuotaReplayNote)}
+			retained = append(retained, claimed.QuotaInterruptedInput...)
+			prompt = append(retained, prompt...)
 		}
 		return CommandRequestPrompt{RequestID: requestID, Prompt: prompt}
 	case core.RelayCommandSetConfig:

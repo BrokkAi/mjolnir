@@ -945,9 +945,6 @@ pub(crate) async fn run_dashboard_for_workspace(
             // of the visible clocks or countdowns changed.
             _ = clock_tick.tick() => {
                 context.loop_stalls.woke("clock");
-                // Resume search covers the moving "Last active" text, so the
-                // same clock that redraws the dialog rebuilds its rows.
-                context.dashboard.rebuild_resume_rows();
                 let mut redraw = context.clock_tick_redraws();
                 let presence = context.daemon_presence.borrow().clone();
                 redraw |= reconcile_daemon_failure(
@@ -1191,6 +1188,15 @@ pub(crate) async fn run_dashboard_for_workspace(
             context
                 .usage_report
                 .sync(&context.dashboard, &context.dashboard_io_tx);
+        }
+        if let Some(build) = context.dashboard.take_resume_rows_build() {
+            let generation = DashboardState::resume_rows_build_generation(&build);
+            io::spawn_io(
+                "session search",
+                context.dashboard_io_tx.clone(),
+                move || Ok(build.build()),
+                move |result| DashboardIoUpdate::ResumeRows { generation, result },
+            );
         }
         if context
             .wiki_search_task

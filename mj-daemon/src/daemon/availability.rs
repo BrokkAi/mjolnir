@@ -625,6 +625,8 @@ mod tests {
             build_cache: None,
         };
         let container = ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             image: "example.invalid/agent:latest".into(),
             pull_policy: Default::default(),
             platform: None,

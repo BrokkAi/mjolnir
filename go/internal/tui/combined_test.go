@@ -598,7 +598,7 @@ func TestAllocationReportsTheDynamicStateMinimum(t *testing.T) {
 		fixed(1),
 		fixed(1),
 		fixed(1),
-		3,
+		UpperNeeds{desiredPrompt: 3, sidebarFloor: 0},
 		[4]supportPaneSize{
 			{SupportPaneSessions, core.PaneSizeMinimized},
 			{SupportPaneTargets, core.PaneSizeMinimized},
@@ -860,7 +860,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		{SupportPaneQuota, core.PaneSizeStandard},
 		{SupportPaneNotifications, core.PaneSizeStandard},
 	}
-	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), band(3, 3), 6, sizes).(CombinedAllocationFits)
+	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), band(3, 3), UpperNeeds{desiredPrompt: 6, sidebarFloor: 0}, sizes).(CombinedAllocationFits)
 	if !ok {
 		t.Fatal("40 rows should fit")
 	}

@@ -1079,6 +1079,8 @@ fn managed_resource_identity_args_build_container_labels() {
 #[test]
 fn container_template_ownership_errors_name_mjolnir() {
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: ImagePullPolicy::Auto,
@@ -1306,6 +1308,8 @@ fn podman_inspect_or_start_failures_stop_recovery() {
 fn podman_plan_uses_owned_name_label_and_argv_clones() {
     let plan = provision_plan(
         &TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1362,6 +1366,8 @@ fn podman_plan_uses_owned_name_label_and_argv_clones() {
 #[test]
 fn podman_volume_workspace_is_per_session_and_mounted_for_local_and_ssh_targets() {
     let container = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: ImagePullPolicy::Auto,
@@ -1420,6 +1426,8 @@ fn podman_volume_workspace_is_per_session_and_mounted_for_local_and_ssh_targets(
 /// plan clones into and mounts can be checked the same way for all of them.
 fn container_plans_for(workspace: Option<&Path>) -> Vec<(&'static str, CommandPlan)> {
     let container = |storage: PodmanWorkspaceStorage| ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: ImagePullPolicy::Auto,
@@ -1543,6 +1551,8 @@ fn podman_host_helper_creates_the_exact_workspace_before_launch() {
     ];
     let plan = provision_plan(
         &TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1576,6 +1586,8 @@ fn podman_host_helper_creates_the_exact_workspace_before_launch() {
 fn container_secret_is_streamed_without_entering_local_command_arguments() {
     let secret = "github-token-that-must-not-reach-argv";
     let target = TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: ImagePullPolicy::Auto,
@@ -1616,6 +1628,8 @@ fn container_secret_is_streamed_without_entering_remote_ssh_arguments() {
     let target = TargetTemplate::SshPodman {
         ssh: ssh(),
         container: ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1651,6 +1665,8 @@ fn container_secret_is_streamed_without_entering_remote_ssh_arguments() {
 fn podman_plan_only_marks_per_repository_clone_commands_for_parallel_execution() {
     let plan = provision_plan(
         &TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1698,6 +1714,8 @@ fn podman_plan_only_marks_per_repository_clone_commands_for_parallel_execution()
 fn podman_containers_reap_zombies_and_apple_containers_keep_their_defaults() {
     let podman = provision_plan(
         &TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1722,6 +1740,8 @@ fn podman_containers_reap_zombies_and_apple_containers_keep_their_defaults() {
         &TargetTemplate::SshPodman {
             ssh: ssh(),
             container: ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: "dev:1".to_owned(),
                 pull_policy: ImagePullPolicy::Auto,
@@ -1746,6 +1766,8 @@ fn podman_containers_reap_zombies_and_apple_containers_keep_their_defaults() {
 
     let apple = provision_plan(
         &TargetTemplate::AppleContainer(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1825,6 +1847,8 @@ fn an_automatic_pull_policy_never_pulls_during_a_launch() {
             let args = container_run_args(
                 engine,
                 &ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
                     build_cache: None,
                     image: image.to_owned(),
                     pull_policy: ImagePullPolicy::Auto,
@@ -1866,6 +1890,8 @@ fn an_explicit_newer_pull_policy_still_pulls_during_a_launch() {
         let args = container_run_args(
             "podman",
             &ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: image.to_owned(),
                 pull_policy: ImagePullPolicy::Newer,
@@ -1899,6 +1925,8 @@ fn explicit_podman_pull_policy_overrides_image_tag_defaults() {
         let args = container_run_args(
             "podman",
             &ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: "ghcr.io/example/dev:1.2.3".to_owned(),
                 pull_policy: policy,
@@ -1935,6 +1963,8 @@ fn docker_pull_policy_uses_supported_digest_aware_run_modes() {
         let args = container_run_args(
             "docker",
             &ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: "ghcr.io/example/dev:1.2.3".to_owned(),
                 pull_policy: policy,
@@ -1961,6 +1991,8 @@ fn docker_pull_policy_uses_supported_digest_aware_run_modes() {
 #[test]
 fn podman_containers_use_root_in_the_default_namespace() {
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ghcr.io/example/dev:1.2.3".to_owned(),
         pull_policy: ImagePullPolicy::Missing,
@@ -2053,6 +2085,8 @@ fn podman_additional_mounts_use_copy_on_write_overlay_volumes() {
     ];
     let plan = provision_plan(
         &TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -2154,6 +2188,8 @@ fn docker_additional_mounts_use_managed_overlay_and_read_only_bind_volumes() {
     ];
     let plan = provision_plan(
         &TargetTemplate::LocalDocker(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -2412,6 +2448,8 @@ fn apple_additional_mounts_use_read_only_bind_fallback() {
     }];
     let plan = provision_plan(
         &TargetTemplate::AppleContainer(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -2457,6 +2495,8 @@ fn apple_pull_policy_prepares_mutable_and_pinned_images() {
         (ImagePullPolicy::Missing, None),
     ] {
         let commands = apple_image_prepare_commands(&ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ghcr.io/example/dev:1".to_owned(),
             pull_policy: policy,
@@ -2594,6 +2634,8 @@ fn setup_smoke_test_removes_a_container_after_a_failed_exec() {
     assert!(
         run_setup_smoke_test(
             &TargetTemplate::AppleContainer(ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: "ubuntu:24.04".to_owned(),
                 pull_policy: ImagePullPolicy::Auto,
@@ -3030,6 +3072,8 @@ fn ssh_any_kind_lists_files_and_marks_directories() {
 #[test]
 fn every_provisioning_plan_names_the_command_that_creates_its_target() {
     let container = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: ImagePullPolicy::Auto,
@@ -4171,6 +4215,8 @@ fn fake_temporary_storage_environment() -> tempfile::TempDir {
 #[cfg(unix)]
 fn temporary_storage_launch(engine: &str, name: &str, mounts: &[AdditionalMount]) -> CommandSpec {
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: "fake:image".to_owned(),
         pull_policy: ImagePullPolicy::Never,
         extra_run_args: Vec::new(),
@@ -4486,6 +4532,8 @@ fn podman_session_container_can_record_perf_samples() {
     let session = mj_core::state::new_session_id().unwrap();
     let name = resource_name(&session).unwrap();
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: "ghcr.io/brokkai/mjolnir/session-base:latest".into(),
         pull_policy: ImagePullPolicy::Never,
         extra_run_args: vec![],
@@ -4581,6 +4629,8 @@ fn podman_temporary_volume_is_native_and_writable_by_root_in_default_namespace()
         let session = mj_core::state::new_session_id().unwrap();
         let name = resource_name(&session).unwrap();
         let template = ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             image: "ghcr.io/brokkai/mjolnir/session-base:latest".to_owned(),
             pull_policy: ImagePullPolicy::Never,
             extra_run_args: vec![],
@@ -4639,6 +4689,8 @@ fn podman_session_container_survives_signals_sent_to_pid_1() {
     let session = mj_core::state::new_session_id().unwrap();
     let name = resource_name(&session).unwrap();
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: "ghcr.io/brokkai/mjolnir/session-base:latest".to_owned(),
         pull_policy: ImagePullPolicy::Never,
         extra_run_args: vec![],
@@ -4774,6 +4826,8 @@ fn docker_overlay_run_rollback_removes_owned_mj_directory_after_run_failure() {
     std::fs::write(lower.path().join("original.txt"), b"lower\n").unwrap();
     let command = docker_container_run(
         &ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "fake:image".to_owned(),
             pull_policy: ImagePullPolicy::Never,
@@ -5385,6 +5439,8 @@ fn ssh_docker_template() -> TargetTemplate {
     TargetTemplate::SshDocker {
         ssh: ssh(),
         container: ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".into(),
             pull_policy: ImagePullPolicy::Auto,
@@ -5437,6 +5493,8 @@ fn ssh_apple_container_template() -> TargetTemplate {
     TargetTemplate::SshAppleContainer {
         ssh: ssh(),
         container: ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "example.invalid/agent:latest".into(),
             pull_policy: ImagePullPolicy::Auto,
@@ -5629,6 +5687,8 @@ fn docker_attachment_init_failure_stops_helper_and_removes_backing_storage() {
     let name = resource_name(SESSION).unwrap();
     let command = docker_container_run(
         &ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "fake:image".to_owned(),
             pull_policy: ImagePullPolicy::Never,
@@ -5692,6 +5752,8 @@ fn docker_vm_attachment_shares_source_isolates_writes_and_cleans_up() {
     .unwrap();
     std::os::unix::fs::symlink("payload", source.path().join("link")).unwrap();
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ghcr.io/brokkai/mjolnir/session-base:latest".to_owned(),
         pull_policy: ImagePullPolicy::Never,
@@ -5938,6 +6000,8 @@ fn per_worker_plans_accept_a_borrowed_container_and_leave_it_alone() {
 #[test]
 fn move_destination_generations_have_independent_container_and_volume_ownership() {
     let container = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: "test:latest".into(),
         pull_policy: ImagePullPolicy::Auto,
         extra_run_args: Vec::new(),
@@ -6255,6 +6319,8 @@ fn run_ssh_podman_creation(
     extra_env: &[(&str, &str)],
 ) -> CommandOutput {
     let template = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: "fake:image".to_owned(),
         pull_policy: ImagePullPolicy::Missing,
         extra_run_args: Vec::new(),
@@ -6816,4 +6882,103 @@ fn host_bare_cleanup_only_removes_owned_roots_and_rejects_unsafe_paths() {
         };
         assert!(close_plan(&bad, SESSION).is_err());
     }
+}
+
+#[test]
+fn container_gpu_and_shm_engine_arguments() {
+    for engine in ["podman", "docker"] {
+        for gpus in ["all", "0,2"] {
+            let template = ContainerTemplate {
+                image: "test:1".into(),
+                pull_policy: ImagePullPolicy::Missing,
+                extra_run_args: vec![],
+                workspace_storage: Default::default(),
+                build_cache: None,
+                gpus: Some(gpus.into()),
+                shm_size: Some("16g".into()),
+            };
+            let args = container_run_args(
+                engine,
+                &template,
+                "container-name",
+                SESSION,
+                "test-instance",
+                &[],
+                None,
+                "/workspace",
+                true,
+            )
+            .unwrap();
+            let expected = container::container_gpu_args(
+                engine,
+                &mj_core::config::parse_container_gpus(gpus).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                args.windows(expected.len())
+                    .any(|window| window == expected)
+            );
+            assert!(
+                args.windows(2)
+                    .any(|window| window == ["--shm-size", "17179869184"])
+            );
+            assert!(
+                container_run_args(
+                    "container",
+                    &template,
+                    "container-name",
+                    SESSION,
+                    "test-instance",
+                    &[],
+                    None,
+                    "/workspace",
+                    true
+                )
+                .is_err()
+            );
+        }
+    }
+    use mj_core::config::parse_container_gpus;
+    let all = parse_container_gpus("all").unwrap();
+    let selected = parse_container_gpus("0,2").unwrap();
+    assert_eq!(
+        container::container_gpu_args("podman", &all).unwrap(),
+        [
+            "--device",
+            "nvidia.com/gpu=all",
+            "--label",
+            "dev.mj.container-gpus=all"
+        ]
+    );
+    assert_eq!(
+        container::container_gpu_args("podman", &selected).unwrap(),
+        [
+            "--device",
+            "nvidia.com/gpu=0",
+            "--device",
+            "nvidia.com/gpu=2",
+            "--label",
+            "dev.mj.container-gpus=0,2"
+        ]
+    );
+    assert_eq!(
+        container::container_gpu_args("docker", &selected).unwrap(),
+        [
+            "--gpus",
+            "\"device=0,2\"",
+            "--label",
+            "dev.mj.container-gpus=0,2"
+        ]
+    );
+    assert_eq!(
+        container::container_shm_size_args("docker", 1024).unwrap(),
+        ["--shm-size", "1024"]
+    );
+    assert!(container::container_gpu_args("container", &all).is_err());
+    assert!(container::container_shm_size_args("docker", 0).is_err());
+    assert!(
+        mj_core::targets::cdi_gpu_remediation_hint("CDI: nvidia.com/gpu not found")
+            .contains("nvidia-ctk")
+    );
+    assert_eq!(mj_core::targets::cdi_gpu_remediation_hint("unrelated"), "");
 }

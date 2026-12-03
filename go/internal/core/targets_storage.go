@@ -205,6 +205,14 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		}
 		paths.WorkerRoot = RemoteWorkersDirectory + "/" + sessionID
 		paths.Others = []string{".local/share/hel/workspaces/" + sessionID, remoteProfile, TemporaryDirectory}
+	case TargetLocatorSshHostBare:
+		layout := DataLayoutAt(locator.DataRoot)
+		paths.Host = SSHHostName(locator.Host)
+		paths.WorkerRoot = layout.WorkerRoot(sessionID)
+		if projectDirectory != nil {
+			paths.Others = append(paths.Others, *projectDirectory)
+		}
+		paths.Others = append(paths.Others, filepath.Join(layout.ProfilesDir(), sessionID), TemporaryDirectory)
 	case TargetLocatorSshBare:
 		paths.Host = SSHHostName(locator.Host)
 		worker := sessionID

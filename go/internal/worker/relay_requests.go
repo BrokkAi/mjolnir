@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -221,7 +223,45 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		if refusal != "" {
 			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
 		}
+		if envelope.ProtocolVersion < core.RelayCheckpointQuotaInputProtocol &&
+			(len(r.snapshot.QuotaInterruptedInput) > 0 || len(r.snapshot.QuotaPromptContexts) > 0 ||
+				len(r.snapshot.FrozenPromptContexts) > 0 || len(r.snapshot.SteeredPromptContexts) > 0) {
+			return core.RelayError(core.RelayErrorCodeInvalidState,
+				"controller cannot preserve quota-interrupted input at this checkpoint", false, nil), nil
+		}
 		payload = core.RelayResponsePayloadCheckpointMailbox{Mailbox: mailbox}
+	case core.RelayRequestReadCheckpointQuotaInput:
+		if _, _, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut); refusal != "" {
+			return core.RelayError(core.RelayErrorCodeInvalidState,
+				"the relay is no longer at this checkpoint cut", false, nil), nil
+		}
+		answer, failure, err := r.checkpointQuotaInputPage(envelope, request.Offset)
+		if err != nil {
+			return nil, err
+		}
+		if failure != nil {
+			return failure, nil
+		}
+		payload = answer
+	case core.RelayRequestReadCheckpointMailboxPage:
+		text, refusal, err := r.checkpointMailboxReadText(request.BarrierCommandID, &request.Cut)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
+		}
+		if request.Offset > uint64(len(text)) || !relayIsCharBoundary(text, int(request.Offset)) {
+			return core.RelayError(core.RelayErrorCodeInvalidRequest, "invalid checkpoint mailbox offset", false, nil), nil
+		}
+		answer, refusal, err := checkpointMailboxPage(text, int(request.Offset), envelope.RequestID, envelope.ProtocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
+		}
+		payload = answer
 	case core.RelayRequestReadCheckpointNativeUse:
 		evidence, pendingContext, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
 		if refusal != "" {
@@ -468,6 +508,73 @@ func relayErrorDisplay(err error) string {
 // response fits one relay frame, otherwise the longest prefix ending at a
 // character boundary that does, with the offset of the next page. failure is
 // the protocol error to answer instead.
+// checkpointQuotaInputPage is one page of the quota-interrupted input at
+// the checkpoint cut, serialized as UTF-8 JSON, starting at offset: the
+// longest page whose response fits one relay frame.
+func (r *DurableRelay) checkpointQuotaInputPage(envelope *core.RelayRequestEnvelope, offset uint64) (core.RelayResponsePayloadCheckpointQuotaInput, core.RelayResponseBody, error) {
+	// Members in the order Rust's json! writes them (serde_json keeps
+	// insertion order in this workspace); `steered` is added last, and only
+	// when there is any.
+	encoded, err := core.SerdeJSON(struct {
+		Pending              []acpschema.ContentBlock            `json:"pending"`
+		Claimed              map[string][]acpschema.ContentBlock `json:"claimed"`
+		FrozenPromptContexts map[string]string                   `json:"frozen_prompt_contexts"`
+		Steered              map[string][]acpschema.ContentBlock `json:"steered,omitempty"`
+	}{r.snapshot.QuotaInterruptedInput, r.snapshot.QuotaPromptContexts, r.snapshot.FrozenPromptContexts,
+		r.snapshot.SteeredPromptContexts})
+	if err != nil {
+		return core.RelayResponsePayloadCheckpointQuotaInput{}, nil, err
+	}
+	text := string(encoded)
+	if offset > uint64(len(text)) || !relayIsCharBoundary(text, int(offset)) {
+		return core.RelayResponsePayloadCheckpointQuotaInput{}, core.RelayError(core.RelayErrorCodeInvalidRequest,
+			"invalid checkpoint quota input offset", false, nil), nil
+	}
+	start := int(offset)
+	page := func(end int) core.RelayResponsePayloadCheckpointQuotaInput {
+		answer := core.RelayResponsePayloadCheckpointQuotaInput{Page: text[start:end]}
+		if end < len(text) {
+			next := uint64(end)
+			answer.NextOffset = &next
+		}
+		return answer
+	}
+	fits := func(answer core.RelayResponsePayloadCheckpointQuotaInput) (bool, error) {
+		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: answer},
+		})
+		if err != nil {
+			return false, err
+		}
+		return len(encoded)+1 <= core.MaxFrameBytes, nil
+	}
+	low, high, best := start, min(start+core.MaxFrameBytes, len(text)), start
+	for low < high {
+		mid := low + (high-low+1)/2
+		boundary := mid
+		for !relayIsCharBoundary(text, boundary) {
+			boundary--
+		}
+		fit, err := fits(page(boundary))
+		if err != nil {
+			return core.RelayResponsePayloadCheckpointQuotaInput{}, nil, err
+		}
+		if fit {
+			low = mid
+			best = boundary
+		} else {
+			high = mid - 1
+		}
+	}
+	if best == start && start != len(text) {
+		return core.RelayResponsePayloadCheckpointQuotaInput{}, core.RelayError(core.RelayErrorCodeInvalidState,
+			"checkpoint quota input page cannot fit in a relay response frame", false, nil), nil
+	}
+	return page(best), nil, nil
+}
+
 func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uint64, evidence *core.NativeSessionUseEvidence, pendingContext *string) (core.RelayResponsePayloadCheckpointNativeUse, core.RelayResponseBody, error) {
 	var text *string
 	if envelope.ProtocolVersion >= core.RelayCheckpointPromptContextProtocol {

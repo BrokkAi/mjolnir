@@ -4503,6 +4503,8 @@ const (
 	// TargetsTargetLocatorAwsEc2 carries Profile, Region, InstanceID, SSH and
 	// Workspace.
 	TargetsTargetLocatorAwsEc2 TargetsTargetLocatorKind = "aws_ec2"
+	// TargetsTargetLocatorSshHostBare carries SSH and DataRoot.
+	TargetsTargetLocatorSshHostBare TargetsTargetLocatorKind = "ssh_host_bare"
 	// TargetsTargetLocatorSshBare carries SSH, Workspace and WorkerID.
 	TargetsTargetLocatorSshBare TargetsTargetLocatorKind = "ssh_bare"
 	// TargetsTargetLocatorSshPodman carries SSH, ContainerID,
@@ -4535,6 +4537,8 @@ type TargetsTargetLocator struct {
 	// WorkerID: a borrowed-target child has its own worker identity in the
 	// parent's workspace.
 	WorkerID *string
+	// DataRoot is the root of an SSH host's data layout (SshHostBare).
+	DataRoot string
 }
 
 // MarshalJSON writes serde's internally tagged form, with each kind's fields
@@ -4558,6 +4562,9 @@ func (l TargetsTargetLocator) MarshalJSON() ([]byte, error) {
 		object.field("instance_id", l.InstanceID)
 		object.field("ssh", targetsSSHOrZero(l.SSH))
 		object.field("workspace", l.Workspace)
+	case TargetsTargetLocatorSshHostBare:
+		object.field("ssh", targetsSSHOrZero(l.SSH))
+		object.field("data_root", l.DataRoot)
 	case TargetsTargetLocatorSshBare:
 		object.field("ssh", targetsSSHOrZero(l.SSH))
 		object.field("workspace", l.Workspace)
@@ -4591,6 +4598,8 @@ func (l *TargetsTargetLocator) UnmarshalJSON(data []byte) error {
 		required = []string{"container_id"}
 	case TargetsTargetLocatorAwsEc2:
 		required = []string{"profile", "region", "instance_id", "ssh", "workspace"}
+	case TargetsTargetLocatorSshHostBare:
+		required = []string{"ssh", "data_root"}
 	case TargetsTargetLocatorSshBare:
 		required = []string{"ssh", "workspace"}
 	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshDocker,
@@ -4598,7 +4607,7 @@ func (l *TargetsTargetLocator) UnmarshalJSON(data []byte) error {
 		required = []string{"ssh", "container_id"}
 	default:
 		return serdeUnknownVariant(kind, "local_bare", "local_podman", "local_docker", "apple_container",
-			"aws_ec2", "ssh_bare", "ssh_podman", "ssh_docker", "ssh_apple_container", "ssh_nitro")
+			"aws_ec2", "ssh_host_bare", "ssh_bare", "ssh_podman", "ssh_docker", "ssh_apple_container", "ssh_nitro")
 	}
 	if err := requireFields(data, required...); err != nil {
 		return err
@@ -4615,6 +4624,8 @@ func (l *TargetsTargetLocator) UnmarshalJSON(data []byte) error {
 		fields = map[string]any{"container_id": &locator.ContainerID, "borrowed_from": &locator.BorrowedFrom}
 	case TargetsTargetLocatorAwsEc2:
 		fields = map[string]any{"profile": &locator.Profile, "region": &locator.Region, "instance_id": &locator.InstanceID, "ssh": &locator.SSH, "workspace": &locator.Workspace}
+	case TargetsTargetLocatorSshHostBare:
+		fields = map[string]any{"ssh": &locator.SSH, "data_root": &locator.DataRoot}
 	case TargetsTargetLocatorSshBare:
 		fields = map[string]any{"ssh": &locator.SSH, "workspace": &locator.Workspace, "worker_id": &locator.WorkerID}
 	case TargetsTargetLocatorSshPodman:
@@ -4710,6 +4721,8 @@ func (l TargetsTargetLocator) Equal(other TargetsTargetLocator) bool {
 	case TargetsTargetLocatorAwsEc2:
 		return l.Profile == other.Profile && l.Region == other.Region && l.InstanceID == other.InstanceID &&
 			ssh() && l.Workspace == other.Workspace
+	case TargetsTargetLocatorSshHostBare:
+		return ssh() && statePathEqual(l.DataRoot, other.DataRoot)
 	case TargetsTargetLocatorSshBare:
 		return ssh() && l.Workspace == other.Workspace && configOptionalEqual(l.WorkerID, other.WorkerID)
 	case TargetsTargetLocatorSshPodman:
@@ -4996,7 +5009,7 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
 		engine, _ := locator.ContainerEngine()
 		return ContainerExec(engine, locator.ContainerID, args)
-	case TargetsTargetLocatorAwsEc2, TargetsTargetLocatorSshBare:
+	case TargetsTargetLocatorAwsEc2, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		return SSHCommandOwned(class, locator.SSH, args)
 	default:
 		engine, _ := locator.ContainerEngine()
@@ -5014,6 +5027,8 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 	switch locator.Kind {
 	case TargetsTargetLocatorLocalBare:
 		return locator.WorkerRoot, nil
+	case TargetsTargetLocatorSshHostBare:
+		return Text(DataLayoutAt(locator.DataRoot).WorkerRoot(sessionID)), nil
 	case TargetsTargetLocatorAwsEc2:
 		return ".local/share/hel/workers/" + sessionID, nil
 	case TargetsTargetLocatorSshBare:

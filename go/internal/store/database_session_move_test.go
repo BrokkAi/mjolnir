@@ -177,6 +177,83 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	}
 }
 
+func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "store.sqlite3")
+	source := session("source", "project")
+	schemaTestSaveSession(t, path, source)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "DELETE FROM session_targets")
+	intent := moveTestOperation(&source)
+	intent.RecoverySession = nil
+	intent.Phase = core.MovePhaseCompleted
+	encode := func(value any) string {
+		t.Helper()
+		encoded, err := core.SerdeJSON(value)
+		schemaTestMust(t, err)
+		return string(encoded)
+	}
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?1,?2,?3)",
+		source.ID, intent.OperationID, encode(intent))
+	inspect := func() MigrationPreconditions {
+		t.Helper()
+		result, err := InspectMigrationPreconditions(connection, root)
+		schemaTestMust(t, err)
+		return result
+	}
+	update := func(text string) {
+		t.Helper()
+		schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1", text)
+	}
+	carried := inspect()
+	if carried.CarriedMoves != 1 || len(carried.Blockers) != 0 {
+		t.Fatalf("%+v", carried)
+	}
+	intent.Phase = core.MovePhaseFailed
+	update(encode(intent))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("failed: %d carried", got)
+	}
+	intent.Phase = core.MovePhaseCancelled
+	intent.QueueAdmissionFinished = true
+	update(encode(intent))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("cancelled: %d carried", got)
+	}
+	intent.Phase = core.MovePhaseCapturing
+	update(encode(intent))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("capturing: %q", got)
+	}
+	intent.Phase = core.MovePhaseFailed
+	intent.InPlace = true
+	store := "worker-store"
+	intent.InPlaceExpectedStoreID = &store
+	update(encode(intent))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("in place: %q", got)
+	}
+	var legacy map[string]any
+	schemaTestMust(t, json.Unmarshal([]byte(encode(intent)), &legacy))
+	legacy["phase"] = "closing_source"
+	legacy["in_place"] = false
+	legacy["selection"] = nil
+	decoded, err := core.DecodeStoredMoveOperationJSON(encode(legacy))
+	schemaTestMust(t, err)
+	if decoded.Legacy == nil {
+		t.Fatal("the edited intent does not decode as a legacy Move")
+	}
+	update(encode(legacy))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("legacy closing: %q", got)
+	}
+	legacy["phase"] = "completed"
+	update(encode(legacy))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("legacy completed: %d carried", got)
+	}
+}
+
 func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T) {
 	const name = "TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive"
 	const marker = "MJ_TEST_MOVE_UPGRADE_FENCE"

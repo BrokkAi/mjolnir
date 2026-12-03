@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -458,7 +459,12 @@ mkdir -p "$state"
 printf '%s\n' "$*" >>"$state/invocations"
 case "${1-}" in
 container)
-    case ${2-} in inspect|exists) ;; *) exit 2 ;; esac
+    case ${2-} in inspect|exists) ;; ls)
+        # The engine's listing: ID and name of each container.
+        if [ -f "$state/container-labels" ]; then
+            printf 'fakeid %s\n' "$(cat "$state/container-name" 2>/dev/null || true)"
+        fi
+        exit 0 ;; *) exit 2 ;; esac
     for argument do name=$argument; done
     case $name in *-mount-init) labels=helper-labels ;; *) labels=container-labels ;; esac
     [ -f "$state/$labels" ] || exit 1
@@ -495,6 +501,7 @@ run)
         ;;
 
     *)
+        printf '%s' "$name" >"$state/container-name"
         printf 'true|%s\n' "${FAKE_DOCKER_SESSION:-}" >"$state/container-labels"
         [ "${FAKE_DOCKER_FAIL_RUN:-0}" = 1 ] && exit 125
         ;;
@@ -1197,5 +1204,60 @@ func TestBundleRejectsTraversalAndDuplicateDestinations(t *testing.T) {
 	duplicate.Repositories[1].Destination = "app"
 	if err := duplicate.Validate(); err == nil {
 		t.Fatal("a duplicate destination was accepted")
+	}
+}
+
+func TestHostBareCleanupOnlyRemovesOwnedRootsAndRejectsUnsafePaths(t *testing.T) {
+	worker := "/old/data/workers/" + testSession
+	profile := "/old/data/profiles/" + testSession
+	ssh := testSSH()
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshHostBare, SSH: &ssh, DataRoot: "/old/data"}
+	plan, err := ClosePlan(locator, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := lastArg(&plan.Scripts()[0])
+	deletion := ""
+	for _, line := range strings.Split(script, "\n") {
+		if strings.HasPrefix(line, "rm -rf -- ") {
+			deletion = line
+			break
+		}
+	}
+	if deletion == "" {
+		t.Fatalf("no deletion in %q", script)
+	}
+	if got, want := strings.ReplaceAll(deletion, `'\''`, "'"),
+		fmt.Sprintf("rm -rf -- %s %s", core.PosixQuote(worker), core.PosixQuote(profile)); got != want {
+		t.Fatalf("deletion %q, want %q", got, want)
+	}
+	stop, remove := strings.Index(script, "worker stop --kill --root"), strings.Index(script, "rm -rf --")
+	if stop < 0 || remove < 0 || stop >= remove {
+		t.Fatalf("the worker is not stopped before its roots are removed: %q", script)
+	}
+	if strings.Contains(script, "/srv/project") {
+		t.Fatal(script)
+	}
+	reconnect, err := ReconnectPlan(locator, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lastArg(&reconnect.Commands[0]), worker+"/hel") {
+		t.Fatalf("%q", reconnect.Commands[0].Args)
+	}
+	if got := WorkspaceRoot(locator, nil, testSession); got != worker {
+		t.Fatal(got)
+	}
+	for _, invalid := range []string{"relative", "/", "/old/../escape"} {
+		bad := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshHostBare, SSH: &ssh, DataRoot: invalid}
+		if _, err := ClosePlan(bad, testSession); err == nil {
+			t.Fatalf("%q was accepted", invalid)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		bad := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshHostBare, SSH: &ssh, DataRoot: "/old/\xff"}
+		if _, err := ClosePlan(bad, testSession); err == nil {
+			t.Fatal("a data root that is not UTF-8 was accepted")
+		}
 	}
 }

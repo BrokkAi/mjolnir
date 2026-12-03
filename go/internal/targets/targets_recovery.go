@@ -139,7 +139,12 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 	var exists, inspect, start core.CommandSpec
 	switch endpoint.Engine {
 	case "podman":
-		exists = core.NewCommandSpec("podman", []string{"container", "exists", containerID}).
+		exists = core.NewCommandSpec("sh", []string{
+			"-c",
+			podmanResourceExistsScript + "\npodman_resource_exists container \"$1\"",
+			"mj-podman-exists",
+			containerID,
+		}).
 			WithPurpose("check for Mjolnir session container")
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
@@ -189,9 +194,9 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	switch existence.Status {
 	case 0:
 	case 1:
-		// `podman container exists` deliberately reserves 1 for absence and
-		// uses 125 for invocation or storage failures. SSH preserves the
-		// remote exit status, so this contract also covers remote Podman.
+		// Podman existence plans report 1 only from a successful engine
+		// listing; `podman exists` itself also returns 1 when its rootless
+		// runtime is broken (#1708). SSH preserves the remote status.
 		return core.TargetRecoveryOutcomeMissing, nil
 	default:
 		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {

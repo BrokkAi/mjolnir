@@ -209,10 +209,27 @@ func readEnvironmentBeforeMachineID(connection Queryer, id string) (*Environment
 	return readEnvironmentWith(connection, id, "NULL")
 }
 
+// environmentWorkersDataRoot is the environment_workers data_root column, or
+// NULL in a store from before revision 163.
+func environmentWorkersDataRoot(connection Queryer, column string) (string, error) {
+	present, err := tableHasColumn(connection, "environment_workers", "data_root")
+	if err != nil {
+		return "", err
+	}
+	if present {
+		return column, nil
+	}
+	return "NULL", nil
+}
+
 func readEnvironmentWith(connection Queryer, id, machineColumn string) (*EnvironmentRecord, error) {
+	extra, err := environmentWorkersDataRoot(connection, "data_root")
+	if err != nil {
+		return nil, err
+	}
 	var owner, phase, text string
 	var lease *string
-	err := connection.QueryRow("SELECT owner_session_id,phase,placement_json,target_lease_id FROM environments WHERE environment_id=?1", id).
+	err = connection.QueryRow("SELECT owner_session_id,phase,placement_json,target_lease_id FROM environments WHERE environment_id=?1", id).
 		Scan(&owner, &phase, &text, &lease)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -225,14 +242,18 @@ func readEnvironmentWith(connection Queryer, id, machineColumn string) (*Environ
 		return nil, fmt.Errorf("read environment placement: %w", err)
 	}
 	if lease != nil {
-		row, err := environmentRowValues(connection.QueryRow("SELECT kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,"+machineColumn+" FROM environment_workers WHERE lease_id=?1", *lease).Scan, 9)
+		row, err := environmentRowValues(connection.QueryRow("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,"+extra+","+machineColumn+" FROM environment_workers WHERE lease_id=?1", *lease).Scan, 11)
 		if err != nil {
 			return nil, err
 		}
-		if placement.Target, err = decodeTarget(row, 0); err != nil {
+		workerSessionID, err := sqlRowText(row, 0)
+		if err != nil {
 			return nil, err
 		}
-		if placement.MachineID, err = decodeMachine(row, 8); err != nil {
+		if placement.Target, err = decodeTarget(row, 1, workerSessionID); err != nil {
+			return nil, err
+		}
+		if placement.MachineID, err = decodeMachine(row, 10); err != nil {
 			return nil, err
 		}
 	}
@@ -377,14 +398,18 @@ func readEnvironmentWorkers(connection Queryer, environmentID string) ([]Environ
 }
 
 func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn string) ([]EnvironmentWorker, error) {
-	rows, err := connection.Query("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,lease_id,"+machineColumn+" FROM environment_workers WHERE environment_id=?1 ORDER BY worker_session_id,lease_id", environmentID)
+	extra, err := environmentWorkersDataRoot(connection, "data_root")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := connection.Query("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,"+extra+",target_template_id,runtime_json,lease_id,"+machineColumn+" FROM environment_workers WHERE environment_id=?1 ORDER BY worker_session_id,lease_id", environmentID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	workers := []EnvironmentWorker{}
 	for rows.Next() {
-		row, err := environmentRowValues(rows.Scan, 13)
+		row, err := environmentRowValues(rows.Scan, 14)
 		if err != nil {
 			return nil, err
 		}
@@ -392,19 +417,19 @@ func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn
 		if err != nil {
 			return nil, err
 		}
-		target, err := decodeTarget(row, 1)
+		target, err := decodeTarget(row, 1, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		templateID, err := environmentColumnText(row, 9, "target_template_id")
+		templateID, err := environmentColumnText(row, 10, "target_template_id")
 		if err != nil {
 			return nil, err
 		}
-		leaseID, err := environmentColumnText(row, 11, "lease_id")
+		leaseID, err := environmentColumnText(row, 12, "lease_id")
 		if err != nil {
 			return nil, err
 		}
-		machineID, err := decodeMachine(row, 12)
+		machineID, err := decodeMachine(row, 13)
 		if err != nil {
 			return nil, err
 		}
@@ -415,8 +440,8 @@ func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn
 			TargetTemplateID: templateID,
 			MachineID:        machineID,
 		}
-		if row[10] != nil {
-			runtime, err := environmentColumnText(row, 10, "runtime_json")
+		if row[11] != nil {
+			runtime, err := environmentColumnText(row, 11, "runtime_json")
 			if err != nil {
 				return nil, err
 			}
@@ -486,6 +511,9 @@ func storeWorker(
 	target core.TargetLocator,
 	machineID *core.MachineID,
 ) (string, error) {
+	if err := validateTargetForStore(target, sessionID); err != nil {
+		return "", err
+	}
 	lease, err := workerLease(transaction, environmentID, sessionID, target)
 	if err != nil {
 		return "", err
@@ -503,9 +531,10 @@ func storeWorker(
 		text := machineID.String()
 		machine = &text
 	}
-	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json),machine_id=coalesce(environment_workers.machine_id,excluded.machine_id)",
+	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id,data_root) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json),machine_id=coalesce(environment_workers.machine_id,excluded.machine_id)",
 		lease, environmentID, sessionID, targetTemplateID, runtimeJSON, fields.Kind, fields.Host, fields.Resource,
-		fields.Address, fields.Workspace, fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom, machine); err != nil {
+		fields.Address, blobColumn(fields.Workspace), fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom, machine,
+		blobColumn(fields.DataRoot)); err != nil {
 		return "", err
 	}
 	if err := pointEnvironmentAtLease(transaction, environmentID, sessionID, lease); err != nil {

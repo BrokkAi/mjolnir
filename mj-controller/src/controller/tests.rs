@@ -64,6 +64,8 @@ fn registration_config() -> Config {
         "podman".into(),
         TargetTemplate::LocalPodman {
             container: ConfigContainer {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "example.invalid/hel-test:latest".into(),
