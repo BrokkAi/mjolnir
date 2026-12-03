@@ -122,6 +122,12 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 			next.QuotaPromptContexts[commandID] = slices.Clone(blocks)
 		}
 	}
+	if snapshot.SteeredPromptContexts != nil {
+		next.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.SteeredPromptContexts))
+		for commandID, blocks := range snapshot.SteeredPromptContexts {
+			next.SteeredPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
 	next.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
 	next.ActiveUserShells = maps.Clone(snapshot.ActiveUserShells)
 	next.HandledCommands = maps.Clone(snapshot.HandledCommands)

@@ -1798,6 +1798,9 @@ type RelaySnapshot struct {
 	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
 	// Retained input claimed by a started prompt, until it completes.
 	QuotaPromptContexts map[string][]acpschema.ContentBlock `json:"quota_prompt_contexts,omitempty"`
+	// Inputs confirmed injected into each still-owned turn, in injection
+	// order.
+	SteeredPromptContexts map[string][]acpschema.ContentBlock `json:"steered_prompt_contexts,omitempty"`
 	// Prompt and shell context frozen at turn start.
 	FrozenPromptContexts map[string]string          `json:"frozen_prompt_contexts,omitempty"`
 	ActiveUserShells     map[string]ActiveUserShell `json:"active_user_shells,omitempty"`

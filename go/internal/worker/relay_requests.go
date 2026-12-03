@@ -225,7 +225,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		if envelope.ProtocolVersion < core.RelayCheckpointQuotaInputProtocol &&
 			(len(r.snapshot.QuotaInterruptedInput) > 0 || len(r.snapshot.QuotaPromptContexts) > 0 ||
-				len(r.snapshot.FrozenPromptContexts) > 0) {
+				len(r.snapshot.FrozenPromptContexts) > 0 || len(r.snapshot.SteeredPromptContexts) > 0) {
 			return core.RelayError(core.RelayErrorCodeInvalidState,
 				"controller cannot preserve quota-interrupted input at this checkpoint", false, nil), nil
 		}
@@ -494,12 +494,15 @@ func relayErrorDisplay(err error) string {
 // longest page whose response fits one relay frame.
 func (r *DurableRelay) checkpointQuotaInputPage(envelope *core.RelayRequestEnvelope, offset uint64) (core.RelayResponsePayloadCheckpointQuotaInput, core.RelayResponseBody, error) {
 	// Members in the order Rust's json! writes them (serde_json keeps
-	// insertion order in this workspace).
+	// insertion order in this workspace); `steered` is added last, and only
+	// when there is any.
 	encoded, err := core.SerdeJSON(struct {
 		Pending              []acpschema.ContentBlock            `json:"pending"`
 		Claimed              map[string][]acpschema.ContentBlock `json:"claimed"`
 		FrozenPromptContexts map[string]string                   `json:"frozen_prompt_contexts"`
-	}{r.snapshot.QuotaInterruptedInput, r.snapshot.QuotaPromptContexts, r.snapshot.FrozenPromptContexts})
+		Steered              map[string][]acpschema.ContentBlock `json:"steered,omitempty"`
+	}{r.snapshot.QuotaInterruptedInput, r.snapshot.QuotaPromptContexts, r.snapshot.FrozenPromptContexts,
+		r.snapshot.SteeredPromptContexts})
 	if err != nil {
 		return core.RelayResponsePayloadCheckpointQuotaInput{}, nil, err
 	}

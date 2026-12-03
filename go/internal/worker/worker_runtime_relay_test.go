@@ -9975,6 +9975,182 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
 		t.Fatalf("claimed %#v, %v", claimed, err)
 	}
+
+	claim := func(relay *DurableRelay) {
+		t.Helper()
+		_, err := relay.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+	}
+	countIn := func(claimed core.ClaimedRelayCommand, needle string) int {
+		t.Helper()
+		return strings.Count(runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed)), needle)
+	}
+
+	// An interruption or rejection returns its claim to the next prompt.
+	for _, rejected := range []bool{false, true} {
+		relay := runtimeRelayQuotaConfigured(t, t.TempDir())
+		runtimeRelayTestsSubmit(t, relay, "quota-original", runtimeRelayTestsPrompt("original interrupted input"))
+		claim(relay)
+		runtimeRelayFinishPrompt(t, relay, "quota-original", core.QuotaStopReason)
+		runtimeRelayTestsSubmit(t, relay, "quota-retry-interrupted", runtimeRelayTestsPrompt("recovery"))
+		claim(relay)
+		if rejected {
+			_, err := relay.RecordCommandRejected("quota-retry-interrupted", core.OutcomeReasonRuntimeFailure, "refused")
+			runtimeRelayMust(t, err)
+		} else {
+			_, err := relay.RecordCommandInterrupted("quota-retry-interrupted", core.OutcomeReasonRuntimeFailure, "interrupted")
+			runtimeRelayMust(t, err)
+		}
+		runtimeRelayTestsSubmit(t, relay, "next-after-interruption", runtimeRelayTestsPrompt("next"))
+		if count := countIn(runtimeRelayClaimOne(t, relay), "original interrupted input"); count != 1 {
+			t.Fatalf("rejected=%v: the input appears %d times", rejected, count)
+		}
+	}
+
+	// Removing a queued restart continuation returns the input it inherited.
+	relay = runtimeRelayQuotaConfigured(t, t.TempDir())
+	runtimeRelayTestsSubmit(t, relay, "removed-original", runtimeRelayTestsPrompt("input of removed continuation"))
+	claim(relay)
+	runtimeRelayFinishPrompt(t, relay, "removed-original", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "removed-retry", runtimeRelayTestsPrompt("recovery"))
+	claim(relay)
+	relay.setAcpReady(false)
+	_, err = relay.RecordCommandInterrupted("removed-retry", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	queuedPrompts := relay.OperationalState().QueuedPrompts
+	if len(queuedPrompts) == 0 {
+		t.Fatal("no restart continuation is queued")
+	}
+	runtimeRelayTestsSubmit(t, relay, "remove-recovery", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: queuedPrompts[0].CommandID})
+	relay.setAcpReady(true)
+	runtimeRelayTestsSubmit(t, relay, "after-removal", runtimeRelayTestsPrompt("next"))
+	if count := countIn(runtimeRelayClaimOne(t, relay), "input of removed continuation"); count != 1 {
+		t.Fatalf("the removed continuation's input appears %d times", count)
+	}
+
+	// A quota failure in a restart continuation retains its original payload.
+	relay = runtimeRelayQuotaConfigured(t, t.TempDir())
+	runtimeRelayTestsSubmit(t, relay, "restart-original", runtimeRelayTestsPrompt("original restart payload"))
+	claim(relay)
+	_, err = relay.RecordCommandInterrupted("restart-original", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	resumed := runtimeRelayClaimOne(t, relay)
+	runtimeRelayFinishPrompt(t, relay, resumed.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-restart-quota", runtimeRelayTestsPrompt("continue"))
+	text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if count := strings.Count(text, "original restart payload"); count != 1 {
+		t.Fatalf("the restart payload appears %d times: %s", count, text)
+	}
+	if strings.Contains(text, core.RestartRecoveryNote) {
+		t.Fatalf("the recovery note was retained: %s", text)
+	}
+
+	// Clearing the context retires quota input along with the conversation.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original"})
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, relay.MarkNativeSessionUsed())
+	runtimeRelayTestsSubmit(t, relay, "pre-clear-prompt", runtimeRelayTestsPrompt("obsolete quota input"))
+	claim(relay)
+	runtimeRelayFinishPrompt(t, relay, "pre-clear-prompt", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "clear-conversation", runtimeRelayTestsPrompt("/clear"))
+	claim(relay)
+	_, err = relay.RecordCommandCompleted("clear-conversation", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new"})
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "post-clear-prompt", runtimeRelayTestsPrompt("new request"))
+	if count := countIn(runtimeRelayClaimOne(t, relay), "obsolete quota input"); count != 0 {
+		t.Fatalf("the cleared input appears %d times", count)
+	}
+
+	// Each confirmed ACP steer joins the receiving turn's retained input in
+	// order.
+	supported := true
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "steer-receiver", runtimeRelayTestsPrompt("original task"))
+	claim(relay)
+	for _, entry := range [][2]string{{"steer-first", "first correction"}, {"steer-second", "second correction"}} {
+		id, message := entry[0], entry[1]
+		runtimeRelayTestsSubmit(t, relay, id, runtimeRelayTestsPrompt(message))
+		steer := runtimeRelayClaimOne(t, relay)
+		if _, ok := steer.Command.(core.RelayCommandSteer); !ok {
+			t.Fatalf("claimed %#v", steer.Command)
+		}
+		_, err := relay.RecordCommandCompleted(steer.CommandID, core.RelayCommandOutcomeSteered{QueuedCommandID: id})
+		runtimeRelayMust(t, err)
+	}
+	_, err = relay.RecordCommandInterrupted("steer-receiver", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	relay.setAcpReady(true)
+	resumed = runtimeRelayClaimOne(t, relay)
+	runtimeRelayFinishPrompt(t, relay, resumed.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-steered-quota", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	a := strings.Index(text, "original task")
+	b := strings.Index(text, "first correction")
+	c := strings.Index(text, "second correction")
+	if a < 0 || b < 0 || c < 0 || !(a < b && b < c) {
+		t.Fatalf("the steered input is missing or out of order: %s", text)
+	}
+	if strings.Count(text, "first correction") != 1 || strings.Count(text, "second correction") != 1 {
+		t.Fatalf("a steer was retained twice: %s", text)
+	}
+
+	// A failed receiving turn returns confirmed steers for the next prompt.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "failed-steer-receiver", runtimeRelayTestsPrompt("work"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "failed-steer-input", runtimeRelayTestsPrompt("preserve injected input"))
+	steer := runtimeRelayClaimOne(t, relay)
+	_, err = relay.RecordCommandCompleted(steer.CommandID, core.RelayCommandOutcomeSteered{QueuedCommandID: "failed-steer-input"})
+	runtimeRelayMust(t, err)
+	_, err = relay.RecordCommandInterrupted("failed-steer-receiver", core.OutcomeReasonRuntimeFailure, "interrupted")
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "after-failed-steer", runtimeRelayTestsPrompt("continue"))
+	if count := countIn(runtimeRelayClaimOne(t, relay), "preserve injected input"); count != 1 {
+		t.Fatalf("the injected input appears %d times", count)
+	}
+
+	// Claude's hook acknowledges the same ownership transfer.
+	relay, err = DurableRelayOpenForHarness(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
+	runtimeRelayMust(t, err)
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, true)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "hook-receiver", runtimeRelayTestsPrompt("hook original"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "hook-correction", runtimeRelayTestsPrompt("hook correction"))
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+	drained, err := relay.DrainMailbox("PostToolBatch", nil)
+	runtimeRelayMust(t, err)
+	lease, ok := drained.(core.RelayResponsePayloadMailboxDrained)
+	if !ok || lease.LeaseID == nil {
+		t.Fatalf("no hook steering lease: %#v", drained)
+	}
+	ack := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hook-ack",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestAckMailbox{LeaseID: *lease.LeaseID},
+	})
+	if _, ok := ack.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("ack refused: %#v", ack.Body)
+	}
+	runtimeRelayFinishPrompt(t, relay, "hook-receiver", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-hook-quota", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	original, correction := strings.Index(text, "hook original"), strings.Index(text, "hook correction")
+	if original < 0 || correction < 0 || original >= correction {
+		t.Fatalf("the hook steer is missing or out of order: %s", text)
+	}
+	if strings.Count(text, "hook correction") != 1 {
+		t.Fatalf("the hook steer was retained twice: %s", text)
+	}
 }
 
 func TestQuotaReplayPreservesHiddenContextAndUserBlocksInDispatchOrder(t *testing.T) {

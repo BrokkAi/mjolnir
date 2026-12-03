@@ -103,8 +103,8 @@ const ArchiveSchemaVersionNativeUse uint32 = 15
 // survive restore; older readers reject it.
 const ArchiveSchemaVersionPromptContext uint32 = 16
 
-// ArchiveSchemaVersionQuotaInput: quota-interrupted turn input must survive
-// restore.
+// ArchiveSchemaVersionQuotaInput: quota-interrupted and confirmed steered
+// input must survive restore.
 const ArchiveSchemaVersionQuotaInput uint32 = 17
 
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
@@ -1312,6 +1312,7 @@ type CanonicalMailbox struct {
 type CanonicalQuotaInput struct {
 	Pending []json.RawMessage            `json:"pending,omitempty"`
 	Claimed map[string][]json.RawMessage `json:"claimed,omitempty"`
+	Steered map[string][]json.RawMessage `json:"steered,omitempty"`
 	// FrozenPromptContexts is hidden context frozen for queued restart
 	// continuations.
 	FrozenPromptContexts map[string]string `json:"frozen_prompt_contexts,omitempty"`
@@ -1328,12 +1329,18 @@ func (q *CanonicalQuotaInput) UnmarshalJSON(data []byte) error {
 	}
 	var values struct {
 		Claimed              map[string]*[]json.RawMessage `json:"claimed"`
+		Steered              map[string]*[]json.RawMessage `json:"steered"`
 		FrozenPromptContexts map[string]*string            `json:"frozen_prompt_contexts"`
 	}
 	if err := json.Unmarshal(data, &values); err != nil {
 		return err
 	}
 	for _, blocks := range values.Claimed {
+		if blocks == nil {
+			return errors.New("invalid type: null, expected a sequence")
+		}
+	}
+	for _, blocks := range values.Steered {
 		if blocks == nil {
 			return errors.New("invalid type: null, expected a sequence")
 		}
@@ -1349,7 +1356,7 @@ func (q *CanonicalQuotaInput) UnmarshalJSON(data []byte) error {
 
 // IsEmpty reports input with nothing pending, claimed or frozen.
 func (q CanonicalQuotaInput) IsEmpty() bool {
-	return len(q.Pending) == 0 && len(q.Claimed) == 0 && len(q.FrozenPromptContexts) == 0
+	return len(q.Pending) == 0 && len(q.Claimed) == 0 && len(q.Steered) == 0 && len(q.FrozenPromptContexts) == 0
 }
 
 // IsZero lets `omitzero` skip an empty value, as serde's
@@ -1379,6 +1386,9 @@ func (m *CanonicalMailbox) Validate() error {
 	blocks := slices.Clone(m.QuotaInput.Pending)
 	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Claimed)) {
 		blocks = append(blocks, m.QuotaInput.Claimed[commandID]...)
+	}
+	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Steered)) {
+		blocks = append(blocks, m.QuotaInput.Steered[commandID]...)
 	}
 	for _, block := range blocks {
 		var decoded acpschema.ContentBlock
@@ -1825,6 +1835,7 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 		}
 		commandIDs := slices.Sorted(maps.Keys(mailbox.PromptContexts))
 		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed))...)
+		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.Steered))...)
 		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.FrozenPromptContexts))...)
 		for _, commandID := range commandIDs {
 			queued := slices.ContainsFunc(snapshot.QueuedPrompts, func(prompt CanonicalQueuedPrompt) bool {

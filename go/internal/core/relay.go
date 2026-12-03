@@ -263,7 +263,7 @@ const (
 	// The cut-checked checkpoint native-use reply also carries pending prompt
 	// context.
 	RelayCheckpointPromptContextProtocol uint32 = 95
-	// 96 pages retained quota input at a checkpoint cut.
+	// 96 pages retained quota and steered input at a checkpoint cut.
 	RelayCheckpointQuotaInputProtocol uint32 = 96
 	RelayProtocolVersion              uint32 = RelayCheckpointQuotaInputProtocol
 	// Connection-only worker CPU measurements.
@@ -325,8 +325,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 33 is breaking: older readers reject `accepted_launch`, and older
 // writers would drop it, so a later start could restore another harness's
 // model.
-// Revision 34 is breaking: older workers cannot preserve quota-interrupted
-// input.
+// Revision 34 is breaking: older workers cannot preserve quota-interrupted or
+// injected steer input.
 const RelayStateVersion uint32 = 34
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and

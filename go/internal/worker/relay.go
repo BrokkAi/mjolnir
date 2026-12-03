@@ -965,6 +965,16 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		}
 		snapshot.QuotaInterruptedInput = pending
 		snapshot.FrozenPromptContexts = mailbox.QuotaInput.FrozenPromptContexts
+		if mailbox.QuotaInput.Steered != nil {
+			snapshot.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Steered))
+			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Steered)) {
+				steered, err := blocks(mailbox.QuotaInput.Steered[id])
+				if err != nil {
+					return core.RelaySnapshot{}, err
+				}
+				snapshot.SteeredPromptContexts[id] = steered
+			}
+		}
 		if mailbox.QuotaInput.Claimed != nil {
 			snapshot.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Claimed))
 			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed)) {
