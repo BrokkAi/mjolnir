@@ -646,14 +646,6 @@ async fn zip_release_replaces_a_running_windows_executable() {
     let fixture = std::env::current_exe().expect("test executable");
     std::fs::copy(&fixture, &executable).expect("copy test executable");
     let executable = executable.canonicalize().expect("resolve executable");
-    let mut command = tokio::process::Command::new(&executable);
-    command.args([
-        "--exact",
-        "controller::update::tests::zip_release_replaces_a_running_windows_executable",
-    ]);
-    command.env(FIXTURE_ENV, "1").kill_on_drop(true);
-    let mut child = mj_core::subprocess::spawn_async_child(&mut command)
-        .expect("start installed executable using its canonical path");
 
     let archive = release_zip(&[("release/mj.exe", b"replacement executable")]);
     {
@@ -673,6 +665,18 @@ async fn zip_release_replaces_a_running_windows_executable() {
         std::fs::metadata(&executable).unwrap().len(),
         std::fs::metadata(&fixture).unwrap().len()
     );
+
+    // Start the installed executable only after the rollback check: the
+    // loader briefly keeps a starting image open without delete sharing, so
+    // renaming it before the process settles can fail the aside move.
+    let mut command = tokio::process::Command::new(&executable);
+    command.args([
+        "--exact",
+        "controller::update::tests::zip_release_replaces_a_running_windows_executable",
+    ]);
+    command.env(FIXTURE_ENV, "1").kill_on_drop(true);
+    let mut child = mj_core::subprocess::spawn_async_child(&mut command)
+        .expect("start installed executable using its canonical path");
 
     // Hold a leftover without delete sharing so this also exercises the
     // sweep's failure handling on systems that can unlink a mapped image.
