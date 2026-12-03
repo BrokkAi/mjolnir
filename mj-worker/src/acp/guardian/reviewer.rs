@@ -568,6 +568,18 @@ fn reviewer_launch(spec: &LaunchSpec) -> Result<ReviewerLaunch> {
     #[cfg(unix)]
     if let Some(path) = &spec.bridge_spec_path {
         let mut supervisor = crate::worker_runtime::AcpSupervisorSpec::read(path)?;
+        // mcode's session instructions ride on the supervisor's arguments;
+        // the reviewer judges that session and must not inherit them.
+        if spec.harness == HarnessKind::Mcode
+            && let Some(index) = supervisor
+                .args
+                .iter()
+                .position(|arg| arg == "--append-system-prompt-file")
+        {
+            supervisor
+                .args
+                .drain(index..(index + 2).min(supervisor.args.len()));
+        }
         supervisor.environment = reviewer_environment(spec.harness, &supervisor.environment)?;
         supervisor.excluded_environment.extend(
             reviewer_profile::SESSION_ENVIRONMENT
