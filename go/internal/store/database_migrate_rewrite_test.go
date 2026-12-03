@@ -68,12 +68,14 @@ func rewriteFixture(t *testing.T) (string, string, MigrationRewriteSpec) {
 	machine, err := core.NewMachineID("source")
 	schemaTestMust(t, err)
 	spec := MigrationRewriteSpec{
-		ExpectedFence: fence,
-		OldDataRoot:   old,
-		NewDataRoot:   filepath.Join(root, "new-data"),
-		OldConfigRoot: oldConfig,
-		NewConfigRoot: newConfig,
-		OldHome:       filepath.Join(root, "old-home"),
+		ExpectedFence:     fence,
+		OldDataRoot:       old,
+		NewDataRoot:       filepath.Join(root, "new-data"),
+		OldConfigRoot:     oldConfig,
+		NewConfigRoot:     newConfig,
+		OldHome:           filepath.Join(root, "old-home"),
+		NewHome:           filepath.Join(root, "new-home"),
+		RemoteTemplateIDs: []string{},
 		SourceSSH: core.SshConnection{
 			Host:         "source",
 			User:         &user,
@@ -370,8 +372,119 @@ func TestMigrationRewriteDiscoveryPreservesHistoricalKindsAndRefusesAmbiguity(t 
 	}
 }
 
+func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
+	_, path, spec := rewriteFixture(t)
+	clear(spec.PinnedMemoryKeys)
+	spec.SourceTemplates["mixed-ssh"] = map[string]string{"local-bare": "source-bare"}
+	local := session("local", "project")
+	local.Checkpoint = nil
+	local.TargetTemplateID = "mixed-ssh"
+	local.Target = rewriteTestLocalBare(&spec, "local")
+	schemaTestSaveSession(t, path, local)
+	remote := local
+	remote.ID = "remote"
+	remote.Target = core.TargetLocatorSshBare{Host: "remote", Workspace: "/work/remote"}
+	schemaTestSaveSession(t, path, remote)
+	connection := schemaTestOpen(t, path)
+	preparedPlacement := EnvironmentPlacementFromSession(&local)
+	preparedPlacement.TargetTemplateID = "prepared-remote"
+	preparedPlacement.Runtime = nil
+	remoteRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	remoteRuntime.Kind = "ssh-bare"
+	remoteRuntime.Connection = core.TargetConnectionSsh{SSH: cloneSSHConnection(spec.SourceSSH)}
+	preparedPlacement.PreparedDestination = &EnvironmentPreparedDestination{
+		OperationID: "prepared",
+		Destination: core.PreparedMoveDestination{
+			LaunchArgs: []string{},
+			Runtime:    remoteRuntime,
+			State:      core.PreparedDestinationStateLaunchPending{},
+		},
+	}
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('prepared-env','local','reclaimed',?1)", rewriteTestJSON(t, preparedPlacement))
+	remoteIDs := func() map[string]struct{} {
+		t.Helper()
+		inventory, err := InspectMigrationInventory(connection)
+		schemaTestMust(t, err)
+		return inventory.RemoteTemplateIDs
+	}
+	if _, ok := remoteIDs()["prepared-remote"]; !ok {
+		t.Fatalf("%v", remoteIDs())
+	}
+	schemaTestExec(t, connection, "INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('old','remote',?1,'[]','now')", rewriteTestJSON(t, remote))
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes")
+	insertChange := func(session string) int64 {
+		t.Helper()
+		result, err := connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES (?1,'mixed-ssh')", session)
+		schemaTestMust(t, err)
+		id, err := result.LastInsertId()
+		schemaTestMust(t, err)
+		return id
+	}
+	processed := insertChange("deleted")
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", processed)
+	pending := insertChange("deleted")
+	inspect := func() []string {
+		t.Helper()
+		result, err := InspectMigrationPreconditions(connection, spec.OldDataRoot)
+		schemaTestMust(t, err)
+		return result.Blockers
+	}
+	if _, ok := remoteIDs()["mixed-ssh"]; !ok {
+		t.Fatalf("%v", remoteIDs())
+	}
+	if blockers := inspect(); !slices.ContainsFunc(blockers, func(blocker string) bool {
+		return strings.Contains(blocker, fmt.Sprintf("change %d", pending)) && strings.Contains(blocker, "ambiguous")
+	}) {
+		t.Fatalf("%q", blockers)
+	}
+	schemaTestMust(t, setStoreFence(connection, &spec.ExpectedFence))
+	if _, err := ApplyStoreMigration(path, &spec); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("%v", err)
+	}
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=?1", pending)
+	op := moveTestOperation(&local)
+	op.Phase = core.MovePhaseFailed
+	op.SourceTarget = nil
+	op.DestinationTarget = nil
+	op.PreparedDestination = nil
+	op.RecoverySession = nil
+	op.Selection.TargetTemplateID = nil
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('local','move-mixed',?1)", rewriteTestJSON(t, op))
+	if blockers := inspect(); !slices.ContainsFunc(blockers, func(blocker string) bool {
+		return strings.Contains(blocker, "move-mixed") && strings.Contains(blocker, "ambiguous")
+	}) {
+		t.Fatalf("%q", blockers)
+	}
+	op.Phase = core.MovePhaseCompleted
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id='local'", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('remote','mixed-ssh'),('local','mixed-ssh')")
+	if blockers := inspect(); len(blockers) != 0 {
+		t.Fatalf("%q", blockers)
+	}
+	schemaTestMust(t, connection.Close())
+	_, err := ApplyStoreMigration(path, &spec)
+	schemaTestMust(t, err)
+	connection = schemaTestOpen(t, path)
+	rows, err := connection.Query("SELECT target_template_id FROM project_discovery_changes ORDER BY sequence")
+	schemaTestMust(t, err)
+	var values []string
+	for rows.Next() {
+		var id string
+		schemaTestMust(t, rows.Scan(&id))
+		values = append(values, id)
+	}
+	schemaTestMust(t, rows.Err())
+	schemaTestMust(t, rows.Close())
+	if want := []string{"mixed-ssh", "mixed-ssh", "source-bare"}; !slices.Equal(values, want) {
+		t.Fatalf("%q, want %q", values, want)
+	}
+}
+
 func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	_, path, spec := rewriteFixture(t)
+	sourceKey := filepath.Join(spec.OldHome, ".ssh/source-key")
+	spec.SourceSSH.IdentityFile = &sourceKey
+	spec.SourceSSH.ExtraArgs = []string{"-i", filepath.Join(spec.OldHome, ".ssh/source-extra")}
 	spec.SourceTemplates["local"]["local-docker"] = "source-docker"
 	spec.SourceTemplates["podman"] = map[string]string{"local-podman": "source-podman"}
 	record := session("one", "project")
@@ -396,12 +509,16 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	remote.Target = core.TargetLocatorSshBare{Host: "destination-b", Workspace: "/home/b/work/remote"}
 	remoteRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	remoteRuntime.Kind = "ssh-bare"
-	remoteIdentity := filepath.Join(spec.OldConfigRoot, "ec2/id/key")
+	remoteIdentity := filepath.Join(spec.OldHome, ".ssh/remote-key")
 	remoteRuntime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{
 		Host:         "destination-b",
 		User:         nil,
 		IdentityFile: &remoteIdentity,
-		ExtraArgs:    []string{"UserKnownHostsFile=" + filepath.Join(spec.OldConfigRoot, "ec2/id/known_hosts")},
+		ExtraArgs: []string{
+			"UserKnownHostsFile=" + filepath.Join(spec.OldConfigRoot, "ec2/id/known_hosts"),
+			"-i",
+			filepath.Join(spec.OldHome, ".ssh/remote-extra"),
+		},
 	}}
 	remote.TargetRuntime = &remoteRuntime
 	schemaTestSaveSession(t, path, remote)
@@ -438,7 +555,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 		pathToBlob(core.DataLayoutAt(spec.OldDataRoot).WorkerRoot("one")))
 	schemaTestExec(t, connection, "UPDATE environments SET target_lease_id='reclaimed-lease' WHERE environment_id='reclaimed'")
 	remotePlacement := EnvironmentPlacementFromSession(&remote)
-	remotePlacementRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	remotePlacementRuntime := *remote.TargetRuntime
 	remotePlacement.Runtime = &remotePlacementRuntime
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('remote-env','remote','active',?1)", rewriteTestJSON(t, remotePlacement))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,host,workspace,target_template_id,runtime_json) VALUES ('remote-lease','remote-env','remote','ssh-bare','destination-b',?1,'remote-b',?2)",
@@ -447,6 +564,19 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	schemaTestExec(t, connection, "UPDATE environments SET target_lease_id='lease' WHERE environment_id='env'")
 	op := moveTestOperation(&record)
 	op.Phase = core.MovePhaseCompleted
+	grantKey := filepath.Join(spec.OldHome, ".ssh/grant")
+	op.GrantedKeys = append(op.GrantedKeys, core.GrantedMoveKey{
+		Host:               "remote",
+		Comment:            "key",
+		PrivateKeyPath:     &grantKey,
+		KnownHostsPath:     nil,
+		AuthorizedKeysPath: nil,
+		WorkerBin:          nil,
+		SSHTarget: &core.SshTarget{
+			Destination: "remote",
+			SSHArgs:     []string{"-i" + filepath.Join(spec.OldHome, ".ssh/grant-extra")},
+		},
+	})
 	op.DestinationTarget = record.Target
 	op.SourceSnapshot = &core.MoveSourceSnapshot{
 		ArchivePath:   archive,
@@ -469,7 +599,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('legacy','legacy-move',?1)", rewriteTestJSON(t, legacyOp))
 	schemaTestExec(t, connection, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('one','restart',?1,'build','prepared')", rewriteTestJSON(t, record.Target))
 	schemaTestExec(t, connection, `INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('retained','one',?1,'["cache"]','now')`, rewriteTestJSON(t, record))
-	oldKey := filepath.Join(spec.OldConfigRoot, "ec2/id/key")
+	oldKey := filepath.Join(spec.OldHome, ".ssh/cache-key")
 	ssh := core.SshTarget{Destination: "ec2", SSHArgs: []string{"-i", oldKey}}
 	schemaTestExec(t, connection, "INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at) VALUES ('one','local','a','/a','now'),('one',?1,'b','/b','now')", "ssh:"+rewriteTestJSON(t, ssh))
 	schemaTestExec(t, connection, "INSERT INTO host_container_sizes(host,cpus,memory_bytes) VALUES ('local',1,1),('source',2,2)")
@@ -527,7 +657,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	var reclaimedRuntime core.TargetRuntimeSettings
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT runtime_json FROM environment_workers WHERE lease_id='reclaimed-lease'")), &reclaimedRuntime))
 	if ssh, ok := reclaimedRuntime.Connection.(core.TargetConnectionSsh); !ok || ssh.SSH.IdentityFile == nil ||
-		!core.PathEqual(*ssh.SSH.IdentityFile, filepath.Join(spec.NewConfigRoot, "ec2/source/key")) {
+		!core.PathEqual(*ssh.SSH.IdentityFile, filepath.Join(spec.OldHome, ".ssh/source-key")) {
 		t.Fatalf("%#v", reclaimedRuntime.Connection)
 	}
 	reclaimedTarget := core.TargetLocatorSshHostBare{Host: spec.SourceSSH.Host, DataRoot: spec.OldDataRoot}
@@ -592,20 +722,37 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if rewrittenRemote.TargetTemplateID != "remote-b" {
 		t.Fatal(rewrittenRemote.TargetTemplateID)
 	}
-	if _, ok := rewrittenRemote.Runtime.Connection.(core.TargetConnectionLocal); !ok {
-		t.Fatalf("%#v", rewrittenRemote.Runtime.Connection)
+	expectRemoteSSH := func(what string, connection core.TargetConnection) {
+		t.Helper()
+		ssh, ok := connection.(core.TargetConnectionSsh)
+		if !ok {
+			t.Fatalf("SSH %s expected: %#v", what, connection)
+		}
+		if ssh.SSH.IdentityFile == nil || !core.PathEqual(*ssh.SSH.IdentityFile, filepath.Join(spec.NewHome, ".ssh/remote-key")) {
+			t.Fatalf("%s identity %v", what, ssh.SSH.IdentityFile)
+		}
+		if ssh.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh/remote-extra") {
+			t.Fatalf("%s args %q", what, ssh.SSH.ExtraArgs)
+		}
 	}
+	expectRemoteSSH("placement", rewrittenRemote.Runtime.Connection)
+	var remoteLease core.TargetRuntimeSettings
+	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT runtime_json FROM environment_workers WHERE lease_id='remote-lease'")), &remoteLease))
+	expectRemoteSSH("lease", remoteLease.Connection)
 	var remoteSessionRuntime core.TargetRuntimeSettings
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT target_runtime_json FROM sessions WHERE session_id='remote'")), &remoteSessionRuntime))
 	remoteSSH, ok := remoteSessionRuntime.Connection.(core.TargetConnectionSsh)
 	if !ok {
 		t.Fatal("SSH runtime expected")
 	}
-	if remoteSSH.SSH.IdentityFile == nil || !core.PathEqual(*remoteSSH.SSH.IdentityFile, filepath.Join(spec.NewConfigRoot, "ec2/id/key")) {
+	if remoteSSH.SSH.IdentityFile == nil || !core.PathEqual(*remoteSSH.SSH.IdentityFile, filepath.Join(spec.NewHome, ".ssh/remote-key")) {
 		t.Fatalf("%v", remoteSSH.SSH.IdentityFile)
 	}
 	if !strings.Contains(remoteSSH.SSH.ExtraArgs[0], spec.NewConfigRoot) {
 		t.Fatal(remoteSSH.SSH.ExtraArgs[0])
+	}
+	if remoteSSH.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh/remote-extra") {
+		t.Fatal(remoteSSH.SSH.ExtraArgs[2])
 	}
 	var ownerPid *int64
 	schemaTestRow(t, connection, "SELECT owner_pid FROM detached_drafts WHERE draft_id='draft'", nil, &ownerPid)
@@ -617,6 +764,12 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	}
 	var rewrittenOp core.MoveOperation
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT operation_json FROM session_moves WHERE session_id='one'")), &rewrittenOp))
+	if key := rewrittenOp.GrantedKeys[0].PrivateKeyPath; key == nil || !core.PathEqual(*key, filepath.Join(spec.NewHome, ".ssh/grant")) {
+		t.Fatalf("%v", key)
+	}
+	if arg := rewrittenOp.GrantedKeys[0].SSHTarget.SSHArgs[0]; arg != "-i"+filepath.Join(spec.NewHome, ".ssh/grant-extra") {
+		t.Fatal(arg)
+	}
 	newArchive := filepath.Join(spec.NewDataRoot, "sessions/archive.hel.zip")
 	if !core.PathEqual(rewrittenOp.Checkpoint.ArchivePath, newArchive) {
 		t.Fatal(rewrittenOp.Checkpoint.ArchivePath)
@@ -652,7 +805,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if !core.PathEqual(retained.Checkpoint.ArchivePath, newArchive) {
 		t.Fatal(retained.Checkpoint.ArchivePath)
 	}
-	if cache := rewriteTestText(t, connection, "SELECT host FROM host_snapshot_cache"); !strings.Contains(cache, spec.NewConfigRoot) {
+	if cache := rewriteTestText(t, connection, "SELECT host FROM host_snapshot_cache"); !strings.Contains(cache, filepath.Join(spec.NewHome, ".ssh/cache-key")) {
 		t.Fatal(cache)
 	}
 	rows, err := connection.Query("SELECT host,cpus FROM host_container_sizes ORDER BY host")

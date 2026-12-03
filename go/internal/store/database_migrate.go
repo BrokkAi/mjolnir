@@ -45,6 +45,7 @@ type StoreMigrationInventory struct {
 	// LocalTemplateKinds is the recorded local runtime kinds, including
 	// leases from removed templates.
 	LocalTemplateKinds               map[string]map[string]struct{}
+	RemoteTemplateIDs                map[string]struct{}
 	EnvironmentWorkersByKindAndPhase map[EnvironmentWorkerKey]int
 	UnidentifiedPlacements           []UnidentifiedPlacement
 	RetainedMoveSources              int
@@ -98,6 +99,7 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		SessionTargetsByKind:             map[string]int{},
 		SessionTargetsByKindAndState:     map[[2]string]int{},
 		LocalTemplateKinds:               map[string]map[string]struct{}{},
+		RemoteTemplateIDs:                map[string]struct{}{},
 		EnvironmentWorkersByKindAndPhase: map[EnvironmentWorkerKey]int{},
 	}
 	if err := migrateQueryRows(connection, "SELECT kind,count(*) FROM session_targets GROUP BY kind", nil, func(scan func(...any) error) error {
@@ -127,9 +129,7 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		if err := scan(&id, &kind); err != nil {
 			return err
 		}
-		if migrateLocalRuntimeKind(kind) {
-			insertTemplateKind(inventory.LocalTemplateKinds, id, kind)
-		}
+		recordTemplateKind(&inventory, id, kind)
 		return nil
 	}); err != nil {
 		return inventory, err
@@ -143,9 +143,7 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		if err := json.Unmarshal([]byte(text), &runtime); err != nil {
 			return err
 		}
-		if _, local := runtime.Connection.(core.TargetConnectionLocal); local && migrateLocalRuntimeKind(runtime.Kind) {
-			insertTemplateKind(inventory.LocalTemplateKinds, id, runtime.Kind)
-		}
+		recordTemplateKind(&inventory, id, runtime.Kind)
 		return nil
 	}); err != nil {
 		return inventory, err
@@ -192,31 +190,38 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		}
 		sourceKind, hasSourceKind := "", false
 		if sourceTarget != nil {
-			sourceKind, hasSourceKind = localLocatorKind(sourceTarget)
+			sourceKind, hasSourceKind = core.LocatorKindName(sourceTarget), true
 		}
 		if hasSourceKind {
-			insertTemplateKind(inventory.LocalTemplateKinds, sourceID, sourceKind)
+			recordTemplateKind(&inventory, sourceID, sourceKind)
 		}
-		destinationKind, hasDestinationKind := "", false
+		destinationKinds := map[string]struct{}{}
 		if destinationTarget != nil {
-			destinationKind, hasDestinationKind = localLocatorKind(destinationTarget)
+			destinationKinds[core.LocatorKindName(destinationTarget)] = struct{}{}
 		}
-		if !hasDestinationKind && prepared != nil {
-			destinationKind, hasDestinationKind = preparedKind(prepared)
+		if prepared != nil {
+			destinationKinds[prepared.Runtime.Kind] = struct{}{}
+			if target := prepared.Target(); target != nil {
+				destinationKinds[core.LocatorKindName(target)] = struct{}{}
+			}
 		}
-		if destinationID != nil && hasDestinationKind {
-			insertTemplateKind(inventory.LocalTemplateKinds, *destinationID, destinationKind)
+		if destinationID != nil {
+			for _, kind := range slices.Sorted(maps.Keys(destinationKinds)) {
+				recordTemplateKind(&inventory, *destinationID, kind)
+			}
 		}
 		if accepted != nil {
 			if hasSourceKind {
-				insertTemplateKind(inventory.LocalTemplateKinds, accepted.SourceTargetTemplateID, sourceKind)
+				recordTemplateKind(&inventory, accepted.SourceTargetTemplateID, sourceKind)
 			}
-			if accepted.Selection.TargetTemplateID != nil && hasDestinationKind {
-				insertTemplateKind(inventory.LocalTemplateKinds, *accepted.Selection.TargetTemplateID, destinationKind)
+			if id := accepted.Selection.TargetTemplateID; id != nil {
+				for _, kind := range slices.Sorted(maps.Keys(destinationKinds)) {
+					recordTemplateKind(&inventory, *id, kind)
+				}
 			}
 		}
 		if recovery != nil {
-			recordSessionTemplate(inventory.LocalTemplateKinds, recovery)
+			recordSessionTemplate(&inventory, recovery)
 		}
 	}
 	if err := migrateQueryRows(connection, "SELECT source_json FROM retained_move_sources", nil, func(scan func(...any) error) error {
@@ -228,7 +233,7 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		if err := json.Unmarshal([]byte(text), &session); err != nil {
 			return err
 		}
-		recordSessionTemplate(inventory.LocalTemplateKinds, &session)
+		recordSessionTemplate(&inventory, &session)
 		return nil
 	}); err != nil {
 		return inventory, err
@@ -242,20 +247,41 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 		if err := json.Unmarshal([]byte(text), &placement); err != nil {
 			return err
 		}
-		raw, ok := placement["runtime"]
-		if !ok || strings.TrimSpace(string(raw)) == "null" {
-			return nil
-		}
-		var runtime core.TargetRuntimeSettings
-		if err := json.Unmarshal(raw, &runtime); err != nil {
-			return err
-		}
-		if _, local := runtime.Connection.(core.TargetConnectionLocal); local && migrateLocalRuntimeKind(runtime.Kind) {
-			var id string
-			if err := json.Unmarshal(placement["target_template_id"], &id); err != nil || placement["target_template_id"] == nil {
-				return fmt.Errorf("environment placement with local runtime has no template ID")
+		isNull := func(raw json.RawMessage) bool { return raw == nil || strings.TrimSpace(string(raw)) == "null" }
+		var kinds []string
+		if raw := placement["runtime"]; !isNull(raw) {
+			var runtime core.TargetRuntimeSettings
+			if err := json.Unmarshal(raw, &runtime); err != nil {
+				return err
 			}
-			insertTemplateKind(inventory.LocalTemplateKinds, id, runtime.Kind)
+			kinds = append(kinds, runtime.Kind)
+		}
+		var preparedDestination map[string]json.RawMessage
+		if raw := placement["prepared_destination"]; !isNull(raw) {
+			// serde_json's Value::get on a value that is not an object is
+			// None.
+			_ = json.Unmarshal(raw, &preparedDestination)
+		}
+		if raw := preparedDestination["destination"]; !isNull(raw) {
+			var prepared core.PreparedMoveDestination
+			if err := json.Unmarshal(raw, &prepared); err != nil {
+				return err
+			}
+			if target := prepared.Target(); target != nil {
+				kinds = append(kinds, core.LocatorKindName(target))
+			} else {
+				kinds = append(kinds, prepared.Runtime.Kind)
+			}
+		}
+		if len(kinds) > 0 {
+			var id string
+			raw := placement["target_template_id"]
+			if isNull(raw) || json.Unmarshal(raw, &id) != nil {
+				return fmt.Errorf("environment placement with runtime has no template ID")
+			}
+			for _, kind := range kinds {
+				recordTemplateKind(&inventory, id, kind)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -340,18 +366,33 @@ func migrateIsSingleNormalComponent(path string) bool {
 	return len(components) == 1 && components[0] != "/" && components[0] != "." && components[0] != ".."
 }
 
-func recordSessionTemplate(templates map[string]map[string]struct{}, session *core.SessionRecord) {
-	kind, ok := "", false
+func recordTemplateKind(inventory *StoreMigrationInventory, id, kind string) {
+	if migrateLocalRuntimeKind(kind) {
+		insertTemplateKind(inventory.LocalTemplateKinds, id, kind)
+	} else {
+		inventory.RemoteTemplateIDs[id] = struct{}{}
+	}
+}
+
+func recordSessionTemplate(inventory *StoreMigrationInventory, session *core.SessionRecord) {
 	if session.Target != nil {
-		kind, ok = localLocatorKind(session.Target)
+		recordTemplateKind(inventory, session.TargetTemplateID, core.LocatorKindName(session.Target))
 	} else if runtime := session.TargetRuntime; runtime != nil {
-		if _, local := runtime.Connection.(core.TargetConnectionLocal); local && migrateLocalRuntimeKind(runtime.Kind) {
-			kind, ok = runtime.Kind, true
-		}
+		recordTemplateKind(inventory, session.TargetTemplateID, runtime.Kind)
 	}
-	if ok {
-		insertTemplateKind(templates, session.TargetTemplateID, kind)
+}
+
+func mixedTemplateKinds(localCount int, remote bool) bool {
+	return localCount > 1 || (localCount > 0 && remote)
+}
+
+func mixedTemplate(id string, local map[string]map[string]struct{}, remote map[string]struct{}) bool {
+	kinds, ok := local[id]
+	if !ok {
+		return false
 	}
+	_, isRemote := remote[id]
+	return mixedTemplateKinds(len(kinds), isRemote)
 }
 
 func runtimeReferencesEc2Path(text string) (bool, error) {
@@ -423,6 +464,20 @@ func unresolvedMoveTemplateIDs(operation core.StoredMoveOperation) []string {
 // InspectMigrationPreconditions inspects semantic ownership, rather than
 // treating every durable intent as active.
 func InspectMigrationPreconditions(connection Queryer, oldDataRoot string) (MigrationPreconditions, error) {
+	return InspectMigrationPreconditionsWithRemoteTemplates(connection, oldDataRoot, map[string]struct{}{})
+}
+
+// InspectMigrationPreconditionsWithRemoteTemplates is
+// InspectMigrationPreconditions with more template IDs known to name a
+// remote target.
+func InspectMigrationPreconditionsWithRemoteTemplates(connection Queryer, oldDataRoot string, extraRemoteTemplates map[string]struct{}) (MigrationPreconditions, error) {
+	return InspectMigrationPreconditionsWithTemplates(connection, oldDataRoot, map[string]map[string]struct{}{}, extraRemoteTemplates)
+}
+
+// InspectMigrationPreconditionsWithTemplates is
+// InspectMigrationPreconditions with more local template kinds and remote
+// template IDs than the store records.
+func InspectMigrationPreconditionsWithTemplates(connection Queryer, oldDataRoot string, extraLocalTemplates map[string]map[string]struct{}, extraRemoteTemplates map[string]struct{}) (MigrationPreconditions, error) {
 	// Inventory and ownership must describe the same snapshot. A caller may
 	// already hold the cutover transaction, in which case it owns that
 	// snapshot.
@@ -432,23 +487,32 @@ func InspectMigrationPreconditions(connection Queryer, oldDataRoot string) (Migr
 			return MigrationPreconditions{}, err
 		}
 		defer snapshot.Rollback()
-		result, err := inspectMigrationPreconditionsIn(snapshot, oldDataRoot)
+		result, err := inspectMigrationPreconditionsIn(snapshot, oldDataRoot, extraLocalTemplates, extraRemoteTemplates)
 		if err != nil {
 			return MigrationPreconditions{}, err
 		}
 		return result, snapshot.Commit()
 	}
-	return inspectMigrationPreconditionsIn(connection, oldDataRoot)
+	return inspectMigrationPreconditionsIn(connection, oldDataRoot, extraLocalTemplates, extraRemoteTemplates)
 }
 
-func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string) (MigrationPreconditions, error) {
+func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, extraLocalTemplates map[string]map[string]struct{}, extraRemoteTemplates map[string]struct{}) (MigrationPreconditions, error) {
 	var result MigrationPreconditions
 	inventory, err := InspectMigrationInventory(connection)
 	if err != nil {
 		return result, err
 	}
 	templateKinds := inventory.LocalTemplateKinds
-	ambiguousTemplate := func(id string) bool { return len(templateKinds[id]) > 1 }
+	for _, id := range slices.Sorted(maps.Keys(extraLocalTemplates)) {
+		for kind := range extraLocalTemplates[id] {
+			insertTemplateKind(templateKinds, id, kind)
+		}
+	}
+	remoteTemplates := inventory.RemoteTemplateIDs
+	for id := range extraRemoteTemplates {
+		remoteTemplates[id] = struct{}{}
+	}
+	ambiguousTemplate := func(id string) bool { return mixedTemplate(id, templateKinds, remoteTemplates) }
 	type moveRow struct {
 		session, rowID, text string
 		closeID, state       *string
@@ -526,13 +590,12 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string) (Mi
 			if err := json.Unmarshal([]byte(*runtimeText), &runtime); err != nil {
 				return err
 			}
-			if _, local := runtime.Connection.(core.TargetConnectionLocal); local {
-				kind = &runtime.Kind
-			}
+			kind = &runtime.Kind
 		}
 		matches := false
 		if kind != nil {
-			_, matches = kinds[*kind]
+			_, known := kinds[*kind]
+			matches = !migrateLocalRuntimeKind(*kind) || known
 		}
 		if current == nil || *current != id || !matches {
 			result.Blockers = append(result.Blockers, fmt.Sprintf("project discovery change %d has ambiguous historical template %s without a matching current placement", sequence, core.RustDebugString(id)))

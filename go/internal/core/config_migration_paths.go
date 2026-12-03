@@ -1,6 +1,6 @@
 // Port of mj-core/src/config/migration_paths.rs.
 //
-// Component-aware relocation of EC2 connection files during host migration.
+// Component-aware relocation of connection files during host migration.
 
 package core
 
@@ -14,20 +14,34 @@ func RelocateEc2Path(path *string, oldConfig, newConfig string) {
 	}
 }
 
-// RelocateEc2SSHArgs relocates the identity and known-hosts files that ssh
-// arguments name under the old configuration's `ec2` directory.
-func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
+// RelocateSSHIdentityPath moves an identity file under the old
+// configuration's `ec2` directory, or else one under the old home but
+// outside the old configuration, to the same place on the new host.
+func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
+	if pathStartsWith(*path, rustPathPush(oldConfig, "ec2")) {
+		RelocateEc2Path(path, oldConfig, newConfig)
+	} else if !pathStartsWith(*path, oldConfig) {
+		if relative, ok := pathStripPrefix(*path, oldHome); ok {
+			*path = rustPathPush(newHome, relative)
+		}
+	}
+}
+
+// forEachSSHPath visits each path ssh arguments name, saying whether it is
+// an identity file, and writes back a path the visit changed.
+func forEachSSHPath(args []string, visit func(path *string, identity bool)) {
 	identityNext := false
 	for index, arg := range args {
 		var prefix string
+		var identity bool
 		switch {
 		case identityNext:
-			prefix = ""
+			prefix, identity = "", true
 		case arg == "-i":
 			identityNext = true
 			continue
 		case strings.HasPrefix(arg, "-i"):
-			prefix = "-i"
+			prefix, identity = "-i", true
 		case strings.HasPrefix(arg, "UserKnownHostsFile="):
 			prefix = "UserKnownHostsFile="
 		case strings.HasPrefix(arg, "-oUserKnownHostsFile="):
@@ -38,11 +52,43 @@ func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
 		identityNext = false
 		path := arg[len(prefix):]
 		previous := path
-		RelocateEc2Path(&path, oldConfig, newConfig)
+		visit(&path, identity)
 		if !statePathEqual(path, previous) {
 			args[index] = prefix + path
 		}
 	}
+}
+
+// ExtractSSHIdentityArgPaths is the identity files ssh arguments name.
+func ExtractSSHIdentityArgPaths(args []string) []string {
+	var paths []string
+	forEachSSHPath(append([]string{}, args...), func(path *string, identity bool) {
+		if identity {
+			paths = append(paths, *path)
+		}
+	})
+	return paths
+}
+
+// RelocateEc2SSHArgs relocates the files ssh arguments name under the old
+// configuration's `ec2` directory.
+func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
+	forEachSSHPath(args, func(path *string, _ bool) {
+		RelocateEc2Path(path, oldConfig, newConfig)
+	})
+}
+
+// RelocateSSHArgs relocates the identity files ssh arguments name as
+// RelocateSSHIdentityPath does, and their known-hosts files under the old
+// configuration's `ec2` directory.
+func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome string) {
+	forEachSSHPath(args, func(path *string, identity bool) {
+		if identity {
+			RelocateSSHIdentityPath(path, oldConfig, newConfig, oldHome, newHome)
+		} else {
+			RelocateEc2Path(path, oldConfig, newConfig)
+		}
+	})
 }
 
 // PathParent is Rust's Path::parent; false for a path that ends in its root

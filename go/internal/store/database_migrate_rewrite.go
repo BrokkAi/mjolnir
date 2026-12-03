@@ -23,14 +23,18 @@ type SourceTemplateMap = map[string]map[string]string
 // MigrationRewriteSpec says how a fenced staged store is rewritten for its
 // new controller host. Serialized between hosts as serde writes it.
 type MigrationRewriteSpec struct {
-	ExpectedFence   StoreFenceRecord   `json:"expected_fence"`
-	OldDataRoot     string             `json:"old_data_root"`
-	NewDataRoot     string             `json:"new_data_root"`
-	OldConfigRoot   string             `json:"old_config_root"`
-	NewConfigRoot   string             `json:"new_config_root"`
-	OldHome         string             `json:"old_home"`
-	SourceSSH       core.SshConnection `json:"source_ssh"`
-	SourceMachineID core.MachineID     `json:"source_machine_id"`
+	ExpectedFence StoreFenceRecord `json:"expected_fence"`
+	OldDataRoot   string           `json:"old_data_root"`
+	NewDataRoot   string           `json:"new_data_root"`
+	OldConfigRoot string           `json:"old_config_root"`
+	NewConfigRoot string           `json:"new_config_root"`
+	OldHome       string           `json:"old_home"`
+	NewHome       string           `json:"new_home"`
+	// RemoteTemplateIDs is a set (Rust's BTreeSet): sorted and unique when
+	// serialized.
+	RemoteTemplateIDs []string           `json:"remote_template_ids"`
+	SourceSSH         core.SshConnection `json:"source_ssh"`
+	SourceMachineID   core.MachineID     `json:"source_machine_id"`
 	// SourceTemplates is old template ID -> recorded local kind -> new SSH
 	// template ID.
 	SourceTemplates   SourceTemplateMap `json:"source_templates"`
@@ -42,7 +46,13 @@ type MigrationRewriteSpec struct {
 // when empty.
 func (s MigrationRewriteSpec) MarshalJSON() ([]byte, error) {
 	type plain MigrationRewriteSpec
+	s.RemoteTemplateIDs = slices.Compact(slices.Sorted(slices.Values(s.RemoteTemplateIDs)))
 	return core.SerdeJSON(plain(s))
+}
+
+// remoteTemplate is whether the spec knows id to name a remote target.
+func (s *MigrationRewriteSpec) remoteTemplate(id string) bool {
+	return slices.Contains(s.RemoteTemplateIDs, id)
 }
 
 // UnmarshalJSON requires every field, as serde's derive does.
@@ -108,11 +118,11 @@ func rewriteUnambiguousTemplate(id *string, spec *MigrationRewriteSpec, kinds ma
 	for kind := range spec.SourceTemplates[*id] {
 		allKinds[kind] = struct{}{}
 	}
-	if len(allKinds) > 1 {
+	if mixedTemplateKinds(len(allKinds), spec.remoteTemplate(*id)) {
 		if !resolved {
-			return fmt.Errorf("historical template %s has multiple local kinds and no recorded locator", core.RustDebugString(*id))
+			return fmt.Errorf("historical template %s is ambiguous without a recorded locator", core.RustDebugString(*id))
 		}
-	} else if len(allKinds) == 1 {
+	} else if len(allKinds) > 0 {
 		return rewriteTemplate(id, slices.Sorted(maps.Keys(allKinds))[0], spec)
 	}
 	return nil
@@ -190,20 +200,27 @@ func rewriteRuntime(runtime *core.TargetRuntimeSettings, localKind string, hasLo
 	switch connection := runtime.Connection.(type) {
 	case core.TargetConnectionSsh:
 		ssh := cloneSSHConnection(connection.SSH)
-		if ssh.IdentityFile != nil {
-			core.RelocateEc2Path(ssh.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot)
+		if hasLocalKind {
+			if ssh.IdentityFile != nil {
+				core.RelocateEc2Path(ssh.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot)
+			}
+			core.RelocateEc2SSHArgs(ssh.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+		} else {
+			if ssh.IdentityFile != nil {
+				core.RelocateSSHIdentityPath(ssh.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+			}
+			core.RelocateSSHArgs(ssh.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		}
-		core.RelocateEc2SSHArgs(ssh.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot)
 		connection.SSH = ssh
 		runtime.Connection = connection
 	case core.TargetConnectionAws:
 		if connection.IdentityFile != nil {
 			identity := *connection.IdentityFile
-			core.RelocateEc2Path(&identity, spec.OldConfigRoot, spec.NewConfigRoot)
+			core.RelocateSSHIdentityPath(&identity, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 			connection.IdentityFile = &identity
 		}
 		connection.SSHArgs = slices.Clone(connection.SSHArgs)
-		core.RelocateEc2SSHArgs(connection.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+		core.RelocateSSHArgs(connection.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		runtime.Connection = connection
 	}
 }
@@ -228,7 +245,7 @@ func rewriteWorktree(worktree *core.ManagedWorktree, spec *MigrationRewriteSpec)
 		return true
 	case core.ManagedWorktreeTargetSsh:
 		target.SSHArgs = slices.Clone(target.SSHArgs)
-		core.RelocateEc2SSHArgs(target.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+		core.RelocateSSHArgs(target.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		worktree.Target = target
 	}
 	return false
@@ -397,14 +414,14 @@ func rewriteMove(op *core.MoveOperation, spec *MigrationRewriteSpec, kinds map[s
 	for index := range op.GrantedKeys {
 		grant := &op.GrantedKeys[index]
 		if grant.PrivateKeyPath != nil {
-			core.RelocateEc2Path(grant.PrivateKeyPath, spec.OldConfigRoot, spec.NewConfigRoot)
+			core.RelocateSSHIdentityPath(grant.PrivateKeyPath, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		}
 		if grant.KnownHostsPath != nil {
 			core.RelocateEc2Path(grant.KnownHostsPath, spec.OldConfigRoot, spec.NewConfigRoot)
 		}
 		if grant.SSHTarget != nil {
 			grant.SSHTarget.SSHArgs = slices.Clone(grant.SSHTarget.SSHArgs)
-			core.RelocateEc2SSHArgs(grant.SSHTarget.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+			core.RelocateSSHArgs(grant.SSHTarget.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		}
 	}
 	return nil
@@ -522,7 +539,19 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 	if !fence.MatchesSnapshot(&spec.ExpectedFence) {
 		return summary, errors.New("staged store fence does not match migration source")
 	}
-	preconditions, err := InspectMigrationPreconditions(tx, spec.OldDataRoot)
+	configuredKinds := map[string]map[string]struct{}{}
+	for id, kinds := range spec.SourceTemplates {
+		configured := map[string]struct{}{}
+		for kind := range kinds {
+			configured[kind] = struct{}{}
+		}
+		configuredKinds[id] = configured
+	}
+	remoteTemplates := map[string]struct{}{}
+	for _, id := range spec.RemoteTemplateIDs {
+		remoteTemplates[id] = struct{}{}
+	}
+	preconditions, err := InspectMigrationPreconditionsWithTemplates(tx, spec.OldDataRoot, configuredKinds, remoteTemplates)
 	if err != nil {
 		return summary, err
 	}
@@ -534,6 +563,14 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		return summary, err
 	}
 	templateKinds := inventory.LocalTemplateKinds
+	effectiveSpec := *spec
+	effectiveSpec.RemoteTemplateIDs = slices.Clone(spec.RemoteTemplateIDs)
+	for id := range inventory.RemoteTemplateIDs {
+		if !effectiveSpec.remoteTemplate(id) {
+			effectiveSpec.RemoteTemplateIDs = append(effectiveSpec.RemoteTemplateIDs, id)
+		}
+	}
+	spec = &effectiveSpec
 	var maxDiscoverySeq int64
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM project_discovery_changes").Scan(&maxDiscoverySeq); err != nil {
 		return summary, err
@@ -589,7 +626,13 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 				}
 			}
 		}
-		originalSessions[row.id] = originalSession{template: template, kind: kind, hasKind: hasKind}
+		recorded, hasRecorded := "", false
+		if target, placed := targets[row.id]; placed {
+			recorded, hasRecorded = core.LocatorKindName(target), true
+		} else if runtime != nil {
+			recorded, hasRecorded = runtime.Kind, true
+		}
+		originalSessions[row.id] = originalSession{template: template, kind: recorded, hasKind: hasRecorded}
 		if hasKind {
 			if err := rewriteTemplate(&template, kind, spec); err != nil {
 				return summary, err
@@ -864,7 +907,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err := json.Unmarshal([]byte(encodedKey), &ssh); err != nil {
 			return summary, fmt.Errorf("decode SSH snapshot cache key %d: %w", row.id, err)
 		}
-		core.RelocateEc2SSHArgs(ssh.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+		core.RelocateSSHArgs(ssh.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
 		encoded, err := core.SerdeJSON(ssh)
 		if err != nil {
 			return summary, err
@@ -941,18 +984,27 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 			rewriteWorktree(worktree, spec)
 		}
 		if kinds, ok := spec.SourceTemplates[template]; ok {
-			if len(kinds) == 1 {
-				if err := rewriteTemplate(&template, slices.Collect(maps.Keys(kinds))[0], spec); err != nil {
-					return summary, err
+			ambiguous := func() error {
+				return fmt.Errorf("project discovery change %d has ambiguous historical template %s", row.sequence, core.RustDebugString(template))
+			}
+			if !mixedTemplateKinds(len(kinds), spec.remoteTemplate(template)) {
+				if len(kinds) > 0 {
+					if err := rewriteTemplate(&template, slices.Sorted(maps.Keys(kinds))[0], spec); err != nil {
+						return summary, err
+					}
 				}
-			} else if len(kinds) > 1 && !row.processed {
+			} else if !row.processed {
 				original, ok := originalSessions[row.id]
-				_, known := kinds[original.kind]
-				if !ok || original.template != template || !original.hasKind || !known {
-					return summary, fmt.Errorf("project discovery change %d has ambiguous historical template %s", row.sequence, core.RustDebugString(template))
+				if !ok || original.template != template || !original.hasKind {
+					return summary, ambiguous()
 				}
-				if err := rewriteTemplate(&template, original.kind, spec); err != nil {
-					return summary, err
+				if migrateLocalRuntimeKind(original.kind) {
+					if _, known := kinds[original.kind]; !known {
+						return summary, ambiguous()
+					}
+					if err := rewriteTemplate(&template, original.kind, spec); err != nil {
+						return summary, err
+					}
 				}
 			}
 		}
