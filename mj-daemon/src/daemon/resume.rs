@@ -529,54 +529,38 @@ impl RuntimeState {
             self.reload_controller().await?;
             self.publish_revision();
         }
-        let (candidates, children) = blocking(move || {
+        let selection = blocking(move || {
             let controller = Controller::load()?;
-            let candidates = mj_controller::sessionwiki::eligible_sessions_to_archive_from_state(
+            mj_controller::sessionwiki::select_sessions_to_archive_from_state(
                 &controller.state,
                 chrono::Utc::now(),
                 older_than_days,
-            )?;
-            let children: std::collections::BTreeSet<String> = candidates
-                .iter()
-                .filter(|id| controller.state.owns_environment(id) == Some(false))
-                .cloned()
-                .collect();
-            Ok((candidates, children))
+            )
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        let indexed = blocking({
-            let candidates = candidates
-                .iter()
-                .filter(|id| !children.contains(*id))
-                .cloned()
-                .collect::<Vec<_>>();
-            move || mj_controller::sessionwiki::indexed_with_messages(&candidates)
-        })
-        .await
-        .context("check the history index before archiving")?;
         // Each archive takes its own admission after entering the lifecycle
         // queue. The batch must not hold admission while queued behind cleanup.
         drop(preparation);
+        for session_id in &selection.unindexed {
+            tracing::warn!(
+                %session_id,
+                "The history index holds no conversation for this stopped session; keeping it"
+            );
+        }
+        if selection.ready.is_empty() {
+            return Ok(0);
+        }
         let mut archived = 0;
-        for session_id in candidates {
-            if !children.contains(&session_id) && !indexed.contains(&session_id) {
-                tracing::warn!(
-                    %session_id,
-                    "The history index holds no conversation for this stopped session; keeping it"
-                );
-                continue;
-            }
+        for session_id in selection.ready {
+            let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
                     archived += 1;
                     tracing::info!(
                         %session_id,
                         older_than_days,
-                        child = children.contains(&session_id),
+                        child,
                         "archived a stopped session; top-level conversations are retained in session history"
                     );
                 }
