@@ -1,4 +1,4 @@
-// Port of the tests in brokk-sessionwiki 0.34.28 src/redact.rs.
+// Port of the tests in brokk-sessionwiki 0.34.30 src/redact.rs.
 
 package brokksessionwiki
 

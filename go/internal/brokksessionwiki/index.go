@@ -1,4 +1,4 @@
-// Port of brokk-sessionwiki 0.34.28 src/index.rs.
+// Port of brokk-sessionwiki 0.34.30 src/index.rs.
 
 package brokksessionwiki
 
@@ -10,11 +10,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// SchemaVersion versions the disposable cache (`user_version`): a mismatch
-// drops and rebuilds the derived tables instead of migrating. The durable
-// tables (summaries, tags, notes, archive) are versioned separately and
-// survive every upgrade.
-const SchemaVersion int64 = 9
+// SchemaVersion versions the disposable cache (`user_version`): older
+// versions rebuild except v9 to v10, which removes provenance tables in
+// place. Rebuilds affect the derived tables (files/messages/msgs). The
+// durable tables (summaries, tags, notes, archive) are versioned separately
+// and survive every upgrade. 10: file provenance (touched, edits) removed.
+const SchemaVersion int64 = 10
 
 // ToolOutputMode is whether full tool results are retained in the index and
 // archive.
@@ -204,28 +205,4 @@ func Resolve(conn store.Queryer, idPrefix string) ([]SessionRow, error) {
 // SessionFromIndex reconstructs a session from its indexed copy.
 func SessionFromIndex(conn store.Queryer, row *SessionRow) (*Session, error) {
 	panic("unported: brokk-sessionwiki src/index.rs session_from_index")
-}
-
-// FilesFor is the files a session edited or created, in the order it first
-// touched them.
-func FilesFor(conn store.Queryer, sessionID string) ([]string, error) {
-	panic("unported: brokk-sessionwiki src/index.rs files_for")
-}
-
-// SessionFileMatch is one session that touched a file, with the stored path
-// the query matched (Rust's `(SessionRow, String)`).
-type SessionFileMatch struct {
-	Row         SessionRow
-	MatchedPath string
-}
-
-// SessionsForFile is the sessions that touched a file, newest first.
-func SessionsForFile(conn store.Queryer, query string, limit int) ([]SessionFileMatch, error) {
-	panic("unported: brokk-sessionwiki src/index.rs sessions_for_file")
-}
-
-// SessionsTouching is SessionsForFile with the time window and project blame
-// attribution needs.
-func SessionsTouching(conn store.Queryer, query string) ([]TouchingSession, error) {
-	panic("unported: brokk-sessionwiki src/index.rs sessions_touching")
 }

@@ -1,4 +1,4 @@
-// Port of brokk-sessionwiki 0.34.28 src/redact.rs.
+// Port of brokk-sessionwiki 0.34.30 src/redact.rs.
 //
 // Strip credentials from text before it is stored in the index. The bar is
 // high-confidence shapes: better to miss an exotic token than to redact

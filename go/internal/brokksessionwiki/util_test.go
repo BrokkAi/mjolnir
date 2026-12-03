@@ -1,4 +1,4 @@
-// Port of the truncate tests in brokk-sessionwiki 0.34.28 src/util.rs.
+// Port of the truncate tests in brokk-sessionwiki 0.34.30 src/util.rs.
 
 package brokksessionwiki
 
