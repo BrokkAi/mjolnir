@@ -11,6 +11,8 @@ Today a session's work is saved only when it is suspended. Suspend stops the age
 
 After this change, the daemon keeps an up-to-date copy of every running session, called the session mirror, and refreshes it without pausing the agent. Our own session log already streams to the daemon, so the daemon appends it to the mirror as events arrive. The harness's native session files and the Git state are synced as deltas at the end of every turn, after every commit (commits usually happen mid-turn), and at suspend. Each sync sends roughly the bytes the session produced since the previous one. A checkpoint is simply a published generation of the mirror. Restoring one (Resume on another target, Move, or recovery after a target is lost) puts the mirrored files on the destination and starts the worker, which recovers exactly as it would after an unclean machine shutdown. Suspend becomes "stop the processes, final sync, tear down". There is one checkpoint mechanism, with no separate snapshot path.
 
+The end goal, stated by the user, is to run sessions safely on EC2 spot instances, which AWS can reclaim with about two minutes' warning. For that, a session's keep directory (`.mj/keep`, exported to agents as `MJ_KEEP_DIR`, for scratch evidence and results; it can be large) must survive the instance as well. The keep directory does not belong in the daemon's mirror. On EC2 targets, the instance pushes it to S3, and a replacement instance pulls it from there. Checkpoints stay in one place, the daemon's mirror, and S3 holds only keep data.
+
 The premise, ruled by the user: agents and harnesses demonstrably recover from an unclean machine shutdown, so they can tolerate a checkpoint that was copied while they kept running.
 
 To see it working, in an isolated test instance named `live-ckpt`:
@@ -34,7 +36,8 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [ ] Milestone 2: the session mirror, the worker's checkpoint view, sync transport and triggers.
 - [ ] Milestone 3: restore from the mirror as crash recovery (Resume and Move).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the old live-incompatible capture path is removed; removed hosts count as gone.
-- [ ] Milestone 5: end-to-end scenario.
+- [ ] Milestone 5: keep directory to S3 on EC2 targets (managed default bucket and instance role, overrides), and the spot interruption trigger.
+- [ ] Milestone 6: end-to-end scenario, including a simulated spot interruption.
 
 
 ## Surprises & Discoveries
@@ -89,6 +92,22 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Date/Author: 2026-12-03, user.
 
 
+- Decision: on EC2 targets, the keep directory is synced to S3 by the instance itself, not by the daemon. It is pushed at the same triggers as the checkpoint sync, and a replacement or restore destination pulls it. Sync is file-granular ("upload what changed", as `aws s3 sync` does), because keep files are mostly written once. Keep data is not versioned with checkpoint generations: restore takes the latest. Checkpoints stay solely in the daemon's mirror.
+  Rationale: user direction ("leave chkpt syncing to daemon, but add a field for s3 bucket where we push .keep"). Keep data can be large and is needed only by the next instance. Sending it in-region from the instance avoids the daemon's link and keeps checkpoint ownership in one place.
+  Date/Author: 2026-12-03, user and plan author.
+
+- Decision: credentials come from an EC2 instance profile, never from static keys copied to the instance. By default, `mj ec2` idempotently creates one clearly named, mj-tagged role and instance profile (for example `mj-ec2-instance`). Its policy is least-privilege: list, get, put and delete on the keep bucket and prefix only. It is created only when keep sync is enabled. Override: `instance_profile = "<existing name>"` on the EC2 target uses an organization-provided profile, and mj creates nothing.
+  Rationale: the user asked whether creating roles is standard practice for a tool that uses EC2. It is AWS's recommended credential mechanism for instances, and comparable tools create their own instance roles (SkyPilot's `skypilot-v1`, Ray's `ray-autoscaler-v1`, EKS node-group and Batch instance roles). The override covers organizations that forbid `iam:CreateRole` or `iam:PassRole`.
+  Date/Author: 2026-12-03, user and plan author.
+
+- Decision: the default works with no configuration. On first use, mj creates one bucket per AWS account and region, named `mj-keep-<account-id>-<region>`: public access blocked, default encryption on, a lifecycle rule that aborts incomplete multipart uploads, and versioning off. The layout is one prefix per session, deleted when the session is destroyed. Overrides on the EC2 target: `keep_bucket = "s3://bucket/prefix"` uses the user's own bucket; `keep_bucket = "off"` disables keep sync, so the keep directory travels only on Move, as today.
+  Rationale: user ruling: "a reasonable default for almost everyone, can override if necessary". Account and region make the name globally unique, and same-region placement avoids transfer charges.
+  Date/Author: 2026-12-03, user and plan author.
+
+- Decision: the worker on an EC2 spot instance watches the instance-metadata interruption notice and, on notice, runs an immediate final sync: the checkpoint to the daemon and the keep directory to S3. Detecting a terminated instance through the AWS API, as definitive evidence that the target is gone, and replacing the instance automatically, are recorded as follow-ups, not part of this plan.
+  Rationale: about two minutes of warning is usually enough for a delta sync, which turns most interruptions into a clean save. The user scoped automatic failover out earlier.
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
@@ -123,4 +142,8 @@ Milestone 4, switch over:
 - The quiesced capture path and its staging are removed.
 - Hosts removed from mj's configuration count as gone: reuse commit 0db5f4e78 from the shelved branch.
 
-Milestone 5, end-to-end as in Purpose.
+Milestone 5, the keep directory on EC2. In `mj-cli/src/ec2.rs` and the EC2 target configuration, add `keep_bucket` and `instance_profile`. Create the default bucket and the instance role and profile idempotently on first use, and attach the profile when launching instances. The worker pushes the keep directory at the sync triggers and pulls it on restore. Destroy deletes the session's prefix. The worker watches the spot interruption notice and runs a final sync when it arrives.
+
+Milestone 6, end-to-end as in Purpose, plus a simulated interruption notice on an EC2 test instance.
+
+Revision note (2026-12-03): added the EC2 spot goal, the keep directory in S3 (managed default bucket and instance profile, overrides), and the interruption-notice trigger, at the user's direction.
