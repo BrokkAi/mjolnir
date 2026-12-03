@@ -128,24 +128,32 @@ the one writing agent may move it.
    - A defect you find in existing Go code that the commit does not touch:
      report it, do not fix it in the replay commit.
 
-4. Check before committing, from the repository root, with
-   `LC_ALL=C.UTF-8 LANGUAGE=en` set:
+4. Build and test once per batch, not per commit. Write the Go for every
+   Rust commit of the batch first, committing each as its own Go commit, with
+   no build, vet or test in between; run only `gofmt -w` on the files you
+   touched. Every `go build` recompiles most of the module, because almost
+   every commit touches `go/internal/core`, which every package imports; one
+   build takes about a minute, and building after every commit cost a third
+   of a batch's time. When the batch's code is written, from the repository
+   root with `LC_ALL=C.UTF-8 LANGUAGE=en` set, run once:
 
-       gofmt -l go/internal go/cmd            must print nothing for your files
+       gofmt -l go/internal go/cmd            must print nothing
        go -C go build ./...
-       go -C go vet ./internal/<package>/...  each package you changed
-       go -C go test ./internal/<package>/... each package you changed, and
-                                              each package that uses an exported
-                                              name you changed
+       go -C go vet <the packages the batch changed>
+       go -C go test <the packages the batch changed, and those that use an
+                     exported name you changed>
 
-   Run the tests you touched first with `-run`, then the package. The
-   packages `worker`, `tui` and `store` are slow (`worker` and `tui` each
-   take longer than Go's default ten-minute test timeout). For those, run
-   only the tests the commit touches and the tests of the functions it
-   changes, with `-run`; do not run them whole. The coordinator runs them
-   whole on your pushed commits in a separate checkout while you go on, and
-   sends you any failure to fix in a follow-up commit titled
-   `go port: fix <what> (rust <sha>)`. Smaller packages you still run whole.
+   The packages `worker`, `tui` and `store` are slow (`worker` and `tui` each
+   take longer than Go's default ten-minute test timeout); for those, pass
+   `-run` with the tests the batch touches and the tests of the functions it
+   changes, in one invocation per package. The coordinator runs them whole on
+   your pushed commits in a separate checkout and sends you failures. Fix what
+   the batch run finds in follow-up commits titled
+   `go port: fix <what> (rust <sha>)`, then rerun only the failing tests.
+
+   Run any command that may take longer than two minutes with a longer tool
+   timeout or in the background, so it does not hang until the tool's
+   default timeout.
 
    Run tests through `go test`, never by running a `go test -c` binary
    directly: tests that start Python helpers need the environment the `go`
@@ -178,13 +186,14 @@ the one writing agent may move it.
    When a commit needs no Go change (a Rust-only refactor, a comment in
    unported code), commit with `--allow-empty` and say why in the body.
 
-7. Push after every commit, as soon as it has passed the checks of step 4:
-   `git push origin HEAD:master`. The owner wants work pushed as it is made,
-   not held for the end of a batch. When the push is refused because master
+7. Push after every commit: `git push origin HEAD:master`. The owner wants
+   work pushed as it is made, not held for the end of a batch; CI does not
+   build `go/`, and the batch's build and test run (step 4) checks the result,
+   with fixes pushed the same way. When the push is refused because master
    moved, run `git fetch origin` and `git merge --no-edit origin/master`,
    then push again. Never rebase and never force a push. The merge brings in
    only other people's changes; if it conflicts under `go/`, stop and
-   report. Push follow-up fixes the same way.
+   report.
 
 ## Limits
 
