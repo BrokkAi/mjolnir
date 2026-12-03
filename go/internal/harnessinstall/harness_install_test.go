@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2139,6 +2140,30 @@ func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
 			t.Fatalf("Muse command %s", managed.Command)
 		}
 		managed.Release()
+		for _, relative := range []bool{false, true} {
+			noCache := maps.Clone(environment)
+			delete(noCache, "HOME")
+			delete(noCache, "XDG_CACHE_HOME")
+			if relative {
+				noCache["XDG_CACHE_HOME"] = "relative-cache"
+			}
+			resolved, err := resolveWithEnvironment(ctx, kind, core.ExecutionPolicyConfiguredApprovals, noCache)
+			if err != nil {
+				t.Fatalf("%s without a cache: %v", kind, err)
+			}
+			if resolved.Entrypoint != filepath.Join(dir, selected.Entrypoint) || resolved.LeasePath != nil || resolved.CacheRoot != nil {
+				t.Fatalf("%s without a cache: %+v", kind, resolved)
+			}
+			resolved.Release()
+			delete(noCache, "MJ_TEST_BAKED_HARNESS_ROOT")
+			want := "HOME or XDG_CACHE_HOME"
+			if relative {
+				want = "must be absolute"
+			}
+			if _, err := resolveWithEnvironment(ctx, kind, core.ExecutionPolicyConfiguredApprovals, noCache); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s without a cache or baked install: %v", kind, err)
+			}
+		}
 		harnessTestCompleteFake(t, filepath.Join(cache, kind.ID()), kind, selected.InstallID, selected.Entrypoint)
 		writable, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
 		if err != nil {
@@ -2304,6 +2329,28 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(baked, core.LeaseFile)); !os.IsNotExist(err) {
 		t.Fatal("the baked runtime took a lease")
+	}
+	for _, relative := range []bool{false, true} {
+		noCache := maps.Clone(environment)
+		delete(noCache, "HOME")
+		delete(noCache, "XDG_CACHE_HOME")
+		noCache["PATH"] = filepath.Join(root, "missing")
+		if relative {
+			noCache["XDG_CACHE_HOME"] = "relative-cache"
+		}
+		selected, err := ensureNodeRuntimeWithMinimum(ctx, noCache, core.NodeMinimumVersion)
+		if err != nil || selected == nil || selected.Path() != baked || selected.LeasePath() != nil {
+			t.Fatalf("without a cache: %v %v", selected, err)
+		}
+		delete(noCache, "MJ_TEST_BAKED_HARNESS_ROOT")
+		noCache["PATH"] = filepath.Join(root, "missing")
+		want := "HOME or XDG_CACHE_HOME"
+		if relative {
+			want = "must be absolute"
+		}
+		if _, err := ensureNodeRuntimeWithMinimum(ctx, noCache, core.NodeMinimumVersion); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("without a cache or baked runtime: %v", err)
+		}
 	}
 	environment["XDG_CACHE_HOME"] = filepath.Join(root, "writable")
 	cachedRoot, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])

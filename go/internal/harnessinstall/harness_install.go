@@ -676,11 +676,30 @@ func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, execu
 	if harness == core.HarnessKindDsh {
 		return nil, fmt.Errorf("%s has no managed installation; launch it through its npx script", harness.DisplayName())
 	}
-	root, err := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	root, cacheErr := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	if cacheErr == nil {
+		return resolveAtAsync(ctx, root, harness, executionPolicy, environment)
+	}
+	// Without a cache, a baked install is the only managed one.
+	environment = maps2Clone(environment)
+	var managedNode *ManagedNodeRuntime
+	if core.HarnessUsesNodeRuntime(harness) {
+		var err error
+		if managedNode, err = EnsureNodeRuntime(ctx, environment); err != nil {
+			return nil, err
+		}
+	}
+	baked, err := tryBakedHarness(harness, executionPolicy, environment, &managedNode)
+	if managedNode != nil {
+		managedNode.Release()
+	}
 	if err != nil {
 		return nil, err
 	}
-	return resolveAtAsync(ctx, root, harness, executionPolicy, environment)
+	if baked == nil {
+		return nil, cacheErr
+	}
+	return baked, nil
 }
 
 func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (*ManagedHarness, error) {
@@ -1824,9 +1843,21 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 	if systemNodeIsCompatible(ctx, environment, minimumVersion) {
 		return nil, nil
 	}
-	root, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
-	if err != nil {
-		return nil, err
+	root, cacheErr := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	if cacheErr != nil {
+		if hasBaked {
+			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
+			if err != nil {
+				return nil, err
+			}
+			if usable {
+				if err := prependPath(environment, filepath.Join(baked, "bin")); err != nil {
+					return nil, err
+				}
+				return &ManagedNodeRuntime{path: baked}, nil
+			}
+		}
+		return nil, cacheErr
 	}
 	if hasBaked {
 		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment)

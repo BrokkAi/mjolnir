@@ -285,3 +285,83 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeImageBranchUsesCompatibleSystemNodeWithoutGlibc(t *testing.T) {
+	realNode, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := ImageBase{Reference: "example.invalid/base@sha256:" + strings.Repeat("a", 64)}
+	artifact, err := runtimeArtifact("node", "linux-x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interpreter := *artifact.Interpreter
+	for _, dsh := range []bool{false, true} {
+		kinds := []core.HarnessKind{core.HarnessKindClaude}
+		minimum := core.NodeMinimumVersion
+		if dsh {
+			kinds = append(kinds, core.HarnessKindDsh)
+			minimum = core.DshACPMinimumNodeVersion
+		}
+		stage, _, _, err := harnessStage(&base, "linux/amd64", kinds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var command string
+		for _, line := range strings.Split(stage, "\n") {
+			if strings.HasPrefix(line, "RUN ") && strings.Contains(line, core.BakedNodeManifestFile) {
+				command = strings.TrimPrefix(line, "RUN ")
+				break
+			}
+		}
+		if !strings.Contains(command, core.NodeVersionCheckScript(minimum)) || !strings.Contains(command, "tar -xzf") {
+			t.Fatal(command)
+		}
+		for _, check := range []struct {
+			version    string
+			compatible bool
+		}{{"18.0.0", false}, {"22.0.0", !dsh}, {"24.9.0", true}} {
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			if err := os.Mkdir(bin, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			sessionImageExecutable(t, filepath.Join(bin, "node"), fmt.Sprintf(`#!/bin/sh
+exec '%s' -e 'require("vm").runInNewContext(process.argv[1], {process: {versions: {node: process.env.MJ_TEST_NODE_VERSION}, exit: process.exit.bind(process)}})' "$2"
+`, realNode))
+			for _, name := range []string{"npm", "npx"} {
+				sessionImageExecutable(t, filepath.Join(bin, name), "#!/bin/sh\nexit 0\n")
+			}
+			archive := filepath.Join(root, "archive.tar.gz")
+			if err := os.WriteFile(archive, []byte("must be removed"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			store := filepath.Join(root, "store")
+			script := strings.ReplaceAll(command, interpreter, filepath.Join(root, "missing-loader"))
+			script = strings.ReplaceAll(script, "/opt/mj-harnesses", store)
+			script = strings.ReplaceAll(script, "/tmp/mj-node.tar.gz", archive)
+			run := exec.Command("/bin/sh", "-c", script)
+			run.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "MJ_TEST_NODE_VERSION="+check.version)
+			output, err := run.CombinedOutput()
+			if (err == nil) != check.compatible {
+				t.Fatalf("%s dsh=%v: %v %s", check.version, dsh, err, output)
+			}
+			if _, err := os.Stat(archive); !os.IsNotExist(err) {
+				t.Fatal("the archive was kept")
+			}
+			installed := filepath.Join(store, fmt.Sprintf("node/node-v%s-%s", core.NodeVersion, artifact.Target))
+			if info, err := os.Stat(installed); err != nil || !info.IsDir() {
+				t.Fatalf("%s: %v", installed, err)
+			}
+			for _, leftover := range []string{core.BakedNodeManifestFile, "bin"} {
+				if _, err := os.Stat(filepath.Join(installed, leftover)); !os.IsNotExist(err) {
+					t.Fatalf("%s was written", leftover)
+				}
+			}
+			if !check.compatible && !strings.Contains(string(output), "requires glibc loader") {
+				t.Fatalf("%s", output)
+			}
+		}
+	}
+}

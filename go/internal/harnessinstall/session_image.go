@@ -254,8 +254,12 @@ func emitEmbeddedFile(text *strings.Builder, dest string, data []byte, mode stri
 // emitInstallRun keeps receipts and permissions in the install layer to
 // avoid copying the installed tree into a second overlayfs layer.
 func emitInstallRun(text *strings.Builder, command, dir, receipt string, data []byte) {
+	fmt.Fprintf(text, "RUN %s\n", installCommandWithReceipt(command, dir, receipt, data))
+}
+
+func installCommandWithReceipt(command, dir, receipt string, data []byte) string {
 	encoded := base64.StdEncoding.EncodeToString(data)
-	fmt.Fprintf(text, "RUN %s && printf '%%s' '%s' | base64 -d > '%s/%s' && chmod -R a+rX %s\n", command, encoded, dir, receipt, dir)
+	return fmt.Sprintf("%s && printf '%%s' '%s' | base64 -d > '%s/%s' && chmod -R a+rX %s", command, encoded, dir, receipt, dir)
 }
 
 // installScriptsCheck matches the runtime installer's pendingInstallScripts
@@ -277,6 +281,10 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 		return "", "", "", err
 	}
 	key := "linux-" + arch
+	minNode := core.NodeMinimumVersion
+	if slices.Contains(kinds, core.HarnessKindDsh) {
+		minNode = core.DshACPMinimumNodeVersion
+	}
 	needsNode := slices.ContainsFunc(kinds, core.HarnessUsesNodeRuntime)
 	missingNode := needsNode && (base.BakedNode == nil || *base.BakedNode != core.NodeVersion)
 	var missing []core.HarnessKind
@@ -309,8 +317,15 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 		if err != nil {
 			return "", "", "", err
 		}
-		emitInstallRun(&stage, fmt.Sprintf("mkdir -p %[1]s/node && tar -xzf /tmp/mj-node.tar.gz -C %[1]s/node && rm /tmp/mj-node.tar.gz && %[2]s/bin/node --version && %[2]s/bin/npm --version && %[2]s/bin/npx --version",
+		install := installCommandWithReceipt(fmt.Sprintf("mkdir -p %[1]s/node && tar -xzf /tmp/mj-node.tar.gz -C %[1]s/node && rm /tmp/mj-node.tar.gz && %[2]s/bin/node --version && %[2]s/bin/npm --version && %[2]s/bin/npx --version",
 			core.BakedHarnessRoot, nodeDir), nodeDir, core.BakedNodeManifestFile, manifest)
+		command := install
+		if interpreter := node.Interpreter; interpreter != nil {
+			nodeCheck := core.NodeVersionCheckScript(minNode)
+			command = fmt.Sprintf("if [ -f '%[1]s' ]; then %[2]s; else rm -f /tmp/mj-node.tar.gz && mkdir -p %[3]s && (command -v node >/dev/null 2>&1 && %[4]s && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 || { echo 'Mjolnir pinned Node.js requires glibc loader %[1]s; install Node.js %[5]s+, npm, and npx in this base image' >&2; exit 1; }); fi",
+				*interpreter, install, nodeDir, nodeCheck, minNode)
+		}
+		fmt.Fprintf(&stage, "RUN %s\n", command)
 		fmt.Fprintf(&copies, "COPY --from=mj-harnesses %s %s\n", nodeDir, nodeDir)
 	} else if needsNode {
 		fmt.Fprintf(&stage, "ENV PATH=%s/bin:$PATH\n", nodeDir)

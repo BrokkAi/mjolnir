@@ -136,6 +136,9 @@ type RuntimeArtifact struct {
 	Sha256   string
 	Target   string
 	Filename string
+	// Interpreter is the program loader the artifact needs, when the
+	// manifest names one.
+	Interpreter *string
 }
 
 func runtimeArtifact(kind, key string) (RuntimeArtifact, error) {
@@ -220,7 +223,11 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	if err := ValidateSHA256(sha); err != nil {
 		return RuntimeArtifact{}, err
 	}
-	return RuntimeArtifact{URL: url, Target: target, Filename: filename, Sha256: sha}, nil
+	var interpreter *string
+	if text, ok := platform["interpreter"].(string); ok {
+		interpreter = &text
+	}
+	return RuntimeArtifact{URL: url, Target: target, Filename: filename, Sha256: sha, Interpreter: interpreter}, nil
 }
 
 const (
