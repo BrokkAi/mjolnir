@@ -653,7 +653,7 @@ pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
         None => (false, trimmed),
     };
     let (name, suffix) = match rest.split_once(' ') {
-        Some((name, tail)) if tail.starts_with('[') => (name, &rest[name.len()..]),
+        Some((name, tail)) if is_bracketed_status_suffix(tail) => (name, &rest[name.len()..]),
         Some(_) => return title.into(),
         None => (rest, ""),
     };
@@ -682,6 +682,12 @@ pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
         None if stripped_run => rest.into(),
         None => title.into(),
     }
+}
+
+fn is_bracketed_status_suffix(tail: &str) -> bool {
+    tail.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains(['[', ']']))
 }
 
 fn is_tool_name_token(token: &str) -> bool {
@@ -2634,6 +2640,7 @@ mod tests {
                 "Run the migration before deployment?",
             ),
             ("Run cargo test", "Run cargo test"),
+            ("Run cargo [options] test", "Run cargo [options] test"),
             ("Running: ls -la", "Running: ls -la"),
         ] {
             assert_eq!(tool_display_title(raw), expected, "title: {raw}");
