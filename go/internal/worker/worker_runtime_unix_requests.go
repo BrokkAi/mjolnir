@@ -214,6 +214,11 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 		}
 		resolution := make(chan error, 1)
 		if err := commands.send(ctx, CommandRequestStopBackgroundTask{Target: target, Resolved: resolution}); err != nil {
+			if ctx.Err() != nil {
+				// Aborted: Rust drops the request at this await and never
+				// forgets the stop. The caller returns ctx.Err().
+				break
+			}
 			stopNotSent()
 			body = compactionError(core.RelayErrorCodeInternal,
 				"ACP runtime stopped before accepting the background task stop")
@@ -221,6 +226,9 @@ func backgroundTaskStopResponse(ctx context.Context, envelope core.RelayRequestE
 		}
 		refusal, stopped := awaitCommandResolution(ctx, commands, resolution)
 		switch {
+		case stopped && ctx.Err() != nil:
+			// Aborted, as above: awaitCommandResolution reports a cancelled
+			// ctx as a stopped runtime.
 		case stopped:
 			stopNotSent()
 			body = compactionError(core.RelayErrorCodeInternal,

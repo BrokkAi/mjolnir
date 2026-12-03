@@ -3032,6 +3032,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			switch request := envelope.Request.(type) {
 			case core.RelayRequestWaitForChange:
 				body, err := waitForChange(ctx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+				if err != nil && ctx.Err() != nil {
+					// Aborted: Rust drops the wait at its await.
+					return ctx.Err()
+				}
 				if err != nil {
 					body = compactionError(core.RelayErrorCodeInternal, "wait for a relay change: "+err.Error())
 				}
@@ -3054,6 +3058,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					outcome, ended, err := awaitLiveBaseline(relay, frames, envelope, writer, sessionID)
 					if err != nil {
 						return err
+					}
+					// An abort closes the stream, which ends the wait with a
+					// read error. Rust drops the wait at its await instead,
+					// so nothing after it runs: the queue is not promoted
+					// and dispatch is not woken.
+					if ctx.Err() != nil {
+						return ctx.Err()
 					}
 					if err := func() error {
 						guard := relay.Lock()
@@ -3230,6 +3241,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					response = credentialResponse(ctx, envelope, currentCredentials, relayRoot, loginIdentity)
 				}
 				releaseCredentials()
+				if ctx.Err() != nil {
+					// Aborted during the credential operation: Rust drops
+					// it at its await, before the wake below.
+					return ctx.Err()
+				}
 				_, ok := response.Body.(core.RelayResponseBodyOk)
 				if loginInstalled && ok {
 					if err := wakeDispatch(relay, dispatchWake); err != nil {
@@ -3443,6 +3459,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay)
 				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "stop_background_task"); err != nil {
 					return err
 				}
@@ -3453,6 +3472,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					response = unavailableRequest(envelope, message)
 				} else {
 					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot)
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "restart_harness_in_place"); err != nil {
 					return err
@@ -3479,9 +3501,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			var err error
 			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
 				antigravityHome := credentials.antigravityHome()
-				response = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
+				response, err = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
+			}
+			if err != nil && ctx.Err() != nil {
+				// An aborted task is silent, as Rust's dropped future is.
+				return ctx.Err()
 			}
 			if err != nil {
 				slog.Error("relay request handling failed: "+err.Error(), "session_id", sessionID, "operation", operation)
@@ -4024,6 +4050,11 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	credentials.set(updatedHarness, updatedCredentials)
 	if updatedEndpointErr == nil {
 		if err := observeInitialLogin(ctx, &updatedEndpoint, loginIdentity); err != nil {
+			if ctx.Err() != nil {
+				// Aborted at the login read: Rust drops the request there,
+				// so nothing is published and the restart guard cancels.
+				return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
+			}
 			slog.Warn("could not read staged login after in-place harness restart", "error", err)
 		}
 	} else {
@@ -4048,6 +4079,11 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	})
 	if persistErr != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, persistErr.Error()))
+	}
+	if ctx.Err() != nil {
+		// Aborted while publishing: Rust drops the request at that await,
+		// before the restart is recorded complete.
+		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
 	}
 	if err := restartGuard.complete(); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist in-place harness restart state: %v", err)))
