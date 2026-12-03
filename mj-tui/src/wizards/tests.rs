@@ -1733,6 +1733,10 @@ fn new_session_profile_step_groups_by_provider_with_predicted_profiles() {
     state
         .last_subagent_policies
         .insert("claude-1".into(), mj_core::subagent::SubagentPolicy::None);
+    state
+        .last_subagent_policies
+        .insert(String::new(), mj_core::subagent::SubagentPolicy::None);
+    config.subagents.oracle = config.subagents.primary.clone();
     let mut dashboard = DashboardState::new(config, state, BTreeMap::new());
     dashboard.set_profile_capabilities(
         mj_core::profile_capabilities::ProfileCapabilitiesSnapshot {
@@ -1758,6 +1762,11 @@ fn new_session_profile_step_groups_by_provider_with_predicted_profiles() {
     );
     dashboard.quota_providers.settle();
     ready_open_new_wizard(&mut dashboard);
+    assert!(matches!(
+        dashboard.create_session_action_without_closing(new_wizard(&dashboard)),
+        DashboardAction::CreateSession { profile_id, subagents: None, oracle: None, .. }
+            if profile_id.is_empty()
+    ));
 
     let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     let draw_lines = |dashboard: &mut DashboardState, terminal: &mut Terminal<TestBackend>| {

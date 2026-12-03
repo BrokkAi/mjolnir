@@ -447,13 +447,10 @@ impl DashboardState {
             .targets
             .get(&target_template_id)
             .is_some_and(is_bare_project_target);
-        let profile_id = wizard.selected_profile_id(self).unwrap_or_default();
         DashboardAction::CreateSession {
             remember_container_size: wizard.remember_container_size,
             subagents: wizard.subagents.create_selection(),
-            oracle: (wizard.subagents.oracle_available()
-                && (!profile_id.is_empty() || wizard.subagents.oracle_edited))
-                .then_some(wizard.subagents.oracle),
+            oracle: wizard.subagents.create_oracle(),
             oracle_choice: wizard.subagents.oracle_choice.clone(),
             review: None,
             create_managed_worktree: Some(
@@ -466,7 +463,7 @@ impl DashboardState {
             workspace_id: wizard.workspace_id.clone(),
             // A profile that vanished after the launch was submitted is
             // refused by name by the controller.
-            profile_id,
+            profile_id: wizard.selected_profile_id(self).unwrap_or_default(),
             provider: wizard.selected_provider(self).or_else(|| {
                 wizard
                     .resolved_profile

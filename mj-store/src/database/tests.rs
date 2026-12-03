@@ -8739,6 +8739,35 @@ fn committed_profile_preferences_track_insert_overwrite_rename_rollback_and_dele
         Some(&SubagentPolicy::Native)
     );
 
+    // Another launch can resolve an inherited policy before the first explicit
+    // launch commits. Its session keeps that policy and the saved value wins.
+    let mut inherited = session("profile-choice-inherited", "project");
+    inherited.subagents = Some(SubagentPolicy::None);
+    inherited.oracle = !second.oracle;
+    let saved = save_new_session_with_preferences(
+        &inherited,
+        None,
+        NewSessionPreferences {
+            remember_launch_choices: true,
+            remember_container_size: false,
+            subagent_policy: SubagentPreferenceWrite::IfAbsent,
+            replace_oracle: false,
+            preference_key: Some("codex".into()),
+        },
+    )
+    .unwrap();
+    assert!(!saved.subagent_policy);
+    assert!(!saved.oracle);
+    let snapshot = committed();
+    let state = &snapshot.state;
+    assert_eq!(state.sessions[&inherited.id].subagents, inherited.subagents);
+    assert_eq!(state.sessions[&inherited.id].oracle, inherited.oracle);
+    assert_eq!(
+        state.last_subagent_policies.get("codex"),
+        Some(&SubagentPolicy::Native)
+    );
+    assert_eq!(state.last_oracle_choices.get("codex"), Some(&second.oracle));
+
     rename_profile_references("codex", "codex-renamed").unwrap();
     assert_eq!(
         committed()

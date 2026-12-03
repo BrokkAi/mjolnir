@@ -735,8 +735,16 @@ impl RuntimeState {
             .await?;
         // Discovery is restartable preparation, not admitted lifecycle work.
         let _upgrade_work = mj_controller::upgrade::activity_unless_draining("session admission")?;
-        let skip_remembering_subagent_policy = delegation_notice.is_some()
-            || remembered.as_ref().is_some_and(|choice| choice != &policy);
+        use mj_controller::database::SubagentPreferenceWrite;
+        let subagent_preference = if delegation_notice.is_some()
+            || remembered.as_ref().is_some_and(|choice| choice != &policy)
+        {
+            SubagentPreferenceWrite::Skip
+        } else if explicit_policy {
+            SubagentPreferenceWrite::Replace
+        } else {
+            SubagentPreferenceWrite::IfAbsent
+        };
         let path_control = control.clone();
         let remember_launch_choices = request.remember_launch_choices;
         let preferences_owner = self.clone();
@@ -763,7 +771,7 @@ impl RuntimeState {
                 request.title,
                 SessionLaunchOptions {
                     remember_launch_choices: request.remember_launch_choices,
-                    skip_remembering_subagent_policy,
+                    subagent_preference,
                     remember_container_size: request.remember_container_size,
                     create_managed_worktree: request.create_managed_worktree,
                     at: request.at,

@@ -280,10 +280,12 @@ describe('new session wizard', () => {
     await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
     expect(screen.getByRole('button', { name: 'Auto (Primary)' })).toHaveAttribute('aria-pressed', 'true');
     expect(preflightBodies.at(-1)?.profile_id).toBe('');
+    expect(screen.getByRole('combobox', { name: 'Oracle preference' })).toHaveValue('inherit');
 
     fireEvent.click(launchButton());
     await waitFor(() => expect(actions).toHaveLength(1));
     expect(actions[0]).toMatchObject({ action: 'new', profile_id: '', target_id: 't1' });
+    expect(actions[0]).not.toHaveProperty('oracle');
   });
 
   it('lazy-loads launch options and projects only when the view mounts', async () => {

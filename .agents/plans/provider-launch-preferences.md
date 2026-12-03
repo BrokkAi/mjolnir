@@ -11,7 +11,9 @@ When a user starts a session, Mjolnir can remember the delegation policy and whe
 - [x] (2026-12-03) Trace preferences from the database through the daemon and session wizard.
 - [x] (2026-12-03) Save and read provider choices from the launch surfaces.
 - [x] (2026-12-03) Verify shared choices, provider isolation, and fallback to existing choices.
-- [ ] Commit, review, and land.
+- [x] (2026-12-03) Commit and review the provider preference implementation.
+- [x] (2026-12-03) Validate the review follow-up.
+- [ ] Review the follow-up and land both commits.
 
 ## Surprises & Discoveries
 
@@ -19,13 +21,13 @@ The profile picker already resolves a provider beyond the harness name, includin
 
 ## Decision Log
 
-Provider means the existing account picker group, represented by QuotaProvider in mj-core/src/config/harness.rs. Persist provider keys in the existing preference maps under a namespace that profile IDs cannot enter. Retain the stored profile and global delegation defaults for upgrades. A provider choice takes precedence when present. Choosing which existing account wins before a provider choice is made would be arbitrary, so each account initially reads its original value.
+Provider means the existing account picker group, represented by QuotaProvider in mj-core/src/config/harness.rs. Persist provider keys in the existing preference maps under a namespace that profile IDs cannot enter. Retain the stored profile and global delegation defaults for upgrades. A provider choice takes precedence when present. Choosing which existing account wins before a provider choice is made would be arbitrary, so each account initially reads its original value. An inherited choice can initialize an empty provider key. The registration transaction leaves an existing choice in place when admission used an inherited value. The session itself keeps the choice used to launch it.
 
 ## Milestones
 
 First change registration in mj-controller/src/controller.rs and persistence in mj-store/src/database/sessions.rs. Keep preference writes in the session registration transaction. State and the daemon runtime feed already carry the same preference maps, so provider keys require no schema or wire format change.
 
-Then make mj-tui/src/wizards/subagents.rs and web/src/features/new-session/NewSessionView.tsx use the discovered provider for launch defaults. Resolve omitted defaults using the admitted profile when a late account selection is required. A project-specific fast-start recipe may still supply an explicit delegation policy.
+Then make mj-tui/src/wizards/subagents.rs and web/src/features/new-session/NewSessionView.tsx use the discovered provider for launch defaults. Resolve omitted defaults using the admitted profile when a late account selection is required. When the wizard cannot know the provider yet, Oracle offers an explicit inheritance option alongside enabled and disabled. A project-specific fast-start recipe may still supply an explicit delegation policy.
 
 ## Validation and Acceptance
 
@@ -35,4 +37,4 @@ Run npm --prefix web run typecheck and npm --prefix web test -- src/features/new
 
 ## Outcomes & Retrospective
 
-All 50 selected Rust tests passed, including the terminal goldens and the daemon fixture with two OpenAI accounts and one Codex proxy account. All nine web wizard tests and TypeScript type checking passed.
+All 52 selected Rust tests passed, including the terminal goldens and the daemon fixture with two OpenAI accounts and one Codex proxy account. The store regression also verified that an inherited launch commits its own settings while leaving a newer provider choice in place. All nine web wizard tests and TypeScript type checking passed.

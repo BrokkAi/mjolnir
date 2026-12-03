@@ -1170,8 +1170,12 @@ pub(crate) fn render_review_wizard(
                 WizardControl::Oracle,
                 "Oracle",
                 oracle_row,
-                vec!["enabled".to_owned(), "disabled".to_owned()],
-                usize::from(!wizard.oracle),
+                wizard
+                    .oracle_options()
+                    .iter()
+                    .map(|option| (*option).to_owned())
+                    .collect(),
+                wizard.oracle_index(),
                 true,
             ));
         }

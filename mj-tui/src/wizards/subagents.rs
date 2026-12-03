@@ -28,7 +28,7 @@ pub(crate) struct SubagentDraft {
     /// The profile and provider whose remembered settings initialized this draft.
     profile_id: Option<String>,
     provider_key: Option<String>,
-    pub(crate) oracle_edited: bool,
+    oracle_edited: bool,
 }
 
 /// One entry of the delegation combo box.
@@ -62,6 +62,31 @@ impl SubagentDraft {
     pub(crate) fn oracle_available(&self) -> bool {
         self.oracle_configured || self.oracle_choice.is_some()
     }
+    fn auto_primary(&self) -> bool {
+        self.profile_id.as_deref() == Some("")
+    }
+
+    pub(crate) fn oracle_options(&self) -> &[&str] {
+        if self.auto_primary() {
+            &["enabled", "disabled", "use the selected provider's default"]
+        } else {
+            &["enabled", "disabled"]
+        }
+    }
+
+    pub(crate) fn oracle_index(&self) -> usize {
+        if self.auto_primary() && !self.oracle_edited {
+            2
+        } else {
+            usize::from(!self.oracle)
+        }
+    }
+
+    pub(crate) fn create_oracle(&self) -> Option<bool> {
+        (self.oracle_available() && (!self.auto_primary() || self.oracle_edited))
+            .then_some(self.oracle)
+    }
+
     pub(crate) fn orchestrators_available(&self) -> bool {
         self.policy.uses_mjolnir() && self.orchestrators_configured
     }
@@ -113,7 +138,13 @@ impl SubagentDraft {
     }
     /// Admission resolves an untouched Create default against current capabilities.
     pub(crate) fn create_selection(&self) -> Option<SubagentPolicy> {
-        (self.chosen_policy.is_some() || self.has_remembered_policy).then(|| self.selected())
+        (self.chosen_policy.is_some()
+            || (self.has_remembered_policy
+                && self
+                    .profile_id
+                    .as_ref()
+                    .is_some_and(|profile| !profile.is_empty())))
+        .then(|| self.selected())
     }
     /// Whether the combo box entry at `index` is Mjolnir.
     pub(crate) fn is_mjolnir_index(&self, index: usize) -> bool {
@@ -228,7 +259,7 @@ impl SubagentDraft {
     }
     pub(crate) fn activate(&mut self, id: WizardControl) -> bool {
         if id == WizardControl::Oracle && self.oracle_available() {
-            self.combo.open(id, usize::from(!self.oracle));
+            self.combo.open(id, self.oracle_index());
             return true;
         }
         if id != WizardControl::Subagents {
@@ -245,11 +276,14 @@ impl SubagentDraft {
             Interaction::ComboBoxCommit(WizardControl::Oracle, selected)
                 if self.oracle_available() =>
             {
-                let next = *selected == 0;
-                let changed = self.oracle != next;
-                self.oracle = next;
-                self.oracle_edited = true;
-                Some(changed)
+                let previous = self.oracle_index();
+                if self.auto_primary() && *selected == 2 {
+                    self.oracle_edited = false;
+                } else {
+                    self.oracle = *selected == 0;
+                    self.oracle_edited = true;
+                }
+                Some(previous != self.oracle_index())
             }
             Interaction::Toggle(WizardControl::Orchestrators) if self.orchestrators_available() => {
                 let SubagentPolicy::Mjolnir { orchestrators, .. } = &mut self.policy else {
@@ -280,10 +314,10 @@ impl SubagentDraft {
             form.declare_with_enabled(
                 WizardControl::Oracle,
                 ControlKind::ComboBox {
-                    len: 2,
+                    len: self.oracle_options().len(),
                     selected: self
                         .combo
-                        .selection(WizardControl::Oracle, usize::from(!self.oracle)),
+                        .selection(WizardControl::Oracle, self.oracle_index()),
                     expanded: self.combo.is_open(WizardControl::Oracle),
                 },
                 true,

@@ -636,10 +636,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const oracleApplicable = Boolean(
     meta?.oracle_configured || viewerTarget?.oracle_configured || rememberedOracle !== undefined,
   );
-  const oracleEnabled = oracleOverride ?? rememberedOracle ?? false;
-  // A concrete account with no saved choice keeps the web form's opt-in.
-  // Auto (Primary) resolves its provider at launch.
-  const oracleSelection = oracleOverride ?? (provider && rememberedOracle === undefined ? false : undefined);
+  const oracleEnabled = oracleOverride ?? (provider ? rememberedOracle : undefined) ?? false;
+  // A known provider with no saved choice keeps the web form's opt-in.
+  const oracleSelection =
+    oracleOverride ?? (oracleApplicable && provider && rememberedOracle === undefined ? false : undefined);
 
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
@@ -823,7 +823,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     if (subagentPolicy) action.subagents = subagentPolicy;
-    if (oracleApplicable && oracleSelection !== undefined) action.oracle = oracleSelection;
+    if (oracleSelection !== undefined) action.oracle = oracleSelection;
     if (oracleEnabled && oracleModel) {
       action.oracle_choice = {
         model: oracleModel,
@@ -868,7 +868,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     base,
     noLaterHistory,
     subagentPolicy,
-    oracleApplicable,
     oracleEnabled,
     oracleSelection,
     oracleModel,
@@ -1384,14 +1383,32 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
           <div className="flex flex-col gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Oracle</h3>
-            <label className="flex items-center gap-2 text-sm text-fg">
-              <input
-                type="checkbox"
-                checked={oracleEnabled}
-                onChange={event => setOracleEdit({ scope: oracleScope, enabled: event.target.checked })}
-              />
-              Enable the oracle tool
-            </label>
+            {provider ? (
+              <label className="flex items-center gap-2 text-sm text-fg">
+                <input
+                  type="checkbox"
+                  checked={oracleEnabled}
+                  onChange={event => setOracleEdit({ scope: oracleScope, enabled: event.target.checked })}
+                />
+                Enable the oracle tool
+              </label>
+            ) : (
+              <Field label="Oracle preference">
+                <select
+                  value={oracleOverride === null ? 'inherit' : oracleOverride ? 'on' : 'off'}
+                  onChange={event => setOracleEdit(
+                    event.target.value === 'inherit'
+                      ? null
+                      : { scope: oracleScope, enabled: event.target.value === 'on' },
+                  )}
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                >
+                  <option value="inherit">Use the selected provider's default</option>
+                  <option value="on">Enabled</option>
+                  <option value="off">Disabled</option>
+                </select>
+              </Field>
+            )}
             {oracleEnabled && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="flex flex-col gap-1 text-xs text-muted">

@@ -768,8 +768,8 @@ pub struct SessionRegistration {
 pub struct SessionLaunchOptions {
     /// Allow this interactive launch to seed later new-session forms.
     pub remember_launch_choices: bool,
-    /// An automatic fallback is not a delegation choice made by the user.
-    pub skip_remembering_subagent_policy: bool,
+    /// How an interactive launch may update the provider's delegation default.
+    pub subagent_preference: crate::database::SubagentPreferenceWrite,
     /// Save the selected container size for this physical host.
     pub remember_container_size: bool,
     pub create_managed_worktree: Option<bool>,
@@ -1066,7 +1066,7 @@ impl Controller {
         let options_oracle_explicit = options.oracle_choice.is_some();
         let SessionLaunchOptions {
             remember_launch_choices,
-            skip_remembering_subagent_policy,
+            subagent_preference,
             remember_container_size,
             create_managed_worktree,
             at,
@@ -1311,25 +1311,27 @@ impl Controller {
         // Creation authors the whole record, so it writes the whole row. The
         // record reaches memory only once it is durable: a session this process
         // alone knows about is one the database can never resume or clean up.
-        let remember_subagent_policy = remember_launch_choices && !skip_remembering_subagent_policy;
-        crate::database::save_new_session_with_preferences(
+        let saved = crate::database::save_new_session_with_preferences(
             &record,
             selected_container_size.clone(),
             crate::database::NewSessionPreferences {
                 remember_launch_choices,
                 remember_container_size,
-                remember_subagent_policy,
+                subagent_policy: subagent_preference,
+                replace_oracle: oracle.is_some() || options_oracle_explicit,
                 preference_key: provider_key.clone().filter(|_| remember_launch_choices),
             },
         )?;
         let policy = record.subagents.clone().unwrap_or_default();
         if let Some(key) = provider_key.filter(|_| remember_launch_choices) {
-            if remember_subagent_policy && policy.updates_remembered_choice(record.harness_kind) {
+            if saved.subagent_policy {
                 self.state
                     .last_subagent_policies
                     .insert(key.clone(), policy);
             }
-            self.state.last_oracle_choices.insert(key, record.oracle);
+            if saved.oracle {
+                self.state.last_oracle_choices.insert(key, record.oracle);
+            }
         }
         self.state.environment_owners.insert(id.clone(), id.clone());
         self.state.sessions.insert(id.clone(), record);

@@ -43,24 +43,40 @@ pub fn save_new_session(
         NewSessionPreferences {
             remember_launch_choices: preference_key.is_some(),
             remember_container_size,
-            remember_subagent_policy: preference_key.is_some(),
+            subagent_policy: SubagentPreferenceWrite::Replace,
+            replace_oracle: true,
             preference_key: preference_key.map(str::to_owned),
         },
     )
+    .map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SubagentPreferenceWrite {
+    Skip,
+    IfAbsent,
+    Replace,
 }
 
 pub struct NewSessionPreferences {
     pub remember_launch_choices: bool,
     pub remember_container_size: bool,
-    pub remember_subagent_policy: bool,
+    pub subagent_policy: SubagentPreferenceWrite,
+    pub replace_oracle: bool,
     pub preference_key: Option<String>,
+}
+
+#[derive(Default)]
+pub struct SavedLaunchPreferences {
+    pub subagent_policy: bool,
+    pub oracle: bool,
 }
 
 pub fn save_new_session_with_preferences(
     session: &SessionRecord,
     container_size: Option<(String, HostContainerSize)>,
     preferences: NewSessionPreferences,
-) -> Result<()> {
+) -> Result<SavedLaunchPreferences> {
     let session = session.clone();
     submit_database_write("save_new_session", move |_| {
         save_new_session_with_preferences_to(
@@ -87,10 +103,12 @@ pub(super) fn save_new_session_to(
         NewSessionPreferences {
             remember_launch_choices,
             remember_container_size,
-            remember_subagent_policy: remember_launch_choices,
+            subagent_policy: SubagentPreferenceWrite::Replace,
+            replace_oracle: true,
             preference_key: remember_launch_choices.then(|| session.last_profile.clone()),
         },
     )
+    .map(|_| ())
 }
 
 fn save_new_session_with_preferences_to(
@@ -98,11 +116,12 @@ fn save_new_session_with_preferences_to(
     session: &SessionRecord,
     container_size: Option<(String, HostContainerSize)>,
     preferences: NewSessionPreferences,
-) -> Result<()> {
+) -> Result<SavedLaunchPreferences> {
     let NewSessionPreferences {
         remember_launch_choices,
         remember_container_size,
-        remember_subagent_policy,
+        subagent_policy,
+        replace_oracle,
         preference_key,
     } = preferences;
     let mut connection = open(path)?;
@@ -118,31 +137,31 @@ fn save_new_session_with_preferences_to(
         write_host_container_size(&tx, &host, size)?;
     }
     let policy = session.subagents.clone().unwrap_or_default();
+    let mut saved = SavedLaunchPreferences::default();
     if let Some(key) = preference_key {
-        if remember_subagent_policy && policy.updates_remembered_choice(session.harness_kind) {
-            save_subagent_preference(&tx, &key, policy)?;
+        if subagent_policy != SubagentPreferenceWrite::Skip
+            && policy.updates_remembered_choice(session.harness_kind)
+        {
+            // An implicit choice was read before validation. The writer tests
+            // whether any explicit choice already owns this key at commit time.
+            saved.subagent_policy = tx.execute(
+                "INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
+                 ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy WHERE ?3",
+                params![
+                    key,
+                    serde_json::to_string(&policy)?,
+                    subagent_policy == SubagentPreferenceWrite::Replace,
+                ],
+            )? != 0;
         }
-        tx.execute(
+        saved.oracle = tx.execute(
             "INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
-             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled",
-            params![key, session.oracle],
-        )?;
+             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled WHERE ?3",
+            params![key, session.oracle, replace_oracle],
+        )? != 0;
     }
     tx.commit()?;
-    Ok(())
-}
-
-fn save_subagent_preference(
-    tx: &Transaction<'_>,
-    key: &str,
-    policy: mj_core::subagent::SubagentPolicy,
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
-         ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy",
-        params![key, serde_json::to_string(&policy)?],
-    )?;
-    Ok(())
+    Ok(saved)
 }
 
 /// Update publication evidence only while the exact stopped checkpoint is

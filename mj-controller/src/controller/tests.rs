@@ -832,7 +832,7 @@ fn launch_options(additional_mounts: Vec<AdditionalMount>) -> SessionLaunchOptio
         oracle: None,
         oracle_choice: None,
         remember_launch_choices: true,
-        skip_remembering_subagent_policy: false,
+        subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
         remember_container_size: true,
         review: None,
         no_project_memory: false,
