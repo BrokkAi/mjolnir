@@ -552,16 +552,14 @@ func (h *preparationHandoff) abandon() bool {
 
 type preparationHandoffKey struct{}
 
-// preparationThreadsKey carries the preparation's blocking-work tracker
-// (Rust: track_blocking_work's task-local TaskTracker).
-type preparationThreadsKey struct{}
-
 // activePreparationKey carries the gate of the preparation writer a
 // preparation runs under (Rust: the ACTIVE_PREPARATION task-local).
 type activePreparationKey struct{}
 
 // preparationThreads counts a preparation's running work (Rust: a
-// TaskTracker): idle is closed whenever nothing runs.
+// TaskTracker): idle is closed whenever nothing runs. It is the
+// core.BlockingWorkTracker preparationWriterTrack installs, so every
+// core.SpawnBlockingIn under the preparation's context is counted.
 type preparationThreads struct {
 	mu      sync.Mutex
 	running int
@@ -574,23 +572,25 @@ func newPreparationThreads() *preparationThreads {
 	return &preparationThreads{idle: idle}
 }
 
-func (p *preparationThreads) add() {
+// Add counts delta more (or, negative, fewer) running pieces of work.
+func (p *preparationThreads) Add(delta int) {
 	p.mu.Lock()
-	if p.running == 0 {
-		p.idle = make(chan struct{})
+	defer p.mu.Unlock()
+	before := p.running
+	p.running += delta
+	if p.running < 0 {
+		panic("preparation thread count went negative")
 	}
-	p.running++
-	p.mu.Unlock()
-}
-
-func (p *preparationThreads) done() {
-	p.mu.Lock()
-	p.running--
-	if p.running == 0 {
+	switch {
+	case before == 0 && p.running > 0:
+		p.idle = make(chan struct{})
+	case before > 0 && p.running == 0:
 		close(p.idle)
 	}
-	p.mu.Unlock()
 }
+
+// Done counts one piece of work as finished.
+func (p *preparationThreads) Done() { p.Add(-1) }
 
 // idleNow is closed once nothing counted runs.
 func (p *preparationThreads) idleNow() <-chan struct{} {
@@ -1651,32 +1651,39 @@ func acceptWorkerClients(ctx context.Context, listener *net.UnixListener, socket
 }
 
 // boundedPreparationStep runs operation within the step's remaining budget.
-// The preparation's thread tracker counts operation's goroutine until it
-// exits, so a step that outlives its budget keeps the preparation gate held
-// while it may still write (Rust tracks the blocking work inside the step).
+// Go cannot drop a running step as Rust drops its future, so operation runs
+// on its own goroutine through core.SpawnBlockingIn: the preparation's
+// thread tracker counts it, and every blocking goroutine it starts, until
+// they exit, so a step that outlives its budget keeps the preparation gate
+// held while it may still write (Rust tracks the blocking work inside the
+// step). A panic in operation fails the step as "harness preparation
+// panicked", as Rust's catch_preparation_panic reports a panic polled
+// inside the preparation; the caller's cleanup then runs as for any error.
 func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(ctx context.Context) (T, error)) (T, error) {
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	threads, _ := ctx.Value(preparationThreadsKey{}).(*preparationThreads)
 	type result struct {
 		value T
 		err   error
 	}
-	results := make(chan result, 1)
-	if threads != nil {
-		threads.add()
-	}
-	go func() {
-		if threads != nil {
-			defer threads.done()
-		}
+	task := core.SpawnBlockingIn(ctx, func() (outcome result) {
+		defer func() {
+			if payload := recover(); payload != nil {
+				outcome = result{err: fmt.Errorf("harness preparation panicked: %s", panicPayloadMessage(payload))}
+			}
+		}()
 		value, err := operation(stepCtx)
-		results <- result{value, err}
-	}()
+		return result{value, err}
+	})
 	timer := time.NewTimer(budget.remaining())
 	defer timer.Stop()
 	select {
-	case outcome := <-results:
+	case <-task.Done():
+		outcome, err := task.Join(context.Background())
+		if err != nil {
+			var zero T
+			return zero, err
+		}
 		return outcome.value, outcome.err
 	case <-timer.C:
 		var zero T
@@ -1697,18 +1704,11 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(stepCtx context.Context) (T, error)) (T, error) {
 	var zero T
 	stepCtx, stepCancel := context.WithCancel(ctx)
-	threads, _ := ctx.Value(preparationThreadsKey{}).(*preparationThreads)
-	if threads != nil {
-		threads.add()
-	}
 	type result struct {
 		value T
 		err   error
 	}
-	task := core.SpawnBlocking(func() result {
-		if threads != nil {
-			defer threads.done()
-		}
+	task := core.SpawnBlockingIn(ctx, func() result {
 		value, err := operation(stepCtx)
 		return result{value, err}
 	})
@@ -1769,14 +1769,13 @@ func tryAcquirePreparationWriter(gate *preparationGate, attempt string) (*prepar
 // a child of ctx that ends when it returns, its steps are the ones the gate
 // names, and it and its blocking steps are counted until they exit.
 func preparationWriterTrack[T any](ctx context.Context, w *preparationWriter, preparation func(ctx context.Context) T) T {
-	w.threads.add()
-	defer w.threads.done()
+	w.threads.Add(1)
+	defer w.threads.Done()
 	token, stop := context.WithCancel(ctx)
 	defer stop()
 	prepCtx := core.WithPreparationCancellation(token, token)
-	prepCtx = context.WithValue(prepCtx, preparationThreadsKey{}, w.threads)
 	prepCtx = context.WithValue(prepCtx, activePreparationKey{}, w.gate)
-	return preparation(prepCtx)
+	return core.TrackBlockingWork(prepCtx, w.threads, preparation)
 }
 
 // release frees the gate now when nothing w counted still runs, and
@@ -1846,9 +1845,9 @@ func supervisePreparation[T any](ctx context.Context, root string, gate *prepara
 	// The writer counts the preparation itself as well as its blocking
 	// steps, so an abandoned preparation still holds the gate until it
 	// returns.
-	writer.threads.add()
+	writer.threads.Add(1)
 	go func() {
-		defer writer.threads.done()
+		defer writer.threads.Done()
 		type prepared struct {
 			value T
 			err   error
@@ -2004,7 +2003,7 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		// Planning has no bound of its own; its threads get a local step's.
 		snapshot.stepDeadline = time.Now().Add(localPreparationStepTimeout)
 		status.SendReplace(snapshot)
-		if _, err := core.SpawnBlocking(func() struct{} {
+		if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
 			RecordStartupStep(root, "Install project tools")
 			return struct{}{}
 		}).Join(ctx); err != nil {

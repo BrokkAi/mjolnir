@@ -1371,10 +1371,39 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 	}{
 		{"blocking step", boundedBlockingPreparationStep[struct{}]},
 		{"bounded step", boundedPreparationStep[struct{}]},
+		// The step's own goroutine stops waiting when the step times out;
+		// the blocking work it started must still hold the gate, as every
+		// spawn_blocking inside Rust's track_blocking_work does.
+		{"blocking work nested in a bounded step", func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error) {
+			return boundedPreparationStep(ctx, budget, func(stepCtx context.Context) (struct{}, error) {
+				type result struct{ err error }
+				nested, err := core.SpawnBlockingIn(stepCtx, func() result {
+					_, err := operation(stepCtx)
+					return result{err}
+				}).Join(stepCtx)
+				if err != nil {
+					return struct{}{}, err
+				}
+				return struct{}{}, nested.err
+			})
+		}},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			exerciseTimedOutPreparationWriterRefusal(t, step.run)
 		})
+	}
+}
+
+// A panic inside a bounded step runs on the step's goroutine. It must fail
+// the step as Rust's catch_preparation_panic fails the preparation, not end
+// the worker.
+func TestAPanicInABoundedPreparationStepFailsTheStep(t *testing.T) {
+	budget := newPreparationStepBudget(context.Background(), "login environment", time.Minute)
+	_, err := boundedPreparationStep(context.Background(), &budget, func(context.Context) (struct{}, error) {
+		panic("boom")
+	})
+	if err == nil || err.Error() != "harness preparation panicked: boom" {
+		t.Fatalf("error = %v", err)
 	}
 }
 

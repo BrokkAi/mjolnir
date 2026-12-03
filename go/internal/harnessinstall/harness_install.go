@@ -307,7 +307,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 			ok   bool
 			err  error
 		}
-		found, err := core.SpawnBlocking(func() lookup {
+		found, err := core.SpawnBlockingIn(ctx, func() lookup {
 			path, ok, err := FindCommand(bridge.Command, search)
 			return lookup{path, ok, err}
 		}).Join(ctx)
@@ -337,7 +337,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 			ok  bool
 			err error
 		}
-		result, err := core.SpawnBlocking(func() availability {
+		result, err := core.SpawnBlockingIn(ctx, func() availability {
 			ok, err := targetNativeHarnessIsAvailable(harness, search)
 			return availability{ok, err}
 		}).Join(ctx)
@@ -423,7 +423,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		found []bool
 		err   error
 	}
-	result, err := core.SpawnBlocking(func() lookup {
+	result, err := core.SpawnBlockingIn(ctx, func() lookup {
 		var found lookup
 		for _, name := range names {
 			path, ok, err := FindCommand(name, search)
@@ -1237,7 +1237,7 @@ func installAntigravityFromMetadata(ctx context.Context, staging string, environ
 	}
 	executable := filepath.Join(bin, "agy")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractArchiveFile(cancellation, archive, "antigravity", executable)
 	}).Join(ctx)
 	if err != nil {
@@ -1322,7 +1322,7 @@ func installOpencode(ctx context.Context, staging string, environment map[string
 	}
 	entrypoint := filepath.Join(staging, "opencode")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractArchiveFile(cancellation, archive, "package/bin/opencode", entrypoint)
 	}).Join(ctx)
 	if err != nil {
@@ -1435,6 +1435,11 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	defer cancel()
 	stop := context.AfterFunc(cancellation, cancel)
 	defer stop()
+	// The download writes destination from its own goroutine, which Go
+	// cannot drop as Rust drops the download future. A cancellation stops
+	// it through workCtx and then waits for it, so destination is removed
+	// only once nothing writes it, and the step that called this still
+	// runs (and is counted by its preparation) until the writer is gone.
 	result := make(chan error, 1)
 	go func() {
 		result <- func() error {
@@ -1448,7 +1453,7 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 				digest string
 				err    error
 			}
-			actual, err := core.SpawnBlocking(func() hashed {
+			actual, err := core.SpawnBlockingIn(ctx, func() hashed {
 				digest, err := harnessFileSHA256(destination)
 				return hashed{digest, err}
 			}).Join(workCtx)
@@ -1468,6 +1473,8 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	select {
 	case err = <-result:
 	case <-cancellation.Done():
+		cancel()
+		<-result
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
@@ -1816,7 +1823,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, platf
 		return err
 	}
 	cancellation := core.PreparationCancellation(ctx)
-	extractedErr, err := core.SpawnBlocking(func() error {
+	extractedErr, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractNodeArchive(cancellation, archive, staging, folder)
 	}).Join(ctx)
 	if err != nil {
@@ -2339,7 +2346,7 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	}
 	entrypoint := filepath.Join(bin, "grok")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractZstdFile(cancellation, archive, entrypoint)
 	}).Join(ctx)
 	if err != nil {

@@ -95,7 +95,7 @@ func Resolve(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 		err         error
 	}
 	cancellation, cancellable := core.ScopedPreparationCancellation(ctx)
-	result, err := core.SpawnBlocking(func() discovered {
+	result, err := core.SpawnBlockingIn(ctx, func() discovered {
 		if cancellable {
 			environment, err := discoverCancellable(cancellation)
 			return discovered{environment, err}

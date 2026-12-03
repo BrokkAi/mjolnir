@@ -998,7 +998,7 @@ func ReadLoginUnderNativeLock[T any](ctx context.Context, kind HarnessKind, stor
 		slog.Info("could not take the login lock; the login's identity is unknown", "error", err)
 		return zero, false
 	}
-	value, err := SpawnBlocking(func() T {
+	value, err := SpawnBlockingIn(ctx, func() T {
 		defer guard.Release()
 		return read()
 	}).Join(ctx)
