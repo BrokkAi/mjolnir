@@ -24,6 +24,7 @@ pub mod harness_auth;
 pub mod harness_login;
 pub mod kimi_auth;
 pub mod login_terminal;
+pub mod minimax_usage;
 pub mod muse_usage;
 pub mod opencode_logins;
 pub mod power_ranking;
