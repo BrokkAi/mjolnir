@@ -138,6 +138,7 @@ type LifecycleFailureReason int
 
 const (
 	LifecycleFailureReasonWorkerContact LifecycleFailureReason = iota
+	LifecycleFailureReasonSuspendStopPending
 	LifecycleFailureReasonCheckpoint
 	LifecycleFailureReasonCleanup
 	LifecycleFailureReasonRetainedMoveSource
@@ -150,6 +151,8 @@ func (r LifecycleFailureReason) String() string {
 	switch r {
 	case LifecycleFailureReasonWorkerContact:
 		return "Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension."
+	case LifecycleFailureReasonSuspendStopPending:
+		return "Suspension could not observe the worker's stop. Retry Suspend to continue the accepted stop."
 	case LifecycleFailureReasonCheckpoint:
 		return "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept."
 	case LifecycleFailureReasonCleanup:

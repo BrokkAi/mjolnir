@@ -1141,12 +1141,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 		}
 	}
-	if capture := config.SuspendCapture; checkpointOnly && capture != nil {
-		config.SuspendCapture = nil
-		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {
-			return err
-		}
-	}
 	_, relayStateErr := os.Stat(filepath.Join(root, core.RelayStateFile))
 	_, seedErr := os.Stat(filepath.Join(root, core.RestoredRelaySeedFile))
 	restarting := relayStateErr == nil || seedErr == nil
@@ -1166,6 +1160,14 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// records queued until then are written before the daemon returns, and
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
+	// A sealed relay only finishes its accepted close. An unsealed capture
+	// must drain writers before it can admit a checkpoint barrier.
+	if capture := config.SuspendCapture; checkpointOnly && !durableRelay.SealedByClose() && capture != nil {
+		config.SuspendCapture = nil
+		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {
+			return err
+		}
+	}
 	// Only Claude Code's adapter marks the end of a turn it started on its
 	// own, so only it can model those turns without leaving a session stuck
 	// Running. See `.agents/docs/claude-autonomous-turns.md`.
