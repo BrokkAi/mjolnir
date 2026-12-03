@@ -1,5 +1,7 @@
 //! Resuming a stopped session onto a profile and target.
 
+pub mod mirror_canonical;
+
 use mj_core::targets::SshTrafficClass;
 use std::io::Seek;
 use std::path::{Path, PathBuf};

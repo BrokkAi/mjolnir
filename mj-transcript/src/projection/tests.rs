@@ -4723,3 +4723,29 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
         ]
     );
 }
+
+#[test]
+fn mirror_canonical_restart_closes_an_idle_orphaned_stream() {
+    use agent_client_protocol::v1::schema::{ContentChunk, SessionUpdate};
+    let mut session = MaterializedSession::empty("orphan");
+    apply_observation(
+        &mut session,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("unfinished"),
+            ))),
+        },
+    );
+    assert!(session.transcript.iter().any(|item| matches!(
+        &item.body,
+        TranscriptBody::Agent {
+            streaming: true,
+            ..
+        }
+    )));
+    apply_observation(&mut session, RelayObservation::SessionRestarted);
+    canonical_session_from_materialized(&session)
+        .unwrap()
+        .validate()
+        .unwrap();
+}
