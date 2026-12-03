@@ -1397,6 +1397,7 @@ fn profile_quota_source(profile: &HarnessProfile) -> String {
     }
     match profile.kind {
         HarnessKind::Claude => "Claude subscription quota".to_owned(),
+        HarnessKind::Mcode => "M Plan usage API".to_owned(),
         HarnessKind::Codex => match CodexQuotaSource::of_profile(profile) {
             CodexQuotaSource::ChatGptLogin => "ChatGPT subscription quota".to_owned(),
             CodexQuotaSource::Provider(provider)
