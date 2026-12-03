@@ -17,12 +17,22 @@ import (
 )
 
 // handleAntigravityStop answers an Antigravity Stop hook, sampling the
-// committed summary row first when the hook does not say the conversation
-// is fully idle. home is nil when the Antigravity home is unknown.
+// committed summary row of the live Antigravity home first when the hook
+// does not say the conversation is fully idle. It holds the credential read
+// guard until the sample is applied, so an in-place reload, which swaps the
+// endpoint before retiring harness state, waits for this hook.
 //
 // An abort during the sample returns ctx.Err() and leaves the relay alone,
 // as Rust's dropped future does.
-func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, home *string) (core.RelayResponseEnvelope, error) {
+func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, credentials *sharedCredentials) (core.RelayResponseEnvelope, error) {
+	endpoint, release := credentials.read()
+	// Keep reload waiting until this hook has applied the sampled baseline.
+	defer release()
+	var home *string
+	if endpoint.err == nil && endpoint.endpoint.Harness == core.HarnessKindAntigravity {
+		path := endpoint.endpoint.Home
+		home = &path
+	}
 	stop, ok := envelope.Request.(core.RelayRequestAntigravityStop)
 	if !ok {
 		panic("unreachable: handleAntigravityStop only serves Antigravity Stop hooks")

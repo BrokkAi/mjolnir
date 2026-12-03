@@ -3520,8 +3520,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			var response core.RelayResponseEnvelope
 			var err error
 			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
-				antigravityHome := credentials.antigravityHome()
-				response, err = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
+				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
 			}
@@ -3851,18 +3850,6 @@ func (c *sharedCredentials) set(updated credentialEndpointResult) {
 	c.mu.Lock()
 	c.value = updated
 	c.mu.Unlock()
-}
-
-// antigravityHome is the live Antigravity home an Antigravity Stop samples;
-// nil when the live harness is not Antigravity or has no endpoint.
-func (c *sharedCredentials) antigravityHome() *string {
-	value, release := c.read()
-	defer release()
-	if value.err != nil || value.endpoint.Harness != core.HarnessKindAntigravity {
-		return nil
-	}
-	home := value.endpoint.Home
-	return &home
 }
 
 func (c *sharedCredentials) snapshot() credentialEndpointResult {

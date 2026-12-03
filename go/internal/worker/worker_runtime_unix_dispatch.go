@@ -1091,10 +1091,14 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 }
 
 // applyHarnessReloadTransition installs an in-place reload's harness state
-// at its HarnessRestarting, once the old harness's state is retired: the
-// relay policies, the shared credential endpoint and the task monitors. The
+// at its HarnessRestarting: it swaps the shared credential endpoint, which
+// drains in-flight Stop hooks, then sets the relay policies and retires the
+// old harness's process state, and replaces the task monitors. The
 // replacement bridge starts only after this returns.
 func applyHarnessReloadTransition(relay *RelayCell, monitors *taskMonitors, transition *HarnessReloadTransition) error {
+	// Stop holds the endpoint read guard until it applies its SQLite sample.
+	// Drain those hooks before retiring state they may have just written.
+	transition.sharedCredentials.set(transition.credentials)
 	guard := relay.Lock()
 	guard.SetTurnVerdictHarness(transition.harness)
 	guard.authenticationLoginPath = transition.claudeLoginPath
@@ -1102,12 +1106,11 @@ func applyHarnessReloadTransition(relay *RelayCell, monitors *taskMonitors, tran
 	guard.updateMailboxDeliveryMode(transition.mailboxDeliveryMode)
 	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(transition.harness))
 	guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(transition.harness))
-	err := guard.persistActivityTransition()
+	err := guard.retireHarnessProcessState()
 	guard.Unlock()
 	if err != nil {
 		return err
 	}
-	transition.sharedCredentials.set(transition.credentials)
 	*monitors = *newTaskMonitors(transition.harness, transition.credentials)
 	return nil
 }
