@@ -1254,7 +1254,7 @@ func captureOneRepository(git GitCommandRunner, input RepositoryInput, consent *
 
 // originDeltaRepositorySnapshot is the archive snapshot of an origin-delta
 // capture: its metadata and pack, and no legacy Git payloads.
-func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, location checkoutLocation, origin string, snapshot WorkspaceSnapshot) RepositorySnapshotOf[stagedPayload] {
+func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, location checkoutLocation, origin string, baseCommit string, snapshot WorkspaceSnapshot) RepositorySnapshotOf[stagedPayload] {
 	metadata := snapshot.Metadata
 	var branch *string
 	if metadata.Head.Kind == core.SnapshotHeadBranch {
@@ -1267,6 +1267,7 @@ func originDeltaRepositorySnapshot(repository *CheckpointRepositorySpec, locatio
 			RelativeDestination:  repository.RelativeDestination,
 			CheckoutSubdirectory: location.subdirectory,
 			Origin:               origin,
+			BaseCommit:           baseCommit,
 			HeadCommit:           metadata.Head.Commit,
 			Branch:               branch,
 			OriginDelta:          &metadata,
@@ -1296,10 +1297,14 @@ func collectOriginDelta(
 	if err != nil {
 		return RepositorySnapshotOf[stagedPayload]{}, err
 	}
+	baseCommit, err := remoteWorkspaceBaseOrEmpty(git, location.topLevel)
+	if err != nil {
+		return RepositorySnapshotOf[stagedPayload]{}, err
+	}
 	if snapshot.Metadata.OriginURL == nil {
 		return RepositorySnapshotOf[stagedPayload]{}, errors.New("managed checkout has no origin")
 	}
-	return originDeltaRepositorySnapshot(repository, location, *snapshot.Metadata.OriginURL, snapshot), nil
+	return originDeltaRepositorySnapshot(repository, location, *snapshot.Metadata.OriginURL, baseCommit, snapshot), nil
 }
 
 func RawSnapshotInput(id string, path string, launch *LaunchRecord, originOverride *string, packPath string) RepositoryInput {
@@ -1339,7 +1344,7 @@ func collectOriginDeltaRaw(
 	if snapshot.Metadata.OriginURL != nil {
 		origin = *snapshot.Metadata.OriginURL
 	}
-	return originDeltaRepositorySnapshot(repository, location, origin, snapshot), nil
+	return originDeltaRepositorySnapshot(repository, location, origin, "", snapshot), nil
 }
 
 func CutoffSnapshotInput(id string, path string, _ *string, excludeCommits []string, packPath string) (RepositoryInput, error) {
@@ -1376,7 +1381,21 @@ func collectOriginDeltaCutoff(
 	if err != nil {
 		return RepositorySnapshotOf[stagedPayload]{}, err
 	}
-	return originDeltaRepositorySnapshot(repository, location, "", snapshot), nil
+	baseCommit, err := remoteWorkspaceBaseOrEmpty(git, location.topLevel)
+	if err != nil {
+		return RepositorySnapshotOf[stagedPayload]{}, err
+	}
+	return originDeltaRepositorySnapshot(repository, location, "", baseCommit, snapshot), nil
+}
+
+// remoteWorkspaceBaseOrEmpty is a managed network workspace's recorded launch
+// base, or empty when the checkout records none.
+func remoteWorkspaceBaseOrEmpty(git GitCommandRunner, repository string) (string, error) {
+	base, err := RemoteWorkspaceBase(git, repository)
+	if err != nil || base == nil {
+		return "", err
+	}
+	return *base, nil
 }
 
 // collectCheckpointRepositoriesWithPolicy collects the repositories in

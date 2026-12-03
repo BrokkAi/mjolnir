@@ -469,7 +469,7 @@ func TestStopTaskSendsOpaqueIdsAndAllReportsPartialFailures(t *testing.T) {
 func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "work.patch")
 	var printed bytes.Buffer
-	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch"); err != nil {
+	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch", nil); err != nil {
 		t.Fatal(err)
 	}
 	var report map[string]any
@@ -485,6 +485,9 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	if report["path"] != path {
 		t.Errorf("path = %v", report["path"])
 	}
+	if notice, present := report["notice"]; present {
+		t.Errorf("notice = %v", notice)
+	}
 	written, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +497,20 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	}
 
 	printed.Reset()
-	if err := writeBytesTo(&printed, []byte("diff"), &path, false, "patch"); err != nil {
+	notice := "n"
+	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch", &notice); err != nil {
+		t.Fatal(err)
+	}
+	report = nil
+	if err := json.Unmarshal(printed.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report["notice"] != "n" {
+		t.Errorf("notice = %v", report["notice"])
+	}
+
+	printed.Reset()
+	if err := writeBytesTo(&printed, []byte("diff"), &path, false, "patch", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(printed.String(), "wrote 4 bytes to ") {
@@ -502,7 +518,7 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	}
 
 	printed.Reset()
-	if err := writeBytesTo(&printed, []byte("diff"), nil, true, "patch"); err != nil {
+	if err := writeBytesTo(&printed, []byte("diff"), nil, true, "patch", &notice); err != nil {
 		t.Fatal(err)
 	}
 	if printed.String() != "diff" {

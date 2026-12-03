@@ -3875,14 +3875,11 @@ func SessionDiffPatch(runner GitCommandRunner, repository string, base *string, 
 	return details.Diff, nil
 }
 
-// sessionDiffWithMode: nil paths select the whole-checkout patch used by
-// export; empty paths the summary.
-func sessionDiffWithMode(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (SessionDiff, SessionExportError) {
-	failed := func(err error) (SessionDiff, SessionExportError) {
-		return SessionDiff{}, SessionExportErrorFailed{Err: err}
-	}
-	if slices.Contains(paths, "") {
-		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
+// resolveSessionDiffBase locates the checkout and resolves the commit a
+// session diff compares against: the checkout's top level and the base.
+func resolveSessionDiffBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, string, SessionExportError) {
+	failed := func(err error) (string, string, SessionExportError) {
+		return "", "", SessionExportErrorFailed{Err: err}
 	}
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
@@ -3893,7 +3890,7 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	if base != nil {
 		requested = strings.TrimSpace(*base)
 		if requested == "" {
-			return SessionDiff{}, SessionExportErrorRefused("diff base must not be empty")
+			return "", "", SessionExportErrorRefused("diff base must not be empty")
 		}
 	} else {
 		var recorded *string
@@ -3916,7 +3913,7 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 			}
 		}
 		if recorded == nil {
-			return SessionDiff{}, SessionExportErrorRefused("no session base recorded")
+			return "", "", SessionExportErrorRefused("no session base recorded")
 		}
 		requested = *recorded
 	}
@@ -3926,12 +3923,43 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 		return failed(err)
 	}
 	if resolved.Status != 0 {
-		return SessionDiff{}, SessionExportErrorRefused(
+		return "", "", SessionExportErrorRefused(
 			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(requested)))
 	}
 	resolvedBase, err := trimOutput(resolved.Stdout, "resolve the session diff base")
 	if err != nil {
 		return failed(err)
+	}
+	return checkout.topLevel, resolvedBase, nil
+}
+
+// SessionDiffPatchBytes exports the whole-checkout patch as the exact bytes
+// Git wrote. File content is not required to be UTF-8, so this must not go
+// through a string conversion.
+func SessionDiffPatchBytes(runner GitCommandRunner, repository string, base *string, branch *string) ([]byte, SessionExportError) {
+	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return nil, exportErr
+	}
+	patch, err := sessionPatchBytes(runner, repository, resolvedBase, nil)
+	if err != nil {
+		return nil, SessionExportErrorFailed{Err: err}
+	}
+	return patch, nil
+}
+
+// sessionDiffWithMode: nil paths select the whole-checkout patch used by
+// export; empty paths the summary.
+func sessionDiffWithMode(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (SessionDiff, SessionExportError) {
+	failed := func(err error) (SessionDiff, SessionExportError) {
+		return SessionDiff{}, SessionExportErrorFailed{Err: err}
+	}
+	if slices.Contains(paths, "") {
+		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
+	}
+	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return SessionDiff{}, exportErr
 	}
 	head, err := gitText(runner, repository, []string{"rev-parse", "--verify", "HEAD^{commit}"})
 	if err != nil {
@@ -3988,6 +4016,14 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 // sessionPatch is the patch of the given paths, or of the whole checkout
 // when paths is nil.
 func sessionPatch(runner GitCommandRunner, repository string, base string, paths []string) (string, error) {
+	patch, err := sessionPatchBytes(runner, repository, base, paths)
+	if err != nil {
+		return "", err
+	}
+	return core.LossyUTF8(patch), nil
+}
+
+func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
 	arguments := slices.Clone(sessionDiffConfig[:])
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
@@ -3998,11 +4034,7 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	} else {
 		arguments = append(arguments, ":/")
 	}
-	patch, err := gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
-	if err != nil {
-		return "", err
-	}
-	return core.LossyUTF8(patch), nil
+	return gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
 }
 
 // nulRecords are the non-empty NUL-separated records, each read as lossy

@@ -2584,7 +2584,12 @@ func export(ctx context.Context, args exportArgs) error {
 		if args.kind == exportKindArgBundle {
 			format = "bundle"
 		}
-		return writeBytes(result.bytes, args.out, args.json, format)
+		// Standard output may be piped into `git apply`, so the notice
+		// goes to standard error.
+		if result.notice != nil {
+			fmt.Fprintf(os.Stderr, "note: %s\n", core.SanitizeTerminalText(*result.notice))
+		}
+		return writeBytes(result.bytes, args.out, args.json, format, result.notice)
 	}
 	panic(fmt.Sprintf("unknown export result %T", result))
 }
@@ -3692,12 +3697,12 @@ func readStdin() (string, error) {
 // named. With `--json` and a file, the confirmation is one JSON object
 // rather than a sentence; without a file the bytes are the output and stay
 // unwrapped.
-func writeBytes(bytes []byte, out *string, json bool, format string) error {
-	return writeBytesTo(os.Stdout, bytes, out, json, format)
+func writeBytes(bytes []byte, out *string, json bool, format string, notice *string) error {
+	return writeBytesTo(os.Stdout, bytes, out, json, format, notice)
 }
 
 // writeBytesTo is writeBytes with standard output given.
-func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format string) error {
+func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format string, notice *string) error {
 	if out == nil {
 		if _, err := stdout.Write(bytes); err != nil {
 			return fmt.Errorf("write the export: %w", err)
@@ -3708,11 +3713,15 @@ func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
 	if json {
-		report, err := core.SerdeJSONPretty(jsonvalue.Object{
+		object := jsonvalue.Object{
 			{Key: "path", Value: *out},
 			{Key: "bytes", Value: len(bytes)},
 			{Key: "format", Value: format},
-		})
+		}
+		if notice != nil {
+			object = append(object, jsonvalue.Member{Key: "notice", Value: *notice})
+		}
+		report, err := core.SerdeJSONPretty(object)
 		if err != nil {
 			return err
 		}

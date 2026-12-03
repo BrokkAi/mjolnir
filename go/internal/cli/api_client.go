@@ -946,6 +946,10 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 	}
 	defer response.Body.Close()
 	contentType := headerText(response.Header, "Content-Type")
+	var notice *string
+	if values := response.Header.Values(server.ExportNoticeHeader); len(values) > 0 && headerValueIsVisible(values[0]) {
+		notice = &values[0]
+	}
 	bytes, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read the export: %w", err)
@@ -957,7 +961,7 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 		}
 		return exportResultBranch{branch: pushed}, nil
 	}
-	return exportResultBytes{bytes: bytes}, nil
+	return exportResultBytes{bytes: bytes, notice: notice}, nil
 }
 
 // apiClientSuspendPreflightQuery is Rust's
@@ -1378,7 +1382,12 @@ type exportResult interface{ isExportResult() }
 
 type exportResultBranch struct{ branch server.PushedBranch }
 
-type exportResultBytes struct{ bytes []byte }
+// exportResultBytes is a patch or bundle, with the line the daemon added
+// about what the patch is relative to, if any.
+type exportResultBytes struct {
+	bytes  []byte
+	notice *string
+}
 
 func (exportResultBranch) isExportResult() {}
 func (exportResultBytes) isExportResult()  {}

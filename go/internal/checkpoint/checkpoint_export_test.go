@@ -1312,6 +1312,58 @@ func TestOriginDeltaCutoffExportAndRestoreRoundTripsWithoutOrigin(t *testing.T) 
 	}
 }
 
+func TestOriginDeltaCaptureRecordsTheManagedLaunchBaseAndRestorePutsItBack(t *testing.T) {
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
+	cutoff := gitLine(checkout, "rev-parse", "HEAD")
+	gitLine(checkout, "remote", "remove", "origin")
+	gitLine(checkout, "config", "mj.remoteWorkspace", "true")
+	gitLine(checkout, "config", "mj.baseCommit", cutoff)
+
+	// Provisioning marks the fresh workspace with its own HEAD as the base,
+	// which after a restore is not the base the session started from.
+	restoreRoot := filepath.Join(temp, "restore-workspace")
+	restoreCheckout := core.Join(restoreRoot, spec.Repositories[0].RelativeDestination)
+	checkpointMkdirAll(t, restoreCheckout)
+	gitLine(restoreCheckout, "init", "-b", "main")
+	gitLine(restoreCheckout, "fetch", checkout, cutoff)
+	gitLine(restoreCheckout, "checkout", "-B", "main", "FETCH_HEAD")
+	gitLine(checkout, "checkout", "-b", "later")
+	checkpointWriteFile(t, filepath.Join(checkout, "later.txt"), []byte("later\n"))
+	gitLine(checkout, "add", "later.txt")
+	gitLine(checkout, "commit", "-m", "later")
+	gitLine(restoreCheckout, "config", "mj.remoteWorkspace", "true")
+	gitLine(restoreCheckout, "config", "mj.baseCommit", strings.Repeat("1", 40))
+
+	spec.Repositories[0].Capture = CheckpointRepositoryCapture{
+		Mode:           CheckpointRepositoryCaptureOriginDeltaCutoff,
+		ExcludeCommits: []string{cutoff},
+	}
+	spec.Repositories[0].OriginOverride = nil
+	spec.ProtocolVersion = CheckpointRepositoryCaptureExportProtocolVersion(spec.Repositories)
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	metadata := &archive.Manifest.Repositories[0].Metadata
+	if metadata.BaseCommit != cutoff {
+		t.Fatalf("base commit %q, want %q", metadata.BaseCommit, cutoff)
+	}
+	if metadata.RemoteWorkspace {
+		t.Fatal("the origin-delta metadata says remote workspace")
+	}
+
+	checkpointNoError(t, RestoreRepositories(spec.OutputPath, restoreRoot, SystemGit{}))
+	if got := gitLine(restoreCheckout, "config", "mj.baseCommit"); got != cutoff {
+		t.Fatalf("mj.baseCommit = %q, want %q", got, cutoff)
+	}
+	if got := gitLine(restoreCheckout, "rev-parse", "refs/mj/base"); got != cutoff {
+		t.Fatalf("refs/mj/base = %q, want %q", got, cutoff)
+	}
+	if got := gitLine(restoreCheckout, "config", "mj.remoteWorkspace"); got != "true" {
+		t.Fatalf("mj.remoteWorkspace = %q", got)
+	}
+}
+
 func TestOriginDeltaCutoffExportAllowsEmptyPackAtCutoff(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
@@ -1334,6 +1386,11 @@ func TestOriginDeltaCutoffExportAllowsEmptyPackAtCutoff(t *testing.T) {
 	}
 	if repository.Metadata.Origin != "" {
 		t.Fatalf("origin = %s", repository.Metadata.Origin)
+	}
+	// A checkout that is not a managed workspace records no base, as every
+	// archive written before the base was recorded does.
+	if repository.Metadata.BaseCommit != "" {
+		t.Fatalf("base commit = %q", repository.Metadata.BaseCommit)
 	}
 	delta := repository.Metadata.OriginDelta
 	if delta == nil {

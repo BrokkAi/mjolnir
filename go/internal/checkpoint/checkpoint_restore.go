@@ -792,11 +792,11 @@ func restoreRepositoriesFromArchive(
 		inRepository := func(err error) error {
 			return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
 		}
-		if delta := repository.Metadata.OriginDelta; delta != nil {
+		if repository.Metadata.OriginDelta != nil {
 			if !restoreContents {
 				continue
 			}
-			notices, err := restoreOriginDeltaRepository(archivePath, archive, repository, delta, workspaceRoot,
+			notices, err := restoreOriginDeltaRepository(archivePath, archive, repository, workspaceRoot,
 				primaryRepositoryRoot, git)
 			if err != nil {
 				return nil, err
@@ -835,55 +835,26 @@ func restoreRepositoriesFromArchive(
 }
 
 // restoreOriginDeltaRepository restores one origin-delta repository from
-// its snapshot metadata and its pack, streamed out of the archive into a
+// its snapshot metadata and its pack, spooled out of the archive into a
 // temporary file that is removed afterwards.
 func restoreOriginDeltaRepository(
 	archivePath string,
 	archive *VerifiedArchive,
 	repository *core.RepositoryManifest,
-	delta *core.WorkspaceSnapshotMetadata,
 	workspaceRoot string,
 	primaryRepositoryRoot *string,
 	git GitCommandRunner,
 ) ([]string, error) {
 	id := repository.Metadata.ID
-	snapshot := WorkspaceSnapshot{Metadata: *delta}
-	if packPath := repository.OriginDeltaPackPath; packPath != nil {
-		role := core.PayloadRole{Kind: core.PayloadRoleGitOriginDeltaPack, RepositoryID: id}
-		var descriptor *core.PayloadDescriptor
-		for index := range archive.Manifest.Payloads {
-			payload := &archive.Manifest.Payloads[index]
-			if payload.Path == *packPath && payload.Role == role {
-				descriptor = payload
-				break
-			}
-		}
-		if descriptor == nil {
-			return nil, errors.New("origin delta pack descriptor is missing")
-		}
-		temporary, err := os.CreateTemp("", ".tmp")
-		if err != nil {
-			return nil, fmt.Errorf("create temporary origin delta pack file: %w", err)
-		}
-		defer func() {
-			temporary.Close()
-			os.Remove(temporary.Name())
-		}()
-		reader, err := CheckpointPayloadReaderOpen(archivePath)
-		if err != nil {
-			return nil, err
-		}
-		err = reader.CopyPayload(descriptor, temporary)
-		reader.Close()
-		if err != nil {
-			return nil, fmt.Errorf("stream origin delta pack payload: %w", err)
-		}
-		if err := temporary.Sync(); err != nil {
-			return nil, fmt.Errorf("flush temporary origin delta pack file: %w", err)
-		}
-		pack := temporary.Name()
-		snapshot.Pack = &pack
+	spooled, err := SpoolOriginDeltaSnapshot(archivePath, &archive.Manifest, repository)
+	if err != nil {
+		return nil, err
 	}
+	if spooled == nil {
+		return nil, errors.New("origin delta metadata is missing")
+	}
+	defer spooled.Close()
+	snapshot := spooled.Snapshot()
 	inRepository := func(err error) error {
 		return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
 	}
@@ -917,7 +888,123 @@ func restoreOriginDeltaRepository(
 	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)
 	}
+	if err := restoreManagedBase(git, path, &repository.Metadata); err != nil {
+		return nil, fmt.Errorf("restore the launch base of repository %s: %w", checkpointDebugString(id), err)
+	}
 	return notices, nil
+}
+
+// SpooledWorkspaceSnapshot is an origin-delta snapshot whose pack is
+// spooled to a temporary file. Close removes the file, so keep the value
+// until the snapshot is applied.
+type SpooledWorkspaceSnapshot struct {
+	snapshot WorkspaceSnapshot
+	pack     *os.File
+}
+
+// Snapshot is the snapshot metadata paired with the spooled pack.
+func (s *SpooledWorkspaceSnapshot) Snapshot() WorkspaceSnapshot {
+	return s.snapshot
+}
+
+// Close removes the spooled pack, as dropping Rust's NamedTempFile does.
+func (s *SpooledWorkspaceSnapshot) Close() {
+	if s.pack != nil {
+		s.pack.Close()
+		os.Remove(s.pack.Name())
+		s.pack = nil
+	}
+}
+
+// SpoolOriginDeltaSnapshot spools one repository's origin-delta pack out of
+// the archive and pairs it with the snapshot metadata. Nil when the
+// repository is not an origin delta. Resume and export both restore through
+// this one spooling path.
+func SpoolOriginDeltaSnapshot(archivePath string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest) (*SpooledWorkspaceSnapshot, error) {
+	delta := repository.Metadata.OriginDelta
+	if delta == nil {
+		return nil, nil
+	}
+	id := repository.Metadata.ID
+	spooled := &SpooledWorkspaceSnapshot{snapshot: WorkspaceSnapshot{Metadata: *delta}}
+	if packPath := repository.OriginDeltaPackPath; packPath != nil {
+		role := core.PayloadRole{Kind: core.PayloadRoleGitOriginDeltaPack, RepositoryID: id}
+		var descriptor *core.PayloadDescriptor
+		for index := range manifest.Payloads {
+			payload := &manifest.Payloads[index]
+			if payload.Path == *packPath && payload.Role == role {
+				descriptor = payload
+				break
+			}
+		}
+		if descriptor == nil {
+			return nil, errors.New("origin delta pack descriptor is missing")
+		}
+		temporary, err := os.CreateTemp("", ".tmp")
+		if err != nil {
+			return nil, fmt.Errorf("create temporary origin delta pack file: %w", err)
+		}
+		spooled.pack = temporary
+		reader, err := CheckpointPayloadReaderOpen(archivePath)
+		if err != nil {
+			spooled.Close()
+			return nil, err
+		}
+		err = reader.CopyPayload(descriptor, temporary)
+		reader.Close()
+		if err != nil {
+			spooled.Close()
+			return nil, fmt.Errorf("stream origin delta pack payload: %w", err)
+		}
+		if err := temporary.Sync(); err != nil {
+			spooled.Close()
+			return nil, fmt.Errorf("flush temporary origin delta pack file: %w", err)
+		}
+		pack := temporary.Name()
+		spooled.snapshot.Pack = &pack
+	}
+	return spooled, nil
+}
+
+// restoreManagedBase puts the archived launch base back on a managed
+// network workspace.
+//
+// Provisioning marks the fresh clone with its own `HEAD` as the base. The
+// archived base is the one the session started from, so it replaces that
+// when the restored repository has the commit. An archive that recorded none
+// (it predates this, or the checkout was not a managed workspace) and a
+// checkout without the managed marker keep what they have.
+func restoreManagedBase(git GitCommandRunner, repository string, metadata *core.RepositoryMetadata) error {
+	if metadata.BaseCommit == "" {
+		return nil
+	}
+	recorded, err := RemoteWorkspaceBase(git, repository)
+	if err != nil {
+		return err
+	}
+	if recorded == nil {
+		return nil
+	}
+	available, err := ManagedBaseIsAvailable(git, repository, metadata.BaseCommit)
+	if err != nil {
+		return err
+	}
+	if !available {
+		slog.Warn("archived launch base is absent from the restored repository; keeping the provisioned base",
+			"repository", repository, "base_commit", metadata.BaseCommit)
+		return nil
+	}
+	return core.FinalizeManagedCheckout(metadata.BaseCommit, true, func(arguments []string) error {
+		output, err := git.Run(repository, &GitCommand{Arguments: slices.Clone(arguments), Stdin: []byte{}})
+		if err != nil {
+			return err
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("restore the launch base: git %s failed: %s",
+				strings.Join(arguments, " "), strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+		return nil
+	})
 }
 
 // savesMjolnirRefs is whether any saved ref is one of Mjolnir's private

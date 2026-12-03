@@ -580,6 +580,18 @@ type ExportRequest struct {
 	Branch *string `json:"branch,omitempty" serde:"default"`
 }
 
+// ExportNoticeHeader is the response header carrying ExportPatch.Notice.
+const ExportNoticeHeader = "x-mj-export-notice"
+
+// ExportPatch is a unified patch of the session's tracked work, exactly as
+// Git wrote it. File content need not be UTF-8, so the patch is bytes.
+type ExportPatch struct {
+	Bytes []byte
+	// Notice is one line telling the caller what the patch is relative to,
+	// when that is not the session's launch base.
+	Notice *string
+}
+
 // StartReviewResponse is what `POST /sessions/{id}/review` was accepted as:
 // the review of the turn the session just finished has started.
 type StartReviewResponse struct {

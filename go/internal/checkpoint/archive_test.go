@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -3017,6 +3018,50 @@ func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *
 	}
 	if got := archiveReadFile(t, filepath.Join(root, ".git", "index")); !bytes.Equal(got, index) {
 		t.Fatal("the diff rewrote the real index")
+	}
+}
+
+func TestASessionPatchKeepsEveryByteAndAppliesToTheBase(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "work")
+	initializeRepository(t, root)
+	// Bytes that are not UTF-8, in text Git diffs line by line.
+	commitFile(t, root, "latin.txt", []byte("caf\xe9\nkeep\n"), "text")
+	commitFile(t, root, "both.txt", []byte("one\ntwo\nthree\n"), "both")
+	commitFile(t, root, "blob.bin", []byte{0, 1, 2, 3, 255}, "binary")
+	base := gitLine(root, "rev-parse", "HEAD")
+
+	archiveWriteFile(t, filepath.Join(root, "latin.txt"), []byte("caf\xe9 \xff au lait\nkeep\n"))
+	archiveWriteFile(t, filepath.Join(root, "blob.bin"), []byte{0, 9, 8, 7, 254, 253})
+	// One path edited twice: the first edit is staged, the second is not.
+	archiveWriteFile(t, filepath.Join(root, "both.txt"), []byte("ONE\ntwo\nthree\n"))
+	git(root, "add", "both.txt")
+	archiveWriteFile(t, filepath.Join(root, "both.txt"), []byte("ONE\ntwo\nTHREE\n"))
+
+	patch, exportErr := SessionDiffPatchBytes(SystemGit{}, root, &base, nil)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	if utf8.Valid(patch) {
+		t.Fatal("the patch is valid UTF-8; its non-UTF-8 bytes were lost")
+	}
+	if !bytes.Contains(patch, []byte("caf\xe9 \xff au lait")) {
+		t.Fatalf("the patch lost the raw bytes:\n%q", patch)
+	}
+	if !strings.Contains(core.LossyUTF8(patch), "GIT binary patch") {
+		t.Fatalf("no binary patch: %q", patch)
+	}
+
+	fresh := filepath.Join(temp, "fresh")
+	git(temp, "clone", "-q", root, fresh)
+	git(fresh, "checkout", "-q", base)
+	patchFile := filepath.Join(temp, "work.patch")
+	archiveWriteFile(t, patchFile, patch)
+	git(fresh, "apply", "--binary", patchFile)
+	for _, name := range []string{"latin.txt", "both.txt", "blob.bin"} {
+		if got, want := archiveReadFile(t, filepath.Join(fresh, name)), archiveReadFile(t, filepath.Join(root, name)); !bytes.Equal(got, want) {
+			t.Fatalf("%s: got %q, want %q", name, got, want)
+		}
 	}
 }
 

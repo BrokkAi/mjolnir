@@ -833,11 +833,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		})
 	case workerCommandDiff:
 		if command.patch {
-			patch, failure := checkpoint.SessionDiffPatch(checkpoint.SystemGit{}, command.repository, command.base, command.branch)
+			patch, failure := checkpoint.SessionDiffPatchBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch)
 			if failure != nil {
 				return exportError(failure)
 			}
-			return writeStdout([]byte(patch))
+			return writeStdout(patch)
 		}
 		result, failure := checkpoint.SessionDiffDetails(checkpoint.SystemGit{}, command.repository, command.base, command.branch, command.paths)
 		if failure != nil {
