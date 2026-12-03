@@ -642,6 +642,96 @@ func TestAWaitFollowsTheDaemonAcrossAnUpgradeHandoff(t *testing.T) {
 	}
 }
 
+// handoffRefusalServer is a daemon being replaced: it refuses every export
+// with the handoff mark.
+func handoffRefusalServer(t *testing.T) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/export") {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set(server.UpgradeHeader, "pending")
+		writer.Header().Set("retry-after", "1")
+		writer.Header().Set("content-type", "application/json")
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		encoded, err := json.Marshal(map[string]any{
+			"error": "the Mjolnir daemon is being replaced by an upgrade; ask again",
+			"code":  server.DaemonHandoffCode,
+		})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = writer.Write(encoded)
+	}))
+}
+
+// A patch or bundle export is a read of the session's work, so a daemon
+// replaced during it is asked again; a branch push changes the remote and is
+// reported instead of repeated.
+func TestOnlyRepeatableExportsFollowTheDaemonAcrossAnUpgradeHandoff(t *testing.T) {
+	old := handoffRefusalServer(t)
+	defer old.Close()
+	replacement := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/export") {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set(server.APIVersionHeader, "1")
+		writer.Header().Set("content-type", "application/octet-stream")
+		_, _ = writer.Write([]byte("bundle bytes"))
+	}))
+	defer replacement.Close()
+	for _, kind := range []server.ExportKind{server.ExportKindPatch, server.ExportKindBundle} {
+		first, err := newAPIClient(old.URL, "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnects := 0
+		exported, err := exportFollowingHandoffs(context.Background(), first, "s1",
+			&server.ExportRequest{Kind: kind},
+			func(context.Context) (*apiClient, error) {
+				reconnects++
+				return newAPIClient(replacement.URL, "token")
+			})
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		bytes, ok := exported.(exportResultBytes)
+		if !ok {
+			t.Fatalf("expected bytes for %s, got %T", kind, exported)
+		}
+		if string(bytes.bytes) != "bundle bytes" {
+			t.Errorf("%s: bytes = %q", kind, bytes.bytes)
+		}
+		if reconnects != 1 {
+			t.Errorf("%s: reconnects = %d", kind, reconnects)
+		}
+	}
+
+	first, err := newAPIClient(old.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnects := 0
+	branch := "work"
+	_, err = exportFollowingHandoffs(context.Background(), first, "s1",
+		&server.ExportRequest{Kind: server.ExportKindBranch, Branch: &branch},
+		func(context.Context) (*apiClient, error) {
+			reconnects++
+			return newAPIClient(replacement.URL, "token")
+		})
+	if err == nil {
+		t.Fatal("a branch push is not repeated")
+	}
+	if !isDaemonHandoff(err) {
+		t.Errorf("not a handoff error: %v", err)
+	}
+	if reconnects != 0 {
+		t.Errorf("reconnects = %d", reconnects)
+	}
+}
+
 // A command continued under the daemon's newer build must parse there as
 // the rest of the same command: same turn, time left, same filter.
 // Hard-won: 4ce83357: wait and events did not continue under the replacing daemon after a protocol bump.

@@ -3065,6 +3065,156 @@ func TestASessionPatchKeepsEveryByteAndAppliesToTheBase(t *testing.T) {
 	}
 }
 
+// payloadWriteCounter counts its writes and keeps nothing.
+type payloadWriteCounter struct{ writes *int }
+
+func (w payloadWriteCounter) Write(data []byte) (int, error) {
+	*w.writes++
+	return len(data), nil
+}
+
+func TestCopyingALargePayloadStopsWhenCancelled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.hel.zip")
+	archiveInput := input()
+	// More than one 64KB buffer, so cancellation lands mid-copy.
+	archiveInput.Repositories[0].CommittedBundle = bytes.Repeat([]byte{7}, 300_000)
+	verified := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
+	index := slices.IndexFunc(verified.Manifest.Payloads, func(payload core.PayloadDescriptor) bool {
+		return payload.Size == 300_000
+	})
+	if index < 0 {
+		t.Fatal("the large payload")
+	}
+	descriptor := verified.Manifest.Payloads[index]
+
+	writes := 0
+	reader := archiveMust[*CheckpointPayloadReader](t)(CheckpointPayloadReaderOpen(path))
+	err := reader.CopyPayloadUnless(&descriptor, payloadWriteCounter{writes: &writes}, func() bool { return writes >= 2 })
+	reader.Close()
+	if err == nil {
+		t.Fatal("the copy finished despite the cancellation")
+	}
+	if !ArchiveVerificationCancelled(err) {
+		t.Fatalf("%v", err)
+	}
+	if writes != 2 {
+		t.Fatalf("the copy stopped at the first probe that said so: %d writes", writes)
+	}
+
+	reader = archiveMust[*CheckpointPayloadReader](t)(CheckpointPayloadReaderOpen(path))
+	defer reader.Close()
+	if err := reader.CopyPayloadUnless(&descriptor, io.Discard, func() bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testing.T) {
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	git(temp, "init", "-q", "--bare", "-b", "main", origin)
+	work := cloneRepository(t, temp, origin, "work")
+	commitFile(t, work, "tracked.txt", []byte("base\n"), "base")
+	git(work, "push", "-q", "-u", "origin", "main")
+	base := gitLine(work, "rev-parse", "HEAD")
+
+	// One commit already pushed to origin, one that is not, a stash and a
+	// dirty file: only the commits belong in a bundle.
+	commitFile(t, work, "pushed.txt", []byte("pushed\n"), "pushed")
+	git(work, "push", "-q", "origin", "main")
+	pushed := gitLine(work, "rev-parse", "HEAD")
+	git(work, "checkout", "-q", "-b", "feature")
+	commitFile(t, work, "local.txt", []byte("local\n"), "local")
+	head := gitLine(work, "rev-parse", "HEAD")
+	git(work, "tag", "session-tag")
+	archiveWriteFile(t, filepath.Join(work, "tracked.txt"), []byte("stashed edit\n"))
+	git(work, "stash", "push", "-q")
+	stash := gitLine(work, "rev-parse", "refs/stash")
+	archiveWriteFile(t, filepath.Join(work, "tracked.txt"), []byte("dirty edit\n"))
+
+	fresh := filepath.Join(temp, "fresh")
+	assertBundleFetches := func(bundleBytes []byte, prerequisite string, expectedNew []string) {
+		t.Helper()
+		bundle := filepath.Join(temp, "session.bundle")
+		archiveWriteFile(t, bundle, bundleBytes)
+		if !bytes.HasPrefix(bundleBytes, []byte("# v")) {
+			t.Fatal("a native Git bundle header")
+		}
+		// The bundle assumes the base and nothing newer, so what the base
+		// already holds is not carried.
+		header := core.LossyUTF8(bundleBytes[:min(len(bundleBytes), 2048)])
+		if !strings.Contains(header, "\n-"+prerequisite) {
+			t.Fatalf("%s", header)
+		}
+		_ = os.RemoveAll(fresh)
+		git(temp, "clone", "-q", origin, fresh)
+		git(fresh, "bundle", "verify", bundle)
+		git(fresh, "fetch", "-q", bundle,
+			"refs/heads/feature:refs/heads/imported",
+			"refs/tags/session-tag:refs/tags/session-tag")
+		if got := gitLine(fresh, "rev-parse", "imported"); got != head {
+			t.Fatalf("imported = %s, want %s", got, head)
+		}
+		for _, commit := range expectedNew {
+			git(fresh, "cat-file", "-e", commit+"^{commit}")
+		}
+		heads := gitLine(fresh, "bundle", "list-heads", bundle)
+		if strings.Contains(heads, "refs/stash") {
+			t.Fatalf("%s", heads)
+		}
+		missingStash := archiveMust[GitOutput](t)(SystemGit{}.Run(fresh, &GitCommand{Arguments: []string{"cat-file", "-e", stash}}))
+		if missingStash.Status == 0 {
+			t.Fatal("the stash commit is not bundled")
+		}
+	}
+
+	// A launch base bundles everything beyond it, including what was pushed.
+	bundle, exportErr := SessionBundleBytes(SystemGit{}, work, &base, nil, false)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	assertBundleFetches(bundle, base, []string{pushed, head})
+
+	// With no base, origin's own commits are left out.
+	bundle, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	assertBundleFetches(bundle, pushed, []string{head})
+	if got := gitLine(fresh, "rev-list", "--count", "imported", "^origin/main"); got != "1" {
+		t.Fatalf("commits beyond origin = %s", got)
+	}
+
+	// No base and no fallback is not a guess.
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, false)
+	if _, ok := exportErr.(SessionExportErrorRefused); !ok {
+		t.Fatalf("%#v", exportErr)
+	}
+
+	// Nothing beyond the base: a refusal that names the patch export.
+	git(work, "checkout", "-q", "main")
+	git(work, "reset", "-q", "--hard", base)
+	git(work, "branch", "-q", "-D", "feature")
+	git(work, "tag", "-d", "session-tag")
+	git(work, "update-ref", "-d", "refs/remotes/origin/main")
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, &base, nil, false)
+	reason, ok := exportErr.(SessionExportErrorRefused)
+	if !ok {
+		t.Fatalf("expected a refusal: %#v", exportErr)
+	}
+	if !strings.Contains(string(reason), "no commits beyond the session base") || !strings.Contains(string(reason), "mj export --kind patch") {
+		t.Fatalf("%s", reason)
+	}
+	git(work, "fetch", "-q", "origin")
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true)
+	reason, ok = exportErr.(SessionExportErrorRefused)
+	if !ok {
+		t.Fatalf("expected a refusal: %#v", exportErr)
+	}
+	if !strings.Contains(string(reason), "no commits beyond origin") || !strings.Contains(string(reason), "mj export --kind patch") {
+		t.Fatalf("%s", reason)
+	}
+}
+
 func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "upstream")

@@ -3875,62 +3875,136 @@ func SessionDiffPatch(runner GitCommandRunner, repository string, base *string, 
 	return details.Diff, nil
 }
 
-// resolveSessionDiffBase locates the checkout and resolves the commit a
-// session diff compares against: the checkout's top level and the base.
-func resolveSessionDiffBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, string, SessionExportError) {
-	failed := func(err error) (string, string, SessionExportError) {
-		return "", "", SessionExportErrorFailed{Err: err}
+// locateSessionBase locates the checkout and names the revision a session
+// export compares against: the caller's base, else the launch base the
+// checkout recorded. A nil base means no base is recorded anywhere.
+func locateSessionBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, *string, SessionExportError) {
+	failed := func(err error) (string, *string, SessionExportError) {
+		return "", nil, SessionExportErrorFailed{Err: err}
 	}
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
 		return failed(err)
 	}
 	repository = checkout.topLevel
-	var requested string
 	if base != nil {
-		requested = strings.TrimSpace(*base)
+		requested := strings.TrimSpace(*base)
 		if requested == "" {
-			return "", "", SessionExportErrorRefused("diff base must not be empty")
+			return "", nil, SessionExportErrorRefused("diff base must not be empty")
 		}
-	} else {
-		var recorded *string
-		var err error
-		if branch != nil {
-			recorded, err = RemoteWorkspaceBase(runner, repository)
-			if err != nil {
-				return failed(err)
-			}
-			if recorded == nil {
-				recorded, err = branchCreationCommit(runner, repository, *branch)
-				if err != nil {
-					return failed(err)
-				}
-			}
-		} else {
-			recorded, err = RemoteWorkspaceBase(runner, repository)
-			if err != nil {
-				return failed(err)
-			}
-		}
-		if recorded == nil {
-			return "", "", SessionExportErrorRefused("no session base recorded")
-		}
-		requested = *recorded
+		return checkout.topLevel, &requested, nil
 	}
-	resolved, err := runGit(runner, repository,
-		[]string{"rev-parse", "--verify", "--end-of-options", requested + "^{commit}"}, nil)
+	recorded, err := RemoteWorkspaceBase(runner, repository)
+	if err != nil {
+		return failed(err)
+	}
+	if branch != nil && recorded == nil {
+		recorded, err = branchCreationCommit(runner, repository, *branch)
+		if err != nil {
+			return failed(err)
+		}
+	}
+	return checkout.topLevel, recorded, nil
+}
+
+// resolveSessionDiffBase locates the checkout and resolves the commit a
+// session diff compares against: the checkout's top level and the base.
+func resolveSessionDiffBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, string, SessionExportError) {
+	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return "", "", exportErr
+	}
+	if recorded == nil {
+		return "", "", SessionExportErrorRefused("no session base recorded")
+	}
+	return resolveCommit(runner, topLevel, *recorded)
+}
+
+func resolveCommit(runner GitCommandRunner, topLevel string, base string) (string, string, SessionExportError) {
+	failed := func(err error) (string, string, SessionExportError) {
+		return "", "", SessionExportErrorFailed{Err: err}
+	}
+	resolved, err := runGit(runner, topLevel,
+		[]string{"rev-parse", "--verify", "--end-of-options", base + "^{commit}"}, nil)
 	if err != nil {
 		return failed(err)
 	}
 	if resolved.Status != 0 {
 		return "", "", SessionExportErrorRefused(
-			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(requested)))
+			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(base)))
 	}
 	resolvedBase, err := trimOutput(resolved.Stdout, "resolve the session diff base")
 	if err != nil {
 		return failed(err)
 	}
-	return checkout.topLevel, resolvedBase, nil
+	return topLevel, resolvedBase, nil
+}
+
+// SessionBundleBytes exports the session's committed history as a native
+// Git bundle.
+//
+// The bundle holds `HEAD`, the local branches and the tags, and the commits
+// they reach beyond the session base. The base is base, else the launch base
+// the checkout recorded; with none recorded and fallbackOrigin set, it is
+// everything `origin` already has. Stashes, operation state and Mjolnir's
+// own refs are not bundled, so the bundle is committed history and nothing
+// else. A session with no commits beyond its base is refused, because Git
+// cannot write an empty bundle and its edits are in the patch export.
+func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool) ([]byte, SessionExportError) {
+	failed := func(err error) ([]byte, SessionExportError) {
+		return nil, SessionExportErrorFailed{Err: err}
+	}
+	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return nil, exportErr
+	}
+	var exclusion []string
+	var noneMessage string
+	switch {
+	case recorded != nil:
+		_, resolved, exportErr := resolveCommit(runner, topLevel, *recorded)
+		if exportErr != nil {
+			return nil, exportErr
+		}
+		exclusion = []string{"^" + resolved}
+		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
+	case fallbackOrigin:
+		hasOrigin, err := HasOriginRefs(runner, topLevel)
+		if err != nil {
+			return failed(err)
+		}
+		if !hasOrigin {
+			return nil, SessionExportErrorRefused(
+				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+		}
+		exclusion = []string{"--not", "--remotes=origin"}
+		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
+	default:
+		return nil, SessionExportErrorRefused("no session base recorded")
+	}
+	selection := func(verb ...string) []string {
+		return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
+	}
+	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")
+	if err != nil {
+		return failed(err)
+	}
+	countText, err := gitDecodeUTF8(counted)
+	if err != nil {
+		return failed(fmt.Errorf("decode the commit count: %w", err))
+	}
+	count, err := gitParseUint(strings.TrimSpace(countText), 64)
+	if err != nil {
+		return failed(fmt.Errorf("parse the commit count: %w", err))
+	}
+	if count == 0 {
+		return nil, SessionExportErrorRefused(noneMessage)
+	}
+	bundle, err := gitBytesOwned(runner, topLevel, selection("bundle", "create", "-"), "create the session bundle")
+	if err != nil {
+		return failed(err)
+	}
+	return bundle, nil
 }
 
 // SessionDiffPatchBytes exports the whole-checkout patch as the exact bytes

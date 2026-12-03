@@ -538,12 +538,35 @@ func readArchiveForRestore(path string) (VerifiedArchive, error) {
 }
 
 func readArchiveRepositories(path string) (VerifiedArchive, error) {
-	return readArchiveRetaining(path, payloadRetentionRepositories)
+	return readArchiveRepositoriesUnless(path, nil)
 }
 
-// readArchiveRetaining is the shared body of readArchiveForRestore and
-// readArchiveRepositories, which open the archive for its digest without
-// naming the path in the error.
+// readArchiveRepositoriesUnless is readArchiveRepositories that stops on any
+// physical read once probe returns true.
+func readArchiveRepositoriesUnless(path string, probe ArchivePurgeCancel) (VerifiedArchive, error) {
+	contents, err := readVerifiedZipCancellable(path, payloadRetentionRepositories, nil, probe)
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return VerifiedArchive{}, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	reader := &archiveFile{probe: probe, file: file, len: uint64(info.Size())}
+	digest, err := digestReader(reader.reader())
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	return VerifiedArchive{Manifest: contents.manifest, Payloads: contents.payloads, ArchiveSha256: digest}, nil
+}
+
+// readArchiveRetaining is the body of readArchiveForRestore, which opens the
+// archive for its digest without naming the path in the error.
 func readArchiveRetaining(path string, retention payloadRetention) (VerifiedArchive, error) {
 	contents, err := readVerifiedZip(path, retention)
 	if err != nil {
@@ -578,7 +601,14 @@ func CheckpointPayloadReaderOpen(path string) (*CheckpointPayloadReader, error) 
 }
 
 func (r *CheckpointPayloadReader) CopyPayload(descriptor *core.PayloadDescriptor, writer io.Writer) error {
-	return copyPayloadFromArchive(r.archive, descriptor, writer)
+	return copyPayloadFromArchive(r.archive, descriptor, writer, nil)
+}
+
+// CopyPayloadUnless is CopyPayload, stopping with ArchiveReadCancelled once
+// cancelled returns true. The probe runs before every write, so a large
+// payload stops promptly.
+func (r *CheckpointPayloadReader) CopyPayloadUnless(descriptor *core.PayloadDescriptor, writer io.Writer, cancelled func() bool) error {
+	return copyPayloadFromArchive(r.archive, descriptor, writer, cancelled)
 }
 
 // Close releases the archive file. (Rust closes it when the reader drops.)
@@ -586,8 +616,8 @@ func (r *CheckpointPayloadReader) Close() error {
 	return r.archive.close()
 }
 
-func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescriptor, writer io.Writer) error {
-	output := &payloadDestination{writer: writer, digest: sha256.New()}
+func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescriptor, writer io.Writer, cancelled func() bool) error {
+	output := &payloadDestination{writer: writer, cancelled: cancelled, digest: sha256.New()}
 	copyEntry := func(name string) error {
 		entry, err := archive.byName(name)
 		if err != nil {
@@ -623,12 +653,16 @@ func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescrip
 
 // payloadDestination digests and counts exactly the bytes its writer took.
 type payloadDestination struct {
-	writer io.Writer
-	digest hash.Hash
-	size   uint64
+	writer    io.Writer
+	cancelled func() bool
+	digest    hash.Hash
+	size      uint64
 }
 
 func (d *payloadDestination) Write(data []byte) (int, error) {
+	if d.cancelled != nil && d.cancelled() {
+		return 0, ArchiveReadCancelled{}
+	}
 	count, err := d.writer.Write(data)
 	d.digest.Write(data[:count])
 	d.size += uint64(count)
@@ -2144,7 +2178,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 		// omitted sharded bodies in order before returning any trusted
 		// archive state.
 		if len(descriptor.Parts) > 0 && !retainsParts(retention, &descriptor.Role) {
-			if err := copyPayloadFromArchive(archive, descriptor, io.Discard); err != nil {
+			if err := copyPayloadFromArchive(archive, descriptor, io.Discard, nil); err != nil {
 				return verifiedZipContents{}, err
 			}
 		}

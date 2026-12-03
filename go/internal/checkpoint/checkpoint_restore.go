@@ -921,6 +921,12 @@ func (s *SpooledWorkspaceSnapshot) Close() {
 // repository is not an origin delta. Resume and export both restore through
 // this one spooling path.
 func SpoolOriginDeltaSnapshot(archivePath string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest) (*SpooledWorkspaceSnapshot, error) {
+	return SpoolOriginDeltaSnapshotUnless(archivePath, manifest, repository, func() bool { return false })
+}
+
+// SpoolOriginDeltaSnapshotUnless is SpoolOriginDeltaSnapshot that stops
+// copying the pack with ArchiveReadCancelled once cancelled returns true.
+func SpoolOriginDeltaSnapshotUnless(archivePath string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest, cancelled func() bool) (*SpooledWorkspaceSnapshot, error) {
 	delta := repository.Metadata.OriginDelta
 	if delta == nil {
 		return nil, nil
@@ -950,7 +956,7 @@ func SpoolOriginDeltaSnapshot(archivePath string, manifest *core.ArchiveManifest
 			spooled.Close()
 			return nil, err
 		}
-		err = reader.CopyPayload(descriptor, temporary)
+		err = reader.CopyPayloadUnless(descriptor, temporary, cancelled)
 		reader.Close()
 		if err != nil {
 			spooled.Close()
@@ -1187,11 +1193,11 @@ func RestoreSingleRepositoryIntoCheckout(archivePath string, repositoryPath stri
 // archive into a fresh managed clone. It checks out the saved commit on the
 // saved branch name, or as a detached HEAD (with a resume notice) if that
 // branch name already exists pointing at a different commit.
-func RestoreSingleRepositoryIntoClone(archivePath string, repositoryPath string, git GitCommandRunner) ([]string, error) {
+func RestoreSingleRepositoryIntoClone(archivePath string, repositoryPath string, git GitCommandRunner, cancel ArchivePurgeCancel) ([]string, error) {
 	if !checkpointIsDir(repositoryPath) {
 		return nil, errors.New("restore checkout is missing")
 	}
-	archive, err := readArchiveRepositories(archivePath)
+	archive, err := readArchiveRepositoriesUnless(archivePath, cancel)
 	if err != nil {
 		return nil, err
 	}

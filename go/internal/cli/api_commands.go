@@ -2186,6 +2186,55 @@ func waitContinuation(session string, request *sessionruntime.WaitRequest, json 
 	return args
 }
 
+// exportContinuation is the whole export again, for a daemon that is a
+// newer build.
+func exportContinuation(args *exportArgs) []string {
+	kind := "patch"
+	switch args.kind {
+	case exportKindArgBranch:
+		kind = "branch"
+	case exportKindArgBundle:
+		kind = "bundle"
+	}
+	arguments := []string{"export", "--session", args.session, "--kind", kind}
+	if args.branch != nil {
+		arguments = append(arguments, "--branch", *args.branch)
+	}
+	if args.out != nil {
+		arguments = append(arguments, "--out", *args.out)
+	}
+	if args.json {
+		arguments = append(arguments, "--json")
+	}
+	return arguments
+}
+
+// exportFollowingHandoffs exports a session's work, following the daemon
+// across automatic upgrades.
+//
+// A handoff ends a patch or bundle export the old daemon was building. Both
+// are reads of the session's work, so the next daemon is asked for the same
+// export. A branch push is not repeated: its handoff error is reported.
+func exportFollowingHandoffs(
+	ctx context.Context,
+	first *apiClient,
+	session string,
+	request *server.ExportRequest,
+	reconnect func(ctx context.Context) (*apiClient, error),
+) (exportResult, error) {
+	api := first
+	for {
+		result, err := api.export(ctx, session, request)
+		if err == nil || request.Kind == server.ExportKindBranch || !isDaemonHandoff(err) {
+			return result, err
+		}
+		fmt.Fprintln(os.Stderr, "The Mjolnir daemon is being replaced by an upgrade; repeating the export on the new daemon.")
+		if api, err = reconnect(ctx); err != nil {
+			return nil, err
+		}
+	}
+}
+
 // eventsContinuation is the rest of an event stream: the same filter, after
 // the last event seen.
 func eventsContinuation(filter *core.ApiEventFilter, afterSeq *uint64) []string {
@@ -2565,7 +2614,13 @@ func export(ctx context.Context, args exportArgs) error {
 	case exportKindArgBundle:
 		kind = server.ExportKindBundle
 	}
-	result, err := api.export(ctx, args.session, &server.ExportRequest{Kind: kind, Branch: args.branch})
+	// A patch and a bundle are repeatable reads, so a daemon replaced during
+	// a long export is asked again. A branch push changes the remote and is
+	// never repeated.
+	result, err := exportFollowingHandoffs(ctx, api, args.session, &server.ExportRequest{Kind: kind, Branch: args.branch},
+		func(ctx context.Context) (*apiClient, error) {
+			return followHandoff(ctx, exportContinuation(&args))
+		})
 	if err != nil {
 		return err
 	}
