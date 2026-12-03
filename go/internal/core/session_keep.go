@@ -257,7 +257,7 @@ func InterpretCheckoutTopLevelAsGiven(cwd string, status *int, stdout, stderr []
 }
 
 func checkoutTopLevel(cwd string) (string, bool, error) {
-	absolute, err := filepath.Abs(cwd)
+	absolute, err := AbsolutePath(cwd)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve %s: %w", cwd, err)
 	}

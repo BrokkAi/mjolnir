@@ -121,7 +121,7 @@ func hostProgram(ctx context.Context, harness core.HarnessKind, environment map[
 	if !found {
 		return "", false, nil
 	}
-	absolute, err := filepath.Abs(selected)
+	absolute, err := core.AbsolutePath(selected)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve absolute quota harness path: %w", err)
 	}

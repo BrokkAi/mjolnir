@@ -316,7 +316,7 @@ func opencodeParseDatabase(adapter sessionwikiAdapter, key string) (sessionwikiS
 	if !ok {
 		return sessionwikiSession{}, errors.New("invalid OpenCode session key")
 	}
-	database, err := filepath.Abs(database)
+	database, err := core.AbsolutePath(database)
 	if err != nil {
 		return sessionwikiSession{}, err
 	}
