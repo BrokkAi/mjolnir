@@ -112,6 +112,7 @@ pub async fn run_live_sync(
         }
         let build_name = built
             .build_dir
+            .path()
             .file_name()
             .context("missing mirror build name")?
             .to_str()
@@ -122,14 +123,19 @@ pub async fn run_live_sync(
         let outcome = mj_core::runtime::spawn_blocking({
             let session_id = session_id.clone();
             let build_name = build_name.clone();
+            let build_dir = built.build_dir;
             move || {
-                crate::database::publish_generation(
+                let outcome = crate::database::publish_generation(
                     &session_id,
                     generation,
                     ordinal,
                     &build_name,
                     &manifest_json,
-                )
+                )?;
+                if matches!(outcome, crate::database::PublishOutcome::Published { .. }) {
+                    let _ = build_dir.keep();
+                }
+                Ok::<_, anyhow::Error>(outcome)
             }
         })
         .await??;
@@ -147,9 +153,7 @@ pub async fn run_live_sync(
                     }
                 }
             }
-            crate::database::PublishOutcome::Stale => {
-                tokio::fs::remove_dir_all(&built.build_dir).await?;
-            }
+            crate::database::PublishOutcome::Stale => {}
         }
         Ok(())
     }

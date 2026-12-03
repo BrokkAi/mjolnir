@@ -34,7 +34,7 @@ use mj_checkpoint::mirror::known_files;
 use mj_checkpoint::mirror::{Manifest, ManifestFile, SqlitePatch};
 
 pub(crate) struct BuiltGeneration {
-    pub build_dir: PathBuf,
+    pub build_dir: tempfile::TempDir,
     pub manifest: Manifest,
     pub unreferenced: Vec<PathBuf>,
 }
@@ -219,9 +219,9 @@ pub(crate) async fn materialize_generation(
     create_private_dir(session_dir.to_owned()).await?;
     let build = tempfile::Builder::new()
         .prefix("build-")
-        .tempdir_in(session_dir)?
-        .keep();
+        .tempdir_in(session_dir)?;
     let build_name = build
+        .path()
         .file_name()
         .context("build directory name")?
         .to_owned();
@@ -406,7 +406,7 @@ pub(crate) async fn materialize_generation(
                     tokio::fs::metadata(&path).await?.len() == *from,
                     "live log length differs from published length"
                 );
-                let staging = build.join(format!("append-{index}"));
+                let staging = build.path().join(format!("append-{index}"));
                 let mut tmp = create_private_file(&staging).await?;
                 ensure!(
                     transfer(source, &item.path, *from, to - from, &mut tmp, cancel).await?
@@ -443,11 +443,48 @@ pub(crate) async fn materialize_generation(
                         && *page_size <= 65536,
                     "invalid SQLite page size"
                 );
-                let (base, mut patches) = if let Some(old) = old {
+                let reset = old.is_some_and(|old| old.page_size != Some(*page_size));
+                if reset {
+                    let pages: HashSet<_> = changed.iter().copied().collect();
                     ensure!(
-                        old.sync_type == SyncType::SqlitePages && old.page_size == Some(*page_size),
-                        "SQLite page size changed"
+                        pages.len() == *page_count as usize
+                            && changed.len() == pages.len()
+                            && pages.iter().all(|page| *page < *page_count),
+                        "SQLite page size changed without all pages"
                     );
+                }
+                if let Some(old) = old {
+                    ensure!(
+                        old.sync_type == SyncType::SqlitePages,
+                        "SQLite sync type changed"
+                    );
+                }
+                if reset {
+                    let base = PathBuf::from(&build_name).join(format!("db-{index}-base"));
+                    let mut out = create_private_file(session_dir.join(&base)).await?;
+                    let mut hashes = vec![String::new(); *page_count as usize];
+                    for page in changed {
+                        let offset = u64::from(*page) * u64::from(*page_size);
+                        out.seek(std::io::SeekFrom::Start(offset)).await?;
+                        hashes[*page as usize] = transfer(
+                            source,
+                            &item.path,
+                            offset,
+                            u64::from(*page_size),
+                            &mut out,
+                            cancel,
+                        )
+                        .await?;
+                    }
+                    out.sync_all().await?;
+                    f.storage = base;
+                    f.len = u64::from(*page_size) * u64::from(*page_count);
+                    f.page_size = Some(*page_size);
+                    f.page_hashes = hashes;
+                    files.push(f);
+                    continue;
+                }
+                let (base, mut patches) = if let Some(old) = old {
                     retain_sqlite_files(session_dir, &build_name, index, old).await?
                 } else {
                     let base = PathBuf::from(&build_name).join(format!("db-{index}-base"));
@@ -546,16 +583,16 @@ pub(crate) async fn materialize_generation(
         git_notices,
     };
     sync_dir(live.clone()).await?;
-    sync_dir(build.clone()).await?;
+    sync_dir(build.path().to_owned()).await?;
     sync_dir(session_dir.to_owned()).await?;
     ensure!(!cancel.is_cancelled(), "sync cancelled");
-    let mut manifest_file = create_private_file(build.join("manifest.json")).await?;
+    let mut manifest_file = create_private_file(build.path().join("manifest.json")).await?;
     manifest_file
         .write_all(&serde_json::to_vec(&manifest)?)
         .await?;
     manifest_file.sync_all().await?;
     sync_dir(live.clone()).await?;
-    sync_dir(build.clone()).await?;
+    sync_dir(build.path().to_owned()).await?;
     sync_dir(session_dir.to_owned()).await?;
     let references = |manifest: &Manifest| -> HashSet<PathBuf> {
         manifest
@@ -872,6 +909,7 @@ mod tests {
             }
         }
         let dir = mirror_dir();
+        let old = whole(dir.path(), b"published", None).await;
         let token = CancellationToken::new();
         let data = vec![0; CHUNK as usize + 1];
         let request = answer(
@@ -884,7 +922,7 @@ mod tests {
         assert!(
             materialize_generation(
                 dir.path(),
-                None,
+                Some(&old.manifest),
                 &request,
                 "test".into(),
                 &mut CancellingSource(token.clone()),
@@ -892,6 +930,70 @@ mod tests {
             )
             .await
             .is_err()
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("build-"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(&old.manifest.files[0].storage)).unwrap(),
+            b"published"
+        );
+    }
+    #[tokio::test]
+    async fn live_sync_failed_transfer_cleans_build() {
+        struct FailingSource;
+        impl SyncByteSource for FailingSource {
+            fn read<'a>(
+                &'a mut self,
+                _: &'a str,
+                offset: u64,
+                len: u64,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>> {
+                Box::pin(async move {
+                    if offset > 0 {
+                        anyhow::bail!("injected disconnect");
+                    }
+                    Ok(vec![0; len as usize])
+                })
+            }
+        }
+        let dir = mirror_dir();
+        let old = whole(dir.path(), b"published", None).await;
+        let request = answer(
+            SyncFileDelta::Whole {
+                len: CHUNK + 1,
+                sha256: digest(&vec![0; CHUNK as usize + 1]),
+            },
+            SyncType::WholeFile,
+        );
+        assert!(
+            materialize_generation(
+                dir.path(),
+                Some(&old.manifest),
+                &request,
+                "test".into(),
+                &mut FailingSource,
+                &CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("build-"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(&old.manifest.files[0].storage)).unwrap(),
+            b"published"
         );
     }
     #[tokio::test]
@@ -931,6 +1033,71 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"start new");
+    }
+    #[tokio::test]
+    async fn live_sync_sqlite_page_size_change_rebuilds_base() {
+        let dir = mirror_dir();
+        let db = dir.path().join("source.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA page_size=4096; CREATE TABLE items(value TEXT); INSERT INTO items VALUES ('before');").unwrap();
+        let original = std::fs::read(&db).unwrap();
+        let make = |bytes: &[u8], size: u32, changed: Vec<u32>| {
+            answer(
+                SyncFileDelta::Pages {
+                    page_size: size,
+                    page_count: bytes.len() as u32 / size,
+                    changed,
+                },
+                SyncType::SqlitePages,
+            )
+        };
+        let first = materialize_generation(
+            dir.path(),
+            None,
+            &make(&original, 4096, (0..original.len() as u32 / 4096).collect()),
+            "test".into(),
+            &mut Source(original.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        conn.execute_batch("PRAGMA page_size=32768; VACUUM; UPDATE items SET value='after';")
+            .unwrap();
+        let rebuilt = std::fs::read(&db).unwrap();
+        let count = rebuilt.len() as u32 / 32768;
+        assert!(
+            materialize_generation(
+                dir.path(),
+                Some(&first.manifest),
+                &make(&rebuilt, 32768, vec![]),
+                "test".into(),
+                &mut Source(rebuilt.clone()),
+                &CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        let next = materialize_generation(
+            dir.path(),
+            Some(&first.manifest),
+            &make(&rebuilt, 32768, (0..count).rev().collect()),
+            "test".into(),
+            &mut Source(rebuilt.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let file = &next.manifest.files[0];
+        assert!(file.patches.is_empty());
+        assert_eq!(
+            file.page_hashes,
+            rebuilt.chunks(32768).map(digest).collect::<Vec<_>>()
+        );
+        let copy = rusqlite::Connection::open(dir.path().join(&file.storage)).unwrap();
+        let value: String = copy
+            .query_row("SELECT value FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "after");
     }
     #[tokio::test]
     async fn live_sync_materialize_sqlite_pages() {
