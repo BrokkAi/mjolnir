@@ -2099,7 +2099,7 @@ for line in sys.stdin:
 		Environment:           badLaunch.Environment,
 		LaunchConfig:          &badLaunch,
 		AdditionalDirectories: []string{},
-		Resolved:              resolution,
+		Resolved:              newReloadAck(resolution),
 	}
 
 	outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should carry the startup failure")
@@ -2175,7 +2175,7 @@ for line in sys.stdin:
 			credentials:                  credentialEndpointResult{err: errors.New("fixture has no credentials")},
 			sharedCredentials:            newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}),
 		},
-		Resolved: resolution,
+		Resolved: newReloadAck(resolution),
 	}
 
 	var applied chan<- reloadOutcome
@@ -2293,7 +2293,7 @@ for line in sys.stdin:
 				ManagedSubagent:       false,
 				Environment:           map[string]string{"MJ_ANTIGRAVITY_HOME": home},
 				AdditionalDirectories: []string{},
-				Resolved:              resolution,
+				Resolved:              newReloadAck(resolution),
 			}
 			if outcome := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); outcome.Kind != ReloadResolutionStarted {
 				t.Fatalf("%+v", outcome)

@@ -1399,7 +1399,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
 		}
 		if rejectOptOut {
-			request.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"}
+			request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
 		} else {
 			if request.OnRestart == nil {
 				panic("the accepted reload has no harness transition")
@@ -1407,7 +1407,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart); err != nil {
 				panic(err)
 			}
-			request.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
+			request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
 		}
 		if request.SupervisorSpec == nil {
 			panic("the replacement harness launch has no supervisor spec")
@@ -1687,7 +1687,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 		if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
 			panic(err)
 		}
-		reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
+		reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
 		if reload.Leases != nil {
 			reload.Leases.Release()
 		}
@@ -1976,9 +1976,9 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		// of leaving it waiting.
 		defer func() {
 			if failure != nil {
-				reload.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: failure.Error()}
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: failure.Error()})
 			} else {
-				reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
 			}
 		}()
 		if reload.Leases != nil {
@@ -2114,7 +2114,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	guard.Unlock()
 	rejector := core.Spawn(func() struct{} {
 		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
-			reload.Resolved <- ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"}
+			reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
 		}
 		return struct{}{}
 	})
@@ -2199,7 +2199,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
-		reload.Resolved <- ReloadResolution{Kind: ReloadResolutionStarted}
+		reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
 	destCredBytes := []byte(`{"claudeAiOauth":{"accessToken":"reloaded-tok"}}`)

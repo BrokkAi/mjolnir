@@ -38,6 +38,9 @@ type boundedChannel[T any] struct {
 	// closed is closed when the receiver is gone.
 	closed    chan struct{}
 	closeOnce sync.Once
+	// dropValue, when set, is Rust's drop of a queued value that the closed
+	// receiver discards, for values that own something a drop must release.
+	dropValue func(T)
 }
 
 // boundedPermit is one reserved slot of a boundedChannel (Rust:
@@ -100,21 +103,28 @@ func (c *boundedChannel[T]) availableLocked() int {
 }
 
 // closeReceiver is Rust's drop of the receiver: queued values are dropped
-// and later sends fail.
+// (through dropValue, outside the lock) and later sends fail.
 func (c *boundedChannel[T]) closeReceiver() {
 	c.closeOnce.Do(func() {
+		var dropped []T
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		close(c.closed)
 		for {
 			select {
-			case <-c.out:
+			case value := <-c.out:
+				dropped = append(dropped, value)
 				continue
 			default:
 			}
 			break
 		}
 		c.notifyLocked()
+		c.mu.Unlock()
+		if c.dropValue != nil {
+			for _, value := range dropped {
+				c.dropValue(value)
+			}
+		}
 	})
 }
 

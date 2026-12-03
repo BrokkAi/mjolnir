@@ -561,12 +561,44 @@ func reloadResolutionRefused(message string) ReloadResolution {
 	return ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: message}
 }
 
-// sendReloadResolution answers a reload's oneshot resolution channel without
-// blocking, as sendResolution does.
-func sendReloadResolution(resolved chan<- ReloadResolution, resolution ReloadResolution) bool {
+// reloadAck is the one owner of an in-place reload's acknowledgement, Rust's
+// `oneshot::Sender<ReloadResolution>`. Rust's requester sees the channel
+// close when the sender is dropped unanswered; Go has no drop, so answer
+// closes the channel after sending, and every holder that lets a reload go
+// calls discard, which closes it unanswered. Either way the requester
+// returns at once instead of waiting for its own context to end. Both are
+// idempotent, and nil-safe for a reload nobody waits for.
+type reloadAck struct {
+	mu       sync.Mutex
+	resolved chan<- ReloadResolution
+}
+
+// newReloadAck owns resolved, a channel with room for the one answer.
+func newReloadAck(resolved chan<- ReloadResolution) *reloadAck {
+	return &reloadAck{resolved: resolved}
+}
+
+// take is the channel, once; nil after the first call.
+func (a *reloadAck) take() chan<- ReloadResolution {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	resolved := a.resolved
+	a.resolved = nil
+	return resolved
+}
+
+// answer sends resolution without blocking, as sendResolution does, and
+// closes the channel: false when it was already answered or dropped, or
+// the requester left no room.
+func (a *reloadAck) answer(resolution ReloadResolution) bool {
+	resolved := a.take()
 	if resolved == nil {
 		return false
 	}
+	defer close(resolved)
 	select {
 	case resolved <- resolution:
 		return true
@@ -575,13 +607,19 @@ func sendReloadResolution(resolved chan<- ReloadResolution, resolution ReloadRes
 	}
 }
 
+// discard is Rust's drop of the unanswered sender: the channel closes.
+func (a *reloadAck) discard() {
+	if resolved := a.take(); resolved != nil {
+		close(resolved)
+	}
+}
+
 // CommandRequestReloadLaunchConfig restarts only the harness bridge process
 // under a new launch configuration without stopping the worker daemon or its
 // non-harness processes. A nil Command or Args keeps the current one. Leases
-// stay held while the replacement bridge runs. Resolved is a oneshot channel
-// as for CommandRequestResolveElicitation: Started once the replacement
-// bridge has configured its session, or the failure. Closing it is Rust's
-// drop of the sender.
+// stay held while the replacement bridge runs. Resolved answers Started once
+// the replacement bridge has configured its session, or the failure; a
+// reload dropped unanswered closes it, as Rust drops the oneshot sender.
 type CommandRequestReloadLaunchConfig struct {
 	LaunchConfig *core.WorkerLaunchConfig
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
@@ -597,7 +635,14 @@ type CommandRequestReloadLaunchConfig struct {
 	// OnRestart is the harness state the coordinator installs at this
 	// reload's HarnessRestarting, before the replacement bridge starts.
 	OnRestart *HarnessReloadTransition
-	Resolved  chan<- ReloadResolution
+	Resolved  *reloadAck
+}
+
+// refuse answers a reload refused before it reached the bridge and releases
+// its leases: everything that holds this request and lets it go.
+func (r CommandRequestReloadLaunchConfig) refuse(message string) {
+	r.Resolved.answer(reloadResolutionRefused(message))
+	releaseReloadLeases(r.Leases)
 }
 
 // ReloadSupervisorSpec is the supervisor spec a reload writes before its
@@ -767,7 +812,7 @@ type SessionRestartReloadLaunchConfig struct {
 	Leases                ReloadLeases
 	OnRestart             *HarnessReloadTransition
 	ResumeSession         *string
-	Resolved              chan<- ReloadResolution
+	Resolved              *reloadAck
 }
 
 type SessionRestartClear struct {
@@ -780,11 +825,22 @@ func (SessionRestartReloadLogins) isSessionRestart()       {}
 func (SessionRestartReloadLaunchConfig) isSessionRestart() {}
 func (SessionRestartClear) isSessionRestart()              {}
 
-// releaseSessionRestart drops a restart nobody acts on: Rust drops the
-// leases of a launch configuration reload with it.
+// releaseCommandRequest drops a request the ACP runtime never received, as
+// Rust drops what its closed channel still queues: a reload's leases are
+// released and its acknowledgement closes.
+func releaseCommandRequest(request CommandRequest) {
+	if reload, ok := request.(CommandRequestReloadLaunchConfig); ok {
+		releaseReloadLeases(reload.Leases)
+		reload.Resolved.discard()
+	}
+}
+
+// releaseSessionRestart drops a restart nobody acts on: Rust drops a launch
+// configuration reload's leases and its unanswered acknowledgement with it.
 func releaseSessionRestart(restart SessionRestart) {
 	if reload, ok := restart.(SessionRestartReloadLaunchConfig); ok {
 		releaseReloadLeases(reload.Leases)
+		reload.Resolved.discard()
 	}
 }
 
@@ -801,7 +857,16 @@ type launchConfigReload struct {
 	supervisorSpec        *ReloadSupervisorSpec
 	leases                ReloadLeases
 	onRestart             *HarnessReloadTransition
-	resolved              chan<- ReloadResolution
+	resolved              *reloadAck
+}
+
+// discard drops a reload runInner will not apply, as releaseSessionRestart
+// does before the reload reaches it.
+func (r *launchConfigReload) discard() {
+	if r != nil {
+		releaseReloadLeases(r.leases)
+		r.resolved.discard()
+	}
 }
 
 // BridgeRestart is what runInner needs to start the next bridge.
@@ -840,12 +905,12 @@ type BridgeSessionOpen struct {
 	replacingPreviousBridge            bool
 	replaceUnusedCodexThread           bool
 	firstReplacedUnusedNativeSessionID **string
-	pendingReloadAck                   *chan<- ReloadResolution
+	pendingReloadAck                   **reloadAck
 }
 
 // takePendingReloadAck is Rust's `pending_reload_ack.take()`: the waiting
 // reload's resolution, nil when none waits.
-func takePendingReloadAck(pending *chan<- ReloadResolution) chan<- ReloadResolution {
+func takePendingReloadAck(pending **reloadAck) *reloadAck {
 	if pending == nil {
 		return nil
 	}
@@ -877,24 +942,20 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 	// A new worker starts from the relay journal's latest native session ID.
 	// Within this worker, restore readiness can first see any replacement.
 	var firstReplacedUnusedNativeSessionID *string
-	var pendingReloadAck chan<- ReloadResolution
+	var pendingReloadAck *reloadAck
 	var pendingReloadTransition *HarnessReloadTransition
 	var activeReloadLeases ReloadLeases
 	defer func() { releaseReloadLeases(activeReloadLeases) }()
 	// A reload still waiting when this returns is dropped, as Rust drops the
 	// oneshot sender: its requester sees the channel closed.
-	defer func() {
-		if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-			close(resolved)
-		}
-	}()
+	defer func() { takePendingReloadAck(&pendingReloadAck).discard() }()
 	var rollback *clearRollback
 	reloadCommitted := false
 	var pendingSupervisorSpec *ReloadSupervisorSpec
 	for {
 		if ctx.Err() != nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted,
+				resolved.answer(reloadResolutionFailed(reloadCommitted,
 					"ACP runtime shut down before replacement bridge opened"))
 			}
 			return nil
@@ -931,7 +992,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 					switch {
 					case outcome.failure != nil:
 						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-							sendReloadResolution(resolved, *outcome.failure)
+							resolved.answer(*outcome.failure)
 						}
 						return errors.New("coordinator could not apply harness reload")
 					case outcome.runtime != nil:
@@ -948,7 +1009,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			}
 			if notification != nil {
 				if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-					sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted, notification.Error()))
+					resolved.answer(reloadResolutionFailed(reloadCommitted, notification.Error()))
 				}
 				return notification
 			}
@@ -1010,13 +1071,13 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 		}
 		if result != nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted, result.Error()))
+				resolved.answer(reloadResolutionFailed(reloadCommitted, result.Error()))
 			}
 			return result
 		}
 		if restart == nil {
 			if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
-				sendReloadResolution(resolved, reloadResolutionFailed(reloadCommitted,
+				resolved.answer(reloadResolutionFailed(reloadCommitted,
 					"ACP runtime stopped before replacement bridge opened"))
 			}
 			return nil
@@ -1043,6 +1104,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			if restart.sessionAge < rapidBridgeWindow {
 				rapidDeaths++
 				if rapidDeaths >= rapidBridgeRestartLimit {
+					restart.reloadLaunchConfig.discard()
 					return errors.New("ACP bridge exited repeatedly during startup; giving up")
 				}
 			} else {
@@ -1063,8 +1125,8 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			}
 			pendingSupervisorSpec = reload.supervisorSpec
 			if environmentErr != nil {
-				sendReloadResolution(reload.resolved, reloadResolutionFailed(reloadCommitted, environmentErr.Error()))
-				releaseReloadLeases(reload.leases)
+				reload.resolved.answer(reloadResolutionFailed(reloadCommitted, environmentErr.Error()))
+				reload.discard()
 				return environmentErr
 			}
 			launchConfig := reload.launchConfig
@@ -1405,6 +1467,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 		guardian.shutdown(reporting)
 	}
 	if err := emitRuntimeEvent(reporting, events, core.RuntimeEventBridgeRetired{TerminalConnectionID: terminals.connectionID()}); err != nil {
+		releaseSessionRestart(restart)
 		return nil, err
 	}
 	stderrResult := <-stderrDone
@@ -1419,6 +1482,8 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 		}
 	}
 	if result != nil {
+		// A failed bridge applies no restart it was asked for.
+		releaseSessionRestart(restart)
 		if openedNow == nil {
 			return nil, result
 		}

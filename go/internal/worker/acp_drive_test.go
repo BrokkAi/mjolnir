@@ -27,7 +27,7 @@ import (
 // connection registry here; production holds it through process teardown.
 func drive(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) (SessionRestart, error) {
 	var firstReplacedUnusedNativeSessionID *string
-	var pendingReloadAck chan<- ReloadResolution
+	var pendingReloadAck *reloadAck
 	return driveBridge(ctx, transport, spec, requests, events, opened, BridgeSessionOpen{
 		replacingPreviousBridge:            replacingPreviousBridge,
 		replaceUnusedCodexThread:           shouldReplaceUnusedCodexThread(&spec),

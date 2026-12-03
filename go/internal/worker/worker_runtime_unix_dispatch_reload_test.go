@@ -334,7 +334,7 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 		if err != nil {
 			return err
 		}
-		reload.Resolved <- resolution
+		reload.Resolved.answer(resolution)
 		data, err := os.ReadFile(filepath.Join(root, "home/config.toml"))
 		if err != nil {
 			return err

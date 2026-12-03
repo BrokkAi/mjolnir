@@ -4030,7 +4030,9 @@ type commandChannel = boundedChannel[CommandRequest]
 type commandPermit = *boundedPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
-	return newBoundedChannel[CommandRequest](capacity)
+	channel := newBoundedChannel[CommandRequest](capacity)
+	channel.dropValue = releaseCommandRequest
+	return channel
 }
 
 // inPlaceHarnessRestartGuard holds the relay's in-place restart reservation
@@ -4363,7 +4365,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: prepared.Spec},
 		Leases:                prepared,
 		OnRestart:             transition,
-		Resolved:              resolved,
+		Resolved:              newReloadAck(resolved),
 	}
 	if err := commands.send(ctx, reload); err != nil {
 		prepared.Release()

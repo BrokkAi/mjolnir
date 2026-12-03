@@ -233,7 +233,7 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		// The runtime is shutting down: Rust drops the driver. Closing the
 		// connection fails every request it waits for.
 		go connection.Close()
-		<-done
+		releaseSessionRestart((<-done).restart)
 		return nil, ctx.Err()
 	}
 	// The handlers that run on the reader stop waiting for the relay now;
@@ -256,6 +256,8 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		return outcome.restart, nil
 	}
 	go connection.Close()
+	// Rust's Err carries no restart; a failed drive applies none.
+	releaseSessionRestart(outcome.restart)
 	// Set when the session itself failed (an agent error answer, for
 	// example), as opposed to the connection: only the latter may be stray
 	// bridge output. The connection failed when it stopped on a broken
@@ -2283,8 +2285,7 @@ func drainRequestsFromThePreviousBridge(requests <-chan CommandRequest) {
 			sendResolution(request.Resolved, errors.New("ACP bridge restarted before stopping task"))
 			variant = "StopBackgroundTask"
 		case CommandRequestReloadLaunchConfig:
-			sendReloadResolution(request.Resolved, reloadResolutionRefused("ACP bridge restarted before applying launch configuration"))
-			releaseReloadLeases(request.Leases)
+			request.refuse("ACP bridge restarted before applying launch configuration")
 			variant = "ReloadLaunchConfig"
 		}
 		slog.Debug("dropping a request queued for the previous ACP bridge",
