@@ -840,7 +840,7 @@ func TestFailingToRecordLegacyContainerOwnerLeavesDaemonRunning(t *testing.T) {
 	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
 	check(t, err)
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = replaceDaemon(bounded, startup, &metadata, &identity.Placement)
+	err = replaceDaemon(bounded, startup, &metadata, &identity.Placement, &preparedDaemonLaunch{})
 	cancel()
 	if err == nil || !strings.Contains(err.Error(), "simulated engine ps failure") {
 		t.Fatalf("unexpected error: %v", err)

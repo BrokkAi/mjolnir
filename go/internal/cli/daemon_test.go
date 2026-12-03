@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -845,6 +846,47 @@ func listenerAddressOf(t *testing.T, text string) netip.AddrPort {
 	address, err := netip.ParseAddrPort(text)
 	check(t, err)
 	return address
+}
+
+// Hard-won: 2.75.0: failed login discovery stopped a healthy daemon.
+func TestFailedHostLoginPreparationNeverRequestsHandoff(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_HOST_LOGIN_PREFLIGHT_FAILURE") {
+		return
+	}
+	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
+	defer listener.Close()
+	startup, err := acquireStartGuard(context.Background(), filepath.Join(core.DataDir(), "daemon-start.lock"))
+	check(t, err)
+	defer startup.release()
+	prepared := &preparedDaemonLaunch{}
+	err = replaceDaemonWithResolver(context.Background(), startup, &metadata,
+		&client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}, prepared,
+		func() (map[string]string, bool, error) {
+			return nil, false, errors.New("simulated login discovery failure")
+		})
+	if err == nil || !strings.Contains(err.Error(), "simulated login discovery failure") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expectNoConnection(t, listener, 100*time.Millisecond)
+}
+
+// Hard-won: 2.75.0: discovery ran only after handoff and could fail there.
+func TestHostLaunchReusesPreparedLoginEnvironment(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_HOST_LOGIN_PREFLIGHT_REUSE") {
+		return
+	}
+	prepared := &preparedDaemonLaunch{}
+	check(t, prepared.resolve(context.Background(), func() (map[string]string, bool, error) {
+		return map[string]string{"MJ_TEST_PREPARED_LOGIN": "restored"}, true, nil
+	}))
+	check(t, prepared.resolve(context.Background(), func() (map[string]string, bool, error) {
+		panic("login environment discovered twice")
+	}))
+	command, err := hostDaemonCommand(prepared.loginEnvironment.environment, prepared.loginEnvironment.found)
+	check(t, err)
+	if !slices.Contains(command.Env, "MJ_TEST_PREPARED_LOGIN=restored") {
+		t.Fatalf("environment %q", command.Env)
+	}
 }
 
 // Hard-won: #1524: a session-launched daemon inherited staged profile homes.
