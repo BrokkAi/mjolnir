@@ -1457,6 +1457,23 @@ fn golden_resume_dialog_table() {
     let request = dashboard.resume_search_request_id().unwrap();
     dashboard.apply_resume_text_search_result(request, Ok(Vec::new()));
     append_resume_golden(&mut output, "Live search result", 120, 40, &mut dashboard);
+    switch_to_hel(&mut dashboard);
+    append_resume_golden(
+        &mut output,
+        "Live matches while viewing Mjolnir",
+        120,
+        40,
+        &mut dashboard,
+    );
+    switch_to_tab(&mut dashboard, ResumeTab::Live);
+    dashboard.set_resume_filter("mast".into(), Some(crate::SessionStateFilter::Blocked));
+    append_resume_golden(
+        &mut output,
+        "Live search with state filter",
+        120,
+        40,
+        &mut dashboard,
+    );
 
     let mut progress = DashboardState::new(config(), state_with(Vec::new()), BTreeMap::new());
     crate::test_support::publish_fixture_verdicts(&mut dashboard);
@@ -2085,6 +2102,38 @@ fn an_incremental_scan_update_keeps_the_selected_row() {
 }
 
 #[test]
+fn batched_scan_updates_keep_selection_on_the_same_session() {
+    let mut dashboard = DashboardState::new(config(), state_with(Vec::new()), BTreeMap::new());
+    open_resume_dialog(
+        &mut dashboard,
+        1,
+        vec![codex_profile(vec![native("old", "Older", 1)])],
+    );
+    switch_to_import(&mut dashboard);
+    dashboard.begin_resume_rows_batch();
+    dashboard.apply_resume_profile(
+        1,
+        codex_profile(vec![native("old", "Older", 1), native("new", "Newer", 2)]),
+    );
+    dashboard.apply_resume_profile(
+        1,
+        codex_profile(vec![
+            native("old", "Older", 1),
+            native("new", "Newer", 2),
+            native("newest", "Newest", 3),
+        ]),
+    );
+    dashboard.end_resume_rows_batch();
+    let dialog = resume_dialog(&dashboard.mode).unwrap();
+    assert_eq!(
+        dialog.selected,
+        Some(ResumeRowKey::Native(HarnessKind::Codex, "old".into()))
+    );
+    assert_eq!(dialog.row_index, 2);
+    assert_eq!(titles(&rows(&dashboard)), ["Newest", "Newer", "Older"]);
+}
+
+#[test]
 fn provider_archive_metadata_does_not_move_the_selected_row() {
     let mut dashboard = DashboardState::new(config(), state_with(Vec::new()), BTreeMap::new());
     open_resume_dialog(
@@ -2416,15 +2465,15 @@ fn reopening_the_dialog_cannot_accept_the_previous_querys_answer() {
     assert!(resume_dialog(&dashboard.mode).unwrap().wiki.is_empty());
 }
 
-/// Cost of the merged row list and of one keypress, on a dialog the size a
-/// long-lived harness home produces. Run with
+/// Cost of merging and drawing a large dialog, including a full page of hits.
+/// Run with
 /// `cargo test -p brokk-mj-tui resume_row_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing measurement, not a behavior assertion"]
 fn resume_row_cost_for_a_few_thousand_sessions() {
     const NATIVE: usize = 4_000;
-    const RECORDS: usize = 400;
-    const ROUNDS: usize = 200;
+    const RECORDS: usize = 12_500;
+    const ROUNDS: usize = 5;
 
     let records = (0..RECORDS)
         .map(|index| {
@@ -2447,6 +2496,15 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
     let mut dashboard = DashboardState::new(config(), state_with(records), BTreeMap::new());
     open_resume_dialog(&mut dashboard, 1, vec![codex_profile(sessions)]);
     switch_to_import(&mut dashboard);
+    let hits = (0..50)
+        .map(|index| {
+            let mut hit = wiki_row(&format!("hit-{index}"), true);
+            hit.tool = "codex".into();
+            hit.native_id = Some(format!("native-{:04}", NATIVE - 1 - index));
+            hit
+        })
+        .collect();
+    apply_ready_rows(&mut dashboard, hits);
 
     let Mode::ResumeDialog(dialog) = dashboard.mode.clone() else {
         panic!("expected the resume dialog");
@@ -2473,6 +2531,12 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
         dashboard.handle_key(key(KeyCode::Down));
     }
     let keypresses = started.elapsed();
+
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        std::hint::black_box(drawn(&mut dashboard, 120, 34));
+    }
+    println!("draw per frame {:?}", started.elapsed() / ROUNDS as u32);
 
     println!(
         "rows={} rebuild={:?} per_rebuild={:?} keypresses={:?} per_key={:?}",

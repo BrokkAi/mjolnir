@@ -7,7 +7,7 @@
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 1   Import · 2   Archived · 1                                                  │         │
+│         │  Live · 0   Mjolnir · 1   Import · 2   Archived · 1                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
 │         │                                                                                                  │         │
@@ -49,7 +49,7 @@ tab hit counts: [0, 1, 2, 1]
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 1   Archived · 0                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 1   Archived · 0                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
 │         │                                                                                                  │         │
@@ -92,7 +92,7 @@ empty tab message: "No matches here · 1 on Import"
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 3                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 3                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -133,7 +133,7 @@ empty tab message: "No matches here · 1 on Import"
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 3                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 3                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -174,7 +174,7 @@ empty tab message: "No matches here · 1 on Import"
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 3                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 3                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -215,7 +215,7 @@ empty tab message: "No matches here · 1 on Import"
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 3                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 3                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -298,7 +298,7 @@ briefing request action: None
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 1                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 1                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -343,7 +343,7 @@ new query request action: LoadArchivedHits { wiki_id: "archive-0", query: "other
 │No sess                                                                                                               │
 │Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │         │                                                                                                  │         │
-│         │  Live   Mjolnir · 0   Import · 0   Archived · 1                                                  │         │
+│         │  Live · 0   Mjolnir · 0   Import · 0   Archived · 1                                              │         │
 │         │                                                                                                  │         │
 │         │ Search: other                                                                                    │         │
 │         │                                                                                                  │         │
