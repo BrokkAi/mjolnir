@@ -185,3 +185,75 @@ func TestOlderControllersGetSearchHistoryFailedAndStillPollLegacyRequests(t *tes
 		t.Fatal("requests remain")
 	}
 }
+
+func TestProtocol92ControllersGetPlainReadsButFailProtocol94ReadsWithARetryHint(t *testing.T) {
+	endpoint := defaultHistoryEndpoint()
+	type outcome struct {
+		result core.HistoryResult
+		err    error
+	}
+	read := func(tail bool) chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			result, err := endpoint.Query(context.Background(), core.HistoryQueryReadSession{
+				SessionID: "session", Start: 0, Offset: 0, Role: nil, Limit: 20, MaxChars: 16_000,
+				Tail: tail, Before: nil, MaxMessageChars: nil,
+			})
+			done <- outcome{result, err}
+		}()
+		return done
+	}
+	plain := read(false)
+	tailed := read(true)
+	for len(endpoint.Requests()) != 2 {
+		time.Sleep(time.Millisecond)
+	}
+	listed := endpoint.RequestsForProtocol(core.RelaySearchHistoryProtocol)
+	if len(listed) != 1 {
+		t.Fatalf("listed %d", len(listed))
+	}
+	// Plain reads serialize without the protocol-94 keys an older
+	// controller rejects.
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "tail") || strings.Contains(string(wire), "max_message_chars") {
+		t.Fatal(string(wire))
+	}
+	failed := <-tailed
+	if failed.err != nil {
+		t.Fatal(failed.err)
+	}
+	if !failed.result.IsError {
+		t.Fatal("the tail read was not failed")
+	}
+	var value map[string]any
+	if err := json.Unmarshal(failed.result.Value, &value); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := value["error"].(string)
+	for _, want := range []string{
+		"requires controller relay protocol 94",
+		"connected controller uses 92",
+		"retry without tail, before, max_message_chars",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("%q lacks %q", message, want)
+		}
+	}
+	select {
+	case <-plain:
+		t.Fatal("the plain read finished before its answer")
+	default:
+	}
+	ok, err := json.Marshal(map[string]bool{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Complete(core.HistoryResult{RequestID: listed[0].RequestID, Value: ok, IsError: false})
+	answered := <-plain
+	if answered.err != nil || answered.result.IsError {
+		t.Fatalf("%+v %v", answered.result, answered.err)
+	}
+}

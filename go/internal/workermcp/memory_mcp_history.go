@@ -242,11 +242,11 @@ func (r *historyShutdownReader) Close() error {
 }
 
 // historyToolDefinitions is the MCP definitions of the history tools:
-// `search_history`, `get_session_brief`, and `read_session`.
-// `search_sessions` and `search_session` still dispatch through
+// `search_history` and `read_session`. `get_session_brief`,
+// `search_sessions`, and `search_session` still dispatch through
 // historyClient.call for resumed transcripts and older workers; retire
-// their variants and handlers once MinimumWorkerProtocol >
-// RelaySearchHistoryProtocol.
+// their variants and handlers once RelayMinProtocolVersion >=
+// RelayReadSessionV2Protocol.
 func historyToolDefinitions() []any {
 	type member = jsonvalue.Member
 	integer := func(members ...member) jsonvalue.Object {
@@ -254,7 +254,7 @@ func historyToolDefinitions() []any {
 	}
 	page := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 100}, member{Key: "default", Value: 20})
 	chars := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 64000}, member{Key: "default", Value: 16000})
-	id := jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: "A session ID, a unique prefix of one, or a native session UUID, as returned by search_history or another history tool."}}
+	id := jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: "A session ID, a unique prefix of one, a native session UUID, or \"self\" for the calling session."}}
 	index := integer(member{Key: "minimum", Value: 0}, member{Key: "default", Value: 0})
 	tool := func(name, description string, properties jsonvalue.Object, required ...string) any {
 		requiredValues := make([]any, len(required))
@@ -292,8 +292,8 @@ func historyToolDefinitions() []any {
 			}},
 			{Key: "role", Value: jsonvalue.Object{
 				{Key: "type", Value: "string"},
-				{Key: "enum", Value: []any{"user", "assistant", "tool"}},
-				{Key: "description", Value: "Match only messages from this role."},
+				{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
+				{Key: "description", Value: "Match only messages from this role. \"dialogue\" matches user and assistant messages, not tool summaries."},
 			}},
 			{Key: "order", Value: jsonvalue.Object{
 				{Key: "type", Value: "string"},
@@ -314,24 +314,35 @@ func historyToolDefinitions() []any {
 	return []any{
 		searchHistory,
 		tool(
-			"get_session_brief",
-			"Read a bounded overview of an indexed session before choosing passages to inspect. session_id accepts a session ID, a unique prefix, or a native session UUID.",
-			jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "max_chars", Value: chars}},
-			"session_id",
-		),
-		tool(
 			"read_session",
-			"Read a bounded transcript page. To expand a search_history hit, pass its i as start (start=max(0, i-2), limit=6 shows context) and, to continue a cut message, its next_offset as offset. Follow next.start/offset to continue inside long messages. role=user produces an outline. session_id accepts a session ID, a unique prefix, or a native session UUID. Cite session ID and message indices.",
+			"Read a bounded page of an indexed session transcript. The reply names the session (title, tool, project, started, ended, total_messages) and each message carries i, role, text, offset, text_chars, and next_offset when cut. "+
+				"session_id accepts a session ID, a unique prefix, a native session UUID, or \"self\" for the calling session (a sub-agent gets its parent session ID and report_dir instead). "+
+				"Forward: start=max(0, i-2), limit=6 expands a search_history hit; follow next (start, offset) to continue inside a long message. "+
+				"Backward: tail=true reads the last page in chronological order; before=i reads the page ending before message i, and earlier.before gives the next such cursor. "+
+				"Drop tail and before when following next after a cut final message. tail and before cannot be combined with start or offset. "+
+				"role=\"user\" gives an outline of prompts (sub-agent reports can arrive as user messages); \"assistant\"; \"dialogue\" gives user and assistant turns without tool summaries; \"tool\" gives compact tool summaries, including peer send_message calls. "+
+				"max_message_chars=N skims: it shows at most N characters of each message, pages on whole messages, and 0 means no cap. "+
+				"Indexed snapshots can lag live sessions and may omit timestamps or older tool output. Cite session ID and message indices.",
 			jsonvalue.Object{
 				{Key: "session_id", Value: id},
 				{Key: "start", Value: index},
 				{Key: "offset", Value: index},
+				{Key: "tail", Value: jsonvalue.Object{
+					{Key: "type", Value: "boolean"},
+					{Key: "default", Value: false},
+					{Key: "description", Value: "Read the final page, chronologically. Not with start or offset."},
+				}},
+				{Key: "before", Value: integer(member{Key: "minimum", Value: 0},
+					member{Key: "description", Value: "Read the page that ends before this message index (exclusive). Not with start or offset."})},
 				{Key: "role", Value: jsonvalue.Object{
 					{Key: "type", Value: "string"},
-					{Key: "enum", Value: []any{"user", "assistant", "tool"}},
+					{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
+					{Key: "description", Value: "Only messages from this role; \"dialogue\" is user plus assistant."},
 				}},
 				{Key: "limit", Value: page},
 				{Key: "max_chars", Value: chars},
+				{Key: "max_message_chars", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 64000},
+					member{Key: "description", Value: "Show at most this many characters of each message; 0 means no cap."})},
 			},
 			"session_id",
 		),

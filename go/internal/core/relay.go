@@ -256,7 +256,10 @@ const (
 	// 93 preserves retired copied logins and obeys planned native-session
 	// identity.
 	RelayRetiredLoginAndContinuityProtocol uint32 = 93
-	RelayProtocolVersion                   uint32 = RelayRetiredLoginAndContinuityProtocol
+	// 94 adds read_session backward paging (tail/before),
+	// max_message_chars, "self", and role="dialogue".
+	RelayReadSessionV2Protocol uint32 = 94
+	RelayProtocolVersion       uint32 = RelayReadSessionV2Protocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

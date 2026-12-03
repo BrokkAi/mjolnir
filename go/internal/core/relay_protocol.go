@@ -511,10 +511,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReserveIdle:
 		return 21
 	case RelayRequestHistoryQuery:
-		if _, ok := request.Query.(HistoryQuerySearchHistory); ok {
-			return RelaySearchHistoryProtocol
-		}
-		return 16
+		protocol, _ := HistoryQueryProtocolRequirement(request.Query)
+		return protocol
 	case RelayRequestHistoryRequests, RelayRequestCompleteHistoryRequest:
 		return 16
 	case RelayRequestGuardianRequests, RelayRequestCompleteGuardianRequest:
