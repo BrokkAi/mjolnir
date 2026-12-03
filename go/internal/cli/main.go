@@ -204,7 +204,38 @@ func (args *daemonArgs) bind(cmd *cobra.Command, run func() error) {
 		args.command = daemonCommandRestart{}
 		return run()
 	})
+
+	var fence daemonFenceArgs
+	fenceCmd := subcommand("fence", "Stop the daemon and mark its store as moved to another machine, so no daemon starts on it and no client spawns one until `mj daemon unfence`. The mark travels with a copy of the database, so a copy refuses to start too until it is unfenced there. Fences only this instance's store: named instances (`--instance`) are separate stores and are not fenced")
+	meta.subcommand(fenceCmd)
+	fence.bind(fenceCmd, func() error {
+		args.command = daemonCommandFence{args: fence}
+		return run()
+	})
+
+	unfenceCmd := subcommand("unfence", "Remove the fence from this instance's store. Does not start a daemon")
+	meta.subcommand(unfenceCmd)
+	leaf(unfenceCmd, func() error {
+		args.command = daemonCommandUnfence{}
+		return run()
+	})
 	group(cmd, true, nil)
+}
+
+// daemonFenceArgs are the arguments of `mj daemon fence`.
+type daemonFenceArgs struct {
+	// to is where the store is going, for example `ssh://host`. Shown in
+	// the refusal on this host.
+	to string
+	// note is shown with the refusal.
+	note *string
+}
+
+func (args *daemonFenceArgs) bind(cmd *cobra.Command, run func() error) {
+	meta := clapOf(cmd)
+	meta.option("to", "Where the store is going, for example `ssh://host`. Shown in the refusal on this host", storeString(&args.to), required())
+	meta.option("note", "A note shown with the refusal", storeOptional(&args.note))
+	leaf(cmd, run)
 }
 
 // daemonCommand is a `mj daemon` subcommand.
@@ -235,11 +266,25 @@ type daemonCommandStop struct{ args daemonStopArgs }
 // build.
 type daemonCommandRestart struct{}
 
+// daemonCommandFence stops the daemon and marks its store as moved to
+// another machine, so no daemon starts on it and no client spawns one until
+// `mj daemon unfence`. The mark travels with a copy of the database, so a
+// copy refuses to start too until it is unfenced there. Fences only this
+// instance's store: named instances (`--instance`) are separate stores and
+// are not fenced.
+type daemonCommandFence struct{ args daemonFenceArgs }
+
+// daemonCommandUnfence removes the fence from this instance's store. It
+// does not start a daemon.
+type daemonCommandUnfence struct{}
+
 func (daemonCommandEndpoint) isDaemonCommand() {}
 func (daemonCommandAfk) isDaemonCommand()      {}
 func (daemonCommandStatus) isDaemonCommand()   {}
 func (daemonCommandStop) isDaemonCommand()     {}
 func (daemonCommandRestart) isDaemonCommand()  {}
+func (daemonCommandFence) isDaemonCommand()    {}
+func (daemonCommandUnfence) isDaemonCommand()  {}
 
 // afkCommand is a `mj daemon afk` subcommand.
 type afkCommand int
@@ -2312,7 +2357,7 @@ func suggestedWorkspaceName(workspaces []core.WorkspaceRecord) (string, error) {
 // subcommand type takes the name daemonCommand).
 func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 	switch args.command.(type) {
-	case daemonCommandStatus, daemonCommandStop, daemonCommandRestart:
+	case daemonCommandStatus, daemonCommandStop, daemonCommandRestart, daemonCommandFence, daemonCommandUnfence:
 		forwarded, err := runWhereDaemonLives(ctx, daemonForwardedArgs(), false)
 		if err != nil {
 			return err
@@ -2376,6 +2421,11 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			// No endpoint file is the ordinary stopped state.
 			if stopped, ok := client.DaemonNotRunningOf(err); ok {
 				fmt.Printf("Mjolnir daemon is stopped (no %s).\n", stopped.MetadataPath)
+				if fence, err := readStoreFence(); err != nil {
+					fmt.Printf("Could not read the store fence: %s\n", strings.Join(core.ErrorChain(err), ": "))
+				} else if fence != nil {
+					fmt.Printf("The store is fenced. %s\n", fence.Refusal(core.CurrentDataLayout().Root()).Error())
+				}
 				return nil
 			}
 			return fmt.Errorf("Mjolnir daemon is not answering: %w", err)
@@ -2463,6 +2513,30 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			return nil
 		}
 		fmt.Printf("Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.\n", mjCommand("daemon stop --suspend-sessions"))
+	case daemonCommandFence:
+		outcome, err := fenceStore(ctx, command.args.to, command.args.note)
+		if err != nil {
+			return err
+		}
+		if outcome.stoppedDaemon {
+			fmt.Println("Stopped the Mjolnir daemon.")
+		}
+		if outcome.replaced != nil {
+			fmt.Printf("Replaced an earlier fence to %s.\n", outcome.replaced.Destination)
+		}
+		fmt.Printf("Fenced the store in %s to %s. No daemon will start on it, and clients will not "+
+			"spawn one, until `%s`. Detached workers keep running.\n",
+			outcome.fence.FencedDataDir, outcome.fence.Destination, mjCommand("daemon unfence"))
+	case daemonCommandUnfence:
+		previous, err := unfenceStore(ctx)
+		if err != nil {
+			return err
+		}
+		if previous != nil {
+			fmt.Printf("Removed the fence to %s. The next `mj` command starts a daemon on this store.\n", previous.Destination)
+		} else {
+			fmt.Println("The store is not fenced.")
+		}
 	case daemonCommandRestart:
 		restarted, err := RestartDaemon(ctx)
 		if err != nil {

@@ -582,23 +582,89 @@ func developmentBuildDir(executable string) (string, bool) {
 	return "", false
 }
 
-// InstanceIdentity is stamped on every worker this Mjolnir instance creates,
-// so a recovery scan from another instance can tell the worker is not its
-// own. A named --instance uses its name; otherwise the data directory path is
-// fingerprinted so an explicit MJ_DATA_DIR override also gets its own identity.
-func InstanceIdentity() string {
-	instance, _ := InstanceName()
-	return InstanceIdentityFor(instance, CurrentDataLayout().Root())
-}
+// InstanceIdentity is stamped on every worker and container this store's
+// daemon creates, so a recovery scan can tell a worker it does not own. It is
+// read from `<data_dir>/instance-identity` once, by EnsureInstanceIdentityAt,
+// while the daemon holds the controller lock, and handed from there to the
+// code that stamps or filters ownership.
+type InstanceIdentity string
 
-// InstanceIdentityFor is the pure form of InstanceIdentity. An empty instance
-// means none.
-func InstanceIdentityFor(instance, dataDir string) string {
+func (i InstanceIdentity) String() string { return string(i) }
+
+// LegacyInstanceIdentityFor is the ownership identity an existing store used
+// before it kept one in `instance-identity`: a valid --instance name, else the
+// first 16 hex characters of SHA-256 of the data directory path. It seeds the
+// file for a store that already has workers, so those workers stay owned, and
+// names the host-local ControlMaster directory, which must not follow a moved
+// store. An empty instance means none.
+func LegacyInstanceIdentityFor(instance, dataDir string) string {
 	if instance != "" && IsValidInstanceName(instance) {
 		return instance
 	}
 	digest := sha256.Sum256([]byte(dataDir))
 	return LowerHex(digest[:])[:16]
+}
+
+// EnsureInstanceIdentityAt reads the ownership identity stored in dataDir,
+// creating it on first use.
+//
+// The caller holds the controller lock, so nothing else writes the file. An
+// existing file must hold a valid identifier; a corrupt or unreadable one is
+// an error naming the file, because a silent replacement would orphan every
+// worker stamped with the old value. When the file is absent the seed is the
+// instance name if one is set; otherwise LegacyInstanceIdentityFor if
+// `mj.sqlite3` or `workers/` already exists (an existing store upgrading in
+// place keeps its workers owned); otherwise 16 random lowercase hex
+// characters.
+//
+// Existing container-native stores keep the identity they share today
+// because they are seeded with the old hash of the in-container data path. A
+// copied data directory carries the same identity; the store fence is what
+// keeps two daemons with one identity from running at once. An empty
+// instance means none.
+func EnsureInstanceIdentityAt(instance, dataDir string) (InstanceIdentity, error) {
+	layout := DataLayoutAt(dataDir)
+	path := layout.InstanceIdentity()
+	body, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		text := ""
+		if utf8.Valid(body) {
+			text = strings.TrimSpace(string(body))
+		}
+		if !utf8.Valid(body) || ValidateID("instance identity", text) != nil {
+			return "", fmt.Errorf("%s does not hold a valid instance identity; "+
+				"restore it from a copy of this store or delete it only if no workers "+
+				"were started under this data directory", path)
+		}
+		return InstanceIdentity(text), nil
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	var seed string
+	if instance != "" && IsValidInstanceName(instance) {
+		seed = instance
+	} else if pathExists(layout.Database()) || pathExists(layout.WorkersDir()) {
+		seed = LegacyInstanceIdentityFor("", dataDir)
+	} else {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return "", fmt.Errorf("generate instance identity: %w", err)
+		}
+		seed = LowerHex(random[:])
+	}
+	if err := AtomicWrite(path, []byte(seed)); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	return InstanceIdentity(seed), nil
+}
+
+// pathExists is Rust's Path::exists: the path names something, following
+// symbolic links; any error is false.
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // UniqueConfigID is the first available configuration identifier, retaining

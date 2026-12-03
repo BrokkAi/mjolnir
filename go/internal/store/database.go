@@ -24,7 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const schemaVersion int64 = 161
+const schemaVersion int64 = 162
 
 // TestSession is a fully populated stopped session record for tests.
 func TestSession(id, bundle string) core.SessionRecord {

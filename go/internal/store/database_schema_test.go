@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 161
+const minimumCompatibleVersion int64 = 162
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1653,6 +1653,63 @@ func checkpointSession(id, archive string) core.SessionRecord {
 	return record
 }
 
+// Integration: the fence is read before the schema is migrated. A fenced
+// store one revision behind this build is refused and left at that revision,
+// where a check after verifySchemaOnce would have migrated it first. An
+// unfenced store at the same revision upgrades and raises the floor, so a
+// build without the fence cannot open it.
+func TestStoreFenceRefusesBeforeMigrationAndAnUnfencedStoreRaisesTheFloor(t *testing.T) {
+	directory := t.TempDir()
+	fenced := filepath.Join(directory, "fenced", "mj.sqlite3")
+	unfenced := filepath.Join(directory, "unfenced", "mj.sqlite3")
+	for _, path := range []string{fenced, unfenced} {
+		schemaTestSaveSession(t, path, session("kept", "project"))
+		stampSchemaVersion(t, path, schemaVersion-1)
+	}
+	previous := schemaTestOpen(t, fenced)
+	schemaTestExec(t, previous, `CREATE TABLE store_fence (
+                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                     destination TEXT NOT NULL,
+                     fenced_at TEXT NOT NULL,
+                     fenced_host TEXT NOT NULL,
+                     fenced_data_dir BLOB NOT NULL,
+                     note TEXT
+                 ) STRICT;
+                 INSERT INTO store_fence
+                     VALUES (1, 'ssh://b', '2026-11-25T00:00:00Z', 'a', X'2f7372762f6d6a', NULL);`)
+	schemaTestMust(t, previous.Close())
+
+	_, err := openWriter(fenced)
+	var refusal core.StoreFenced
+	if !errors.As(err, &refusal) {
+		t.Fatalf("the refusal is a typed StoreFenced: %v", err)
+	}
+	if refusal.Destination != "ssh://b" || !refusal.IsCopy {
+		t.Fatalf("refusal %+v", refusal)
+	}
+	raw := schemaTestOpen(t, fenced)
+	var revision int64
+	schemaTestMust(t, raw.QueryRow("PRAGMA user_version").Scan(&revision))
+	schemaTestMust(t, raw.Close())
+	if revision != schemaVersion-1 {
+		t.Fatalf("refused before migrating: revision %d", revision)
+	}
+	// Readers still open a fenced store.
+	if fence, err := readStoreFenceAt(fenced); err != nil || fence == nil {
+		t.Fatalf("fence %v, %v", fence, err)
+	}
+
+	upgraded := schemaTestWriter(t, unfenced)
+	state := schemaTestState(t, upgraded)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	if state.ensureSupportedBy(schemaVersion-1) == nil {
+		t.Fatal("the previous revision can still open the store")
+	}
+	if fence, err := readStoreFence(upgraded); err != nil || fence != nil {
+		t.Fatalf("fence %v, %v", fence, err)
+	}
+}
+
 func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision159(t *testing.T) {
 	directory := t.TempDir()
 	// Writers store the configured `data_dir/sessions`, so the store must
@@ -1828,7 +1885,7 @@ func TestRevision161RecordsLocalMachinesAndLeavesRemotePlacementsUnknown(t *test
 
 	connection := schemaTestWriter(t, path)
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, schemaVersion, 161)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	if state.ensureSupportedBy(160) == nil {
 		t.Fatal("revision 160 can still open the store")
 	}
@@ -2244,6 +2301,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 162 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS store_fence;")
+	}
 	if version < 161 {
 		for _, table := range []string{"session_targets", "environment_workers"} {
 			schemaTestExecWhenColumn(t, connection, table, "machine_id", "ALTER TABLE "+table+" DROP COLUMN machine_id;")

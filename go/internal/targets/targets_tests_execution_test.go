@@ -641,6 +641,7 @@ func TestDockerAttachmentInitFailureStopsHelperAndRemovesBackingStorage(t *testi
 	name := mustResourceName(t, testSession)
 	template := containerTemplate("fake:image", core.ImagePullPolicyNever, nil, core.TargetsPodmanWorkspaceStorage{})
 	command, err := dockerContainerRun(&template, name, testSession,
+		"test-instance",
 		[]core.AdditionalMount{{Source: "/macOS/private temp/source", Destination: "/mnt/cache", Access: core.MountAccessCow}}, "/workspace")
 	if err != nil {
 		t.Fatal(err)
@@ -690,6 +691,7 @@ func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
 	template := sessionTestTemplate(core.TargetsPodmanWorkspaceStorage{})
 	result := func() error {
 		create, err := dockerContainerRun(&template, name, session,
+			"test-instance",
 			[]core.AdditionalMount{{Source: source, Destination: "/mnt/source", Access: core.MountAccessCow}}, "/workspace")
 		if err != nil {
 			return err
@@ -949,7 +951,7 @@ func TestMoveDestinationGenerationsHaveIndependentContainerAndVolumeOwnership(t 
 		t.Fatalf("%v", sourceStorage)
 	}
 	bundle := testBundle()
-	plan, err := ProvisionPlanNamed(containerTarget(core.TargetsTargetTemplateLocalPodman, container), testSession, &bundle, nil, nil, destinationName, ProvisionOptions{})
+	plan, err := ProvisionPlanNamed(containerTarget(core.TargetsTargetTemplateLocalPodman, container), testSession, "test-instance", &bundle, nil, nil, destinationName, ProvisionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

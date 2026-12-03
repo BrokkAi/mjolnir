@@ -14,8 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
+	"unicode/utf8"
 )
 
 // ProjectionIntegrityError is a deterministic projection integrity
@@ -67,6 +71,65 @@ func (m StoreSchemaMismatch) Error() string {
 		return fmt.Sprintf("Mjolnir database schema rolled back from %d to %d underneath this writer; refusing writes from build schema %d", reason.Previous, m.Found, m.Supported)
 	}
 	return fmt.Sprintf("Mjolnir database schema %d does not match build schema %d", m.Found, m.Supported)
+}
+
+// StoreFenced is a store that `mj daemon fence` marked, so no daemon may
+// write it. The fence row travels with a copied database, so a copy refuses
+// too until someone unfences it there. IsCopy only chooses the wording: the
+// refusal is the same either way, so a host-name collision cannot weaken it.
+type StoreFenced struct {
+	Destination   string
+	FencedAt      string
+	FencedHost    string
+	FencedDataDir string
+	Note          *string
+	IsCopy        bool
+}
+
+// NewStoreFenced compares where the fence was written with where the store
+// is now.
+func NewStoreFenced(destination, fencedAt, fencedHost, fencedDataDir string, note *string, currentHost, currentDataDir string) StoreFenced {
+	isCopy := fencedHost != currentHost || !HostPathEqual(fencedDataDir, currentDataDir)
+	return StoreFenced{
+		Destination:   destination,
+		FencedAt:      fencedAt,
+		FencedHost:    fencedHost,
+		FencedDataDir: fencedDataDir,
+		Note:          note,
+		IsCopy:        isCopy,
+	}
+}
+
+func (f StoreFenced) Error() string {
+	var text strings.Builder
+	if f.IsCopy {
+		fmt.Fprintf(&text, "This Mjolnir store is a copy fenced on %s at %s. Finish editing it, then run `mj daemon unfence` to activate it here.",
+			f.FencedHost, f.FencedDataDir)
+	} else {
+		fmt.Fprintf(&text, "This Mjolnir store was moved to %s on %s. No daemon will start here.",
+			f.Destination, f.FencedAt)
+	}
+	if f.Note != nil {
+		fmt.Fprintf(&text, " Note: %s", *f.Note)
+	}
+	text.WriteString(" If you are an agent running inside a Mjolnir session, `mj` commands on this host no longer reach a daemon. Do not run `mj daemon unfence`; tell the user.")
+	return text.String()
+}
+
+// LocalHostName is this machine's host name, for recording where a fence was
+// written. `unknown` when the system does not report one. Like Rust, Windows
+// reads COMPUTERNAME and other systems ask the kernel.
+func LocalHostName() string {
+	if runtime.GOOS == "windows" {
+		if name := os.Getenv("COMPUTERNAME"); name != "" && utf8.ValidString(name) {
+			return name
+		}
+		return "unknown"
+	}
+	if name, err := os.Hostname(); err == nil && name != "" && utf8.ValidString(name) {
+		return name
+	}
+	return "unknown"
 }
 
 // HistoryScope is how far a prompt search reaches. Wider scopes list the

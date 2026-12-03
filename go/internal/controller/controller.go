@@ -17,6 +17,7 @@ import (
 	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // ControllerStoreGuard is the machine-wide advisory lock for one controller
@@ -27,7 +28,8 @@ import (
 // Rust releases it on drop; Go callers Release it (or defer Drop) on every
 // path.
 type ControllerStoreGuard struct {
-	file *core.FileLock
+	file             *core.FileLock
+	instanceIdentity core.InstanceIdentity
 }
 
 // StoreAlreadyOwnedError is returned when another controller owns the
@@ -86,7 +88,28 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 		file.Close()
 		return nil, nil
 	}
-	return &ControllerStoreGuard{file: core.NewFileLock(file)}, nil
+	lock := core.NewFileLock(file)
+	// Resolved once, under the lock that serializes every writer of the
+	// file. A corrupt identity fails the acquisition, naming the file.
+	instance, _ := core.InstanceName()
+	instanceIdentity, err := core.EnsureInstanceIdentityAt(instance, directory)
+	if err != nil {
+		lock.Drop()
+		return nil, err
+	}
+	return &ControllerStoreGuard{file: lock, instanceIdentity: instanceIdentity}, nil
+}
+
+// InstanceIdentity is the ownership identity of this store, from
+// `<data_dir>/instance-identity`.
+func (g *ControllerStoreGuard) InstanceIdentity() core.InstanceIdentity {
+	return g.instanceIdentity
+}
+
+// StartDatabaseWriter starts the sole production SQLite writer after
+// controller exclusivity has been established by this guard.
+func (g *ControllerStoreGuard) StartDatabaseWriter() (*store.DatabaseWriterOwner, error) {
+	return store.StartDatabaseWriter(g.instanceIdentity)
 }
 
 // Release releases the store now and reports an unlock failure.

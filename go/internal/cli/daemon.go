@@ -433,11 +433,15 @@ func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, laun
 	// not launch a child that can only fail to acquire that lock. A
 	// container daemon owns a store in its volume, so the host guard is not
 	// about it at all.
-	configuredContainer := false
-	if daemon, err := loadDaemonConfig(ctx); err == nil {
-		_, configuredContainer = daemon.Runtime.Engine()
-	}
+	configuredContainer := daemonConfiguredForContainer(ctx)
 	if !configuredContainer {
+		// A fenced store must not get a daemon. The fence is read under the
+		// start lock that `mj daemon fence` holds while it writes the row,
+		// so a client that waited for the fence sees it here instead of
+		// spawning.
+		if err := ensureStoreNotFenced(); err != nil {
+			return nil, err
+		}
 		released := time.Now()
 		handoffDeadline := released.Add(client.StopTimeout)
 		for {
@@ -1705,6 +1709,12 @@ func stopInstance(ctx context.Context, force bool) (bool, error) {
 		return false, err
 	}
 	defer startup.release()
+	return stopInstanceHolding(ctx, startup, force)
+}
+
+// stopInstanceHolding is stopInstance for a caller that already holds the
+// startup lock and needs it held after the stop, as `mj daemon fence` does.
+func stopInstanceHolding(ctx context.Context, startup *daemonStartGuard, force bool) (bool, error) {
 	fallback := stopFallbackGraceful
 	if force {
 		fallback = stopFallbackForce
@@ -2776,6 +2786,105 @@ const (
 	stopFallbackForce
 	stopFallbackRestart
 )
+
+// daemonConfiguredForContainer reports whether the configured daemon runs in
+// a container, whose store lives in the container's volume rather than in
+// this data directory.
+func daemonConfiguredForContainer(ctx context.Context) bool {
+	daemon, err := loadDaemonConfig(ctx)
+	if err != nil {
+		return false
+	}
+	_, engine := daemon.Runtime.Engine()
+	return engine
+}
+
+// readStoreFence is the fence on this data directory's store, read without
+// creating or migrating anything.
+func readStoreFence() (*store.StoreFenceRecord, error) {
+	return store.ReadConfiguredStoreFence()
+}
+
+// ensureStoreNotFenced refuses with core.StoreFenced when the store is
+// fenced.
+func ensureStoreNotFenced() error {
+	fence, err := readStoreFence()
+	if err != nil {
+		return err
+	}
+	if fence != nil {
+		return fence.Refusal(core.CurrentDataLayout().Root())
+	}
+	return nil
+}
+
+// fencedStore is what `mj daemon fence` did.
+type fencedStore struct {
+	fence         store.StoreFenceRecord
+	replaced      *store.StoreFenceRecord
+	stoppedDaemon bool
+}
+
+// fenceStore stops the daemon and marks the store so no daemon starts on it.
+//
+// The startup lock is held from before the stop until the fence row is
+// written. Every client that starts a daemon takes that lock first, so none
+// can start one in the gap between the stop and the fence: the gap does not
+// exist, rather than being narrow. A client that waited for the lock then
+// reads the fence and refuses instead of spawning.
+func fenceStore(ctx context.Context, destination string, note *string) (fencedStore, error) {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "fence the Mjolnir store"); err != nil {
+		return fencedStore{}, err
+	}
+	if daemonConfiguredForContainer(ctx) {
+		return fencedStore{}, errors.New("this instance runs its daemon in a container, so its store is in the container's volume " +
+			"and `mj daemon fence` cannot mark it")
+	}
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	if err != nil {
+		return fencedStore{}, err
+	}
+	defer startup.release()
+	stoppedDaemon, err := stopInstanceHolding(ctx, startup, false)
+	if err != nil {
+		return fencedStore{}, err
+	}
+	// The daemon has released the store; hold it while the row is written.
+	guard, err := controller.ControllerStoreGuardAcquire()
+	if err != nil {
+		return fencedStore{}, err
+	}
+	defer guard.Drop()
+	fence, replaced, err := store.FenceConfiguredStore(destination, note)
+	if err != nil {
+		return fencedStore{}, err
+	}
+	return fencedStore{fence: fence, replaced: replaced, stoppedDaemon: stoppedDaemon}, nil
+}
+
+// unfenceStore removes the fence, under the same locks as fenceStore. It
+// starts no daemon. It returns the fence that was removed, or nil if the
+// store was not fenced (in which case nothing is opened for writing).
+func unfenceStore(ctx context.Context) (*store.StoreFenceRecord, error) {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "unfence the Mjolnir store"); err != nil {
+		return nil, err
+	}
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	if err != nil {
+		return nil, err
+	}
+	defer startup.release()
+	fence, err := store.ReadConfiguredStoreFence()
+	if err != nil || fence == nil {
+		return nil, err
+	}
+	guard, err := controller.ControllerStoreGuardAcquire()
+	if err != nil {
+		return nil, err
+	}
+	defer guard.Drop()
+	return store.UnfenceConfiguredStore()
+}
 
 func stopDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
 	answering := false

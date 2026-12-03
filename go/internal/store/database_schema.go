@@ -439,7 +439,40 @@ func schemaPathParent(path string) (string, bool) {
 // storeBusyTimeout is rusqlite's busy_timeout(Duration::from_secs(5)).
 const storeBusyTimeout = "PRAGMA busy_timeout = 5000;"
 
+// readStoreFenceAt is the fence recorded in the store at path, read without
+// creating, migrating, or writing anything. A missing database is unfenced.
+// This reads the table directly, with no schema check, so any build can see
+// a fence.
+func readStoreFenceAt(path string) (*StoreFenceRecord, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil
+	}
+	connection, err := openConnectionWith(path, "mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
+	}
+	defer connection.Close()
+	if _, err := connection.Exec(storeBusyTimeout); err != nil {
+		return nil, err
+	}
+	if _, err := connection.Exec("PRAGMA query_only = ON;"); err != nil {
+		return nil, err
+	}
+	return readStoreFence(connection)
+}
+
 func openWritable(path string) (*Connection, error) {
+	return openWritableCheckingFence(path, true)
+}
+
+// openWritableIgnoringFence is openWritable for `mj daemon fence` and
+// `unfence`, which write the fence itself and so must open a fenced store.
+// Migrates it like any writable open.
+func openWritableIgnoringFence(path string) (*Connection, error) {
+	return openWritableCheckingFence(path, false)
+}
+
+func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, error) {
 	// A writable open migrates the store, so this is where the decision
 	// belongs: test binaries reach it without the controller lock.
 	if store, ok := schemaPathParent(path); ok {
@@ -463,6 +496,19 @@ func openWritable(path string) (*Connection, error) {
 		if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
          PRAGMA synchronous = FULL;`); err != nil {
 			return err
+		}
+		// Before the schema is verified, because verifying migrates: a newer
+		// build must refuse a fenced store without advancing it. A store
+		// without the fence table is unfenced.
+		if refuseFenced {
+			fence, err := readStoreFence(connection)
+			if err != nil {
+				return err
+			}
+			if fence != nil {
+				dataDir, _ := schemaPathParent(path)
+				return fence.Refusal(dataDir)
+			}
 		}
 		if err := verifySchemaOnce(path, connection); err != nil {
 			return err
@@ -4689,6 +4735,36 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (161, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=161;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 162 is breaking: store_fence marks a store that was moved to
+	// another machine. Older binaries do not read it and would start a daemon
+	// on a fenced store, so the floor rises in the same transaction.
+	// O(1): one new empty table; no existing row is touched.
+	if version < 162 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS store_fence (
+                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                 destination TEXT NOT NULL,
+                 fenced_at TEXT NOT NULL,
+                 fenced_host TEXT NOT NULL,
+                 fenced_data_dir BLOB NOT NULL,
+                 note TEXT
+             ) STRICT;
+             UPDATE schema_compatibility SET minimum_compatible_version = 162 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (162, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=162;`); err != nil {
 				return err
 			}
 			return transaction.Commit()
