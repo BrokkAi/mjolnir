@@ -94,6 +94,9 @@ func TestLegacyCPUWireAndLaunchDefaultToProcessTree(t *testing.T) {
 func TestWorkerLaunchRenamedOrchestratorFieldsKeepTheStrictLegacyWireShape(t *testing.T) {
 	launch := workerLaunchMustDecode(t, workerLaunchJSON())
 	baseline := workerLaunchToValue(t, launch)
+	if _, ok := baseline["suspend_capture"]; ok {
+		t.Fatal("an absent suspend capture was written")
+	}
 	for _, flags := range [][2]bool{{true, false}, {false, true}} {
 		orchestrator, enabled := flags[0], flags[1]
 		launch.Orchestrator = orchestrator

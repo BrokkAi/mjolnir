@@ -1141,6 +1141,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 			return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 		}
 	}
+	if capture := config.SuspendCapture; checkpointOnly && capture != nil {
+		config.SuspendCapture = nil
+		if err := quiesceCheckpointCheckout(root, config.SessionID, capture); err != nil {
+			return err
+		}
+	}
 	_, relayStateErr := os.Stat(filepath.Join(root, core.RelayStateFile))
 	_, seedErr := os.Stat(filepath.Join(root, core.RestoredRelaySeedFile))
 	restarting := relayStateErr == nil || seedErr == nil

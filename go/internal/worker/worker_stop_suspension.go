@@ -1,8 +1,7 @@
 // Port of mj-worker/src/worker_stop/suspension.rs (the shared part).
 
-// The live worker owns the stop and reports its result even across daemon
-// replacement. A receipt is published only after the harness and every
-// attributable descendant have exited.
+// Process quiescence for the live worker's cooperative stop and for the
+// checkpoint-only worker before it opens the journal.
 
 //go:build linux || darwin
 
@@ -141,12 +140,27 @@ func disappeared(err error) error {
 	return err
 }
 
-func terminateSessionProcesses(root string, sessionID string, request *core.SuspendRequest) error {
+func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, cooperative bool) error {
 	workerPID := uint32(os.Getpid())
-	sessionIDs := append([]string{sessionID}, request.ChildSessions...)
-	marked := func(pid uint32) bool {
-		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(pid, id) })
+	excluded := []uint32{workerPID}
+	if !cooperative {
+		// A launcher can pass its session marker to the capture worker.
+		// Protect its ancestry from signals, but still check checkout
+		// holders.
+		pid := workerPID
+		for {
+			entry, found, err := processTableLookup(pid)
+			if err != nil {
+				return err
+			}
+			if !found || entry.ppid == 0 || slices.Contains(excluded, entry.ppid) {
+				break
+			}
+			pid = entry.ppid
+			excluded = append(excluded, pid)
+		}
 	}
+	sessionIDs := append([]string{sessionID}, capture.ChildSessions...)
 	treeContains := func(process *processEntry) bool {
 		// Walk to this worker while validating each live parent. A
 		// descendant reparented mid-scan is found on the next pass.
@@ -166,12 +180,19 @@ func terminateSessionProcesses(root string, sessionID string, request *core.Susp
 		}
 		return false
 	}
+	owns := func(entry *processEntry) bool {
+		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(entry.pid, id) }) ||
+			(cooperative && treeContains(entry))
+	}
 
 	var waitingFor []uint32
 	for {
-		noChildren, err := suspendNoChildren()
-		if err != nil {
-			return err
+		noChildren := true
+		if cooperative {
+			var err error
+			if noChildren, err = suspendNoChildren(); err != nil {
+				return err
+			}
 		}
 		table, err := processTableList()
 		if err != nil {
@@ -180,12 +201,10 @@ func terminateSessionProcesses(root string, sessionID string, request *core.Susp
 		var survivors []uint32
 		for i := range table {
 			entry := &table[i]
-			if entry.pid == workerPID || entry.zombie || !(marked(entry.pid) || treeContains(entry)) {
+			if slices.Contains(excluded, entry.pid) || entry.zombie || !owns(entry) {
 				continue
 			}
-			if err := signalVerified(entry, syscall.SIGKILL, func(current *processEntry) bool {
-				return marked(current.pid) || treeContains(current)
-			}); err != nil {
+			if err := signalVerified(entry, syscall.SIGKILL, owns); err != nil {
 				return fmt.Errorf("terminate session process %d: %w", entry.pid, err)
 			}
 			survivors = append(survivors, entry.pid)
@@ -194,8 +213,8 @@ func terminateSessionProcesses(root string, sessionID string, request *core.Susp
 			break
 		}
 		slices.Sort(survivors)
-		if !slices.Equal(waitingFor, survivors) {
-			progress := core.SuspendProgress{Operation: request.Operation, RemainingPids: survivors}
+		if cooperative && !slices.Equal(waitingFor, survivors) {
+			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
 			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
 				return err
 			}
@@ -203,15 +222,29 @@ func terminateSessionProcesses(root string, sessionID string, request *core.Susp
 		}
 		time.Sleep(workerStopPollInterval)
 	}
-	holders, err := checkoutHolders(request.Checkout)
+	holders, err := checkoutHolders(capture.Checkout)
 	if err != nil {
 		return err
 	}
 	if len(holders) != 0 {
-		return fmt.Errorf("Mjolnir cannot prove these processes belong to this session; stop them, then retry: %s",
-			strings.Join(holders, "; "))
+		return core.RefusalPrecondition(fmt.Sprintf("Mjolnir cannot prove these processes belong to this session; stop them, then retry: %s",
+			strings.Join(holders, "; ")))
 	}
 	return nil
+}
+
+// quiesceCheckpointCheckout drains the writers of an accepted suspend
+// before the checkpoint-only worker opens the journal, under the same
+// worker-root lock as the journal capture.
+func quiesceCheckpointCheckout(root string, sessionID string, capture *core.SuspendCapture) error {
+	RecordStartupStep(root, "checkout-quiescence")
+	quiesced, err := core.SpawnBlocking(func() error {
+		return terminateSessionProcesses(root, sessionID, capture, false)
+	}).Join(context.Background())
+	if err != nil {
+		return fmt.Errorf("join checkpoint checkout quiescence: %w", err)
+	}
+	return quiesced
 }
 
 // waitForSuspend waits for a suspend request; it never returns without one
@@ -229,8 +262,13 @@ func waitForSuspend(ctx context.Context, signal *SuspendSignal) (core.SuspendReq
 func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest) error {
 	sealSuspendSpawns()
 	written, joinErr := core.SpawnBlocking(func() error {
-		outcome := terminateSessionProcesses(root, sessionID, &request)
-		receipt := core.SuspendReceipt{Operation: request.Operation}
+		capture := core.SuspendCapture{
+			Operation:     request.Operation,
+			Checkout:      request.Checkout,
+			ChildSessions: request.ChildSessions,
+		}
+		outcome := terminateSessionProcesses(root, sessionID, &capture, true)
+		receipt := core.SuspendReceipt{Operation: capture.Operation}
 		if outcome != nil {
 			message := outcome.Error()
 			receipt.Error = &message
