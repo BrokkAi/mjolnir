@@ -1882,7 +1882,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	}
 	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
 	create, ok := action.(DashboardActionCreateSession)
-	if !ok || create.ProfileID != "codex-1" || create.Provider != nil ||
+	if !ok || create.ProfileID != "codex-1" || create.Provider == nil ||
+		!wzEqual(*create.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) ||
 		create.Subagents == nil || !wzEqual(*create.Subagents, remembered) {
 		t.Fatalf("action %s, want codex-1 with its remembered delegation", wzDebug(action))
 	}

@@ -195,7 +195,9 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 		d.mode = wizard
 		return DashboardActionNone{}
 	}
+	provider := wizard.selectedProvider(d)
 	wizard.SetProfile(index)
+	wizard.resolvedProvider = provider
 	profile, ok := wizard.selectedProfileID(d)
 	if !ok {
 		panic("selected above")
@@ -406,6 +408,8 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	var provider *core.QuotaProvider
 	if selected := wizard.selectedProvider(d); selected != nil {
 		provider = &selected
+	} else if resolved := wizard.resolvedProvider; resolved != nil {
+		provider = &resolved
 	}
 	var bundleID string
 	var projectDirectory *string

@@ -406,8 +406,8 @@ type DashboardActionCreateSession struct {
 	// its origin.
 	WorkspaceID string
 	ProfileID   string
-	// Provider load-balances across enabled profiles in this provider when
-	// ProfileID is empty.
+	// Provider is the provider placement; a nonempty ProfileID pins its
+	// selected profile.
 	Provider         *core.QuotaProvider
 	BundleID         string
 	ProjectDirectory *string

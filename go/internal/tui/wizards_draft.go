@@ -229,6 +229,7 @@ func (w *NewWizard) SetProfile(index int) {
 	w.profile = index
 	w.focusedProvider = nil
 	w.profileSelectionRequest = nil
+	w.resolvedProvider = nil
 }
 func (w *NewWizard) Target() int                        { return w.target }
 func (w *NewWizard) SetTarget(index int)                { w.target = index }
@@ -606,6 +607,7 @@ func (w *NewWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 
 func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
 	w.profileSelectionRequest = nil
+	w.resolvedProvider = nil
 	items := newWizardProfileItems(dashboard, w.expandedProviders)
 	if row < 0 || row >= len(items) {
 		return
