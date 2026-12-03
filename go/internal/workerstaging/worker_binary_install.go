@@ -8,6 +8,7 @@ package workerstaging
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -921,19 +922,8 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	upload := ""
 	if ssh != nil {
 		upload = core.RemoteUploadStaging + "/" + sessionID
-		if _, err := targets.ExecuteChecked(executor,
-			core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"mkdir", "-p", upload}).
-				WithPurpose("create remote upload staging")); err != nil {
-			return err
-		}
-		for _, file := range []struct{ source, name string }{
-			{launchConfig, "launch.json"},
-			{ownership, "ownership.json"},
-		} {
-			if err := UploadWorkerFile(executor, ssh, file.source, upload+"/"+file.name, "upload remote container worker file"); err != nil {
-				return err
-			}
-		}
+		// The profile upload creates `{upload}` (under umask 077); the two
+		// worker files travel with the install script below.
 		stagedProfile := upload + "/profile"
 		if engine == core.MicrovmEngine {
 			// A Nitro guest does not share its profile objects with the
@@ -987,16 +977,34 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			WithPurpose("restrict harness profile permissions"),
 	}
 	if ssh != nil {
+		// The worker files arrive on the script's stdin, so they cost no SSH
+		// command of their own and stay out of argv. The first step unpacks
+		// them into the staging the profile upload created.
+		workerFiles, err := workerFilesArchive([]workerFile{
+			{"launch.json", launchConfig},
+			{"ownership.json", ownership},
+		})
+		if err != nil {
+			return err
+		}
+		stageFiles := core.NewCommandSpec("sh", []string{
+			"-c",
+			`umask 077; mkdir -p -- "$1"; exec tar -xf - --no-same-owner --no-same-permissions -C "$1"`,
+			"mj-stage-worker-files",
+			upload,
+		})
 		// Remove the staging only after all install steps succeed.
+		commands = append([]core.CommandSpec{stageFiles}, commands...)
 		commands = append(commands, core.NewCommandSpec("rm", []string{"-rf", "--", upload}))
 		steps := make([]core.CommandStep, 0, len(commands))
 		for _, command := range commands {
 			steps = append(steps, core.NewCommandStep("install remote container worker",
 				core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
 		}
-		_, err := targets.ExecuteChecked(executor,
+		_, err = targets.ExecuteChecked(executor,
 			core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
-				WithPurpose("install remote container worker"))
+				WithPurpose("install remote container worker").
+				WithSensitiveStdin(workerFiles))
 		return err
 	}
 	for _, command := range commands {
@@ -1005,6 +1013,43 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		}
 	}
 	return nil
+}
+
+// workerFile is one file of workerFilesArchive: its name in the archive and
+// the file it is read from.
+type workerFile struct {
+	name   string
+	source string
+}
+
+// workerFilesArchive is an uncompressed tar of small private files, each
+// mode 0600, with GNU headers as the tar crate writes them.
+func workerFilesArchive(files []workerFile) ([]byte, error) {
+	var buffer bytes.Buffer
+	archive := tar.NewWriter(&buffer)
+	for _, file := range files {
+		body, err := os.ReadFile(file.source)
+		if err != nil {
+			return nil, fmt.Errorf("read worker upload %s: %w", file.source, rustIOError(err))
+		}
+		if err := archive.WriteHeader(&tar.Header{
+			Name:     file.name,
+			Mode:     0o600,
+			Size:     int64(len(body)),
+			Typeflag: tar.TypeReg,
+			ModTime:  time.Unix(0, 0),
+			Format:   tar.FormatGNU,
+		}); err != nil {
+			return nil, rustIOError(err)
+		}
+		if _, err := archive.Write(body); err != nil {
+			return nil, rustIOError(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		return nil, rustIOError(err)
+	}
+	return buffer.Bytes(), nil
 }
 
 // ClearProfileConfiguration refreshes configuration without removing native
@@ -1397,6 +1442,7 @@ while IFS= read -r key; do
     [ -f "$pins/$key" ] || { mj_profile_stage_missing; exit "$mj_profile_stage_missing_status"; }
 done < "$work/.mj-keys"
 trap 'rm -rf -- "$work" "$pins"' EXIT
+case "$destination" in */*) mkdir -p -- "${destination%/*}";; esac
 cp -RL -- "$work/profile" "$destination" || { echo "could not copy stored profile content into $destination" >&2; exit 1; }
 mj_profile_quiescent`
 
