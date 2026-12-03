@@ -2195,6 +2195,45 @@ fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
     );
     assert_eq!(dialog.row_index, 1);
     assert_eq!(titles(&rows(&dashboard)), ["Newer", "Older"]);
+
+    replace_search(&mut dashboard, "Newer");
+    let dialog = resume_dialog(&dashboard.mode).unwrap();
+    assert!(
+        resume_tab_labels(&dashboard, dialog)
+            .iter()
+            .all(|label| label.contains("· …"))
+    );
+    assert!(
+        resume_list_title(&dashboard, dialog, dashboard.resume_rows.len(), 120)
+            .to_string()
+            .contains("Updating…")
+    );
+    apply_ready_rows(
+        &mut dashboard,
+        vec![WikiRow {
+            tool: "codex".into(),
+            native_id: Some("new".into()),
+            ..wiki_row("new-hit", false)
+        }],
+    );
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    let dialog = resume_dialog(&dashboard.mode).unwrap();
+    assert!(resume_tab_labels(&dashboard, dialog)[ResumeTab::Import.index()].contains("· 1"));
+    dashboard.switch_resume_tab(ResumeTab::Live);
+    let dialog = resume_dialog(&dashboard.mode).unwrap();
+    assert!(resume_tab_labels(&dashboard, dialog)[ResumeTab::Import.index()].contains("· 1"));
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    assert_eq!(dialog_focus(&dashboard), ResumeFocus::Tabs);
+    dashboard.switch_resume_tab(ResumeTab::Import);
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    focus_resume_control(&mut dashboard, ResumeFocus::Search);
+    dashboard.switch_resume_tab(ResumeTab::Live);
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    assert_eq!(dialog_focus(&dashboard), ResumeFocus::Search);
 }
 
 #[test]

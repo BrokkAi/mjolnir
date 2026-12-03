@@ -406,6 +406,14 @@ impl ResumeDialog {
             .unwrap_or(ResumeFocus::Sessions)
     }
 
+    fn counts_current(&self) -> bool {
+        self.rows_query.as_ref().is_some_and(|query| {
+            query.opened_at == self.opened_at
+                && query.search == self.search.to_string()
+                && query.live_state == self.live_state
+        })
+    }
+
     fn prepare(&self, rows: &[ResumeRow], identity: &Arc<str>) {
         use ResumeFocus::*;
         let mut form = self.form.borrow_mut();
@@ -1386,6 +1394,8 @@ impl DashboardState {
                     .is_some_and(|dialog| answer.inputs == ResumeRowsInputs::from(dialog)) =>
             {
                 let was_empty = self.resume_rows.is_empty();
+                let list_had_focus = resume_dialog(&self.mode)
+                    .is_some_and(|dialog| dialog.form.borrow().is_focused(ResumeFocus::Sessions));
                 crate::retire::retire(std::mem::replace(&mut self.resume_rows, answer.rows));
                 self.resume_rows_identity = answer.identity;
                 self.resume_hit_counts = answer.hits;
@@ -1401,7 +1411,12 @@ impl DashboardState {
                 }
                 self.resync_resume_selection();
                 if let Some(dialog) = resume_dialog_mut(&mut self.mode) {
-                    if was_empty && !self.resume_rows.is_empty() && dialog.focus_list_on_arrival {
+                    if self.resume_rows.is_empty() && list_had_focus {
+                        dialog.form.borrow_mut().focus(ResumeFocus::Tabs);
+                    } else if was_empty
+                        && !self.resume_rows.is_empty()
+                        && dialog.focus_list_on_arrival
+                    {
                         let mut form = dialog.form.borrow_mut();
                         if form
                             .focused()
@@ -2939,7 +2954,11 @@ fn resume_tab_labels(dashboard: &DashboardState, dialog: &ResumeDialog) -> Vec<S
         // History counts belong to the limited index page; Live includes
         // metadata and conversation matches from the current session feed.
         if searching {
-            label.push_str(&format!(" · {}", hits[tab.index()]));
+            if dialog.counts_current() {
+                label.push_str(&format!(" · {}", hits[tab.index()]));
+            } else {
+                label.push_str(" · …");
+            }
         }
         if tab == ResumeTab::Import && dialog.is_scanning() {
             label.push_str(&format!(" · scanning {scanned}/{total}"));
@@ -2998,7 +3017,13 @@ fn resume_list_title(
             (ResumeTab::Archive, _) => Span::raw("Archived sessions · newest first"),
         });
     } else if dialog.tab == ResumeTab::Live {
-        spans.push(Span::raw(match_count(rows)));
+        spans.push(Span::raw(
+            if dialog.rows_query.as_ref() == Some(&ResumeRowsInputs::from(dialog)) {
+                match_count(rows)
+            } else {
+                "Updating…".to_owned()
+            },
+        ));
         match &dialog.live_search {
             LiveSearchState::Pending | LiveSearchState::Refreshing(_) => {
                 spans.push(mj_chat::spinner::compact_span(
@@ -3025,7 +3050,13 @@ fn resume_list_title(
                 spans.push(Span::raw(format!("Search failed: {error}")));
             }
             WikiSearchState::Answered(_) => {
-                spans.push(Span::raw(match_count(rows)));
+                spans.push(Span::raw(
+                    if dialog.rows_query.as_ref() == Some(&ResumeRowsInputs::from(dialog)) {
+                        match_count(rows)
+                    } else {
+                        "Updating…".to_owned()
+                    },
+                ));
             }
         }
     }
