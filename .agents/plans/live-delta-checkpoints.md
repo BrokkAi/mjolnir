@@ -249,6 +249,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the advisor's review found that a narrower restore input would need a new worker spec, transport and entry point. Building an archive once per restore costs one pass over the session's files, and restore is rare.
   Date/Author: 2026-12-03, plan author.
 
+- Decision: a restore operation acquires the session's sync slot once, right after lifecycle admission and before restore-source selection, and holds it through selection, verification, canonical preparation, archive synthesis and the restore. `restore_into_target` takes the held guard as a proof parameter instead of acquiring it. Preflight is read-only, runs outside the permit, and binds its receipt to the generation identity. The locked restore re-checks that identity and refuses with "run Resume again" if it changed. Canonical preparation, which persists settlement, runs only in the locked full restore. Receipts, notices and retry or cleanup records key on one `RestoreSourceId`: the legacy archive's (sha256, created_at) or the mirror's (build_dir, manifest hash). Synthesis builds repository metadata with the function suspend's capture uses.
+  Rationale: a publish between selection and a late guard acquisition could remove the generation being restored (raised by the integration slice).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
