@@ -591,13 +591,20 @@ func (r *DurableRelay) submitFrontCommand(operationID, expectedStoreID, commandI
 
 // releaseInPlaceMoveDispatch idempotently releases the hold of operationID
 // and resumes queue promotion.
-func (r *DurableRelay) releaseInPlaceMoveDispatch(operationID, expectedStoreID string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
+//
+// expectedHarnessRestarted, when set, is whether the requester saw the
+// harness restarted. It is checked under the same lock as the release, so a
+// pre-commit cancellation or retry cleanup can never release a hold after the
+// worker committed or started the destination harness.
+func (r *DurableRelay) releaseInPlaceMoveDispatch(operationID, expectedStoreID string, expectedHarnessRestarted *bool) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 	if refusal := r.verifyExpectedStoreID(expectedStoreID); refusal != nil {
 		return nil, refusal, nil
 	}
 	if r.inPlaceHarnessRestartInFlight != nil {
-		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
-			"cannot release in-place move dispatch hold while an in-place harness restart is in progress", true), nil
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+			"cannot release in-place move dispatch hold while an in-place harness restart is in progress", true,
+			core.RelayErrorDetailReloadInProgress{OperationID: operationID})
+		return nil, &refusal, nil
 	}
 	hold := r.snapshot.InPlaceMoveHold
 	if hold == nil {
@@ -606,6 +613,25 @@ func (r *DurableRelay) releaseInPlaceMoveDispatch(operationID, expectedStoreID s
 	if hold.OperationID != operationID {
 		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("dispatch is held by a different in-place move operation %s", hold.OperationID), false), nil
+	}
+	phase := hold.ReloadPhase
+	if phase != nil && phase.Phase == core.InPlaceReloadPhaseCommitted {
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+			"cannot release in-place move dispatch hold while a committed harness reload is starting", true,
+			core.RelayErrorDetailReloadInProgress{OperationID: operationID})
+		return nil, &refusal, nil
+	}
+	if expected := expectedHarnessRestarted; expected != nil {
+		if !*expected && phase != nil && phase.Phase == core.InPlaceReloadPhaseFailedAfterCommit {
+			refusal := core.NewRelayProtocolError(core.RelayErrorCodeInternal, phase.Message, false,
+				core.RelayErrorDetailReloadFailedAfterCommit{OperationID: operationID})
+			return nil, &refusal, nil
+		}
+		actualRestarted := hold.HarnessRestarted || (phase != nil && phase.Phase == core.InPlaceReloadPhaseStarted)
+		if actualRestarted != *expected {
+			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
+				"in-place move harness reload state changed before releasing dispatch hold", true), nil
+		}
 	}
 	r.snapshot.InPlaceMoveHold = nil
 	if err := r.persistSnapshot(); err != nil {

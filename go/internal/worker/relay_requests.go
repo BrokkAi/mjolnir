@@ -189,7 +189,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = answer
 	case core.RelayRequestReleaseInPlaceMoveDispatch:
-		answer, refusal, err := r.releaseInPlaceMoveDispatch(request.OperationID, request.ExpectedStoreID)
+		answer, refusal, err := r.releaseInPlaceMoveDispatch(request.OperationID, request.ExpectedStoreID, request.ExpectedHarnessRestarted)
 		if err != nil {
 			return nil, err
 		}

@@ -1060,7 +1060,10 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 		if err := file.Close(); err != nil {
 			return err
 		}
-		return os.Rename(temporary, path)
+		if err := os.Rename(temporary, path); err != nil {
+			return err
+		}
+		return SyncDirectory(parent)
 	}()
 	if err != nil && created {
 		_ = os.Remove(temporary)

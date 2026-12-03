@@ -138,7 +138,10 @@ func atomicPrivateWrite(path string, data []byte) error {
 		if err := file.Close(); err != nil {
 			return err
 		}
-		return os.Rename(temporary, path)
+		if err := os.Rename(temporary, path); err != nil {
+			return err
+		}
+		return core.SyncDirectory(parent)
 	}()
 	if err != nil {
 		_ = os.Remove(temporary)
@@ -266,6 +269,13 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 		}
 		home = filepath.Join(startup, home)
 	}
+	// An earlier session's profile home may be a link to the person's own
+	// profile: the link goes, never what it points at.
+	if info, err := os.Lstat(home); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if err := os.Remove(home); err != nil {
+			return manifest, fmt.Errorf("unlink earlier session profile home link %s: %w", home, err)
+		}
+	}
 	if err := reloadDirectory(home); err != nil {
 		return manifest, err
 	}
@@ -365,6 +375,9 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 		}
 	}
 	if err := os.Remove(filepath.Join(root, core.PendingReloadFile)); err != nil {
+		return manifest, err
+	}
+	if err := core.SyncDirectory(root); err != nil {
 		return manifest, err
 	}
 	if err := os.RemoveAll(candidate); err != nil {

@@ -1558,8 +1558,12 @@ func (v *RelayRequestSubmitFront) UnmarshalJSON(data []byte) error {
 // Move dispatch hold for OperationID on ExpectedStoreID and resumes queue
 // promotion. Protocol 81.
 type RelayRequestReleaseInPlaceMoveDispatch struct {
-	OperationID     string `json:"operation_id"`
-	ExpectedStoreID string `json:"expected_store_id"`
+	// ExpectedHarnessRestarted, when set, is whether the requester saw the
+	// harness restarted; the release is refused when the reload has since
+	// moved on.
+	ExpectedHarnessRestarted *bool  `json:"expected_harness_restarted,omitempty"`
+	OperationID              string `json:"operation_id"`
+	ExpectedStoreID          string `json:"expected_store_id"`
 }
 
 func (RelayRequestReleaseInPlaceMoveDispatch) isRelayRequest() {}

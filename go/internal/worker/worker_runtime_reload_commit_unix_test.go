@@ -80,6 +80,49 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	}
 }
 
+func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	external := t.TempDir()
+	reloadCommitWrite(t, filepath.Join(external, "config.toml"), "user profile")
+	reloadCommitWrite(t, filepath.Join(external, "history.jsonl"), "user history")
+	if err := os.RemoveAll(filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(filepath.Join(root, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		t.Fatal("the home is still a link")
+	}
+	info, err = os.Stat(filepath.Join(root, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("home mode %o", mode)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
+		t.Fatal(got)
+	}
+	if got := reloadCommitRead(t, filepath.Join(external, "config.toml")); got != "user profile" {
+		t.Fatal(got)
+	}
+	if got := reloadCommitRead(t, filepath.Join(external, "history.jsonl")); got != "user history" {
+		t.Fatal(got)
+	}
+}
+
 func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *testing.T) {
 	root := t.TempDir()
 	relay, err := DurableRelayOpen(root, "session-1", "1.0.0")
