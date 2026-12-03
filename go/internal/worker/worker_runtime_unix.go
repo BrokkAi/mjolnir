@@ -4070,8 +4070,9 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 //
 // gitSetup is the reload's Git setup generation. Rust drops the action, and
 // with it the TempDir, wherever the reload is discarded; here the
-// coordinator claims the action before using it, and the requester discards
-// one nobody claimed once the reload has ended.
+// coordinator claims the action before using it, and the reload's
+// acknowledgement (reloadAck) discards one nobody claimed wherever the
+// reload is dropped.
 type committedReloadAction struct {
 	root           string
 	capabilities   profileCapabilities
@@ -4365,7 +4366,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: prepared.Spec},
 		Leases:                prepared,
 		OnRestart:             transition,
-		Resolved:              newReloadAck(resolved),
+		Resolved:              newReloadAckFor(resolved, action),
 	}
 	if err := commands.send(ctx, reload); err != nil {
 		prepared.Release()
@@ -4382,9 +4383,8 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
 	}
 	if !resolutionOK || resolution.Kind != ReloadResolutionStarted {
-		// The reload has ended: a transition the coordinator did not claim
-		// will not be applied.
-		action.discard()
+		// The reload has ended; its acknowledgement discarded a transition
+		// the coordinator did not claim.
 		message := "ACP runtime stopped before completing in-place harness restart"
 		if resolutionOK {
 			message = resolution.Message

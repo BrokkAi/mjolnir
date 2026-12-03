@@ -18,10 +18,9 @@ import (
 // reload go closes its acknowledgement, so the requester answers at once and
 // discards the reload's Git setup instead of waiting for its own context.
 
-// reloadDropRequest starts restartHarnessInPlaceResponse with a context
-// that never ends, as the relay connection that asked does, and returns its
-// eventual response.
-func reloadDropRequest(t *testing.T, root string, commands *commandChannel) (<-chan core.RelayResponseEnvelope, *RelayCell) {
+// reloadDropRequest starts restartHarnessInPlaceResponse with ctx and
+// returns its eventual response.
+func reloadDropRequest(t *testing.T, ctx context.Context, root string, commands *commandChannel) (<-chan core.RelayResponseEnvelope, *RelayCell) {
 	t.Helper()
 	_ = harnessinstall.InitializeFromParent()
 	relay, launch, store := stagedReloadSetup(t, root)
@@ -31,7 +30,7 @@ func reloadDropRequest(t *testing.T, root string, commands *commandChannel) (<-c
 	candidate := "candidate"
 	responses := make(chan core.RelayResponseEnvelope, 1)
 	go func() {
-		responses <- restartHarnessInPlaceResponse(context.Background(), stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+		responses <- restartHarnessInPlaceResponse(ctx, stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
 			OperationID:     "move",
 			ExpectedStoreID: store,
 			CandidateID:     &candidate,
@@ -78,7 +77,7 @@ func reloadDropAwaitRefusal(t *testing.T, root string, responses <-chan core.Rel
 func TestAReloadDroppedAtShutdownAnswersItsRequesterAtOnce(t *testing.T) {
 	root := t.TempDir()
 	commands := newCommandChannel(1)
-	responses, _ := reloadDropRequest(t, root, commands)
+	responses, _ := reloadDropRequest(t, context.Background(), root, commands)
 	var command CommandRequest
 	select {
 	case command = <-commands.receiver():
@@ -106,7 +105,7 @@ func TestAReloadDroppedAtShutdownAnswersItsRequesterAtOnce(t *testing.T) {
 func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testing.T) {
 	root := t.TempDir()
 	commands := newCommandChannel(1)
-	responses, _ := reloadDropRequest(t, root, commands)
+	responses, _ := reloadDropRequest(t, context.Background(), root, commands)
 	// Wait until the reload is queued, then end the ACP runtime's side
 	// without receiving it.
 	deadline := time.Now().Add(30 * time.Second)
@@ -126,4 +125,47 @@ func TestAReloadStillQueuedWhenTheRuntimeEndsAnswersItsRequesterAtOnce(t *testin
 	}
 	commands.closeReceiver()
 	reloadDropAwaitRefusal(t, root, responses)
+}
+
+// The requester's context can end while the reload is in flight; the reload
+// then stays the coordinator's, and its Git setup must go with the reload
+// when the coordinator drops it, not with the requester.
+func TestAReloadDroppedAfterItsRequesterGaveUpDiscardsItsGitSetup(t *testing.T) {
+	root := t.TempDir()
+	commands := newCommandChannel(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	responses, _ := reloadDropRequest(t, ctx, root, commands)
+	var command CommandRequest
+	select {
+	case command = <-commands.receiver():
+	case response := <-responses:
+		t.Fatalf("the reload was not sent: %#v", response.Body)
+	}
+	reload, ok := command.(CommandRequestReloadLaunchConfig)
+	if !ok {
+		t.Fatalf("reload expected, got %#v", command)
+	}
+	cancel()
+	select {
+	case response := <-responses:
+		failure, ok := response.Body.(core.RelayResponseBodyError)
+		if !ok || failure.Error.Message != "in-place harness restart aborted" {
+			t.Fatalf("expected the aborted restart: %#v", response.Body)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the requester did not return after its context ended")
+	}
+	if setups := reloadDropGitSetups(t, root); len(setups) != 1 {
+		t.Fatalf("the reload in flight lost its Git setup: %v", setups)
+	}
+	releaseSessionRestart(SessionRestartReloadLaunchConfig{
+		LaunchConfig: reload.LaunchConfig,
+		Leases:       reload.Leases,
+		OnRestart:    reload.OnRestart,
+		Resolved:     reload.Resolved,
+	})
+	if setups := reloadDropGitSetups(t, root); len(setups) != 0 {
+		t.Fatalf("the dropped reload's Git setup is left: %v", setups)
+	}
 }

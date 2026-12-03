@@ -568,14 +568,27 @@ func reloadResolutionRefused(message string) ReloadResolution {
 // calls discard, which closes it unanswered. Either way the requester
 // returns at once instead of waiting for its own context to end. Both are
 // idempotent, and nil-safe for a reload nobody waits for.
+//
+// action is the transition the reload carries, whose Git setup Rust's
+// TempDir drops with the reload on every path. The ack is the one owner that
+// every drop of the reload passes through, so it discards the action on
+// discard and on any answer but Started, even when the requester's own
+// context ended first. Discarding does nothing once the coordinator claimed
+// the setup.
 type reloadAck struct {
 	mu       sync.Mutex
 	resolved chan<- ReloadResolution
+	action   *committedReloadAction
 }
 
 // newReloadAck owns resolved, a channel with room for the one answer.
 func newReloadAck(resolved chan<- ReloadResolution) *reloadAck {
 	return &reloadAck{resolved: resolved}
+}
+
+// newReloadAckFor owns resolved and the Git setup of action as well.
+func newReloadAckFor(resolved chan<- ReloadResolution, action *committedReloadAction) *reloadAck {
+	return &reloadAck{resolved: resolved, action: action}
 }
 
 // take is the channel, once; nil after the first call.
@@ -590,6 +603,13 @@ func (a *reloadAck) take() chan<- ReloadResolution {
 	return resolved
 }
 
+// discardAction removes the Git setup of a reload that did not start.
+func (a *reloadAck) discardAction() {
+	if a != nil && a.action != nil {
+		a.action.discard()
+	}
+}
+
 // answer sends resolution without blocking, as sendResolution does, and
 // closes the channel: false when it was already answered or dropped, or
 // the requester left no room.
@@ -599,6 +619,10 @@ func (a *reloadAck) answer(resolution ReloadResolution) bool {
 		return false
 	}
 	defer close(resolved)
+	if resolution.Kind != ReloadResolutionStarted {
+		// Before the requester can see the answer.
+		a.discardAction()
+	}
 	select {
 	case resolved <- resolution:
 		return true
@@ -609,6 +633,7 @@ func (a *reloadAck) answer(resolution ReloadResolution) bool {
 
 // discard is Rust's drop of the unanswered sender: the channel closes.
 func (a *reloadAck) discard() {
+	a.discardAction()
 	if resolved := a.take(); resolved != nil {
 		close(resolved)
 	}
