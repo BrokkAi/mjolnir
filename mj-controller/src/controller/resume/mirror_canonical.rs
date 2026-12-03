@@ -48,7 +48,10 @@ pub fn prepare_mirror_canonical(
             streaming: true, ..
         } => true,
         TranscriptBody::Tool { call, .. } => {
-            matches!(call.raw_status(), Some("pending" | "in_progress"))
+            matches!(
+                call.raw_status().unwrap_or("pending"),
+                "pending" | "in_progress"
+            ) && call.terminal_ids().is_empty()
         }
         _ => false,
     });
