@@ -811,7 +811,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -849,7 +849,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -887,7 +887,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │                                                                │
   │☐ Include suspended sessions                                    │
   │                                                                │
@@ -911,7 +911,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │☐ Include suspended sessions                                    │
   │$50     ▁ ▁ ▁     ▂ ▅ ▄ ▃ ▁ ▁ ░     ▁ ▂ ▄ ░ ▆ ▃ ▂ ▁             │
   │    ────────────────────────────────────────────────            │
@@ -930,7 +930,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │                                                                │
   │☐ Include suspended sessions                                    │
   │                                                                │
@@ -958,11 +958,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
-=== Usage unresolved and retained provider labels (120x36) ===
+=== Usage unattributed and retained provider labels (120x36) ===
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -978,7 +978,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
-  │▸ Codex (resolving)       ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
+  │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ Unattributed profile    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞        ?  usage-billed                       │
   │▸ retired-account (uncon… ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞   $0.500  usage-billed                       │
   │                                                                                                                  │
@@ -996,11 +996,11 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
-=== Usage unresolved and retained providers (70x17) ===
+=== Usage unattributed and retained providers (70x17) ===
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │☐ Include suspended sessions                                    │
   │$50     ▁ ▁ ▁     ▂ ▅ ▄ ▃ ▁ ▁ ░     ▁ ▂ ▄ ░ ▆ ▃ ▂ ▁             │
   │    ────────────────────────────────────────────────            │
@@ -1019,7 +1019,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1057,7 +1057,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1095,7 +1095,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
+  │Provider All ▾                 Profile All ▾                                                                      │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1133,7 +1133,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │                                                                │
   │☐ Include suspended sessions                                    │
   │                                                                │
@@ -1157,7 +1157,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile All ▾                                                   │
+  │Provider All ▾                 Profile All ▾                    │
   │                                                                │
   │☐ Include suspended sessions                                    │
   │                                                                │
@@ -1177,20 +1177,20 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
-=== Usage profile dropdown (120x36) ===
+=== Usage provider dropdown (120x36) ===
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile All ▾                                                                                                     │
-  │        ╭Profile──────╮                                                                                           │
-  │☐ Includ│All          │sions                                                                                      │
-  │        │claude       │                                                                                           │
-  │$50     │claude-1     │                                                         ░░░                               │
-  │        │claude-idle  │                                                         ░░░ ▄▄▄                           │
-  │$25     │codex        │             ███ ▂▂▂                                 ▅▅▅ ░░░ ███                           │
-  │        │codex-1      │         ▂▂▂ ███ ███ ▆▆▆                         ▃▃▃ ███ ░░░ ███ ███ ▁▁▁                   │
-  │ $0     │codex-2      │         ███ ███ ███ ███ ▇▇▇ ▃▃▃ ░░░         ▅▅▅ ███ ███ ░░░ ███ ███ ███ ▆▆▆               │
-  │    ────╰─────────────╯─────────────────────────────────────────────────────────────────────────────              │
+  │Provider All ▾                 Profile All ▾                                                                      │
+  │         ╭Provider───╮                                                                                            │
+  │☐ Include│All        │ssions                                                                                      │
+  │         │Anthropic  │                                                                                            │
+  │$50      │OpenAI     │                                                          ░░░                               │
+  │         ╰───────────╯                                                          ░░░ ▄▄▄                           │
+  │$25                                 ███ ▂▂▂                                 ▅▅▅ ░░░ ███                           │
+  │                                ▂▂▂ ███ ███ ▆▆▆                         ▃▃▃ ███ ░░░ ███ ███ ▁▁▁                   │
+  │ $0         ▂▂▂ ▆▆▆ ▄▄▄         ███ ███ ███ ███ ▇▇▇ ▃▃▃ ░░░         ▅▅▅ ███ ███ ░░░ ███ ███ ███ ▆▆▆               │
+  │    ────────────────────────────────────────────────────────────────────────────────────────────────              │
   │    16  17  18  19  20  21  22  23  00  01  02  03  04  05  06  07  08  09  10  11  12  13  14  15                │
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
@@ -1215,11 +1215,49 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
+=== Usage profile dropdown (120x36) ===
+
+
+  ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
+  │Provider OpenAI ▾              Profile All ▾                                                                      │
+  │                                       ╭Profile╮                                                                  │
+  │☐ Include suspended sessions           │All    │                                                                  │
+  │                                       │codex  │                                                                  │
+  │$50                                    ╰───────╯                                ░░░                               │
+  │                                                                                ░░░ ▄▄▄                           │
+  │$25                                 ███ ▂▂▂                                 ▅▅▅ ░░░ ███                           │
+  │                                ▂▂▂ ███ ███ ▆▆▆                         ▃▃▃ ███ ░░░ ███ ███ ▁▁▁                   │
+  │ $0         ▂▂▂ ▆▆▆ ▄▄▄         ███ ███ ███ ███ ▇▇▇ ▃▃▃ ░░░         ▅▅▅ ███ ███ ░░░ ███ ███ ███ ▆▆▆               │
+  │    ────────────────────────────────────────────────────────────────────────────────────────────────              │
+  │    16  17  18  19  20  21  22  23  00  01  02  03  04  05  06  07  08  09  10  11  12  13  14  15                │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │Loading usage…                                                                                                    │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │                                                                                                                  │
+  │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all                                            │
+  │Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates                                 │
+  │  Refresh     Close                                                                                               │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
 === Usage Codex with session models (120x36) ===
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1257,7 +1295,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1295,7 +1333,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1333,7 +1371,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1371,7 +1409,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☐ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1409,7 +1447,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☒ Include suspended sessions                                                                                      │
   │                                                                                                                  │
@@ -1447,7 +1485,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ─────────────────────────────────────────────╮
-  │Profile codex ▾                                                 │
+  │Provider OpenAI ▾              Profile codex ▾                  │
   │☒ Include suspended sessions                                    │
   │$50     ▁ ▁ ▁     ▂ ▅ ▄ ▃ ▁ ▁ ░     ▁ ▂ ▄ ░ ▆ ▃ ▂ ▁             │
   │    ────────────────────────────────────────────────            │
@@ -1466,7 +1504,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
   ╭ × Usage Dashboard ───────────────────────────────────────────────────────────────────────────────────────────────╮
-  │Profile codex ▾                                                                                                   │
+  │Provider OpenAI ▾              Profile codex ▾                                                                    │
   │                                                                                                                  │
   │☒ Include suspended sessions                                                                                      │
   │                                                                                                                  │

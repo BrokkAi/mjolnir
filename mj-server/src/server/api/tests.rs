@@ -300,7 +300,7 @@ async fn usage_report_http_contract_preserves_filters_and_requires_authenticatio
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     for path in [
         "/api/v1/usage/report",
-        "/api/v1/usage/report?profile=account%2Bapi&hour_start_ms=7200000&include_suspended=true",
+        "/api/v1/usage/report?provider=OpenAI&profile=account%2Bapi&hour_start_ms=7200000&include_suspended=true",
         "/api/v1/usage/report?hour_start_ms=1&hour_starts_ms=7200001%2C0%2C7200001",
         "/api/v1/usage/report?hour_start_ms=7200000&hour_starts_ms=",
         // A client from before the hour graph still sends a period.
@@ -342,6 +342,7 @@ async fn usage_report_http_contract_preserves_filters_and_requires_authenticatio
         vec![
             mj_core::usage::SessionUsageQuery::default(),
             mj_core::usage::SessionUsageQuery {
+                provider: Some("OpenAI".into()),
                 profile: Some("account+api".into()),
                 hour_start_ms: Some(7_200_000),
                 include_suspended: true,

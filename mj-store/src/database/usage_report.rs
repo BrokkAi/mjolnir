@@ -17,27 +17,27 @@ const REPORT_TURNS_SQL: &str = "SELECT u.session_id, u.body, s.model, s.effort, 
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
-    AND json_extract(u.body, '$.completed_at_ms') <= ?2
-    AND (?3 IS NULL OR s.profile=?3)";
+    AND json_extract(u.body, '$.completed_at_ms') <= ?2";
 
 const REPORT_ACTIVE_SQL: &str = "SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
         AND s.command_id=json_extract(m.active_turn_json, '$.command_id')
     WHERE m.active_turn_json IS NOT NULL
-    AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1
-    AND (?2 IS NULL OR s.profile=?2)";
+    AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1";
 
 /// `models` is each profile's newest advertised model list, used to price
 /// model aliases.
 pub fn load_session_usage_report(
     query: &SessionUsageQuery,
     models: BTreeMap<String, Vec<mj_core::acp::SessionConfigChoice>>,
+    profile_providers: BTreeMap<String, String>,
 ) -> Result<SessionUsageReport> {
     load_with(
         &database_path(),
         query,
         chrono::Utc::now().timestamp_millis(),
         &model_catalog::ModelCatalogs(models),
+        profile_providers,
     )
 }
 
@@ -67,6 +67,7 @@ fn load_from(path: &Path, query: &SessionUsageQuery, now_ms: i64) -> Result<Sess
         query,
         now_ms,
         &model_catalog::ModelCatalogs::default(),
+        BTreeMap::new(),
     )
 }
 
@@ -91,6 +92,7 @@ fn load_with(
     query: &SessionUsageQuery,
     now_ms: i64,
     catalogs: &model_catalog::ModelCatalogs,
+    profile_providers: BTreeMap<String, String>,
 ) -> Result<SessionUsageReport> {
     let mut connection = open_reader(path)?;
     let tx = connection.transaction()?;
@@ -111,6 +113,7 @@ fn load_with(
     let mut report = SessionUsageReport {
         since_ms,
         until_ms,
+        profile_providers,
         ..Default::default()
     };
     let mut roots = tx.prepare("SELECT session_id, title, session_title_override, acp_session_title, last_profile, state
@@ -143,7 +146,8 @@ fn load_with(
         profiles.insert(profile?);
     }
     report.profiles = profiles.into_iter().collect();
-    let wanted = query.profile.as_deref();
+    let includes_profile =
+        |profile: Option<&str>| query.includes_profile(profile, &report.profile_providers);
     struct ReportEntry {
         estimate: SessionUsageEstimate,
         models: BTreeMap<Option<String>, ModelUsageEstimate>,
@@ -193,26 +197,24 @@ fn load_with(
     report.role_changes =
         super::role_changes::load_role_assignment_changes_tx(&tx, graph_start, now_ms)?;
     let mut turns = tx.prepare(REPORT_TURNS_SQL)?;
-    let rows = turns.query_map(params![since_ms.min(graph_start), now_ms, wanted], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            UsageSelection {
-                model: row.get(2)?,
-                effort: row.get(3)?,
-            },
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, Option<String>>(6)?,
-        ))
-    })?;
-    for row in rows {
-        let (member, body, selection, turn_profile, category, kind) = row?;
+    let mut rows = turns.query(params![since_ms.min(graph_start), now_ms])?;
+    while let Some(row) = rows.next()? {
+        let turn_profile: Option<String> = row.get(4)?;
+        if !includes_profile(turn_profile.as_deref()) {
+            continue;
+        }
+        let member: String = row.get(0)?;
         let Some(&index) = owners.get(&member) else {
             continue;
         };
+        let selection = UsageSelection {
+            model: row.get(2)?,
+            effort: row.get(3)?,
+        };
+        let category: Option<String> = row.get(5)?;
+        let kind: Option<String> = row.get(6)?;
         let entry = &mut entries[index];
-        let turn = deserialize_turn_outcome(&body)?;
+        let turn = deserialize_turn_outcome(row.get_ref(1)?.as_str()?)?;
         let in_rows = intervals
             .iter()
             .any(|&(start, end)| (start..=end).contains(&turn.completed_at_ms));
@@ -348,12 +350,14 @@ fn load_with(
     // A turn already running at the start of the window can still consume in it.
     let mut active = tx.prepare(REPORT_ACTIVE_SQL)?;
     let running = active
-        .query_map(params![until_ms, wanted], |row| {
+        .query_map([until_ms], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (member, turn_profile) in running.into_iter().filter(|_| !intervals.is_empty()) {
-        if let Some(&index) = owners.get(&member) {
+        if includes_profile(turn_profile.as_deref())
+            && let Some(&index) = owners.get(&member)
+        {
             entries[index].estimate.coverage.unfinished_turns += 1;
             profile_groups
                 .entry(turn_profile.clone())
@@ -368,9 +372,8 @@ fn load_with(
     report.hours = hours;
     for entry in entries {
         let mut estimate = entry.estimate;
-        // A profile selects its own parents and any parent whose tree ran a
-        // turn on it in the period; only that profile's turns are counted.
-        if wanted.is_some_and(|wanted| wanted != estimate.profile)
+        // Keep matching parents and any parent whose tree ran a matching turn.
+        if !includes_profile(Some(&estimate.profile))
             && estimate.coverage.recorded_turns == 0
             && estimate.coverage.unfinished_turns == 0
         {
@@ -480,9 +483,7 @@ mod tests {
         let read = || -> Result<(Vec<String>, i32)> {
             let mut statement = connection.prepare(REPORT_TURNS_SQL)?;
             let bodies = statement
-                .query_map(params![1_000, 2_000, Option::<String>::None], |row| {
-                    row.get::<_, String>(1)
-                })?
+                .query_map(params![1_000, 2_000], |row| row.get::<_, String>(1))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((bodies, statement.get_status(StatementStatus::VmStep)))
         };
@@ -491,9 +492,7 @@ mod tests {
         let read_active = || -> Result<(Vec<String>, i32)> {
             let mut statement = connection.prepare(REPORT_ACTIVE_SQL)?;
             let members = statement
-                .query_map(params![2_000, Option::<String>::None], |row| {
-                    row.get::<_, String>(0)
-                })?
+                .query_map([2_000], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((members, statement.get_status(StatementStatus::VmStep)))
         };
@@ -1043,6 +1042,33 @@ mod tests {
         assert_eq!(codex2.profile_usage, std::slice::from_ref(&codex2_usage));
         assert_eq!(codex.profile_usage, std::slice::from_ref(&codex_usage));
 
+        let on_provider = |profile: Option<&str>| {
+            load_with(
+                &path,
+                &SessionUsageQuery {
+                    provider: Some("OpenAI".into()),
+                    profile: profile.map(str::to_owned),
+                    include_suspended: true,
+                    ..Default::default()
+                },
+                now,
+                &model_catalog::ModelCatalogs::default(),
+                BTreeMap::from([
+                    ("codex".into(), "OpenAI".into()),
+                    ("codex2".into(), "OpenAI".into()),
+                    ("claude".into(), "Anthropic".into()),
+                ]),
+            )
+        };
+        let openai = on_provider(None)?;
+        assert_eq!(openai.sessions, hourly.sessions);
+        assert_eq!(openai.hours, hourly.hours);
+        assert_eq!(openai.profile_usage, hourly.profile_usage);
+        let openai_codex2 = on_provider(Some("codex2"))?;
+        assert_eq!(openai_codex2.sessions, codex2.sessions);
+        assert_eq!(openai_codex2.hours, codex2.hours);
+        assert!(on_provider(Some("claude"))?.sessions.is_empty());
+
         // The default span is the graph's 24 clock hours; its first hour
         // starts inclusively, and an older or later turn stays out.
         assert_eq!(hourly.since_ms, now - 23 * HOUR_MS);
@@ -1467,7 +1493,13 @@ mod tests {
         }
         drop(connection);
 
-        let report = load_with(&path, &SessionUsageQuery::default(), now, &catalogs)?;
+        let report = load_with(
+            &path,
+            &SessionUsageQuery::default(),
+            now,
+            &catalogs,
+            BTreeMap::new(),
+        )?;
         let [aliases, unresolved] = &report.sessions[..] else {
             panic!("expected two sessions: {:?}", report.sessions);
         };
@@ -1719,7 +1751,13 @@ mod tests {
                 {"value":"sonnet","name":"Sonnet 5.5","description":null}]))?,
         )]));
 
-        let report = load_with(&path, &SessionUsageQuery::default(), now, &catalogs)?;
+        let report = load_with(
+            &path,
+            &SessionUsageQuery::default(),
+            now,
+            &catalogs,
+            BTreeMap::new(),
+        )?;
         let [root] = &report.sessions[..] else {
             panic!("expected one root session: {:?}", report.sessions);
         };
