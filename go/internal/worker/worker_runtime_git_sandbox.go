@@ -673,6 +673,9 @@ func (g *claudeGrants) UnmarshalJSON(data []byte) error {
 			if trimmed := bytes.TrimSpace(entry); len(trimmed) == 0 || trimmed[0] != '"' {
 				return nil, fmt.Errorf("%s: invalid type: expected a string", name)
 			}
+			if err := core.SerdeStringLiteralError(entry); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
 			if err := json.Unmarshal(entry, &text); err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
@@ -715,9 +718,18 @@ func (g *claudeGrants) UnmarshalJSON(data []byte) error {
 	var grants claudeGrants
 	seen := map[string]bool{}
 	for decoder.More() {
+		keyStart := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err != nil {
 			return err
+		}
+		// serde decodes every member name, ignored ones included, to match
+		// it against the field names.
+		rawKey := trimmed[keyStart:decoder.InputOffset()]
+		if quote := bytes.IndexByte(rawKey, '"'); quote >= 0 {
+			if err := core.SerdeStringLiteralError(rawKey[quote:]); err != nil {
+				return err
+			}
 		}
 		key, _ := token.(string)
 		var raw json.RawMessage

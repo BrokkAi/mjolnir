@@ -556,6 +556,7 @@ func TestTheGrantRecordReadsWhatSerdeReads(t *testing.T) {
 		{`{"x":1e400,"allowWrite":["a"]}`, []string{"a"}, nil},
 		{`{"x":"\udc00","denyWrite":["d"]}`, nil, []string{"d"}},
 		{`{"AllowWrite":null,"allowWrite":[]}`, []string{}, nil},
+		{`{"allowWrite":["\ud83d\ude00"]}`, []string{"😀"}, nil},
 	} {
 		var grants claudeGrants
 		if err := json.Unmarshal([]byte(accepted.record), &grants); err != nil {
@@ -576,6 +577,11 @@ func TestTheGrantRecordReadsWhatSerdeReads(t *testing.T) {
 		`[null]`,
 		`[[],[],[]]`,
 		`"text"`,
+		`{"allowWrite":["\ud800"]}`,
+		`{"denyWrite":["\udc00"]}`,
+		`[["a\ud800\u0041"]]`,
+		`{"\udc00":1,"allowWrite":[]}`,
+		"{\"allowWrite\":[\"\xff\"]}",
 	} {
 		var grants claudeGrants
 		if err := json.Unmarshal([]byte(refused), &grants); err == nil {
