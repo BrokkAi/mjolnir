@@ -557,12 +557,7 @@ async fn run(
                                     return Ok(Completed::Unaccepted);
                                 }
                             }
-                            let _admission = if matches!(request.action, SubagentToolAction::SubscribeGithub { .. }) {
-                                let Ok(work) = mj_controller::upgrade::activity_unless_draining("GitHub subscription") else {
-                                    return Ok(Completed::Unaccepted);
-                                };
-                                Some(work)
-                            } else if matches!(
+                            let _admission = if matches!(
                                 request.action,
                                 SubagentToolAction::SendInput { .. }
                                     | SubagentToolAction::SendMessage { .. }
@@ -577,6 +572,8 @@ async fn run(
                                     | SubagentToolAction::CloseAgent { .. }
                                     // A temporary copy is safe to repeat after handoff.
                                     | SubagentToolAction::Fetch { .. }
+                                    // Hydration and registration are idempotent and safe to repeat after handoff.
+                                    | SubagentToolAction::SubscribeGithub { .. }
                             ) {
                                 None
                             } else {

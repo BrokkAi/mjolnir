@@ -165,6 +165,9 @@ pub async fn subscribe_session(
     let clear = blocking_db(move || database::load_session_clear_state(&id))
         .await?
         .context("session not found")?;
+    // Capture before hydration so comments or state changes arriving while
+    // the GitHub API call is in flight remain eligible on the next poll.
+    let requested_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
     let token = if session.no_github_credentials {
@@ -186,11 +189,10 @@ pub async fn subscribe_session(
         ),
         Err(error) => return Err(error),
     };
-    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let subscribed_at = if timestamp_millis(&now) < timestamp_millis(&item.created_at) {
+    let subscribed_at = if timestamp_millis(&requested_at) < timestamp_millis(&item.created_at) {
         item.created_at.clone()
     } else {
-        now
+        requested_at
     };
     let result = GithubSubscribeResult {
         owner: owner.clone(),
