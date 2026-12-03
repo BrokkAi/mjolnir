@@ -166,7 +166,7 @@ func claudeMCPDefinition(name string) any {
 			{Key: "prompt", Value: claudeMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "Wake prompt; required unless stop is true."})},
 			{Key: "reason", Value: claudeMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "Reason for waking; required unless stop is true."})},
 			{Key: "stop", Value: claudeMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: false}, member{Key: "description", Value: "Cancel the pending dynamic wakeup."})},
-			{Key: "noop", Value: claudeMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: false}, member{Key: "description", Value: "Mark the wakeup as a no-op."})},
+			{Key: "noop", Value: claudeMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: false}, member{Key: "description", Value: "Record whether the current loop check found no change to report (metadata only; the wakeup still fires)."})},
 		}
 		required = []any{}
 	default:

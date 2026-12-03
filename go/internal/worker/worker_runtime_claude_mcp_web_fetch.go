@@ -52,7 +52,11 @@ func claudeMCPEntities(text string) string {
 		}
 		out.WriteString(rest[:i])
 		rest = rest[i:]
-		if end := strings.IndexByte(rest, ';'); end >= 0 && end < 16 {
+		limit := min(16, len(rest))
+		for limit < len(rest) && !utf8.RuneStart(rest[limit]) {
+			limit--
+		}
+		if end := strings.IndexByte(rest[:limit], ';'); end >= 0 {
 			entity := rest[1:end]
 			decoded, ok := rune(0), false
 			switch entity {
@@ -132,6 +136,32 @@ func claudeMCPConvert(html string, markdown bool) string {
 	var links []string
 	pre := false
 	for rest != "" {
+		if skip != nil {
+			lower := claudeMCPASCIILower(rest)
+			closing := "</" + *skip
+			end := -1
+			for from := 0; ; {
+				found := strings.Index(lower[from:], closing)
+				if found < 0 {
+					break
+				}
+				at := from + found
+				after := lower[at+len(closing):]
+				trimmed := strings.TrimLeft(after, " \t\n\f\r")
+				if strings.HasPrefix(trimmed, ">") {
+					end = at + len(closing) + len(after) - len(trimmed) + 1
+					break
+				}
+				from = at + len(closing)
+			}
+			if end < 0 {
+				rest = ""
+			} else {
+				rest = rest[end:]
+			}
+			skip = nil
+			continue
+		}
 		if strings.HasPrefix(rest, "<!--") {
 			if n := strings.Index(rest, "-->"); n >= 0 {
 				rest = rest[n+3:]
@@ -153,12 +183,6 @@ func claudeMCPConvert(html string, markdown bool) string {
 				name = strings.TrimRight(fields[0], "/")
 			}
 			rest = rest[end+1:]
-			if skip != nil {
-				if closing && name == *skip {
-					skip = nil
-				}
-				continue
-			}
 			if slices.Contains([]string{"script", "style", "noscript", "template"}, name) &&
 				!closing && !strings.HasSuffix(strings.TrimRightFunc(tag, unicode.IsSpace), "/") {
 				hidden := name
@@ -336,26 +360,9 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 	defer response.Body.Close()
 	finalURL := response.Request.URL.String()
 	contentType := response.Header.Get("Content-Type")
-	const limit = 5 * 1024 * 1024
-	var body []byte
-	truncated := false
-	buffer := make([]byte, 32*1024)
-	for {
-		n, readErr := response.Body.Read(buffer)
-		if n > 0 {
-			available := limit - len(body)
-			body = append(body, buffer[:min(available, n)]...)
-			if n > available {
-				truncated = true
-				break
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return nil, readErr
-		}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
 	}
 	raw := strings.ToValidUTF8(string(body), "�")
 	leading := claudeMCPASCIILower(strings.TrimLeftFunc(raw, unicode.IsSpace))
@@ -390,6 +397,6 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 		{Key: "offset", Value: offset},
 		{Key: "next_offset", Value: nextOffset},
 		{Key: "total_chars", Value: total},
-		{Key: "truncated", Value: truncated || next < total},
+		{Key: "truncated", Value: next < total},
 	}, nil
 }

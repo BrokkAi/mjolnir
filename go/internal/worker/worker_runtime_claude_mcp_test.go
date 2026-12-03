@@ -101,6 +101,50 @@ func claudeMCPTestWaitGone(t *testing.T, guard *ClaudeMCPShutdownGuard, id strin
 	}
 }
 
+func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
+	root := t.TempDir()
+	controller := newClaudeMCPController(root, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	guard := &claudeMCPControllerGuard{controller: controller}
+	reconcile := func(harness core.HarnessKind, environment map[string]string) bool {
+		t.Helper()
+		active, err := controller.reconcile(harness, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return active
+	}
+	if reconcile(core.HarnessKindClaude, map[string]string{}) {
+		t.Fatal("Claude got the utility service")
+	}
+	if !reconcile(core.HarnessKindCodex, claudeMCPTestEnvironment()) {
+		t.Fatal("Codex got no utility service")
+	}
+	path := filepath.Join(root, ClaudeMCPSocket)
+	claudeMCPTestRPC(t, path, "monitor_list", map[string]any{})
+	if !reconcile(core.HarnessKindMuse, map[string]string{"MARKER": "updated"}) {
+		t.Fatal("Muse got no utility service")
+	}
+	controller.mu.Lock()
+	service := controller.service.service
+	controller.mu.Unlock()
+	if service.currentHarness() != core.HarnessKindMuse || service.environmentSnapshot()["MARKER"] != "updated" {
+		t.Fatal("the running service was not updated")
+	}
+	if reconcile(core.HarnessKindClaude, map[string]string{}) {
+		t.Fatal("Claude got the utility service")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the socket stayed: %v", err)
+	}
+	if !reconcile(core.HarnessKindCodex, claudeMCPTestEnvironment()) {
+		t.Fatal("Codex got no utility service")
+	}
+	guard.Shutdown()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the socket stayed: %v", err)
+	}
+}
+
 func TestClaudeMcpSocketTimersPersistenceAndMonitorPipes(t *testing.T) {
 	root := t.TempDir()
 	relay := claudeMCPTestRelay(t, root)
@@ -188,10 +232,66 @@ func TestCronCalendarRules(t *testing.T) {
 	if next, ok := schedule.nextFireAfter(at); !ok || next.Minute() != 10 {
 		t.Fatalf("%v", next)
 	}
+	stepped, err := claudeMCPParseSchedule("0 9 */2 * 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next, ok := stepped.nextFireAfter(at); !ok || next.Weekday() != time.Monday || next.Day()%2 != 1 {
+		t.Fatalf("%v", next)
+	}
 	for _, bad := range []string{"* * *", "*/0 * * * *", "60 * * * *", "* * 0 * *", "* * * * 8"} {
 		if _, err := claudeMCPParseSchedule(bad); err == nil {
 			t.Fatal(bad)
 		}
+	}
+}
+
+func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
+	root := t.TempDir()
+	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	defer guard.Shutdown()
+	result, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+		{Key: "description", Value: "escaped pipes"},
+		{Key: "command", Value: `python3 -c 'import os,time; os.setsid(); open("escaped.pid","w").write(str(os.getpid())); time.sleep(30)' & wait`},
+		{Key: "persistent", Value: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 0
+	for deadline := time.Now().Add(3 * time.Second); pid == 0; {
+		if text, err := os.ReadFile(filepath.Join(root, "escaped.pid")); err == nil {
+			if parsed, err := strconv.Atoi(string(text)); err == nil {
+				pid = parsed
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no escaped pid")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	id, _ := result.(jsonvalue.Object).Get("task_id")
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := claudeMCPMonitorStop(context.Background(), guard.service, id.(string))
+		stopped <- err
+	}()
+	var stopErr error
+	timedOut := false
+	select {
+	case stopErr = <-stopped:
+	case <-time.After(2 * time.Second):
+		timedOut = true
+	}
+	// The escaped session is intentionally outside the monitor's process
+	// group.
+	syscall.Kill(pid, syscall.SIGKILL)
+	if timedOut {
+		t.Fatal("monitor_stop waited on the escaped descendant's pipes")
+	}
+	if stopErr != nil {
+		t.Fatal(stopErr)
 	}
 }
 
@@ -267,7 +367,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 				if read, err := stream.Read(request); err != nil || read == 0 {
 					return fmt.Errorf("read request: %v", err)
 				}
-				body := "<html><script src='ignored' /><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad</script></html>"
+				body := "<html><script src='ignored' /><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after</p></html>"
 				reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 				if n == 0 {
 					reply = fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://%s/final\r\nContent-Length: 0\r\n\r\n", address)
@@ -303,7 +403,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 			t.Fatalf("%q lacks %q", text, wanted)
 		}
 	}
-	if strings.Contains(text.(string), "bad") {
+	if strings.Contains(text.(string), "bad") || strings.Contains(text.(string), "console.log") || !strings.Contains(text.(string), "after") {
 		t.Fatal(text)
 	}
 	if err := <-served; err != nil {

@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -95,21 +97,31 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 	child := exec.Command("sh", "-c", command)
 	child.Dir = s.cwd
 	child.Env = []string{}
-	for key, value := range s.environment {
+	for key, value := range s.environmentSnapshot() {
 		child.Env = append(child.Env, key+"="+value)
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := child.StdoutPipe()
+	// Pipes the worker owns: exec's own pipes close when the shell is
+	// reaped, which would drop what its descendants still write.
+	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		s.monitorsMu.Unlock()
 		return nil, err
 	}
-	stderr, err := child.StderrPipe()
+	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
+		stdout.Close()
+		stdoutWriter.Close()
 		s.monitorsMu.Unlock()
 		return nil, err
 	}
-	if err := child.Start(); err != nil {
+	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
+	err = child.Start()
+	stdoutWriter.Close()
+	stderrWriter.Close()
+	if err != nil {
+		stdout.Close()
+		stderr.Close()
 		s.monitorsMu.Unlock()
 		return nil, err
 	}
@@ -129,6 +141,16 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 	s.monitorsMu.Unlock()
 	go func() {
 		defer close(done)
+		// abort ends both readers at once, as aborting Rust's tasks drops
+		// the pipes they read.
+		var abortOnce sync.Once
+		abort := func() {
+			abortOnce.Do(func() {
+				stdout.Close()
+				stderr.Close()
+			})
+		}
+		defer abort()
 		output := make(chan struct{})
 		go func() {
 			defer close(output)
@@ -139,10 +161,14 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 				for {
 					n, err := stdout.Read(buffer)
 					if n > 0 {
-						chunks <- slices.Clone(buffer[:n])
+						select {
+						case chunks <- slices.Clone(buffer[:n]):
+						case <-ctx.Done():
+							return
+						}
 					}
 					if err != nil {
-						if !errors.Is(err, io.EOF) {
+						if !errors.Is(err, io.EOF) && ctx.Err() == nil {
 							slog.Warn("monitor stdout failed", "error", err)
 						}
 						return
@@ -155,6 +181,8 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			for {
 				flush, end := false, false
 				select {
+				case <-ctx.Done():
+					return
 				case chunk, ok := <-chunks:
 					if ok {
 						batch = append(batch, chunk...)
@@ -164,8 +192,11 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 				case <-tick.C:
 					flush = true
 				}
+				if ctx.Err() != nil {
+					return
+				}
 				if len(batch) > 0 && (end || len(batch) >= 16384 || flush) {
-					s.deliverWake(taskID, fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, strings.ToValidUTF8(string(batch), "�")))
+					s.deliverWake(taskID, fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, strings.ToValidUTF8(string(batch), "\uFFFD")))
 					events.Add(1)
 					batch = nil
 				}
@@ -178,7 +209,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		go func() {
 			var tail []byte
 			buffer := make([]byte, 4096)
-			for {
+			for ctx.Err() == nil {
 				n, err := stderr.Read(buffer)
 				if n > 0 {
 					tail = append(tail, buffer[:n]...)
@@ -187,7 +218,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 					}
 				}
 				if err != nil {
-					if !errors.Is(err, io.EOF) {
+					if !errors.Is(err, io.EOF) && ctx.Err() == nil {
 						slog.Warn("monitor stderr failed", "error", err)
 					}
 					break
@@ -220,8 +251,31 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		}
 		// The shell may exit before descendants close inherited pipes.
 		claudeMCPKill(pgid, syscall.SIGKILL)
-		<-output
-		tail := <-tails
+		// Escaped descendants can retain pipes after the owned group
+		// exits. Bound only this final drain; cancellation always remains
+		// responsive.
+		var tail []byte
+		drained := func() bool {
+			drain := time.NewTimer(time.Second)
+			defer drain.Stop()
+			for output != nil || tails != nil {
+				select {
+				case <-ctx.Done():
+					return false
+				case <-drain.C:
+					return false
+				case <-output:
+					output = nil
+				case tail = <-tails:
+					tails = nil
+				}
+			}
+			return true
+		}()
+		if !drained {
+			abort()
+			tail = nil
+		}
 		s.monitorsMu.Lock()
 		delete(s.monitors, taskID)
 		s.monitorsMu.Unlock()
@@ -236,7 +290,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			}
 			detail := ""
 			if waitErr != nil {
-				detail = "\n" + strings.ToValidUTF8(string(tail), "�")
+				detail = "\n" + strings.ToValidUTF8(string(tail), "\uFFFD")
 			}
 			s.deliverWake(taskID, fmt.Sprintf("[mj-claude monitor %s] %s%s", taskID, status, detail))
 		}

@@ -168,7 +168,7 @@ type runningHarness struct {
 	commands            *commandChannel
 	reviewer            *reviewCapture
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	subagents           *SubagentEndpoint
 	// harnessGC aborts the managed harness garbage collector; nil when none
 	// runs.
@@ -356,7 +356,7 @@ type preparedAcpSetup struct {
 	reviewer            *reviewCapture
 	subagents           *SubagentEndpoint
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	acpSpec             LaunchSpec
 	shellCleanup        *sync.WaitGroup
 	managedCacheRoot    *string
@@ -374,7 +374,7 @@ type startedBridgeTasks struct {
 	commands            *commandChannel
 	reviewer            *reviewCapture
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	subagents           *SubagentEndpoint
 	shellCleanup        *sync.WaitGroup
 }
@@ -460,13 +460,12 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		AdditionalDirectories: reviewerWorkspaceDirectories(&config),
 		PrimaryRelay:          relay,
 	}
-	var claudeMCPGuard *ClaudeMCPShutdownGuard
-	if !core.ClaudeMcpCapabilitiesForHarness(config.Harness).IsEmpty() {
-		claudeMCPGuard, err = startClaudeMCPService(root, config.Cwd, setup.sessionEnvironment, config.Harness, relay, setup.dispatchWake)
-		if err != nil {
-			return nil, err
-		}
+	controller := newClaudeMCPController(root, config.Cwd, relay, setup.dispatchWake)
+	claudeMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment)
+	if err != nil {
+		return nil, err
 	}
+	claudeMCPGuard := &claudeMCPControllerGuard{controller: controller}
 	// The guard stops the shared owner unless the setup is handed on, as
 	// Rust drops it with the setup.
 	subagentGuard := &sharedSubagentsShutdownGuard{owner: setup.sharedSubagents}
@@ -534,6 +533,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	})
 	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
 	terminalOwner := weak.Make(relay)
+	var claudeSocket *ClaudeMcpSocket
+	if claudeMCPActive {
+		claudeSocket = launchClaudeMcpSocket(root, config.Harness, setup.profileRegistration)
+	}
 	acpSpec := LaunchSpec{
 		OperatorAway:  operatorAway,
 		LoginIdentity: loginIdentity,
@@ -554,7 +557,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		SubagentPolicy:        launchSubagentPolicy(&config),
 		ManagedSubagent:       setup.managedSubagent,
 		InstructionRole:       core.InstructionRoleFromLaunch(&config),
-		ClaudeMCPSocket:       launchClaudeMcpSocket(root, config.Harness, setup.profileRegistration),
+		ClaudeMCPSocket:       claudeSocket,
 		SubagentMCPSocket:     launchSubagentMcpSocket(root, &config, setup.subagentRole, setup.profileRegistration),
 		ProjectMemory:         config.ProjectMemory,
 		ResumeSession:         setup.resumeSession,
@@ -730,6 +733,9 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	})
 	if err != nil {
 		return nil, err
+	}
+	if setup.claudeMCPGuard != nil && monitors != nil {
+		monitors.claudeMCP = setup.claudeMCPGuard.controller
 	}
 	// The bridge and its coordinator outlive the preparation that started
 	// them, so neither runs under the preparation's token.
@@ -4494,7 +4500,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
-		ClaudeMCPSocket: launchClaudeMcpSocket(relayRoot, launchConfig.Harness, environment.profileRegistration),
+		// The coordinator reconciles the service at committed reload
+		// admission.
+		ClaudeMCPSocket: nil,
 		SubagentMCPSocket: launchSubagentMcpSocket(relayRoot, &launchConfig, environment.subagentRole,
 			environment.profileRegistration),
 		ManagedSubagent:       environment.managedSubagent,

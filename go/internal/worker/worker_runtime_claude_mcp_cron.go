@@ -101,7 +101,7 @@ func claudeMCPParseSchedule(text string) (*claudeMCPSchedule, error) {
 		}
 		fields = append(fields, values)
 	}
-	return &claudeMCPSchedule{fields: fields, domAny: parts[2] == "*", dowAny: parts[4] == "*"}, nil
+	return &claudeMCPSchedule{fields: fields, domAny: strings.HasPrefix(parts[2], "*"), dowAny: strings.HasPrefix(parts[4], "*")}, nil
 }
 
 // claudeMCPLocalEarliest is chrono's `Local.from_local_datetime(..).earliest()`:
@@ -133,14 +133,9 @@ func (s *claudeMCPSchedule) nextFireAfter(after time.Time) (time.Time, bool) {
 		dom := slices.Contains(s.fields[2], date.Day())
 		dow := slices.Contains(s.fields[4], int(date.Weekday()))
 		var day bool
-		switch {
-		case s.domAny && s.dowAny:
-			day = true
-		case s.domAny:
-			day = dow
-		case s.dowAny:
-			day = dom
-		default:
+		if s.domAny || s.dowAny {
+			day = dom && dow
+		} else {
 			day = dom || dow
 		}
 		if slices.Contains(s.fields[3], int(date.Month())) && day {
@@ -276,7 +271,8 @@ func claudeMCPCronArm(s *claudeMCPService, job *claudeMCPJob) {
 				now := time.Now().UnixMilli()
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
 				if !expired {
-					s.deliverWake(job.ID, fmt.Sprintf("[mj-claude cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt))
+					s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
+						fmt.Sprintf("[mj-claude cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt))
 				}
 				var next time.Time
 				hasNext := false

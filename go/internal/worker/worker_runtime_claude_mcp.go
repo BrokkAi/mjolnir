@@ -109,9 +109,13 @@ func (t *claudeMCPTask) finished() bool {
 }
 
 type claudeMCPService struct {
-	root        string
-	cwd         string
+	root string
+	cwd  string
+	// runtimeMu guards environment and harness, which a committed reload
+	// updates.
+	runtimeMu   sync.Mutex
 	environment map[string]string
+	harness     core.HarnessKind
 	relay       *RelayCell
 	dispatch    *dispatchWakeChannel
 	ctx         context.Context
@@ -127,8 +131,23 @@ type claudeMCPService struct {
 	cronTasks  []context.CancelFunc
 }
 
+func (s *claudeMCPService) environmentSnapshot() map[string]string {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	return maps.Clone(s.environment)
+}
+
+func (s *claudeMCPService) currentHarness() core.HarnessKind {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	return s.harness
+}
+
 func (s *claudeMCPService) deliverWake(key, text string) {
-	key = key + "-" + claudeMCPID()
+	s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
+}
+
+func (s *claudeMCPService) deliverWakeWithKey(key, text string) {
 	guard := s.relay.Lock()
 	err := guard.DeliverAgentWake(core.ClaudeMCPServer, key, text)
 	guard.Unlock()
@@ -235,6 +254,61 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 	}, nil
 }
 
+// ClaudeMCPController owns whether the utility service runs: a committed
+// reload reconciles it with the new harness and session environment.
+type ClaudeMCPController struct {
+	root     string
+	cwd      string
+	relay    *RelayCell
+	dispatch *dispatchWakeChannel
+	mu       sync.Mutex
+	service  *ClaudeMCPShutdownGuard
+}
+
+func newClaudeMCPController(root, cwd string, relay *RelayCell, dispatch *dispatchWakeChannel) *ClaudeMCPController {
+	return &ClaudeMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
+}
+
+// reconcile starts, updates or stops the service for harness; it reports
+// whether the service runs.
+func (c *ClaudeMCPController) reconcile(harness core.HarnessKind, environment map[string]string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if core.ClaudeMcpCapabilitiesForHarness(harness).IsEmpty() {
+		c.service.Shutdown()
+		c.service = nil
+		return false, nil
+	}
+	if c.service != nil {
+		c.service.updateRuntime(harness, environment)
+		return true, nil
+	}
+	service, err := startClaudeMCPService(c.root, c.cwd, environment, harness, c.relay, c.dispatch)
+	if err != nil {
+		return false, err
+	}
+	c.service = service
+	return true, nil
+}
+
+// claudeMCPControllerGuard stops the controller's service when shut down
+// (Rust: Drop of ClaudeMcpControllerGuard).
+type claudeMCPControllerGuard struct {
+	controller *ClaudeMCPController
+}
+
+// Shutdown stops the service the controller runs. A nil guard does nothing.
+func (g *claudeMCPControllerGuard) Shutdown() {
+	if g == nil {
+		return
+	}
+	g.controller.mu.Lock()
+	service := g.controller.service
+	g.controller.service = nil
+	g.controller.mu.Unlock()
+	service.Shutdown()
+}
+
 // ClaudeMCPShutdownGuard owns the utility service; Shutdown (Rust: Drop)
 // stops it and removes its socket.
 type ClaudeMCPShutdownGuard struct {
@@ -243,6 +317,13 @@ type ClaudeMCPShutdownGuard struct {
 	stopped  chan struct{}
 	path     string
 	once     sync.Once
+}
+
+func (g *ClaudeMCPShutdownGuard) updateRuntime(harness core.HarnessKind, environment map[string]string) {
+	g.service.runtimeMu.Lock()
+	defer g.service.runtimeMu.Unlock()
+	g.service.environment = maps.Clone(environment)
+	g.service.harness = harness
 }
 
 // Shutdown stops the service, its monitors' process groups, its timers and
@@ -299,6 +380,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 		root:        workerRoot,
 		cwd:         cwd,
 		environment: maps.Clone(environment),
+		harness:     harness,
 		relay:       relay,
 		dispatch:    dispatchWake,
 		ctx:         ctx,
@@ -325,7 +407,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
-				if err := serveClaudeMCPClient(ctx, service, harness, stream); err != nil {
+				if err := serveClaudeMCPClient(ctx, service, stream); err != nil {
 					slog.Warn("utility RPC failed", "error", err)
 				}
 			}()
@@ -336,7 +418,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 
 // serveClaudeMCPClient answers one JSON-line request. The service's
 // cancellation drops the connection, as aborting Rust's client task does.
-func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, harness core.HarnessKind, stream *net.UnixConn) error {
+func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, stream *net.UnixConn) error {
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
@@ -349,7 +431,7 @@ func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, harnes
 		return err
 	}
 	var result any
-	if core.ClaudeMcpCapabilitiesForHarness(harness).SupportsTool(request.Tool) {
+	if core.ClaudeMcpCapabilitiesForHarness(service.currentHarness()).SupportsTool(request.Tool) {
 		result, err = service.call(ctx, request)
 	} else {
 		err = errors.New("tool is not enabled for this harness")
