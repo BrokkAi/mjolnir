@@ -8,6 +8,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -2147,7 +2148,9 @@ for line in sys.stdin:
 	nextLaunch.Cwd = temp
 	nextLaunch.Harness = core.HarnessKindClaude
 	nextCommand := "python3"
-	nextArgs := []string{"-u", "-c", bridgeScript("ses-reloaded")}
+	nextArgs := []string{"-u", "-c",
+		"from pathlib import Path\nPath('replacement-spawned').touch()\n" + bridgeScript("ses-reloaded")}
+	spawned := filepath.Join(temp, "replacement-spawned")
 	nextSupervisor := AcpSupervisorSpecFrom(&nextLaunch)
 	nextSupervisor.Command = nextCommand
 	nextSupervisor.Args = slices.Clone(nextArgs)
@@ -2159,8 +2162,43 @@ for line in sys.stdin:
 		LaunchConfig:          &nextLaunch,
 		AdditionalDirectories: []string{},
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: nextSupervisor},
-		Resolved:              resolution,
+		OnRestart: &HarnessReloadTransition{
+			harness:                      core.HarnessKindClaude,
+			claudeLoginPath:              nil,
+			boundaryMailboxHookAvailable: false,
+			mailboxDeliveryMode:          nil,
+			credentials:                  credentialEndpointResult{err: errors.New("fixture has no credentials")},
+			sharedCredentials:            newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}),
+		},
+		Resolved: resolution,
 	}
+
+	var applied chan<- error
+	for applied == nil {
+		event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
+		if closed || timedOut {
+			t.Fatal("no restart before the replacement")
+		}
+		switch event := event.(type) {
+		case core.RuntimeEventHarnessRestarting:
+			if reload, ok := event.Reload.(*HarnessReload); ok && reload != nil {
+				_, ack, taken := reload.take()
+				if !taken {
+					t.Fatal("the reload was already taken")
+				}
+				applied = ack
+			}
+		case core.RuntimeEventSessionStarted:
+			t.Fatal("replacement opened before the restart barrier")
+		}
+	}
+	if event, closed, timedOut := acpTestsNext(events, runtime, 100*time.Millisecond); !timedOut {
+		t.Fatalf("replacement must not emit bridge events while the restart barrier is held: %#v (closed %v)", event, closed)
+	}
+	if _, err := os.Stat(spawned); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement process started before the barrier: %v", err)
+	}
+	applied <- nil
 
 	if err := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve"); err != nil {
 		t.Fatalf("replacement bridge should open cleanly: %v", err)
@@ -2173,18 +2211,20 @@ for line in sys.stdin:
 	if !strings.Contains(string(writtenSpec), "ses-reloaded") {
 		t.Fatalf("expected updated supervisor spec on disk, got: %s", writtenSpec)
 	}
-	// Rust's current-thread runtime has emitted the replacement's session
-	// events by the time the test reads them; here they are awaited.
-	sawReloaded := false
-	for !sawReloaded {
-		event, closed, timedOut := acpTestsNext(events, runtime, 10*time.Second)
+	for {
+		event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
 		if closed || timedOut {
+			t.Fatal("the replacement bridge did not open")
+		}
+		if started, ok := event.(core.RuntimeEventSessionStarted); ok {
+			if started.NativeSessionID != "ses-reloaded" {
+				t.Fatalf("native session %q", started.NativeSessionID)
+			}
 			break
 		}
-		sawReloaded = strings.Contains(fmt.Sprintf("%#v", event), "ses-reloaded")
 	}
-	if !sawReloaded {
-		t.Fatal("replacement bridge should have opened with the new command/args (ses-reloaded)")
+	if _, err := os.Stat(spawned); err != nil {
+		t.Fatal(err)
 	}
 	runtime.abort()
 	runtime.waitBriefly(10 * time.Second)

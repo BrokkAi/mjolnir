@@ -119,7 +119,6 @@ pub(crate) async fn play_until_loaded<T: Send + 'static>(
             _ = frames.tick() => {
                 screen
                     .terminal
-                    .terminal
                     .draw(|frame| playback.render(frame))
                     .context("draw the startup splash")?;
             }

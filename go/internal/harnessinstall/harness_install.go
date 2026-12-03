@@ -26,7 +26,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,18 +44,17 @@ const (
 	installLockTimeout = 15 * time.Minute
 	// Bounds a harness command that hangs, including version probes; a slow
 	// container start must not fail preparation, and the user can cancel it.
-	harnessCommandTimeout     = 10 * time.Minute
-	managedInstallTimeout     = 15 * time.Minute
-	defaultNodeDistURL        = "https://nodejs.org/dist"
-	artifactDownloadTimeout   = 10 * time.Minute
-	maxArtifactBytes          = 512 * 1024 * 1024
-	maxArtifactRedirects      = 10
-	harnessInstallUserAgent   = "mj/" + core.PackageVersion
-	artifactConnectTimeout    = 30 * time.Second
-	lockFilePollInterval      = 25 * time.Millisecond
-	managedGCInterval         = 30 * time.Second
-	extractChunkBytes         = 1 << 20
-	installedNodeMinimumMajor = 22
+	harnessCommandTimeout   = 10 * time.Minute
+	managedInstallTimeout   = 15 * time.Minute
+	defaultNodeDistURL      = "https://nodejs.org/dist"
+	artifactDownloadTimeout = 10 * time.Minute
+	maxArtifactBytes        = 512 * 1024 * 1024
+	maxArtifactRedirects    = 10
+	harnessInstallUserAgent = "mj/" + core.PackageVersion
+	artifactConnectTimeout  = 30 * time.Second
+	lockFilePollInterval    = 25 * time.Millisecond
+	managedGCInterval       = 30 * time.Second
+	extractChunkBytes       = 1 << 20
 )
 
 var (
@@ -1702,7 +1700,17 @@ func harnessOSName() string {
 // launch. A nil runtime means the system runtime was retained; otherwise it
 // names the managed installation.
 func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*ManagedNodeRuntime, error) {
-	if systemNodeIsCompatible(ctx, environment) {
+	return ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+}
+
+// EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
+// may be higher than the default.
+func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
+	return ensureNodeRuntimeWithMinimum(ctx, environment, core.HarnessNodeMinimumVersion(harness))
+}
+
+func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]string, minimumVersion string) (*ManagedNodeRuntime, error) {
+	if systemNodeIsCompatible(ctx, environment, minimumVersion) {
 		return nil, nil
 	}
 	root, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
@@ -1719,7 +1727,7 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // ensureNodeRuntimeFromMetadata is Rust's test-only
 // ensure_node_runtime_from_metadata.
 func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
-	if systemNodeIsCompatible(ctx, environment) {
+	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
 		return nil, nil
 	}
 	return installManagedNode(ctx, root, environment, metadata)
@@ -1951,12 +1959,12 @@ func ensureNodeArtifactPlatform(platform any) error {
 		return nil
 	}
 	if info, err := os.Stat(interpreter); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter %s is missing. Install Node.js 22 or newer with npm and npx on the target PATH", interpreter)
+		return fmt.Errorf("Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter %s is missing. Install a supported Node.js with npm and npx on the target PATH", interpreter)
 	}
 	return nil
 }
 
-func systemNodeIsCompatible(ctx context.Context, environment map[string]string) bool {
+func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
 	path, hasPath := environment["PATH"]
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
@@ -1967,7 +1975,7 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string) 
 		return false
 	}
 	success := output.Status != nil && output.Status.Success()
-	if !success || !nodeVersionIsSupported(strings.TrimSpace(strings.ToValidUTF8(string(output.Stdout), "�"))) {
+	if !success || !core.NodeVersionIsAtLeast(strings.TrimSpace(strings.ToValidUTF8(string(output.Stdout), "�")), minimumVersion) {
 		if !success {
 			slog.Warn("system Node.js exists but its version probe exited unsuccessfully; using Mjolnir's managed runtime", "status", harnessExitStatus(output.Status))
 		}
@@ -2021,7 +2029,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 	if output.Status == nil || !output.Status.Success() {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node --version exited with %s", harnessExitStatus(output.Status))}, nil
 	}
-	if !nodeVersionIsSupported(version) {
+	if !core.NodeVersionIsAtLeast(version, core.NodeMinimumVersion) {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node reports unsupported version %s", debugString(version))}, nil
 	}
 	for _, name := range []string{"npm", "npx"} {
@@ -2091,16 +2099,6 @@ func boundedEnvOutput(ctx context.Context, program string, args []string, enviro
 		return nil, fmt.Errorf("probe Node.js runtime: %w", err)
 	}
 	return &output, nil
-}
-
-func nodeVersionIsSupported(version string) bool {
-	rest, ok := strings.CutPrefix(version, "v")
-	if !ok {
-		return false
-	}
-	major, _, _ := strings.Cut(rest, ".")
-	value, err := strconv.ParseUint(major, 10, 64)
-	return err == nil && value >= installedNodeMinimumMajor
 }
 
 func prependPath(environment map[string]string, bin string) error {

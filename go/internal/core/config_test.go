@@ -2586,6 +2586,19 @@ func TestProfileCannotOverrideItsIsolatedHome(t *testing.T) {
 	configTestContains(t, configTestValidateError(t, config), "must use `home`")
 }
 
+func TestDshProfileCannotRedirectTheNativeRuntimeHome(t *testing.T) {
+	profile := NewHarnessProfile(HarnessKindDsh, "/home/test/.dsh")
+	profile.Environment = EnvironmentFromMap(map[string]string{"DSH_ACP_DSH_HOME": "/shared-and-racy"})
+	err := profile.validate("dsh")
+	if err == nil {
+		t.Fatal("a DSH profile redirected the native runtime home")
+	}
+	if message := err.Error(); !strings.Contains(message, "must not set DSH_ACP_DSH_HOME") ||
+		!strings.Contains(message, "native DSH state lives under the profile home") {
+		t.Fatal(message)
+	}
+}
+
 // Hard-won: 02e00ba4: named instances collided on the default viewer port and API commands stopped
 func TestNamedInstancesDefaultToTheirOwnStableViewerPort(t *testing.T) {
 	if got := DefaultPhoneBindFor(nil); got != "127.0.0.1:3765" {

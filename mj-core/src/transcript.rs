@@ -1176,6 +1176,14 @@ pub fn sanitize_terminal_text(text: &str) -> String {
     sanitized
 }
 
+/// Sanitizes terminal text for a single-line display.
+pub fn sanitize_terminal_line(text: &str) -> String {
+    sanitize_terminal_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Consume one escape sequence's body, after its introducing ESC. Returns
 /// whether the body ended at another ESC, which introduces the next sequence.
 ///
@@ -1392,6 +1400,19 @@ pub struct PlanLine {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn terminal_line_sanitizes_controls_and_preserves_error_details() {
+        assert_eq!(
+            sanitize_terminal_line("  A\x1b[31mred\x1b[0m\u{85}\nB\r\nC\rD\t E  "),
+            "Ared B C D E"
+        );
+        let xpc = "Error: interrupted: \"XPC connection error: Connection invalid\"\nEnsure container system service has been started with `container system start`.";
+        assert_eq!(
+            sanitize_terminal_line(xpc),
+            "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
+        );
+    }
 
     fn text_chunk(text: &str, message_id: Option<&str>) -> serde_json::Value {
         match message_id {

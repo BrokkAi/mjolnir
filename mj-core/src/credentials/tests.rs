@@ -1219,6 +1219,7 @@ fn delivery_registration_consumes_a_matching_held_login_in_either_order() {
         profile_id: "helper".into(),
         harness: HarnessKind::Claude,
         profile_home: "profile".into(),
+        skill_sources: crate::skills::SkillSources::for_home("profile"),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,

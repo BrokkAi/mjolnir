@@ -1672,10 +1672,14 @@ fn render_empty_transcript(
             Line::default(),
         ];
         lines.extend(
-            failure
-                .unwrap_or_default()
+            mj_core::transcript::sanitize_terminal_text(&failure.unwrap_or_default())
                 .lines()
-                .map(|line| Line::styled(line.to_owned(), theme::muted())),
+                .map(|line| {
+                    Line::styled(
+                        mj_core::transcript::sanitize_terminal_line(line),
+                        theme::muted(),
+                    )
+                }),
         );
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
         return Some(body);
@@ -2020,7 +2024,9 @@ fn render_transition_surface(
     } else if failed {
         format!(
             "Operation failed: {}",
-            session.last_error.as_deref().unwrap_or("recovery required")
+            mj_core::transcript::sanitize_terminal_line(
+                session.last_error.as_deref().unwrap_or("recovery required")
+            )
         )
     } else if operation.is_some() {
         "This operation is at its commit boundary.".to_owned()
@@ -2224,6 +2230,35 @@ mod tests {
             .find(|(index, _, text)| *index == direct_command_index && text == "ctrl+alt+p palette")
             .expect("direct palette footer is connected to the host command list");
         assert_eq!(direct_area.0, direct_command_index);
+    }
+
+    #[test]
+    fn failed_transcript_sanitizes_multiline_error_cells() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_empty_transcript(
+                    frame,
+                    frame.area(),
+                    EmptyConversation::Failed,
+                    spinner::SpinnerStyle::default(),
+                    Some("target\n\x1b[31mfailed\x1b[0m\twith\rreason".into()),
+                    0,
+                    false,
+                    false,
+                );
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("failed with"), "{text}");
+        assert!(text.contains("reason"), "{text}");
+        assert!(!text.chars().any(char::is_control));
     }
 
     /// Launch campaign finding A-13: in an empty pane the "Pin selected

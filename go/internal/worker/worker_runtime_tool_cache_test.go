@@ -424,3 +424,16 @@ func toolCacheFixture(root, modules string) error {
 	}
 	return os.Symlink(modules, filepath.Join(root, "node_modules"))
 }
+
+// Hard-won: #1589: the stable mbx launcher directory leaked into Bazel action keys.
+func TestBazelPathRemovesMbxLaunchers(t *testing.T) {
+	command := exec.Command("/bin/sh", "-c", bazelPathScript()+`printf '%s' "$PATH"`)
+	command.Env = []string{"PATH=/stable/bin:/usr/bin", "MJ_MBX_BIN=/stable/bin"}
+	output, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(output) != "/usr/bin" {
+		t.Fatalf("PATH %q", output)
+	}
+}

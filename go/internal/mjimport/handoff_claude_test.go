@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,14 +99,14 @@ func claudeToolExchange(id string) []toolEvent {
 
 func nativePriorForEvents(t *testing.T, canonical *core.CanonicalSessionSnapshot, preceding, following []toolEvent) *PriorCompaction {
 	t.Helper()
-	scanner := newClaudeCompactionScanner(context.Background())
-	scanner.events = append(scanner.events, preceding...)
-	scanner.compactions = append(scanner.compactions, nativeCompaction{
+	parsed := &claudeTranscript{}
+	parsed.events = append(parsed.events, preceding...)
+	parsed.compactions = append(parsed.compactions, nativeCompaction{
 		summary:     "prior state",
-		beforeEvent: len(scanner.events),
+		beforeEvent: len(parsed.events),
 	})
-	scanner.events = append(scanner.events, following...)
-	prior, err := priorCompactionFromTranscript(scanner, canonical)
+	parsed.events = append(parsed.events, following...)
+	prior, err := priorCompactionFromTranscript(context.Background(), parsed, canonical)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +127,11 @@ func TestNativeParserKeepsCompletePairsAndTextBlockSummary(t *testing.T) {
 		`{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-01T00:04:00Z"}`,
 		`{"type":"user","timestamp":"2026-01-01T00:04:01Z","message":{"content":"more work"}}`,
 	)
-	parsed := newClaudeCompactionScanner(context.Background())
-	if _, err := parsed.Write([]byte(body)); err != nil {
-		t.Fatal(err)
-	}
-	if err := parsed.finish(); err != nil {
+	parsed, err := scanTranscript(context.Background(), func(writer io.Writer) error {
+		_, err := writer.Write([]byte(body))
+		return err
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(parsed.compactions) != 2 {

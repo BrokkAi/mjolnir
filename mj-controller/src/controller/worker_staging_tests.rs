@@ -1071,7 +1071,12 @@ fn a_rotated_login_reaches_the_staged_home_of_a_session_on_this_machine() {
         // OpenCode's logins live in its database: the sync pushes its export
         // into the staged home, and never copies a session's back.
         if kind.keeps_logins_in_database() {
-            stage_profile(&profile, &launch.harness_home).unwrap();
+            stage_profile(
+                &profile,
+                &mj_core::skills::SkillSources::for_home(&profile.home),
+                &launch.harness_home,
+            )
+            .unwrap();
             write_opencode_database(&database, "sk-generation-2");
             let export = crate::opencode_logins::profile_logins(&profile)
                 .unwrap()
@@ -1091,7 +1096,12 @@ fn a_rotated_login_reaches_the_staged_home_of_a_session_on_this_machine() {
             assert!(!canonical.exists(), "the profile home holds no copy");
             continue;
         }
-        stage_profile(&profile, &launch.harness_home).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            &launch.harness_home,
+        )
+        .unwrap();
         // #1490: a staged Claude login never carries the refresh token the
         // daemon alone may spend; the profile's own file keeps it.
         if kind.copies_omit_refresh_token() {

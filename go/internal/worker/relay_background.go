@@ -279,6 +279,60 @@ func kimiAgentDescription(title *string, rawInput json.RawMessage, taskID *strin
 	return "Kimi background agent"
 }
 
+// antigravityNeedsFastPoll reports whether the Antigravity task state may be
+// changing, so the monitor polls at its fast interval rather than backing
+// off while settled idle.
+func (r *DurableRelay) antigravityNeedsFastPoll(lastSyncedHookEpoch *uint64) bool {
+	work := &r.antigravityWork
+	return r.backgroundWork == BackgroundWorkPolicyAntigravityTasks &&
+		(lastSyncedHookEpoch == nil || *lastSyncedHookEpoch != work.hookEpoch ||
+			r.backgroundWorkKnown == nil || !*r.backgroundWorkKnown ||
+			r.snapshot.ActivePrompt != nil ||
+			r.snapshot.AutonomousHarnessTurn() != nil ||
+			len(work.runningTasks) != 0 ||
+			work.pendingStopWork != nil ||
+			work.pendingTurnSettle != nil ||
+			((work.hookIdleGen == nil || *work.hookIdleGen != work.summaryCommitGen) &&
+				(work.summaryNotFullyIdle ||
+					(work.summaryStatus != nil && work.summaryStatus.IsActive()) ||
+					work.summaryHasRunningSubagents)))
+}
+
+// hasHandledCommand reports whether the relay already answered commandID.
+func (r *DurableRelay) hasHandledCommand(commandID string) bool {
+	_, handled := r.snapshot.HandledCommands[commandID]
+	return handled
+}
+
+// reserveIdleAntigravityCheck is how an idle reservation is admitted for
+// an Antigravity session.
+type reserveIdleAntigravityCheck int
+
+const (
+	// reserveIdleProceedDirectly: no Antigravity task state to refresh, or
+	// a retry of a reservation already answered.
+	reserveIdleProceedDirectly reserveIdleAntigravityCheck = iota
+	// reserveIdleRejectNow: the session is busy; no scan can make it idle.
+	reserveIdleRejectNow
+	// reserveIdleRefreshFirst: admit only after a fresh task scan.
+	reserveIdleRefreshFirst
+)
+
+// reserveIdleAntigravityCheck decides, under the relay lock, how an idle
+// reservation for commandID is admitted.
+func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string) reserveIdleAntigravityCheck {
+	if r.backgroundWork != BackgroundWorkPolicyAntigravityTasks || r.hasHandledCommand(commandID) {
+		return reserveIdleProceedDirectly
+	}
+	if len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
+		return reserveIdleRejectNow
+	}
+	if state := r.OperationalState(); !state.SafeToReplace(*r.verdictHarness) {
+		return reserveIdleRejectNow
+	}
+	return reserveIdleRefreshFirst
+}
+
 // SetBackgroundWorkPolicy chooses where commands the agent left running are
 // read from.
 func (r *DurableRelay) SetBackgroundWorkPolicy(policy BackgroundWorkPolicy) {

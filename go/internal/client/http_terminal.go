@@ -57,14 +57,29 @@ type ProviderProfileSelectionRequest struct {
 	TargetTemplateID *string            `json:"target_template_id"`
 }
 
+// MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so
+// a Rust client never writes `"provider":null`.
 func (v ProviderProfileSelectionRequest) MarshalJSON() ([]byte, error) {
+	if v.Provider == nil {
+		return nil, errors.New("a provider profile selection needs a provider")
+	}
 	type plain ProviderProfileSelectionRequest
 	return daemonMarshalStruct(plain(v))
 }
 
+// UnmarshalJSON requires the provider and refuses null for it, as serde
+// does for a field that is not an Option.
 func (v *ProviderProfileSelectionRequest) UnmarshalJSON(data []byte) error {
 	type plain ProviderProfileSelectionRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	var decoded plain
+	if err := daemonDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	if decoded.Provider == nil {
+		return errors.New("field `provider`: invalid type: null, expected enum QuotaProvider")
+	}
+	*v = ProviderProfileSelectionRequest(decoded)
+	return nil
 }
 
 func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, request ProviderProfileSelectionRequest) (string, error) {

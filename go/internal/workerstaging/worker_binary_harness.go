@@ -88,11 +88,7 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 	// compatible runtime. The worker performs that download, so the
 	// controller only needs to establish that one of the two paths exists
 	// before provisioning creates target state.
-	script := nodeOrDownloaderPreflightScript()
-	if profile.Kind == core.HarnessKindDsh {
-		script = fmt.Sprintf("if command -v dsh-acp >/dev/null 2>&1 && %s; then exit 0; fi; %s",
-			core.DshACPVersionSupportedScript(), nodeOrDownloaderPreflightScript())
-	}
+	script := nodeOrDownloaderPreflightScript(profile.Kind)
 	path, hasPath := profile.Environment.Get("PATH")
 	args := []string{"-lc", script}
 	if hasPath {
@@ -124,14 +120,17 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 	if failure == "" {
 		failure = fmt.Sprintf("%s failed with status %d", command.Purpose, output.Status)
 	}
-	return fmt.Errorf("%s launch preflight failed on %s; provide Node.js 22+ with npm and npx on the target PATH, or use a target where Mjolnir's managed runtime can run: %w",
-		profile.Kind.DisplayName(), destination, errors.New(failure))
+	return fmt.Errorf("%s launch preflight failed on %s; provide Node.js %s+ with npm and npx on the target PATH, or use a target where Mjolnir's managed runtime can run: %w",
+		profile.Kind.DisplayName(), destination, core.HarnessNodeMinimumVersion(profile.Kind), errors.New(failure))
 }
 
-func nodeOrDownloaderPreflightScript() string {
-	return "if command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(\".\")[0]) >= 22 ? 0 : 1)' && command -v npm >/dev/null 2>&1 && npm --version >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && npx --version >/dev/null 2>&1; then exit 0; fi; managed_target=''; loader=''; system=$(uname -s 2>/dev/null) || system=''; machine=$(uname -m 2>/dev/null) || machine=''; case \"$system:$machine\" in Linux:x86_64) managed_target=linux-x64; loader=/lib64/ld-linux-x86-64.so.2 ;; Linux:aarch64|Linux:arm64) managed_target=linux-arm64; loader=/lib/ld-linux-aarch64.so.1 ;; Darwin:x86_64) managed_target=darwin-x64 ;; Darwin:arm64) managed_target=darwin-arm64 ;; *) echo \"Mjolnir's managed Node.js has no artifact for $system $machine; install Node.js 22 or newer with npm and npx on the target PATH\" >&2; exit 127 ;; esac; managed=\"${XDG_CACHE_HOME:-$HOME/.cache}/mjolnir/node/node-v" +
+func nodeOrDownloaderPreflightScript(harness core.HarnessKind) string {
+	minimum := core.HarnessNodeMinimumVersion(harness)
+	installedNodeCheck := core.NodeVersionCheckScript(minimum)
+	managedNodeCheck := core.NodeVersionCheckForScript("\"$managed/bin/node\"", minimum)
+	return "if command -v node >/dev/null 2>&1 && " + installedNodeCheck + " && command -v npm >/dev/null 2>&1 && npm --version >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 && npx --version >/dev/null 2>&1; then exit 0; fi; managed_target=''; loader=''; system=$(uname -s 2>/dev/null) || system=''; machine=$(uname -m 2>/dev/null) || machine=''; case \"$system:$machine\" in Linux:x86_64) managed_target=linux-x64; loader=/lib64/ld-linux-x86-64.so.2 ;; Linux:aarch64|Linux:arm64) managed_target=linux-arm64; loader=/lib/ld-linux-aarch64.so.1 ;; Darwin:x86_64) managed_target=darwin-x64 ;; Darwin:arm64) managed_target=darwin-arm64 ;; *) echo \"Mjolnir's managed Node.js has no artifact for $system $machine; install Node.js " + minimum + " or newer with npm and npx on the target PATH\" >&2; exit 127 ;; esac; managed=\"${XDG_CACHE_HOME:-$HOME/.cache}/mjolnir/node/node-v" +
 		core.NodeVersion +
-		"-$managed_target\"; if [ -x \"$managed/bin/node\" ] && \"$managed/bin/node\" -e 'process.exit(Number(process.versions.node.split(\".\")[0]) >= 22 ? 0 : 1)' && [ -x \"$managed/bin/npm\" ] && \"$managed/bin/npm\" --version >/dev/null 2>&1 && [ -x \"$managed/bin/npx\" ] && \"$managed/bin/npx\" --version >/dev/null 2>&1; then exit 0; fi; if [ -n \"$loader\" ] && [ ! -f \"$loader\" ]; then echo \"Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter $loader is missing; install Node.js 22 or newer with npm and npx in the target environment\" >&2; exit 127; fi; exit 0"
+		"-$managed_target\"; if [ -x \"$managed/bin/node\" ] && " + managedNodeCheck + " && [ -x \"$managed/bin/npm\" ] && \"$managed/bin/npm\" --version >/dev/null 2>&1 && [ -x \"$managed/bin/npx\" ] && \"$managed/bin/npx\" --version >/dev/null 2>&1; then exit 0; fi; if [ -n \"$loader\" ] && [ ! -f \"$loader\" ]; then echo \"Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter $loader is missing; install Node.js " + minimum + " or newer with npm and npx in the target environment\" >&2; exit 127; fi; exit 0"
 }
 
 // MJContainerEnvironment is Rust's MJ_CONTAINER_ENVIRONMENT.
@@ -203,8 +202,9 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 			{"config/projects/default-cli-project.json", false},
 		}
 	case core.HarnessKindDsh:
-		// dsh-acp keeps no configuration or login of its own; only the
-		// instruction file and skills tree below are staged.
+		// DSH owns its native home, but a session starts with only the
+		// generated instructions and inert skills tree below. Its API key is
+		// resolved into the launch environment, not copied from DSH's store.
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
 	for _, directory := range harness.SyncedSkillDirs() {

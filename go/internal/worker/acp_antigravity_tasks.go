@@ -14,12 +14,33 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
-	// The pure-Go SQLite driver, registered as "sqlite".
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// antigravitySqliteBusyTimeout: conversation DB WAL checkpoint/close has
+// been observed taking about 570 ms.
+const antigravitySqliteBusyTimeout = 2 * time.Second
+
+// isSqliteBusy reports whether a failure is SQLite reporting the database
+// busy or locked (rusqlite's DatabaseBusy and DatabaseLocked, which cover
+// the extended codes).
+func isSqliteBusy(err error) bool {
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+		return true
+	}
+	return false
+}
 
 // AntigravityRunStatus is a conversation's run status.
 type AntigravityRunStatus int
@@ -83,11 +104,13 @@ type AntigravitySnapshot struct {
 	RunningTasks     []AntigravityBackgroundTask
 }
 
-// AntigravityRefreshCursor is how far a follower has read the summary
-// database. Copies share its immutable summary.
+// AntigravityRefreshCursor is how far a follower has read the task and
+// summary databases. Copies share its immutable summary and tasks.
 type AntigravityRefreshCursor struct {
-	dataVersion *int64
-	summary     *antigravityCursorSummary
+	taskDataVersion *int64
+	runningTasks    []AntigravityBackgroundTask
+	dataVersion     *int64
+	summary         *antigravityCursorSummary
 }
 
 // antigravityCursorSummary is the cursor's summary row and its digest.
@@ -97,15 +120,22 @@ type antigravityCursorSummary struct {
 }
 
 // AntigravityStateFollower follows one conversation's native state in an
-// Antigravity home. Close releases its summary connection (Rust's Drop).
+// Antigravity home. Close releases its connections (Rust's Drop).
 type AntigravityStateFollower struct {
 	home           string
 	conversationID string
-	summary        *antigravityDatabase
+	tasks          *antigravityDatabase
+	// tasksIdentity is the open task database's file identity; nil when
+	// none is open.
+	tasksIdentity *[2]uint64
+	summary       *antigravityDatabase
 	// summaryIdentity is the open summary database's file identity; nil
 	// when none is open.
 	summaryIdentity *[2]uint64
 	cursor          AntigravityRefreshCursor
+	// busyTimeout is how long a read waits for a locked database: always
+	// antigravitySqliteBusyTimeout outside tests (Rust: a cfg(test) field).
+	busyTimeout time.Duration
 }
 
 // antigravitySummaryRow is a raw `conversation_summaries` row. The untyped
@@ -194,7 +224,7 @@ func (r *antigravitySummaryRow) snapshot() (AntigravitySummarySnapshot, error) {
 // NewAntigravityStateFollower follows conversationID in the Antigravity
 // home.
 func NewAntigravityStateFollower(home string, conversationID string) *AntigravityStateFollower {
-	return &AntigravityStateFollower{home: home, conversationID: conversationID}
+	return &AntigravityStateFollower{home: home, conversationID: conversationID, busyTimeout: antigravitySqliteBusyTimeout}
 }
 
 func (f *AntigravityStateFollower) Home() string {
@@ -205,9 +235,17 @@ func (f *AntigravityStateFollower) ConversationID() string {
 	return f.conversationID
 }
 
-// Close releases the summary connection the follower holds.
+// Close releases the connections the follower holds.
 func (f *AntigravityStateFollower) Close() {
+	f.closeTasks()
 	f.closeSummary()
+}
+
+func (f *AntigravityStateFollower) closeTasks() {
+	if f.tasks != nil {
+		f.tasks.close()
+		f.tasks = nil
+	}
 }
 
 func (f *AntigravityStateFollower) closeSummary() {
@@ -227,27 +265,56 @@ func (f *AntigravityStateFollower) Refresh() (AntigravitySnapshot, error) {
 }
 
 // RefreshPending reads the current database state without advancing the
-// committed summary cursor. Call CommitRefresh only after the relay accepts
-// the snapshot so a rejected concurrent scan cannot drop a real commit.
+// committed summary or task cursor. Call CommitRefresh only after the relay
+// accepts the snapshot so a rejected concurrent scan cannot drop a real
+// commit.
 func (f *AntigravityStateFollower) RefreshPending() (AntigravitySnapshot, AntigravityRefreshCursor, error) {
 	if err := antigravityValidateConversationID(f.conversationID); err != nil {
 		return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
 	}
+	timeout := f.busyTimeout
 	dir := filepath.Join(f.home, "antigravity-cli")
 	// Do not consume a summary commit if the steps read fails and the relay
 	// cannot reconcile the resulting snapshot.
 	taskPath := filepath.Join(dir, "conversations", f.conversationID+".db")
-	taskExists, err := pathTryExists(taskPath)
+	conversationDBPresent, err := pathTryExists(taskPath)
 	if err != nil {
 		return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("locate Antigravity steps database: %w", err)
 	}
-	conversationDBPresent := false
+	if conversationDBPresent {
+		meta, err := os.Stat(taskPath)
+		if err != nil {
+			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("stat Antigravity steps database: %w", err)
+		}
+		identity := antigravitySummaryIdentity(meta)
+		if f.tasksIdentity == nil || *f.tasksIdentity != identity || f.tasks == nil {
+			database, err := antigravityOpenReadonlyWithTimeout(taskPath, timeout)
+			if err != nil {
+				return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
+			}
+			f.closeTasks()
+			f.tasks = database
+			f.tasksIdentity = &identity
+			f.cursor.taskDataVersion = nil
+		}
+	} else {
+		f.closeTasks()
+		f.tasksIdentity = nil
+		f.cursor.taskDataVersion = nil
+	}
+	var taskDataVersion *int64
 	var runningTasks []AntigravityBackgroundTask
-	if taskExists {
-		conversationDBPresent = true
-		if runningTasks, err = antigravityReadTasks(taskPath); err != nil {
+	if f.tasks != nil {
+		var version int64
+		if err := f.tasks.conn.QueryRowContext(context.Background(), "PRAGMA data_version").Scan(&version); err != nil {
+			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, fmt.Errorf("read Antigravity steps data_version: %w", err)
+		}
+		if f.cursor.taskDataVersion != nil && *f.cursor.taskDataVersion == version {
+			runningTasks = slices.Clone(f.cursor.runningTasks)
+		} else if runningTasks, err = antigravityReadTasksConn(f.tasks.conn); err != nil {
 			return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
 		}
+		taskDataVersion = &version
 	}
 	summaryPath := antigravitySummaryDBPath(f.home)
 	summaryExists, err := pathTryExists(summaryPath)
@@ -261,7 +328,7 @@ func (f *AntigravityStateFollower) RefreshPending() (AntigravitySnapshot, Antigr
 		}
 		identity := antigravitySummaryIdentity(meta)
 		if f.summaryIdentity == nil || *f.summaryIdentity != identity || f.summary == nil {
-			database, err := antigravityOpenReadonly(summaryPath)
+			database, err := antigravityOpenReadonlyWithTimeout(summaryPath, timeout)
 			if err != nil {
 				return AntigravitySnapshot{}, AntigravityRefreshCursor{}, err
 			}
@@ -297,6 +364,8 @@ func (f *AntigravityStateFollower) RefreshPending() (AntigravitySnapshot, Antigr
 			}
 		}
 	}
+	cursor.taskDataVersion = taskDataVersion
+	cursor.runningTasks = slices.Clone(runningTasks)
 	// data_version covers the entire database. A child conversation can
 	// commit without changing any field in the parent's row.
 	var summaryRowDigest *[32]byte
@@ -414,7 +483,11 @@ func (d *antigravityDatabase) close() {
 }
 
 func antigravityOpenReadonly(path string) (*antigravityDatabase, error) {
-	db, err := sql.Open("sqlite", codexGoalURI(path, "mode=ro&_pragma=busy_timeout(250)"))
+	return antigravityOpenReadonlyWithTimeout(path, antigravitySqliteBusyTimeout)
+}
+
+func antigravityOpenReadonlyWithTimeout(path string, timeout time.Duration) (*antigravityDatabase, error) {
+	db, err := sql.Open("sqlite", codexGoalURI(path, fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", timeout.Milliseconds())))
 	if err != nil {
 		return nil, fmt.Errorf("open Antigravity database %s: %w", path, err)
 	}
@@ -589,14 +662,9 @@ func antigravityDecodeSummary(bytes []byte, s *AntigravitySummarySnapshot) error
 	})
 }
 
-func antigravityReadTasks(path string) ([]AntigravityBackgroundTask, error) {
-	database, err := antigravityOpenReadonly(path)
-	if err != nil {
-		return nil, err
-	}
-	defer database.close()
+func antigravityReadTasksConn(conn *sql.Conn) ([]AntigravityBackgroundTask, error) {
 	ctx := context.Background()
-	statement, err := database.conn.PrepareContext(ctx,
+	statement, err := conn.PrepareContext(ctx,
 		"SELECT idx, task_details FROM steps WHERE status = 2 AND task_details IS NOT NULL ORDER BY idx ASC")
 	if err != nil {
 		return nil, fmt.Errorf("prepare Antigravity steps query: %w", err)

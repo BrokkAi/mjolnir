@@ -645,7 +645,7 @@ impl ChatState {
     }
 
     pub(super) fn set_connection_notice(&mut self, text: impl Into<String>) {
-        self.connection_feedback = Some(sanitize_terminal_text(&text.into()));
+        self.connection_feedback = Some(mj_core::transcript::sanitize_terminal_line(&text.into()));
     }
 
     /// Feedback local to this conversation, independent of dashboard notices.

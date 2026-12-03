@@ -2200,9 +2200,9 @@ pub fn canonical_session_skills(
     target: &CredentialSyncTarget,
     format: mj_core::skills::SkillsArchiveFormat,
 ) -> Result<mj_core::skills::SkillsArchive> {
-    mj_core::skills::session_skills(
+    mj_core::skills::session_skills_from_sources(
         target.harness,
-        &target.profile_home,
+        &target.skill_sources,
         format,
         target.skills_scope,
     )
@@ -2210,7 +2210,7 @@ pub fn canonical_session_skills(
         format!(
             "collect canonical skills for profile {} from {}",
             target.profile_id,
-            target.profile_home.display()
+            target.skill_sources.describe(target.harness)
         )
     })
 }
@@ -2255,7 +2255,7 @@ impl CanonicalSkills {
 
     /// A tree that cannot be collected fails the whole reconciliation,
     /// credentials included.
-    fn for_format(
+    pub(crate) fn for_format(
         &self,
         format: mj_core::skills::SkillsArchiveFormat,
         scope: mj_core::skills::SkillsScope,

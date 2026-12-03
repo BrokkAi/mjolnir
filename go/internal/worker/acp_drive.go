@@ -427,12 +427,14 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	// Review permissions that reached ACP after the existing native and
 	// owned-tool approvals.
 	guardianPreface := ""
+	var escalated *guardianEscalation
 	if planPermission == nil && d.guardian != nil {
-		answer, preface, answered, err := d.guardianReview(ctx, &request, input)
+		answer, preface, escalation, answered, err := d.guardianReview(ctx, &request, input)
 		if answered || err != nil {
 			return answer, err
 		}
 		guardianPreface = preface
+		escalated = escalation
 	}
 	nativeChild := d.isChild(sessionID)
 	// Claude still needs consent when plan text is absent or its policy mode
@@ -457,7 +459,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	id := fmt.Sprintf("%s%d", d.permissionIDPrefix, d.permissionReviewIDs.Add(1))
 	// The worker alone decides which answers this form offers, and accepts
 	// only those (see permissionChoices).
-	answers := permissionChoices(&request, planPermission, d.enforcement)
+	answers := permissionChoices(&request, planPermission, d.enforcement, escalated != nil)
 	options := make([]any, 0, len(answers.choices))
 	for _, choice := range answers.choices {
 		options = append(options, jsonvalue.Object{
@@ -595,7 +597,37 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	default:
 		harnessAnswer = cancelledPermissionResponse()
 	}
+	if escalated != nil {
+		// Only a refusal the agent is given counts on the turn's breaker; an
+		// approval resets it.
+		var outcome string
+		switch {
+		case ctx.Err() != nil:
+			outcome = "cancelled"
+		case permissionDecision != nil && *permissionDecision == core.ManualPermissionDecisionAllowed:
+			d.guardian.recordBreakerOutcome(false)
+			outcome = "allowed"
+		case permissionDecision != nil && *permissionDecision == core.ManualPermissionDecisionRejected:
+			d.guardian.recordBreakerOutcome(true)
+			outcome = "rejected"
+		case away:
+			d.guardian.recordBreakerOutcome(true)
+			outcome = "away"
+		default:
+			outcome = "cancelled"
+		}
+		slog.Info("guardian-flagged permission request resolved", "target", "mj_guardian",
+			"review_id", escalated.reviewID, "form_id", id, "tool_call_id", escalated.toolCallID, "outcome", outcome)
+	}
 	return harnessAnswer, nil
+}
+
+// guardianEscalation is a request the guardian flagged and handed to the
+// person: the review it settled and the call it is about, for the breaker
+// and the resolution log once the person answers.
+type guardianEscalation struct {
+	reviewID   string
+	toolCallID string
 }
 
 // selectedPermissionDecision is what the chosen option of a permission
@@ -635,14 +667,15 @@ func trimmedTitle(title *string) string {
 
 // guardianReview has the Mjolnir guardian review a tool permission request.
 // answered is true when the guardian's verdict (or the turn's withdrawal)
-// answers the request; otherwise preface heads the form the person gets.
-func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, answered bool, err error) {
+// answers the request; otherwise preface heads the form the person gets, and
+// escalated is set when that form asks about a request the guardian flagged.
+func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
 	nativeChild := d.isChild(string(request.SessionID))
 	// Registered like an open form, so withdrawing the turn reaches the
 	// review too; a turn already withdrawn answers `cancelled` without one.
 	ticket := d.pending.beginReview()
 	if ticket == nil {
-		return cancelledPermissionResponse(), "", true, nil
+		return cancelledPermissionResponse(), "", nil, true, nil
 	}
 	settled := false
 	defer func() {
@@ -672,31 +705,28 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		}
 	}
 	stopReview()
-	title := trimmedTitle(request.ToolCall.Title)
-	if title == "" {
-		title = "a tool call"
-	}
-	subject := permissionTitleWithCommand(title, input)
 	var review core.PriorGuardianReview
 	var response schema.RequestPermissionResponse
-	var rationale *string
+	// A denial is not answered here: it is settled, then escalated to the
+	// person with its rationale.
+	escalate := false
+	var rationale string
 	switch decision := decision.(type) {
 	case nil:
-		return cancelledPermissionResponse(), "", true, nil
+		return cancelledPermissionResponse(), "", nil, true, nil
 	case GuardianDecisionAllow:
 		// An allow the harness remembers would let later calls skip review.
 		allow := allowOnceResponse(request)
 		if allow == nil {
-			return nil, askPersonPreface("the guardian allowed it, but the harness offered no way to allow it once"), false, nil
+			return nil, askPersonPreface("the guardian allowed it, but the harness offered no way to allow it once"), nil, false, nil
 		}
 		review, response = decision.Review, *allow
 	case GuardianDecisionDeny:
-		denial := decision.Rationale
-		review, response, rationale = decision.Review, rejectionResponse(request), &denial
+		review, rationale, escalate = decision.Review, decision.Rationale, true
 	case GuardianDecisionAskPerson:
 		// A turn withdrawn from here on still reaches the form: registering
 		// it answers `cancelled`.
-		return nil, askPersonPreface(decision.Reason), false, nil
+		return nil, askPersonPreface(decision.Reason), nil, false, nil
 	default:
 		panic(fmt.Sprintf("unknown guardian decision %T", decision))
 	}
@@ -717,21 +747,45 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		if reserveErr == nil {
 			journal.release()
 		}
-		return cancelledPermissionResponse(), "", true, nil
+		return cancelledPermissionResponse(), "", nil, true, nil
 	}
 	if reserveErr != nil {
-		return nil, "", true, relayEventChannelError()
+		return nil, "", nil, true, relayEventChannelError()
 	}
 	// Settled under the withdrawal lock: a verdict never follows a cancel the
 	// agent was told of, and the live history records exactly the verdicts
-	// the harness is given. The review's journal entry goes into the reserved
+	// that take effect. The review's journal entry goes into the reserved
 	// slot under the same lock, so a cancel that follows the settle cannot
-	// overtake it. acp-go writes the answer after this handler returns, so
-	// unlike Rust a failed write is not seen here: the review is recorded
-	// once its answer is decided.
-	var result schema.RequestPermissionResponse
-	recorded, tripped := false, false
+	// overtake it.
 	settled = true
+	if escalate {
+		// The denial is recorded but not counted on the breaker: only the
+		// person's answer decides whether the agent is refused.
+		withdrawnBeforeSettle := false
+		riskLevel := review.RiskLevel
+		reviewID := ""
+		if review.ReviewID != nil {
+			reviewID = *review.ReviewID
+		}
+		ticket.settle(func(withdrawn bool) {
+			withdrawn = withdrawn || ctx.Err() != nil
+			if withdrawn {
+				journal.release()
+				withdrawnBeforeSettle = true
+				return
+			}
+			d.guardian.recordEscalatedReview(review, journal)
+		})
+		if withdrawnBeforeSettle {
+			return cancelledPermissionResponse(), "", nil, true, nil
+		}
+		return nil, deniedEscalationPreface(riskLevel, rationale),
+			&guardianEscalation{reviewID: reviewID, toolCallID: string(request.ToolCall.ToolCallID)}, false, nil
+	}
+	// acp-go writes the answer after this handler returns, so unlike Rust a
+	// failed write is not seen here: the review is recorded once its answer
+	// is decided.
+	var result schema.RequestPermissionResponse
 	ticket.settle(func(withdrawn bool) {
 		withdrawn = withdrawn || ctx.Err() != nil
 		if withdrawn {
@@ -740,20 +794,9 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 			return
 		}
 		result = response
-		recorded = true
-		tripped = d.guardian.recordSettledReview(review, journal)
+		d.guardian.recordSettledReview(review, journal)
 	})
-	if recorded && rationale != nil {
-		text := *rationale
-		if tripped {
-			text += " The guardian has denied several actions in this turn, so it will ask you about the rest of the turn's requests."
-		}
-		notice := core.RuntimeEventNotice{Message: denialNotice(subject, text)}
-		if emitRuntimeEvent(d.taskCtx, d.events, notice) != nil {
-			return nil, "", true, relayEventChannelError()
-		}
-	}
-	return result, "", true, nil
+	return result, "", nil, true, nil
 }
 
 // planReview shows a plan permission request as a plan review and answers

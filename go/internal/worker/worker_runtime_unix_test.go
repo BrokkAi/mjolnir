@@ -228,7 +228,7 @@ func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, 
 	ctx, abort := context.WithCancel(context.Background())
 	accept := core.Spawn(func() error {
 		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake,
-			newSharedCredentials(core.HarnessKindCodex, credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
+			newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
 	})
 	conn, err := core.ConnectUnixStream(socket)
 	if err != nil {
@@ -393,6 +393,113 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			}
 			server.abort()
 			_, _ = server.accept.Join(context.Background())
+		})
+	}
+}
+
+// An aborted accept loop returns once its connections have stopped, and an
+// aborted connection touches no relay state afterwards, as Rust's aborted
+// JoinSet task, dropped at its await, does not: a checkpoint barrier the
+// connection holds stays held (only a disconnect releases it), and a live
+// baseline wait does not promote the queue it was holding.
+func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
+	for _, mode := range []string{"barrier", "live-baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			temp := t.TempDir()
+			relay := preparationTestRelay(t, temp)
+			wake := newDispatchWakeChannel()
+			preparation := core.NewWatch(preparationSnapshot{})
+			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
+			server.request(t, "hello", preparationHello())
+			if mode == "barrier" {
+				checkpoint := server.request(t, "barrier", core.RelayRequestSubmit{
+					CommandID: "checkpoint-barrier",
+					Command:   core.RelayCommandBeginCheckpoint{},
+				})
+				if _, ok := checkpoint.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("%#v", checkpoint)
+				}
+				observed, ok := runtimeUnixPayload(t, server.request(t, "look", core.RelayRequestWaitForChange{})).(core.RelayResponsePayloadChangeObserved)
+				if !ok {
+					t.Fatal("no change observed")
+				}
+				digest := observed.StateDigest
+				runtimeUnixSend(t, server.conn, "wait", core.RelayRequestWaitForChange{
+					AfterOrdinal: observed.LatestOrdinal,
+					StateDigest:  &digest,
+				})
+			} else {
+				for _, submitted := range []struct {
+					id      string
+					command core.RelayCommand
+				}{
+					{"running-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("first")}},
+					{"next-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("second")}},
+				} {
+					response := server.request(t, submitted.id, core.RelayRequestSubmit{CommandID: submitted.id, Command: submitted.command})
+					if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+						t.Fatalf("%#v", response)
+					}
+				}
+				guard := relay.Lock()
+				if _, err := guard.ClaimPendingCommands(true); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				// A live harness terminal keeps the wait going once the turn
+				// ends, without holding the queue itself.
+				if err := guard.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "terminal", Command: "sleep 600", StartedAtMs: 1}); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				guard.Unlock()
+				response := server.request(t, "cut", core.RelayRequestBeginLiveBaseline{})
+				if _, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatalf("%#v", response)
+				}
+				guard = relay.Lock()
+				_, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+				queued := len(guard.snapshot.QueuedPrompts)
+				guard.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if queued != 1 {
+					t.Fatalf("the wait did not hold the next prompt: %d queued", queued)
+				}
+				// The wait reports the terminal it still waits for.
+				if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, server.reader, server.conn)).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatal("the wait ended while the terminal ran")
+				}
+			}
+			// Let the connection reach its wait before the abort.
+			time.Sleep(50 * time.Millisecond)
+			guard := relay.Lock()
+			before := guard.LatestOrdinal()
+			guard.Unlock()
+
+			server.abort()
+			testSupportWaitFor("the aborted accept loop", func() struct{} {
+				if _, err := server.accept.Join(context.Background()); err != nil {
+					panic(err)
+				}
+				return struct{}{}
+			})
+
+			guard = relay.Lock()
+			after := guard.LatestOrdinal()
+			barrier := guard.snapshot.CheckpointBarrier
+			queued := len(guard.snapshot.QueuedPrompts)
+			guard.Unlock()
+			if after != before {
+				t.Fatalf("the aborted connection wrote to the relay: ordinal %d became %d", before, after)
+			}
+			if mode == "barrier" && (barrier == nil || *barrier != "checkpoint-barrier") {
+				t.Fatalf("the aborted connection released its barrier: %v", barrier)
+			}
+			if mode == "live-baseline" && queued != 1 {
+				t.Fatalf("the aborted wait promoted the queue: %d queued", queued)
+			}
 		})
 	}
 }
@@ -1135,7 +1242,7 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	}
 	launch := launchConfig(profile)
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	relay := preparationTestRelay(t, temp)
 	guard := relay.Lock()
 	storeID := *guard.OperationalState().StoreID
@@ -1272,7 +1379,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	})
 	guard.Unlock()
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	launch.NoGithubCredentials = rejectOptOut
 	commands := newCommandChannel(1)
 	type reloaded struct {
@@ -1287,6 +1394,12 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		if rejectOptOut {
 			request.Resolved <- errors.New("turn active")
 		} else {
+			if request.OnRestart == nil {
+				panic("the accepted reload has no harness transition")
+			}
+			if err := applyHarnessReloadTransition(relay, &taskMonitors{}, request.OnRestart); err != nil {
+				panic(err)
+			}
 			request.Resolved <- nil
 		}
 		if request.SupervisorSpec == nil {
@@ -1478,7 +1591,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 	launch := launchConfig(root)
 	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
-	credentials := newSharedCredentials(launch.Harness, credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
 	commands := newCommandChannel(1)
 	restart := func(requestID string) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
@@ -1561,6 +1674,12 @@ func exerciseTimedOutPreparationWriterRefusal(
 		if !ok {
 			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
 		}
+		if reload.OnRestart == nil {
+			panic("restart C has no harness transition")
+		}
+		if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			panic(err)
+		}
 		reload.Resolved <- nil
 		if reload.Leases != nil {
 			reload.Leases.Release()
@@ -1602,9 +1721,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	launch := launchConfig(root)
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
-	shared := newSharedCredentials(launch.Harness, initialCredentials)
-	monitorTargets := shared.subscribeTaskMonitors()
-	seenGeneration := monitorTargets.Borrow().generation
+	shared := newSharedCredentials(initialCredentials)
 	{
 		state := relay.Lock()
 		state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
@@ -1745,6 +1862,11 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
+		if reload.OnRestart == nil {
+			t.Error("the accepted reload has no harness transition")
+		} else if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			t.Error(err)
+		}
 		reload.Resolved <- nil
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
@@ -1808,11 +1930,6 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatalf("response = %#v", okResponse.Body)
 	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
 		t.Fatalf("payload = %#v", accepted.Payload)
-	}
-	if current := monitorTargets.Borrow(); current.generation == seenGeneration {
-		t.Fatal("the accepted restart did not publish a task monitor target")
-	} else if !reflect.DeepEqual(current, taskMonitorGeneration{generation: 1, target: taskMonitorTarget{kind: taskMonitorTargetNone}}) {
-		t.Fatalf("task monitor target = %#v", current)
 	}
 	guard = relay.Lock()
 	known := guard.OperationalState().BackgroundWorkKnown
