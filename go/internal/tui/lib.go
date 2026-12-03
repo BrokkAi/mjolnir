@@ -362,7 +362,7 @@ type DashboardActionWarmProfileCapabilities struct {
 }
 
 type DashboardActionSelectProviderProfile struct {
-	Provider   core.QuotaProvider
+	Request    client.ProviderProfileSelectionRequest
 	Generation uint64
 }
 

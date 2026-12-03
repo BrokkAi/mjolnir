@@ -164,11 +164,11 @@ type NewWizard struct {
 	// profileSelectionRequest: only this background selection may advance
 	// the profile page.
 	profileSelectionRequest *uint64
-	// resolvedProvider: provider placement still validates and accounts for
+	// resolvedProfile: provider placement still validates and accounts for
 	// this named choice at Create.
-	resolvedProvider core.QuotaProvider
-	bundle           int
-	target           int
+	resolvedProfile *newWizardResolvedProfile
+	bundle          int
+	target          int
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -345,6 +345,9 @@ func (w *NewWizard) selectedProfileID(dashboard *DashboardState) (string, bool) 
 	if w.selectedProvider(dashboard) != nil {
 		return "", true
 	}
+	if resolved := w.resolvedProfile; resolved != nil {
+		return resolved.id, true
+	}
 	return dashboard.newWizardProfileID(w.profile)
 }
 
@@ -352,7 +355,17 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	if provider := w.selectedProvider(dashboard); provider != nil {
 		return "Auto (" + provider.DisplayName() + ")"
 	}
+	if resolved := w.resolvedProfile; resolved != nil {
+		return resolved.id
+	}
 	return dashboard.newWizardProfileLabel(w.profile)
+}
+
+// newWizardResolvedProfile is the profile the daemon chose for a provider,
+// with that provider (Rust's `(String, QuotaProvider)`).
+type newWizardResolvedProfile struct {
+	id       string
+	provider core.QuotaProvider
 }
 
 // effectiveExpandedProviders moves explicitly expanded resolving groups to
@@ -384,7 +397,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		maps.Equal(w.expandedProviders, other.expandedProviders) &&
 		w.focusedProvider == other.focusedProvider &&
 		wizardOptionalEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
-		w.resolvedProvider == other.resolvedProvider &&
+		wizardOptionalEqual(w.resolvedProfile, other.resolvedProfile) &&
 		w.bundle == other.bundle &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&

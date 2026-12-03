@@ -48,8 +48,27 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
-func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, provider core.QuotaProvider) (string, error) {
-	return HttpPostJSON[string](ctx, c, "/api/v1/profiles/select", provider)
+// ProviderProfileSelectionRequest is the body of
+// `POST /api/v1/profiles/select`.
+// Rust: deny_unknown_fields.
+type ProviderProfileSelectionRequest struct {
+	Provider         core.QuotaProvider `json:"provider"`
+	ProfileID        *string            `json:"profile_id"`
+	TargetTemplateID *string            `json:"target_template_id"`
+}
+
+func (v ProviderProfileSelectionRequest) MarshalJSON() ([]byte, error) {
+	type plain ProviderProfileSelectionRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *ProviderProfileSelectionRequest) UnmarshalJSON(data []byte) error {
+	type plain ProviderProfileSelectionRequest
+	return daemonDecodeStruct(data, (*plain)(v), true)
+}
+
+func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, request ProviderProfileSelectionRequest) (string, error) {
+	return HttpPostJSON[string](ctx, c, "/api/v1/profiles/select", request)
 }
 
 func (c *HttpDaemonClient) DashboardStartup(ctx context.Context, clientID, workspaceID string) (DashboardStartup, error) {

@@ -1863,8 +1863,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	if !ok {
 		t.Fatal("provider selection must resolve before advancing")
 	}
-	if !wzEqual(selection.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) {
-		t.Fatalf("provider %v, want OpenAI", selection.Provider)
+	if !wzEqual(selection.Request.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) {
+		t.Fatalf("provider %v, want OpenAI", selection.Request.Provider)
 	}
 	if step := newWizard(dashboard).step; step != WizardStepProfile {
 		t.Fatalf("step %v, want Profile", step)
@@ -1880,6 +1880,13 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	if selected := newWizard(dashboard).subagents.selected(); !wzEqual(selected, remembered) {
 		t.Fatalf("delegation %s, want %s", wzDebugPolicy(selected), wzDebugPolicy(remembered))
 	}
+	// Refreshing the profile list must not substitute an earlier profile at
+	// the old index after the daemon resolved the launch identity.
+	refreshed := *dashboard.config.Get()
+	refreshed.Profiles = maps.Clone(refreshed.Profiles)
+	refreshed.Profiles["codex-0"] = core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/codex-0")
+	dashboard.SetConfig(refreshed)
+	dashboard.takeSubagentDiscovery()
 	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.ProfileID != "codex-1" || create.Provider == nil ||
@@ -1948,6 +1955,48 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	if got := newWizard(dashboard).subagents.createSelection(); got == nil || !wzEqual(*got, core.SubagentPolicy{Mode: core.SubagentPolicyNone}) {
 		t.Fatalf("delegation %s, want Some(None)", wzDebugOption(got, wzDebugPolicy))
 	}
+	// Target selection is another daemon decision. A replacement profile's
+	// saved policy must reach the review before Create can use it.
+	dashboard.state.Mut().LastSubagentPolicies["codex-1"] = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	mode, ok := dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	dashboard.mode = ModeDashboard{}
+	check, ok := dashboard.advanceNewWizard(mode.NewWizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("target check")
+	}
+	if check.Request.ProfileID == nil || *check.Request.ProfileID != "claude-1" {
+		t.Fatalf("profile id %s, want Some(\"claude-1\")", wzDebugOption(check.Request.ProfileID, wzDebugString))
+	}
+	if check.Request.TargetTemplateID == nil {
+		t.Fatal("the target check names its target")
+	}
+	mode, ok = dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	mode.SetStep(WizardStepProfile)
+	dashboard.ApplyProviderProfileSelection(check.Generation, "codex-1", nil)
+	stepIs(WizardStepProfile)
+	mode, ok = dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	dashboard.mode = ModeDashboard{}
+	mode.SetStep(WizardStepTarget)
+	check, ok = dashboard.advanceNewWizard(mode.NewWizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("target check")
+	}
+	dashboard.ApplyProviderProfileSelection(check.Generation, "codex-1", nil)
+	if got := newWizard(dashboard).subagents.createSelection(); got == nil || !wzEqual(*got, core.SubagentPolicy{Mode: core.SubagentPolicyNative}) {
+		t.Fatalf("delegation %s, want Some(Native)", wzDebugOption(got, wzDebugPolicy))
+	}
+	if step := newWizard(dashboard).step; step == WizardStepTarget {
+		t.Fatal("the target page advanced after the check")
+	}
 
 	cancelled := request(core.QuotaProviderOpenAI{})
 	dashboard.CancelModal()
@@ -1957,7 +2006,7 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	requestIs(nil)
 
 	old = request(core.QuotaProviderOpenAI{})
-	mode, ok := dashboard.mode.(ModeNew)
+	mode, ok = dashboard.mode.(ModeNew)
 	if !ok {
 		t.Fatal("new")
 	}

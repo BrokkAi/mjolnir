@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -39,24 +40,45 @@ func (d *DashboardState) validateNewProject(wizard *NewWizard) DashboardAction {
 }
 
 func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
+	var provider core.QuotaProvider
+	switch wizard.step {
+	case WizardStepProfile:
+		provider = wizard.selectedProvider(d)
+	case WizardStepTarget:
+		if resolved := wizard.resolvedProfile; resolved != nil {
+			provider = resolved.provider
+		}
+	}
+	if provider != nil {
+		if wizard.profileSelectionRequest != nil {
+			d.mode = ModeNew{wizard}
+			return DashboardActionNone{}
+		}
+		d.invalidateSessionPreflight()
+		generation := d.SessionPreflightGeneration()
+		wizard.profileSelectionRequest = &generation
+		request := client.ProviderProfileSelectionRequest{Provider: provider}
+		if wizard.step == WizardStepTarget {
+			if id, ok := wizard.selectedProfileID(d); ok {
+				request.ProfileID = &id
+			}
+			targetTemplateID := nthKey(d.config.Get().Targets, wizard.target)
+			request.TargetTemplateID = &targetTemplateID
+		}
+		d.notices.Set("Selecting profile…")
+		d.mode = ModeNew{wizard}
+		return DashboardActionSelectProviderProfile{
+			Request:    request,
+			Generation: generation,
+		}
+	}
+	return d.advanceNewWizardStep(wizard)
+}
+
+func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
 	switch wizard.step {
 	case WizardStepProfile:
-		if provider := wizard.selectedProvider(d); provider != nil {
-			if wizard.profileSelectionRequest != nil {
-				d.mode = ModeNew{wizard}
-				return DashboardActionNone{}
-			}
-			d.invalidateSessionPreflight()
-			generation := d.SessionPreflightGeneration()
-			wizard.profileSelectionRequest = &generation
-			d.notices.Set("Selecting profile…")
-			d.mode = ModeNew{wizard}
-			return DashboardActionSelectProviderProfile{
-				Provider:   provider,
-				Generation: generation,
-			}
-		}
 		wizard.step = WizardStepTarget
 		if d.skipTargetStep(wizard) {
 			return d.advanceNewWizard(wizard)
@@ -172,7 +194,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
 	wizard, ok := d.mode.(ModeNew)
 	if generation != d.SessionPreflightGeneration() || !ok ||
-		wizard.step != WizardStepProfile ||
+		(wizard.step != WizardStepProfile && wizard.step != WizardStepTarget) ||
 		wizard.profileSelectionRequest == nil || *wizard.profileSelectionRequest != generation {
 		return DashboardActionNone{}
 	}
@@ -196,8 +218,17 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 		return DashboardActionNone{}
 	}
 	provider := wizard.selectedProvider(d)
+	if provider == nil && wizard.resolvedProfile != nil {
+		provider = wizard.resolvedProfile.provider
+	}
 	wizard.SetProfile(index)
-	wizard.resolvedProvider = provider
+	if provider != nil {
+		id, ok := d.newWizardProfileID(index)
+		if !ok {
+			panic("selected above")
+		}
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: id, provider: provider}
+	}
 	profile, ok := wizard.selectedProfileID(d)
 	if !ok {
 		panic("selected above")
@@ -209,7 +240,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 	}
 	wizard.subagents.refreshCreate(profile, d.config.Get(), remembered, state.LastOracleChoiceFor(profile))
 	d.notices.Clear()
-	return d.advanceNewWizard(wizard.NewWizard)
+	return d.advanceNewWizardStep(wizard.NewWizard)
 }
 
 func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction {
@@ -220,6 +251,7 @@ func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction 
 
 func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 	d.invalidateSessionPreflight()
+	wizard.profileSelectionRequest = nil
 	wizard.remoteRepositories = nil
 	wizard.remotePreflightInFlight = false
 	wizard.remotePreflightError = nil
@@ -408,8 +440,8 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	var provider *core.QuotaProvider
 	if selected := wizard.selectedProvider(d); selected != nil {
 		provider = &selected
-	} else if resolved := wizard.resolvedProvider; resolved != nil {
-		provider = &resolved
+	} else if resolved := wizard.resolvedProfile; resolved != nil {
+		provider = &resolved.provider
 	}
 	var bundleID string
 	var projectDirectory *string

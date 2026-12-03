@@ -235,14 +235,14 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 				request.conn.Close()
 				return fmt.Errorf("request line %q", request.line)
 			}
-			provider, err := core.UnmarshalQuotaProviderJSON(request.body)
-			if err != nil {
+			var selection ProviderProfileSelectionRequest
+			if err := json.Unmarshal(request.body, &selection); err != nil {
 				request.conn.Close()
 				return err
 			}
-			if provider != (core.QuotaProviderOpenAI{}) {
+			if !reflect.DeepEqual(selection, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}}) {
 				request.conn.Close()
-				return fmt.Errorf("provider %#v", provider)
+				return fmt.Errorf("selection %#v", selection)
 			}
 			if err := httpTestRespond(request, answer[0], answer[1]); err != nil {
 				return err
@@ -252,14 +252,14 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	profile, err := client.SelectProviderProfile(ctx, core.QuotaProviderOpenAI{})
+	profile, err := client.SelectProviderProfile(ctx, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if profile != "codex-2" {
 		t.Fatalf("profile %q", profile)
 	}
-	_, err = client.SelectProviderProfile(ctx, core.QuotaProviderOpenAI{})
+	_, err = client.SelectProviderProfile(ctx, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}})
 	if err == nil || !strings.Contains(err.Error(), "provider unavailable") {
 		t.Fatalf("error %v does not surface the daemon's failure", err)
 	}
