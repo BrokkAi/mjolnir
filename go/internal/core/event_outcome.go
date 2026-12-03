@@ -25,6 +25,7 @@ const (
 	OutcomeReasonCommandFailed          OutcomeReason = "command_failed"
 	OutcomeReasonProviderFailure        OutcomeReason = "provider_failure"
 	OutcomeReasonQuotaLimit             OutcomeReason = "quota_limit"
+	OutcomeReasonProviderRefusal        OutcomeReason = "provider_refusal"
 	OutcomeReasonUnrecognizedStopReason OutcomeReason = "unrecognized_stop_reason"
 	OutcomeReasonNonzeroExit            OutcomeReason = "nonzero_exit"
 	OutcomeReasonSignaled               OutcomeReason = "signaled"
@@ -96,6 +97,8 @@ func turnOutcomeKindResult(kind TurnOutcomeKind) TurnResult {
 			result.Kind, result.Reason = TurnResultKindCancelled, reasonOf(OutcomeReasonRequestedCancellation)
 		case PromptCompletionQuotaLimit:
 			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonQuotaLimit)
+		case PromptCompletionRefused:
+			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonProviderRefusal)
 		default:
 			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonUnrecognizedStopReason)
 		}
@@ -151,7 +154,8 @@ func (o *MaterializedTurnOutcome) Result() TurnResult {
 	if o.Diagnostic != nil {
 		message := o.Diagnostic.Message
 		result.Message = &message
-		if result.Kind == TurnResultKindFailed && (result.Reason == nil || *result.Reason != OutcomeReasonQuotaLimit) {
+		if result.Kind == TurnResultKindFailed &&
+			(result.Reason == nil || (*result.Reason != OutcomeReasonQuotaLimit && *result.Reason != OutcomeReasonProviderRefusal)) {
 			reason := OutcomeReasonProviderFailure
 			result.Reason = &reason
 		}

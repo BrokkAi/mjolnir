@@ -449,6 +449,10 @@ const (
 	PromptCompletionFinished
 	PromptCompletionCancelled
 	PromptCompletionQuotaLimit
+	// PromptCompletionRefused: the provider declined the request (ACP
+	// `Refusal`), for example through a content filter. The turn failed, but
+	// not for an unknown reason.
+	PromptCompletionRefused
 	PromptCompletionError
 )
 
@@ -474,6 +478,8 @@ func ClassifyPromptCompletion(stopReason string) PromptCompletion {
 		return PromptCompletionCancelled
 	case "quotalimit":
 		return PromptCompletionQuotaLimit
+	case "refusal":
+		return PromptCompletionRefused
 	}
 	return PromptCompletionError
 }
