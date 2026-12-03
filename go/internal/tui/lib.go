@@ -361,6 +361,11 @@ type DashboardActionWarmProfileCapabilities struct {
 	Config string
 }
 
+type DashboardActionSelectProviderProfile struct {
+	Request    client.ProviderProfileSelectionRequest
+	Generation uint64
+}
+
 // DashboardActionProbeGitStatus reads the session checkout's branch and
 // changed files on its target. The host runs it off the loop and answers
 // with SetGitStatus.
@@ -401,8 +406,8 @@ type DashboardActionCreateSession struct {
 	// its origin.
 	WorkspaceID string
 	ProfileID   string
-	// Provider load-balances across enabled profiles in this provider when
-	// ProfileID is empty.
+	// Provider is the provider placement; a nonempty ProfileID pins its
+	// selected profile.
 	Provider         *core.QuotaProvider
 	BundleID         string
 	ProjectDirectory *string
@@ -580,6 +585,7 @@ type DashboardActionRemoveBundle struct {
 
 type DashboardActionSuspendPreflight struct {
 	SessionID string
+	RequestID uint64
 }
 
 type DashboardActionSuspend struct {
@@ -935,6 +941,7 @@ func (DashboardActionPreviewContainerUpgrade) isDashboardAction()        {}
 func (DashboardActionUpgradeContainer) isDashboardAction()               {}
 func (DashboardActionRestartSession) isDashboardAction()                 {}
 func (DashboardActionWarmProfileCapabilities) isDashboardAction()        {}
+func (DashboardActionSelectProviderProfile) isDashboardAction()          {}
 func (DashboardActionProbeGitStatus) isDashboardAction()                 {}
 func (DashboardActionQueueStartupPrompt) isDashboardAction()             {}
 func (DashboardActionWithdrawStartupPrompt) isDashboardAction()          {}
@@ -1630,12 +1637,13 @@ type DashboardState struct {
 	// unreachableNotices is the unreachable-worker notice last shown for
 	// each session, so the notice can be withdrawn once the worker answers
 	// again.
-	unreachableNotices         map[string]string
-	modalClickTransition       *modalClickTransition
-	suppressModalRelease       bool
-	spinnerSavePending         bool
-	sessionPreflightGeneration uint64
-	wikiSearchGeneration       uint64
+	unreachableNotices            map[string]string
+	modalClickTransition          *modalClickTransition
+	suppressModalRelease          bool
+	spinnerSavePending            bool
+	sessionPreflightGeneration    uint64
+	nextSuspendPreflightRequestID uint64
+	wikiSearchGeneration          uint64
 	// nextMovePreparationRequestID is the monotonic identity for move
 	// preparation requests. This lives outside the wizard so a late reply
 	// cannot match a newly opened wizard.

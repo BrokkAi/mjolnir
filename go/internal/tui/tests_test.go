@@ -3166,13 +3166,48 @@ func suspendPreflight(sessionID string) core.SuspendPreflight {
 	return core.SuspendPreflight{SessionID: sessionID}
 }
 
+func suspendPreflightRequest(t *testing.T, action DashboardAction, expectedSessionID string) uint64 {
+	t.Helper()
+	preflight, ok := action.(DashboardActionSuspendPreflight)
+	if !ok {
+		t.Fatalf("expected suspend preflight, got %#v", action)
+	}
+	if preflight.SessionID != expectedSessionID {
+		t.Fatalf("session %q, want %q", preflight.SessionID, expectedSessionID)
+	}
+	return preflight.RequestID
+}
+
 func TestIdleSuspensionRunsImmediatelyAndWorkingSuspensionWarns(t *testing.T) {
 	session := runningSession()
 	session.ProjectDirectory = optionalText("/srv/project")
 	dashboard := dashboardWithSession(session)
 	dashboard.FocusSessions()
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: "session-1"})
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(suspendPreflight("session-1")), DashboardActionSuspend{
+	// The dashboard still sees work that the backend has already seen finish.
+	setWorking(dashboard, "session-1")
+	cancelledRequestID := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
+	checking := strings.Join(drawn(dashboard, 120, 40), "\n")
+	if !strings.Contains(checking, "Checking workspace…") || strings.Contains(checking, "Continue anyway") {
+		t.Fatal(checking)
+	}
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEscape)), DashboardActionNone{})
+	if !isDashboardMode(dashboard) {
+		t.Fatalf("mode %#v", dashboard.mode)
+	}
+
+	requestID := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
+	if requestID == cancelledRequestID {
+		t.Fatalf("request %d reused the cancelled request's identity", requestID)
+	}
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(cancelledRequestID, suspendPreflight("session-1")), DashboardActionNone{})
+	if dashboard.DismissSuspendPreflight("session-1", cancelledRequestID) {
+		t.Fatal("a cancelled request dismissed the reopened confirmation")
+	}
+	checking = strings.Join(drawn(dashboard, 120, 40), "\n")
+	if !strings.Contains(checking, "Checking workspace…") {
+		t.Fatal(checking)
+	}
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, suspendPreflight("session-1")), DashboardActionSuspend{
 		SessionID: "session-1",
 		Consent:   core.SuspendConsent{},
 	})
@@ -3180,10 +3215,11 @@ func TestIdleSuspensionRunsImmediatelyAndWorkingSuspensionWarns(t *testing.T) {
 		t.Fatalf("mode %#v", dashboard.mode)
 	}
 	// Working suspension also explains that it interrupts the turn.
-	setWorking(dashboard, "session-1")
 	requireAttention(t, dashboard, "session-1", AttentionLevelWorking)
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: "session-1"})
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(suspendPreflight("session-1")), DashboardActionNone{})
+	requestID = suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
+	interrupting := suspendPreflight("session-1")
+	interrupting.Interrupting = true
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, interrupting), DashboardActionNone{})
 	if _, ok := dashboard.mode.(ModeConfirm); !ok {
 		t.Fatalf("mode %#v", dashboard.mode)
 	}
@@ -3226,17 +3262,21 @@ func TestIdleManagedCloneSuspensionPreflightsUntrackedInventory(t *testing.T) {
 	}
 	dashboard := dashboardWithSession(session)
 	dashboard.FocusSessions()
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: "session-1"})
+	requestID := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
 	preflight := suspendPreflight("session-1")
+	preflight.Interrupting = true
 	preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{
 		Path:     "notes.txt",
 		Bytes:    0,
 		Identity: core.NewFileIdentity(""),
 	})
 	expectedConsent := preflight.ShownConsent()
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(preflight), DashboardActionNone{})
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, preflight), DashboardActionNone{})
 	lines := drawn(dashboard, 120, 40)
 	if !anyLineContains(lines, "notes.txt") {
+		t.Fatalf("%#v", lines)
+	}
+	if !anyLineContains(lines, "The current turn will be interrupted.") {
 		t.Fatalf("%#v", lines)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(key('d')), DashboardActionSuspend{
@@ -3925,8 +3965,8 @@ func TestParentSuspensionWarnsOnlyAboutSubagentsStillAtTheirTask(t *testing.T) {
 	mutableSession(dashboard, "child-session").SessionTitleOverride = optionalText("sleep-100")
 	dashboard.FocusSessions()
 	requireAttention(t, dashboard, parent, AttentionLevelIdle)
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: parent})
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(suspendPreflight(parent)), DashboardActionSuspend{
+	requestID := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), parent)
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, suspendPreflight(parent)), DashboardActionSuspend{
 		SessionID: parent,
 		Consent:   core.SuspendConsent{},
 	})
@@ -3934,16 +3974,17 @@ func TestParentSuspensionWarnsOnlyAboutSubagentsStillAtTheirTask(t *testing.T) {
 	setWorking(dashboard, "child-session")
 
 	requireAttention(t, dashboard, parent, AttentionLevelIdle)
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: parent})
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(suspendPreflight(parent)), DashboardActionNone{})
-	dialog, ok := dashboard.mode.(ModeConfirm)
-	if !ok {
-		t.Fatalf("mode %#v", dashboard.mode)
-	}
-	if suspend, ok := dialog.confirmation.(ConfirmationSuspendSession); !ok || suspend.Interrupting {
-		t.Fatalf("confirmation %#v", dialog.confirmation)
-	}
+	requestID = suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), parent)
+	unfinished := suspendPreflight(parent)
+	unfinished.ChildrenNotHandedBack = []string{"child-session"}
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, unfinished), DashboardActionNone{})
 	text := strings.Join(drawn(dashboard, 120, 40), "\n")
+	if strings.Contains(text, "The current turn will be interrupted.") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "a Continue anyway") {
+		t.Fatal(text)
+	}
 	if !strings.Contains(text, "Sub-agent \"sleep-100\" has not handed back; suspending stops it.") {
 		t.Fatal(text)
 	}
@@ -4032,8 +4073,10 @@ func TestWorkingSessionSuspensionConfirmsAndCancelIsSafe(t *testing.T) {
 	started := uint64(1)
 	mutableSessionDetail(dashboard, "session-1").currentTurnStartedAt = &started
 	setWorking(dashboard, "session-1")
-	requireDashboardAction(t, chord(dashboard, CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: "session-1"})
-	requireDashboardAction(t, dashboard.ApplySuspendPreflight(suspendPreflight("session-1")), DashboardActionNone{})
+	requestID := suspendPreflightRequest(t, chord(dashboard, CommandIdSuspendSession), "session-1")
+	interrupting := suspendPreflight("session-1")
+	interrupting.Interrupting = true
+	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, interrupting), DashboardActionNone{})
 	if dialog, ok := dashboard.mode.(ModeConfirm); !ok {
 		t.Fatalf("mode %#v", dashboard.mode)
 	} else if _, ok := dialog.confirmation.(ConfirmationSuspendSession); !ok {
@@ -4044,8 +4087,8 @@ func TestWorkingSessionSuspensionConfirmsAndCancelIsSafe(t *testing.T) {
 	if !isDashboardMode(dashboard) {
 		t.Fatalf("mode %#v", dashboard.mode)
 	}
-	requireDashboardAction(t, chord(dashboard, CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: "session-1"})
-	dashboard.ApplySuspendPreflight(suspendPreflight("session-1"))
+	requestID = suspendPreflightRequest(t, chord(dashboard, CommandIdSuspendSession), "session-1")
+	dashboard.ApplySuspendPreflight(requestID, interrupting)
 	dashboard.HandleKey(key(tea.KeyRight))
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionSuspend{
 		SessionID: "session-1",
@@ -4279,8 +4322,12 @@ func TestTheSuspendConfirmationNamesThreeWorkingSubAgentsAndCountsTheRest(t *tes
 	dashboard.FocusSessions()
 	dashboard.SelectActiveSession(parent)
 
-	requireDashboardAction(t, dashboard.DispatchCommand(CommandIdSuspendSession), DashboardActionSuspendPreflight{SessionID: parent})
-	dashboard.ApplySuspendPreflight(suspendPreflight(parent))
+	requestID := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), parent)
+	unfinished := suspendPreflight(parent)
+	for position := range 5 {
+		unfinished.ChildrenNotHandedBack = append(unfinished.ChildrenNotHandedBack, fmt.Sprintf("child-%d", position))
+	}
+	dashboard.ApplySuspendPreflight(requestID, unfinished)
 	dialog := strings.Join(drawn(dashboard, 160, 40), " ")
 	if !strings.Contains(dialog, "Sub-agents \"Alpha\", \"Bravo\", \"Charlie\" and 2 more have not handed back;") {
 		t.Fatal(dialog)
@@ -4429,23 +4476,39 @@ func TestPastedImagePathsStageInAStartingSessionWithoutAnAttachmentStore(t *test
 		path = `C:\shots\before-start.png`
 	}
 	dashboard.HandleEventResult(tea.PasteMsg{Content: path})
+	path = "/docs/notes.txt"
+	if runtime.GOOS == "windows" {
+		path = `C:\docs\notes.txt`
+	}
+	dashboard.HandleEventResult(tea.PasteMsg{Content: " " + path})
+	command := "/attach /docs/extra.pdf"
+	if runtime.GOOS == "windows" {
+		command = `/attach C:\docs\extra.pdf`
+	}
+	dashboard.HandleEventResult(tea.PasteMsg{Content: command})
+	// A second attachment command can stage while files are already
+	// pending.
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{})
 	draft := requireStandby(t, dashboard, "session-1").Draft()
 	payload, err := chat.PromptPayloadDecodeDraft(draft)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if payload.Text != "[image 1]" {
+	if payload.Text != "[image 1] [file 1: notes.txt][file 2: extra.pdf]" {
 		t.Fatalf("payload text %q", payload.Text)
+	}
+	if !payload.Files[0].File.IsPending() {
+		t.Fatalf("file %#v", payload.Files[0].File)
 	}
 	if payload.Images[0].Image.DataBase64 != "" || payload.Images[0].Image.Reference != nil {
 		t.Fatalf("image %#v", payload.Images[0].Image)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{})
 	if got := requireStandby(t, dashboard, "session-1").Draft(); got != draft {
-		t.Fatalf("Enter must wait for image installation before durable enqueue: %q", got)
+		t.Fatalf("Enter must wait for attachment installation before durable enqueue: %q", got)
 	}
 	notice, _ := requireStandby(t, dashboard, "session-1").Notice()
-	if !strings.Contains(notice, "Preparing images") {
+	if !strings.Contains(notice, "Preparing files") {
 		t.Fatalf("notice %q", notice)
 	}
 }

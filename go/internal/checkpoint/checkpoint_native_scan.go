@@ -682,7 +682,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 	case core.HarnessKindAntigravity:
 		selected = isAntigravityNativeArtifact(relative, sessionID)
 	case core.HarnessKindDsh:
-		selected = isDshSessionRecord(relative, sessionID)
+		selected = isDshSessionRecord(relative, sessionID) || isDshNativeLog(relative, sessionID)
 	default:
 		return fmt.Errorf("unknown harness kind %q", string(harness))
 	}
@@ -715,6 +715,36 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 // complete and an interrupted write's temporary file is never captured.
 func isDshSessionRecord(relativePath string, sessionID string) bool {
 	return checkpointPathEqual(relativePath, core.Join("sessions", sessionID+".json"))
+}
+
+// isDshNativeLog: a DSH native session log lives at
+// `dsh-home/sessions/<project-key>/<session-id>/session.v4.jsonl.zstd`.
+func isDshNativeLog(relativePath string, sessionID string) bool {
+	session, ok := dshNativeLogParts(relativePath)
+	return ok && session == sessionID
+}
+
+func isDshNativeLogPath(relativePath string) bool {
+	_, ok := dshNativeLogParts(relativePath)
+	return ok
+}
+
+// dshNativeLogParts is the session id a DSH native log path names.
+func dshNativeLogParts(relativePath string) (string, bool) {
+	components := checkpointComponents(relativePath)
+	if len(components) != 5 ||
+		components[0] != (checkpointComponent{checkpointComponentNormal, "dsh-home"}) ||
+		components[1] != (checkpointComponent{checkpointComponentNormal, "sessions"}) ||
+		components[4].text != "session.v4.jsonl.zstd" {
+		return "", false
+	}
+	// Rust takes the session component's text whatever its kind; only a
+	// component that is not UTF-8 fails.
+	session := components[3].text
+	if !utf8.ValidString(session) {
+		return "", false
+	}
+	return session, true
 }
 
 // OpencodeDatabase, OpenCode's database within a session home, is in

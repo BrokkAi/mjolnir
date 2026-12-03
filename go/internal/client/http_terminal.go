@@ -48,6 +48,44 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
+// ProviderProfileSelectionRequest is the body of
+// `POST /api/v1/profiles/select`.
+// Rust: deny_unknown_fields.
+type ProviderProfileSelectionRequest struct {
+	Provider         core.QuotaProvider `json:"provider"`
+	ProfileID        *string            `json:"profile_id"`
+	TargetTemplateID *string            `json:"target_template_id"`
+}
+
+// MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so
+// a Rust client never writes `"provider":null`.
+func (v ProviderProfileSelectionRequest) MarshalJSON() ([]byte, error) {
+	if v.Provider == nil {
+		return nil, errors.New("a provider profile selection needs a provider")
+	}
+	type plain ProviderProfileSelectionRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+// UnmarshalJSON requires the provider and refuses null for it, as serde
+// does for a field that is not an Option.
+func (v *ProviderProfileSelectionRequest) UnmarshalJSON(data []byte) error {
+	type plain ProviderProfileSelectionRequest
+	var decoded plain
+	if err := daemonDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	if decoded.Provider == nil {
+		return errors.New("field `provider`: invalid type: null, expected enum QuotaProvider")
+	}
+	*v = ProviderProfileSelectionRequest(decoded)
+	return nil
+}
+
+func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, request ProviderProfileSelectionRequest) (string, error) {
+	return HttpPostJSON[string](ctx, c, "/api/v1/profiles/select", request)
+}
+
 func (c *HttpDaemonClient) DashboardStartup(ctx context.Context, clientID, workspaceID string) (DashboardStartup, error) {
 	return HttpPostJSON[DashboardStartup](ctx, c, "/api/v1/dashboard/startup",
 		jsonvalue.Object{{Key: "client_id", Value: clientID}, {Key: "workspace_id", Value: workspaceID}})

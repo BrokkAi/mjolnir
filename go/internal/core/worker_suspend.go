@@ -6,6 +6,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,63 @@ const (
 	WorkerSuspendProgress   = "suspend-progress.json"
 	WorkerSuspendRestart    = "suspend-restart.json"
 )
+
+// SuspendCapture is the checkout and process scope of an accepted
+// checkpoint-only suspend.
+type SuspendCapture struct {
+	Operation     string   `json:"operation"`
+	Checkout      string   `json:"checkout"`
+	ChildSessions []string `json:"child_sessions"`
+}
+
+// MarshalJSON writes a nil ChildSessions as an empty list, as serde writes a
+// Vec, and escapes strings as serde does (SerdeJSON), because launch.json
+// carries the capture to Rust readers.
+func (c SuspendCapture) MarshalJSON() ([]byte, error) {
+	type plain SuspendCapture
+	if c.ChildSessions == nil {
+		c.ChildSessions = []string{}
+	}
+	return SerdeJSON(plain(c))
+}
+
+// UnmarshalJSON requires every field, as serde does, and refuses null for
+// any of them.
+func (c *SuspendCapture) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	if members == nil {
+		return errors.New("invalid type: null, expected struct SuspendCapture")
+	}
+	for _, name := range []string{"operation", "checkout", "child_sessions"} {
+		raw, ok := members[name]
+		if !ok {
+			return fmt.Errorf("missing field `%s`", name)
+		}
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return fmt.Errorf("invalid type: null for field `%s`", name)
+		}
+	}
+	var wire struct {
+		Operation     string    `json:"operation"`
+		Checkout      string    `json:"checkout"`
+		ChildSessions []*string `json:"child_sessions"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	children := make([]string, 0, len(wire.ChildSessions))
+	for _, child := range wire.ChildSessions {
+		if child == nil {
+			return errors.New("invalid type: null, expected a string")
+		}
+		children = append(children, *child)
+	}
+	*c = SuspendCapture{Operation: wire.Operation, Checkout: wire.Checkout, ChildSessions: children}
+	return nil
+}
 
 // WorkerIdentity names one worker process: its pid and its start time, so a
 // reused pid is never taken for the worker.

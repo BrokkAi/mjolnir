@@ -387,9 +387,9 @@ func kimiSessionSummaryFor(sessionPath string, indexedWorkDir *string) (kimiSess
 		title, normalized = core.NormalizeSessionTitle(rawTitle)
 	}
 	var cwd *string
-	if recorded, ok := kimiFirstText(text, "workDir", "cwd"); ok && filepath.IsAbs(recorded) {
+	if recorded, ok := kimiFirstText(text, "workDir", "cwd"); ok && core.IsAbsoluteOnHostOrTarget(recorded) {
 		cwd = &recorded
-	} else if indexedWorkDir != nil && filepath.IsAbs(*indexedWorkDir) {
+	} else if indexedWorkDir != nil && core.IsAbsoluteOnHostOrTarget(*indexedWorkDir) {
 		workDir := *indexedWorkDir
 		cwd = &workDir
 	}

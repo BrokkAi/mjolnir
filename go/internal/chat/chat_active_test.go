@@ -2290,7 +2290,7 @@ func TestClipboardCompletionRequiresImageSupportAndPreservesPlainText(t *testing
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	if !chat.inputImages[0].Image.Equal(&picture) {
 		t.Fatal("the attachment holds the image")
@@ -2324,12 +2324,12 @@ func TestPastedImagePathsAttachAndAFailedOneReturnsAsPastedText(t *testing.T) {
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: second.sequence,
 		fallback: attachmentFallbackText(lines[1]),
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: first.sequence,
 		fallback: attachmentFallbackText(lines[0]),
-		err:      errors.New("no such file"),
+		err:      attachmentTestFailure("no such file"),
 	})
 	if want := lines[0] + "\n[image 2] look"; chat.input != want {
 		t.Fatalf("input = %q, want %q", chat.input, want)
@@ -2456,7 +2456,7 @@ func TestCapabilityLossDuringAttachmentProcessingKeepsDraftButBlocksSend(t *test
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	draft := chat.draftPayload()
 	if action := chat.submitInput(); !reflect.DeepEqual(action, ChatActionNone{}) {
@@ -2538,8 +2538,8 @@ func TestRemovedOrFailedPendingAttachmentsDoNotReappear(t *testing.T) {
 	chat := clipboardTestChat(t)
 	chat.setPromptImagesSupported(true)
 	for _, result := range []attachmentResult{
-		{result: activeTestImage(t)},
-		{err: errors.New("invalid image encoding")},
+		{result: readyAttachmentImage{image: activeTestImage(t)}},
+		{err: attachmentTestFailure("invalid image encoding")},
 	} {
 		if !chat.reserveAttachment(1) {
 			t.Fatal("the attachment is reserved")
@@ -2558,7 +2558,7 @@ func TestRemovedOrFailedPendingAttachmentsDoNotReappear(t *testing.T) {
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: 2,
 		fallback: attachmentFallbackFailedMarker{},
-		err:      errors.New("invalid image encoding"),
+		err:      attachmentTestFailure("invalid image encoding"),
 	})
 	if notice, _ := chat.Notice(); !strings.Contains(notice, "invalid image encoding") {
 		t.Fatalf("notice = %q", notice)
@@ -3238,7 +3238,7 @@ func TestClipboardAndAttachmentResultsFollowTheLiveComposerAcrossRegistrationAnd
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3278,7 +3278,7 @@ func TestPendingImageSubmissionAndDeletedMarkersSurviveALiveComposerTransfer(t *
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: 17,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3313,7 +3313,7 @@ func TestPendingImageSubmissionAndDeletedMarkersSurviveALiveComposerTransfer(t *
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: 18,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3341,14 +3341,14 @@ func TestRefusedStartupImagesMergeWithoutRetiringNewerPendingAttachmentJobs(t *t
 	if len(chat.inputImages) != 2 {
 		t.Fatalf("%d images", len(chat.inputImages))
 	}
-	if number, ok := chat.pendingAttachmentMarkers[12]; !ok || number != currentNumber {
-		t.Fatalf("marker = %d, %v", number, ok)
+	if number, ok := chat.pendingAttachmentMarkers[12]; !ok || number != (pendingMarker{number: currentNumber}) {
+		t.Fatalf("marker = %+v, %v", number, ok)
 	}
 	picture := activeTestImage(t)
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: 12,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	if !chat.inputImages[0].Image.Equal(&picture) {
 		t.Fatal("the pending job landed on its own marker")
@@ -3640,7 +3640,7 @@ func TestDeferredMovePromptsKeepTheirOriginalOperationThroughAttachAndCancel(t *
 	attached.applyAttachmentResult(attachmentResult{
 		sequence: 1,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})
 	attached.drain(context.Background())
 	prepared := attached.TakePreparedStartupPrompts()

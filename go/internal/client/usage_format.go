@@ -205,16 +205,14 @@ func (a *SessionActivity) IsIdle(currentTurnStartedAt *uint64) bool {
 // Background commands can still run independently while the foreground asks
 // a question.
 func (a *SessionActivity) IsWorking(currentTurnStartedAt *uint64, waitingForInput bool) bool {
-	switch a.kind(currentTurnStartedAt) {
-	case SessionActivityKindIdle, SessionActivityKindGoal, SessionActivityKindExpecting, SessionActivityKindCheckingQuota:
-		return false
-	case SessionActivityKindLifecycle:
-		return a.Execution != nil && *a.Execution == core.RelayExecutionStateClosing
-	case SessionActivityKindBackground:
-		return true
-	default:
-		return !waitingForInput || len(a.BackgroundCommands) > 0 || len(a.ActiveUserShells) > 0
+	state := a.State()
+	if currentTurnStartedAt != nil {
+		if lastKnown := state.LastKnownState(); lastKnown.Kind != core.ActivityStateClosing && lastKnown.Kind != core.ActivityStateClosed {
+			state = core.ActivityState{Kind: core.ActivityStateTurn}
+		}
 	}
+	hasBackground := len(a.BackgroundCommands) > 0 || len(a.ActiveUserShells) > 0
+	return state.IsComputing(waitingForInput, hasBackground)
 }
 
 // nowMsOf is Rust's `now.saturating_mul(1000).min(i64::MAX as u64) as i64`.

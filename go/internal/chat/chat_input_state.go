@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -52,8 +53,8 @@ type attachmentFallback interface {
 // clipboard image has no text.
 type attachmentFallbackFailedMarker struct{}
 
-// attachmentFallbackCommand removes the marker, restoring the `/attach`
-// command if it was alone.
+// attachmentFallbackCommand restores the `/attach` command where its marker
+// was.
 type attachmentFallbackCommand string
 
 // attachmentFallbackText puts back the text that was pasted in its place.
@@ -63,7 +64,6 @@ func (attachmentFallbackFailedMarker) isAttachmentFallback() {}
 func (attachmentFallbackCommand) isAttachmentFallback()      {}
 func (attachmentFallbackText) isAttachmentFallback()         {}
 
-const attachUnsupportedNotice = "/attach adds image files only, and this agent does not accept images"
 const imagePasteUnsupportedNotice = "This agent does not accept images; only text can be pasted"
 const imageCapabilityNotice = "This agent has not advertised image support; paste text or remove image markers before sending"
 
@@ -127,6 +127,7 @@ func (c *ChatState) resetInteraction() {
 	c.historyIndex = nil
 	c.historyDraft = ""
 	c.historyDraftImages = nil
+	c.historyDraftFiles = nil
 	c.preferredColumn = nil
 	c.historySearch = nil
 	c.queuedPrompts = nil
@@ -142,7 +143,7 @@ func (c *ChatState) resetInteraction() {
 	}
 	c.voiceActive = false
 	c.submittingImages = nil
-	clear(c.pendingAttachmentMarkers)
+	c.submittingFiles = nil
 	c.inputGeneration++
 	c.feedback.Clear()
 }
@@ -166,6 +167,13 @@ func (c *ChatState) setInputPayload(payload PromptPayload) {
 	c.nextImageNumber = max(c.nextImageNumber, nextNumber)
 	c.input = payload.Text
 	c.inputImages = images
+	c.inputFiles = append([]PromptFile(nil), payload.Files...)
+	for index := range c.inputFiles {
+		if c.inputFiles[index].File.IsPending() {
+			c.inputFiles[index].File = AttachedFileFailed(c.inputFiles[index].File.Filename)
+		}
+	}
+	c.advanceFileNumber()
 	c.inputCursor = len(payload.Text)
 	c.inputGeneration++
 	c.feedback.Clear()
@@ -221,13 +229,17 @@ func (c *ChatState) restoreDraft(draft string) {
 			}
 		}
 		c.setInput(fallback)
-		c.SetNotice(fmt.Sprintf("Saved image draft was discarded: %v", err))
+		c.SetNotice(fmt.Sprintf("Saved attachment draft was discarded: %v", err))
 		return
 	}
-	interrupted := false
+	interruptedImage := false
+	interruptedFile := false
+	for _, file := range payload.Files {
+		interruptedFile = interruptedFile || file.File.IsPending()
+	}
 	legacy := map[uint64]ClipboardImage{}
 	for _, image := range payload.Images {
-		interrupted = interrupted || image.Image.isPending()
+		interruptedImage = interruptedImage || image.Image.isPending()
 		if image.Image.Reference == nil && !image.Image.isPlaceholder() {
 			legacy[image.Number] = image.Image
 		}
@@ -242,7 +254,9 @@ func (c *ChatState) restoreDraft(draft string) {
 			c.restoreSubmissions(saved.pending)
 		}
 	}
-	if interrupted {
+	if interruptedFile {
+		c.SetNotice("A file upload was interrupted. Re-attach the file to retry.")
+	} else if interruptedImage {
 		c.SetNotice("An image upload was interrupted. Re-paste the failed attachment to retry.")
 	}
 }
@@ -280,7 +294,7 @@ func (c *ChatState) handleClipboardContent(content ClipboardContent) {
 			c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
 			return
 		}
-		c.inputCursor = insertImage(&c.input, &c.inputImages, c.inputCursor, c.nextImageNumber, content.Image)
+		c.inputCursor = insertImage(&c.input, &c.inputImages, &c.inputFiles, c.inputCursor, c.nextImageNumber, content.Image)
 		c.nextImageNumber++
 		c.inputGeneration++
 		c.feedback.Clear()
@@ -299,72 +313,160 @@ func (c *ChatState) reserveAttachment(sequence uint64) bool {
 		return false
 	}
 	number := c.nextImageNumber
-	c.inputCursor = insertImage(&c.input, &c.inputImages, c.inputCursor, number, clipboardImagePending())
+	c.inputCursor = insertImage(&c.input, &c.inputImages, &c.inputFiles, c.inputCursor, number, clipboardImagePending())
 	c.nextImageNumber = saturatingAddOne(c.nextImageNumber)
 	if c.pendingAttachmentMarkers == nil {
-		c.pendingAttachmentMarkers = map[uint64]uint64{}
+		c.pendingAttachmentMarkers = map[uint64]pendingMarker{}
 	}
-	c.pendingAttachmentMarkers[sequence] = number
+	c.pendingAttachmentMarkers[sequence] = pendingMarker{number: number}
 	c.inputGeneration++
 	c.feedback.Clear()
 	return true
 }
 
-// finishAttachment lands an attachment job's result: ready is the image when
-// err is nil.
-func (c *ChatState) finishAttachment(sequence uint64, ready ClipboardImage, err error, fallback attachmentFallback) {
-	number, ok := c.pendingAttachmentMarkers[sequence]
+func (c *ChatState) advanceFileNumber() {
+	next := uint64(1)
+	for _, file := range c.inputFiles {
+		next = max(next, saturatingAddOne(file.Number))
+	}
+	c.nextFileNumber = max(c.nextFileNumber, next)
+}
+
+func (c *ChatState) hasInputAttachments() bool {
+	return len(c.inputImages) > 0 || len(c.inputFiles) > 0
+}
+
+func (c *ChatState) hasPendingAttachments() bool {
+	return slices.ContainsFunc(c.inputImages, func(image PromptImage) bool { return image.Image.isPending() }) ||
+		slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.File.IsPending() })
+}
+
+func (c *ChatState) reserveFileAttachment(sequence uint64, path PastedPath) bool {
+	if !clipboardTargetsEqual(c.clipboardTarget(), clipboardTargetComposer{}) {
+		c.SetNotice("File attachments are unavailable in this input field")
+		return false
+	}
+	if len(c.inputFiles) >= core.MaxFiles {
+		c.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
+		return false
+	}
+	number := c.nextFileNumber
+	for slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.Number == number }) {
+		number = max(number+1, 1)
+	}
+	c.inputCursor = insertFile(&c.input, &c.inputImages, &c.inputFiles, c.inputCursor, number,
+		AttachedFilePending(pastedPathDisplayFilename(path)))
+	c.nextFileNumber = max(number+1, 1)
+	if c.pendingAttachmentMarkers == nil {
+		c.pendingAttachmentMarkers = map[uint64]pendingMarker{}
+	}
+	c.pendingAttachmentMarkers[sequence] = pendingMarker{file: true, number: number}
+	c.inputGeneration++
+	c.feedback.Clear()
+	return true
+}
+
+// finishAttachment lands an attachment job's result: ready when failure is
+// nil.
+func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, failure *AttachmentFailure, fallback attachmentFallback) {
+	marker, ok := c.pendingAttachmentMarkers[sequence]
 	if !ok {
-		// The marker was deleted or the draft was replaced while the blocking
-		// task ran. Its result is intentionally discarded.
 		return
 	}
 	delete(c.pendingAttachmentMarkers, sequence)
-	index := -1
-	for candidate := range c.inputImages {
-		if c.inputImages[candidate].Number == number && c.inputImages[candidate].Image.isPending() {
-			index = candidate
-			break
+	var r ByteRange
+	if !marker.file {
+		index := slices.IndexFunc(c.inputImages, func(image PromptImage) bool {
+			return image.Number == marker.number && image.Image.isPending()
+		})
+		if index < 0 {
+			return
+		}
+		image := &c.inputImages[index]
+		delete(c.composerRuntime.legacyDraftImages, marker.number)
+		if failure == nil {
+			if readyImage, isImage := ready.(readyAttachmentImage); isImage {
+				image.Image = readyImage.image
+				c.inputGeneration++
+				return
+			}
+		}
+		if _, failed := fallback.(attachmentFallbackFailedMarker); failed {
+			image.Image = clipboardImageFailed()
+			c.inputGeneration++
+			c.feedback.Clear()
+		}
+		r = image.Range
+	} else {
+		index := slices.IndexFunc(c.inputFiles, func(file PromptFile) bool {
+			return file.Number == marker.number && file.File.IsPending()
+		})
+		if index < 0 {
+			return
+		}
+		file := &c.inputFiles[index]
+		r = file.Range
+		if failure == nil {
+			if readyFile, isFile := ready.(readyAttachmentFile); isFile {
+				if file.File.Filename == readyFile.file.Filename {
+					file.File = readyFile.file
+					c.inputGeneration++
+				} else {
+					payload := filePayload(marker.number, readyFile.file)
+					c.replaceAttachmentMarker(r, &payload, true)
+				}
+				return
+			}
+		}
+		if _, failed := fallback.(attachmentFallbackFailedMarker); failed {
+			file.File = AttachedFileFailed(file.File.Filename)
+			c.inputGeneration++
+			c.feedback.Clear()
 		}
 	}
-	if index < 0 {
+	if failure == nil {
+		slog.Error("attachment result did not match its marker kind", "marker", marker)
 		return
 	}
-	if err == nil {
-		delete(c.composerRuntime.legacyDraftImages, number)
-		c.inputImages[index].Image = ready
-		c.inputGeneration++
-		c.feedback.Clear()
-		return
+	silent := false
+	if _, pasted := fallback.(attachmentFallbackText); pasted && failure.notARegularFile {
+		silent = true
 	}
 	switch fallback := fallback.(type) {
-	case attachmentFallbackFailedMarker:
-		c.inputImages[index].Image = clipboardImageFailed()
-		c.inputGeneration++
-		c.feedback.Clear()
-	case attachmentFallbackCommand:
-		r := c.inputImages[index].Range
-		onlyPlaceholder := len(c.inputImages) == 1 && r.Start == 0 && r.End == len(c.input)
-		empty := PromptPayloadText("")
-		c.replaceInputRange(r, &empty)
-		if onlyPlaceholder {
-			c.setInput(string(fallback))
-		}
 	case attachmentFallbackText:
-		// Put the pasted text where the marker was, leaving the cursor where
-		// the user has since moved it.
-		r := c.inputImages[index].Range
-		cursor := c.inputCursor
-		text := PromptPayloadText(string(fallback))
-		c.replaceInputRange(r, &text)
-		if cursor >= r.End {
-			c.inputCursor = cursor - r.Len() + len(fallback)
-		} else {
-			c.inputCursor = cursor
-		}
-		c.updateAutocomplete()
+		payload := PromptPayloadText(string(fallback))
+		c.replaceAttachmentMarker(r, &payload, silent)
+	case attachmentFallbackCommand:
+		payload := PromptPayloadText(string(fallback))
+		c.replaceAttachmentMarker(r, &payload, silent)
 	}
-	c.SetNotice(fmt.Sprintf("Attachment failed: %v", err))
+	if !silent {
+		c.SetNotice(fmt.Sprintf("Attachment failed: %s", failure.Message()))
+	}
+}
+
+func (c *ChatState) replaceAttachmentMarker(r ByteRange, payload *PromptPayload, preserveDeferred bool) {
+	cursor := c.inputCursor
+	deferred := c.composerRuntime.submitWhenReady
+	c.composerRuntime.submitWhenReady = nil
+	var feedback *Notices
+	if preserveDeferred {
+		taken := c.feedback
+		c.feedback = NewNotices()
+		feedback = &taken
+	}
+	newEnd := r.Start + len(payload.Text)
+	c.replaceInputRange(r, payload)
+	if feedback != nil {
+		c.composerRuntime.submitWhenReady = deferred
+		c.feedback = *feedback
+	}
+	if cursor >= r.End {
+		c.inputCursor = newEnd + (cursor - r.End)
+	} else {
+		c.inputCursor = min(cursor, r.Start)
+	}
+	c.updateAutocomplete()
 }
 
 func (c *ChatState) setPromptImagesSupported(supported bool) {
@@ -414,14 +516,12 @@ func (c *ChatState) allowImageAttachment() bool {
 	return true
 }
 
-func (c *ChatState) takeSubmittingImages() []PromptImage {
-	images := c.submittingImages
-	c.submittingImages = nil
-	return images
-}
-
 func (c *ChatState) draftPayload() PromptPayload {
-	return PromptPayload{Text: c.input, Images: append([]PromptImage(nil), c.inputImages...)}
+	return PromptPayload{
+		Text:   c.input,
+		Images: append([]PromptImage(nil), c.inputImages...),
+		Files:  append([]PromptFile(nil), c.inputFiles...),
+	}
 }
 
 // InputGeneration is Rust's crate-private `input_generation()`, exported
@@ -449,7 +549,7 @@ func (c *ChatState) encodedDraft() string {
 		composer: composer,
 		pending:  append([]PendingSubmission(nil), c.pendingSubmissions...),
 	}
-	encoded, err := json.Marshal(saved)
+	encoded, err := core.SerdeJSON(saved)
 	if err != nil {
 		panic(fmt.Sprintf("chat draft serialization cannot fail: %v", err))
 	}
@@ -475,7 +575,11 @@ func (c *ChatState) editLatestQueuedPrompt() ChatAction {
 		c.pendingQueueImages = map[string][]PromptImage{}
 	}
 	c.pendingQueueImages[queued.id] = append([]PromptImage(nil), queued.images...)
-	c.setInputPayload(PromptPayload{Text: queued.text, Images: queued.images})
+	if c.pendingQueueFiles == nil {
+		c.pendingQueueFiles = map[string][]PromptFile{}
+	}
+	c.pendingQueueFiles[queued.id] = append([]PromptFile(nil), queued.files...)
+	c.setInputPayload(PromptPayload{Text: queued.text, Images: queued.images, Files: queued.files})
 	if queuedKindIsPrompt(queued.kind) {
 		c.SetNotice("Editing the most recently queued prompt")
 	} else {
@@ -491,6 +595,8 @@ func (c *ChatState) failQueuedPromptRemoval(id string, text string, kind core.Qu
 	if images == nil {
 		images = []PromptImage{}
 	}
+	files := c.pendingQueueFiles[id]
+	delete(c.pendingQueueFiles, id)
 	for _, prompt := range c.queuedPrompts {
 		if prompt.id == id {
 			return
@@ -501,6 +607,7 @@ func (c *ChatState) failQueuedPromptRemoval(id string, text string, kind core.Qu
 		text:                   text,
 		kind:                   kind,
 		images:                 images,
+		files:                  files,
 		attachmentsUnsupported: false,
 	})
 }
@@ -541,7 +648,7 @@ func (c *ChatState) submitInput() ChatAction {
 		return action
 	}
 	if _, none := action.(ChatActionNone); !none || command == "clear" || c.standby ||
-		len(c.inputImages) > 0 || c.input != draft {
+		c.hasInputAttachments() || c.input != draft {
 		return action
 	}
 	notice, ok := c.Notice()
@@ -565,43 +672,50 @@ func (c *ChatState) workerClosing() bool {
 }
 
 func (c *ChatState) submitDraft() ChatAction {
-	if _, preparing := c.composerRuntime.origin.(promptOriginPreparingMove); c.standby && preparing {
+	prompt := strings.TrimSpace(c.input)
+	commandInput := prompt
+	if c.hasInputAttachments() {
+		commandInput = strings.TrimSpace(textWithoutAttachments(c.input, c.inputImages, c.inputFiles))
+	}
+	parsedCommand, args, parsed := parseLocalCommand(commandInput)
+	_, attaching := parsedCommand.(localCommandAttach)
+	attaching = parsed && attaching
+	stagePrompt := c.standby && !attaching
+	if _, preparing := c.composerRuntime.origin.(promptOriginPreparingMove); stagePrompt && preparing {
 		c.deferStartupSubmission()
 		c.SetNotice("Preparing the move before queueing the prompt…")
 		return ChatActionNone{}
 	}
-	if c.standby && c.composerRuntime.pasteInFlight {
+	if stagePrompt && c.composerRuntime.pasteInFlight {
 		c.deferStartupSubmission()
 		c.SetNotice("Reading clipboard before queueing the prompt…")
 		return ChatActionNone{}
 	}
-	if c.standby {
-		for _, image := range c.inputImages {
-			if image.Image.isPending() {
-				c.deferStartupSubmission()
-				c.SetNotice("Preparing images before queueing the prompt…")
-				return ChatActionNone{}
-			}
+	if stagePrompt && c.hasPendingAttachments() {
+		c.deferStartupSubmission()
+		if slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.File.IsPending() }) {
+			c.SetNotice("Preparing files before queueing the prompt…")
+		} else {
+			c.SetNotice("Preparing images before queueing the prompt…")
 		}
+		return ChatActionNone{}
 	}
-	if !c.standby && len(c.inputImages) > 0 && !c.promptImagesSupported {
+	if !c.standby && !attaching && len(c.inputImages) > 0 && !c.promptImagesSupported {
 		c.SetNotice(imageCapabilityNotice)
 		return ChatActionNone{}
 	}
-	prompt := strings.TrimSpace(c.input)
-	commandInput := prompt
-	if len(c.inputImages) > 0 {
-		commandInput = strings.TrimSpace(textWithoutImages(c.input, c.inputImages))
-	}
-	parsedCommand, args, parsed := parseLocalCommand(commandInput)
-	if prompt == "" && len(c.inputImages) == 0 {
+	if prompt == "" && !c.hasInputAttachments() {
 		return ChatActionNone{}
 	}
 	// No session is attached yet. A plain prompt is handed to the host,
 	// which asks the daemon to deliver it once the session is live, and stays
 	// visible here as a queued preview. Commands need a live session to
 	// answer them, so they keep the draft and say so.
-	if c.standby {
+	if stagePrompt {
+		if slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.File.IsPlaceholder() }) {
+			c.SetNotice("A file attachment failed; remove its marker or attach it again")
+			return ChatActionNone{}
+		}
 		if prompt == "" || parsed || strings.HasPrefix(commandInput, "!") {
 			c.SetNotice("Commands open when the session is live; the draft is kept.")
 			return ChatActionNone{}
@@ -637,6 +751,7 @@ func (c *ChatState) submitDraft() ChatAction {
 			text:                   payload.Text,
 			kind:                   core.QueuedCommandKindPrompt{},
 			images:                 images,
+			files:                  payload.Files,
 			attachmentsUnsupported: false,
 		})
 		return ChatActionPrompt{Text: prompt}
@@ -645,9 +760,13 @@ func (c *ChatState) submitDraft() ChatAction {
 		c.SetNotice("A plan-mode transition is still in progress")
 		return ChatActionNone{}
 	}
-	if len(c.inputImages) > 0 &&
+	if c.hasInputAttachments() &&
 		(strings.HasPrefix(commandInput, "!") || (parsed && parsedCommand != localCommand(localCommandAttach{}))) {
-		c.SetNotice("Send the image with a message, or delete its marker before using a command")
+		if len(c.inputFiles) == 0 {
+			c.SetNotice("Send the image with a message, or delete its marker before using a command")
+		} else {
+			c.SetNotice("Send the attachment with a message, or delete its marker before using a command")
+		}
 		return ChatActionNone{}
 	}
 	if command, ok := strings.CutPrefix(prompt, "!"); ok {
@@ -903,13 +1022,6 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		c.SetNotice("usage: /review [status]")
 		return ChatActionNone{}
 	case localCommandAttach:
-		if !c.promptImagesSupported {
-			c.SetNotice(attachUnsupportedNotice)
-			return ChatActionNone{}
-		}
-		if !c.allowImageAttachment() {
-			return ChatActionNone{}
-		}
 		if args == "" {
 			c.SetNotice("usage: /attach <path>")
 			return ChatActionNone{}
@@ -918,18 +1030,23 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			c.SetNotice("The worker is closing; this attachment was not processed")
 			return ChatActionNone{}
 		}
-		if len(c.inputImages) >= core.MaxImages {
-			c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
+		path := pathArgument(args)
+		if c.pathUsesImageMode(path) {
+			if len(c.inputImages) >= core.MaxImages {
+				c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
+				return ChatActionNone{}
+			}
+		} else if len(c.inputFiles) >= core.MaxFiles {
+			c.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
 			return ChatActionNone{}
 		}
-		path := pathArgument(args)
 		attachCommand := commandInput
 		c.RecordPromptHistory(attachCommand)
-		if len(c.inputImages) == 0 {
+		if !c.hasInputAttachments() {
 			c.clearInput()
 		} else {
 			slashStart := -1
-			for _, r := range untrackedRanges(c.input, c.inputImages) {
+			for _, r := range untrackedRanges(c.input, c.inputImages, c.inputFiles) {
 				if offset := strings.IndexFunc(c.input[r.Start:r.End], func(character rune) bool {
 					return !unicode.IsSpace(character)
 				}); offset >= 0 {
@@ -938,7 +1055,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 				}
 			}
 			if slashStart >= 0 {
-				ranges := untrackedRanges(c.input, c.inputImages)
+				ranges := untrackedRanges(c.input, c.inputImages, c.inputFiles)
 				for index := len(ranges) - 1; index >= 0; index-- {
 					r := ranges[index]
 					start := max(r.Start, slashStart)
@@ -993,7 +1110,7 @@ func (c *ChatState) submitPromptWithHistory(prompt string, history string) ChatA
 		c.RecordPromptHistory(history)
 	}
 	payload := PromptPayloadText(prompt)
-	if len(c.inputImages) > 0 {
+	if c.hasInputAttachments() {
 		payload = c.draftPayload().Trimmed()
 	}
 	for _, image := range payload.Images {
@@ -1002,7 +1119,14 @@ func (c *ChatState) submitPromptWithHistory(prompt string, history string) ChatA
 			return ChatActionNone{}
 		}
 	}
+	for _, file := range payload.Files {
+		if file.File.IsPlaceholder() {
+			c.SetNotice("Remove failed files or wait for attachments to finish")
+			return ChatActionNone{}
+		}
+	}
 	c.submittingImages = payload.Images
+	c.submittingFiles = payload.Files
 	c.clearInput()
 	return ChatActionPrompt{Text: payload.Text}
 }

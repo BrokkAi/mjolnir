@@ -1108,6 +1108,49 @@ func TestAFailedTurnReportsTheReasonTheWorkerRecorded(t *testing.T) {
 	}
 }
 
+func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
+	session := waitResponse(t, "finished", map[string]any{}).Session
+	session.Attention = core.SessionAttentionWorking
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (idle, 1 subagent working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 1 working (session worker is idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.IsIdle = false
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateTurn}
+	session.WorkingSubagents = 2
+	if got := listedState(&session); got != "running (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is working)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.Attention = core.SessionAttentionNeedsInput
+	if got := listedState(&session); got != "running (needs input) (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+
+	since := int64(1)
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateExpecting, SinceMs: &since}
+	if got := listedState(&session); got != "running (needs input) (not idle, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is not idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (needs input) (idle, 1 subagent working)" {
+		t.Fatalf("state = %q", got)
+	}
+}
+
 // precision-3260: sessions on a full disk read as "unreachable" with nothing
 // saying why. The list marks them and the report says why.
 // Hard-won: 540c9202: a real full filesystem stopped workers while users saw only unreachable.
@@ -2155,6 +2198,26 @@ func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 		filesystem("local", "/", 300*gib, 900*gib, core.StorageConditionOk),
 		filesystem("local", "/mnt/optane", 3*gib, 400*gib, core.StorageConditionLow),
 	}
+	// Hard-won: #1597: degraded storage must preserve healthy host readings.
+	encodedLocal, err := core.SerdeJSON(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var localValue map[string]any
+	if err := json.Unmarshal(encodedLocal, &localValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := localValue["storage_warning"]; present {
+		t.Fatalf("a healthy row writes storage_warning: %s", encodedLocal)
+	}
+	degraded := local
+	degraded.Filesystems = slices.Clone(local.Filesystems)
+	degraded.StorageWarning = stringPointer("mbx config: invalid TOML")
+	healthy := core.RenderHostCapacity([]core.HostCapacityRow{local}, now)
+	if warning := core.RenderHostCapacity([]core.HostCapacityRow{degraded}, now); warning != healthy+"\n  mbx config: invalid TOML" {
+		t.Fatalf("warning rendering\n%s\nhealthy\n%s", warning, healthy)
+	}
+
 	build := row("build.example", core.DeploymentCapacityKindHost, "build")
 	build.CPUPercent = nil
 	build.SampledAtEpochSeconds = sampled(now - 600)

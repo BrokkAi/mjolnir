@@ -372,6 +372,36 @@ pub fn apply_entry_list_rules(entries: &mut [ChatEntry], pending: &[ElicitationR
 
     suppress_duplicate_standalone_terminal_output(entries);
     mark_tools_ended_after_interrupt(entries);
+    hide_explained_harness_turn_markers(entries);
+}
+
+/// Keep an "Agent continued on its own" marker out of the decluttered feed when
+/// a neighbouring row already shows what started the turn: the mail a wake
+/// delivered just before its own marker, or the context compaction that is
+/// the turn's first row. Mail a hook delivered during an earlier turn does
+/// not explain the next one. Raw mode still shows every marker. The rule runs on every
+/// build and splice, so a marker hides once its compaction row arrives.
+fn hide_explained_harness_turn_markers(entries: &mut [ChatEntry]) {
+    fn item(entry: Option<&ChatEntry>) -> Option<&TranscriptItem> {
+        entry.and_then(|entry| entry.source.0.as_deref())
+    }
+    for index in 0..entries.len() {
+        if !item(entries.get(index)).is_some_and(TranscriptItem::is_harness_turn_marker) {
+            continue;
+        }
+        let after_mail = entries[index]
+            .source
+            .0
+            .as_deref()
+            .is_some_and(TranscriptItem::is_mailbox_wake_marker)
+            && index
+                .checked_sub(1)
+                .and_then(|previous| item(entries.get(previous)))
+                .is_some_and(TranscriptItem::is_mailbox_delivery);
+        let before_compaction =
+            item(entries.get(index + 1)).is_some_and(TranscriptItem::is_context_compaction);
+        entries[index].raw_only = after_mail || before_compaction;
+    }
 }
 
 /// Marks each completed tool call whose turn was interrupted while it still
@@ -1500,6 +1530,171 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "mailbox-browser-transcript",
             &serde_json::to_string_pretty(&browser).unwrap(),
+        );
+    }
+
+    /// Turns the harness starts on its own, from relay events through the
+    /// projection to the browser feed. A marker is left out where a neighbouring row already
+    /// shows what started the turn (the mail its wake delivered, or a
+    /// compaction as its first row), and kept where nothing else does, even
+    /// right after mail a hook delivered in the previous turn. Stored rows keep
+    /// every marker, because each one is a turn boundary.
+    #[test]
+    fn golden_harness_turn_markers_browser_transcript() {
+        use mj_core::relay::{
+            RelayCommand, RelayCommandOutcome, RelayEvent, RelayObservation, SettledHarnessTurn,
+        };
+        use mj_transcript::projection::{apply_committed_projection_event, project_relay_event};
+
+        fn apply(session: &mut MaterializedSession, observation: RelayObservation) -> u64 {
+            let mut event = RelayEvent {
+                format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
+                ordinal: session.applied_event_ordinal + 1,
+                previous_digest: session.applied_event_digest.clone(),
+                digest: String::new(),
+                recorded_at_ms: 0,
+                command_id: None,
+                observation,
+            };
+            event.recorded_at_ms = i64::try_from(event.ordinal).unwrap() * 100;
+            event.digest = mj_core::relay::relay_event_digest(&event).unwrap();
+            let projected = project_relay_event(session, &event).unwrap();
+            apply_committed_projection_event(session, &event, projected.mutation).unwrap();
+            event.ordinal
+        }
+        let agent = |text: &str| RelayObservation::SessionUpdate {
+            update: Box::new(
+                serde_json::from_value(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}
+                }))
+                .unwrap(),
+            ),
+        };
+        let settle = |start_ordinal| RelayObservation::HarnessTurnSettled {
+            autonomous: Some(SettledHarnessTurn {
+                start_ordinal,
+                stop_reason: "end_turn".into(),
+                work_facts: None,
+            }),
+            origin: None,
+            prompt_in_flight: false,
+        };
+        let started = || RelayObservation::HarnessTurnStarted { started_at_ms: 0 };
+
+        let mut session = MaterializedSession::empty("harness-turns");
+        // Mail wakes the agent: the message row shows why the turn started.
+        let message = mj_core::mailbox::MailboxEvent {
+            key: "session-message-review".into(),
+            source: "session_message".into(),
+            wake: true,
+            created_at_ms: 50,
+            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session {
+                    id: "review-session".into(),
+                    title: "Reviewer".into(),
+                },
+                text: "Review clean.".into(),
+            },
+        };
+        apply(
+            &mut session,
+            RelayObservation::CommandQueued {
+                command_id: "mailbox-wake-review".into(),
+                command: RelayCommand::MailboxWake {
+                    events: vec![message],
+                },
+                created_at_ms: 100,
+                insert_at_front: false,
+            },
+        );
+        apply(
+            &mut session,
+            RelayObservation::CommandStarted {
+                command_id: "mailbox-wake-review".into(),
+                started_at_ms: 200,
+            },
+        );
+        apply(&mut session, agent("Pushing the reviewed commit."));
+        apply(
+            &mut session,
+            RelayObservation::CommandCompleted {
+                barrier_command_id: None,
+                command: None,
+                command_id: "mailbox-wake-review".into(),
+                outcome: RelayCommandOutcome::Prompt {
+                    work_facts: None,
+                    diagnostic: None,
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            },
+        );
+        // A compaction is the whole turn, and its row says so.
+        let compaction = apply(&mut session, started());
+        apply(
+            &mut session,
+            RelayObservation::SessionUpdate {
+                update: Box::new(serde_json::from_value(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "compaction-1",
+                    "title": "Compact conversation",
+                    "kind": "think",
+                    "status": "completed",
+                    "_meta": {"jetbrains": {"air": {"version": 1, "contextCompaction": {"version": 1}}}}
+                })).unwrap()),
+            },
+        );
+        // A hook delivers mail during that turn. It does not explain the
+        // next turn.
+        let hooked = mj_core::mailbox::MailboxEvent {
+            key: "session-message-builder".into(),
+            source: "session_message".into(),
+            wake: false,
+            created_at_ms: 950,
+            body: mj_core::mailbox::MailboxEventBody::SessionMessage {
+                from: mj_core::mailbox::Sender::Session {
+                    id: "build-session".into(),
+                    title: "Builder".into(),
+                },
+                text: "Build started.".into(),
+            },
+        };
+        apply(
+            &mut session,
+            RelayObservation::MailboxEventsDelivered {
+                event_keys: vec![hooked.key.clone()],
+                path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
+                prompt_command_id: None,
+                hook_event: Some("PostToolUse".into()),
+                events: vec![hooked],
+                lease_id: Some("hook-lease".into()),
+                steering: None,
+            },
+        );
+        apply(&mut session, settle(compaction));
+        // Nothing else shows why this turn started, so its marker stays.
+        let unexplained = apply(&mut session, started());
+        apply(&mut session, agent("Checking the build again."));
+        apply(&mut session, settle(unexplained));
+
+        let stored = session
+            .transcript
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}: {}",
+                    item.stable_id,
+                    mj_transcript::transcript::transcript_item_text(item)
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut projector = BrowserTranscriptProjector::default();
+        let browser = assert_projection(&mut projector, &session);
+        mj_core::golden::assert_golden(
+            env!("CARGO_MANIFEST_DIR"),
+            "harness-turn-markers-browser-transcript",
+            &serde_json::to_string_pretty(&json!({"stored": stored, "browser": browser})).unwrap(),
         );
     }
 

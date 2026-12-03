@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,81 @@ func TestCaptureDrainsBothPipesBeyondPipeCapacity(t *testing.T) {
 	}
 	if !output.Status.Success() {
 		t.Fatalf("status %v", output.Status)
+	}
+	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
+		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+}
+
+func TestForwardedStderrArrivesBeforeChildExitAndSpooledStdoutIsReplayed(t *testing.T) {
+	const stderrFileVariable = "MJ_TEST_FORWARDED_STDERR_FILE"
+	if path, ok := os.LookupEnv(stderrFileVariable); ok {
+		command := exec.Command("python3", "-c", `
+import os, pathlib, sys, time
+
+progress = b'a' * 131072 + b'b' * 131072
+os.write(1, b'\n' + b'o' * 131072 + b'\n')
+os.write(2, progress)
+stderr_file = pathlib.Path(sys.argv[1])
+deadline = time.monotonic() + 10
+while stderr_file.stat().st_size < len(progress):
+    if time.monotonic() >= deadline:
+        sys.exit('stderr did not reach its destination while the child was alive')
+    time.sleep(0.01)
+sys.exit(23)
+`, path)
+		status, err := RunForwardedWithOptionalStdoutFile(context.Background(), command, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := status.ExitCode(); code != 23 {
+			t.Fatalf("exit code %d", code)
+		}
+		return
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrFile := filepath.Join(t.TempDir(), "stderr")
+	launcher := exec.Command("sh", "-c", `exec "$1" -test.run "^$2$" -test.v 2>"$MJ_TEST_FORWARDED_STDERR_FILE"`, "sh",
+		executable, "TestForwardedStderrArrivesBeforeChildExitAndSpooledStdoutIsReplayed")
+	launcher.Env = append(os.Environ(), stderrFileVariable+"="+stderrFile)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	output, err := Capture(ctx, launcher)
+	if err != nil {
+		t.Fatalf("forwarded subprocess did not finish: %v", err)
+	}
+	stderr, err := os.ReadFile(stderrFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.Status.Success() {
+		t.Fatalf("%s", stderr[max(len(stderr)-1024, 0):])
+	}
+	want := append(bytes.Repeat([]byte{'a'}, 131072), bytes.Repeat([]byte{'b'}, 131072)...)
+	if !bytes.Equal(stderr, want) {
+		t.Fatalf("stderr %d bytes", len(stderr))
+	}
+	expected := bytes.Repeat([]byte{'o'}, 131072)
+	if !slices.ContainsFunc(bytes.Split(output.Stdout, []byte{'\n'}), func(line []byte) bool { return bytes.Equal(line, expected) }) {
+		t.Fatalf("stdout lacks the spooled line: %d bytes", len(output.Stdout))
+	}
+}
+
+func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
+	output, err := CaptureWithStdoutFile(context.Background(), exec.Command("python3", "-c",
+		"import os, sys; os.write(1, b'o'*262144); os.write(2, b'e'*262144); sys.exit(23)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := output.Status.ExitCode(); code != 23 {
+		t.Fatalf("exit code %d", code)
 	}
 	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
 		t.Fatalf("stdout %d bytes", len(output.Stdout))

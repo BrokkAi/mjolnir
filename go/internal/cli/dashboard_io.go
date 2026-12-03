@@ -31,6 +31,12 @@ import (
 // job.
 type dashboardIoUpdate interface{ isDashboardIoUpdate() }
 
+type dashboardIoUpdateProviderProfileSelection struct {
+	generation uint64
+	profileID  string
+	err        error
+}
+
 type dashboardIoUpdateRuntimeConfirmationMissing struct{ message string }
 
 type dashboardIoUpdateOperatorAway struct {
@@ -548,6 +554,7 @@ type dashboardIoUpdateContainerUpgradePreview struct {
 
 type dashboardIoUpdateSuspendPreflight struct {
 	sessionID string
+	requestID uint64
 	preflight core.SuspendPreflight
 	err       error
 }
@@ -658,6 +665,7 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
+func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}
 func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}

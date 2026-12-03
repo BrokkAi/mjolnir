@@ -336,7 +336,7 @@ func TestAMuseHostThatCouldNotStartReportsItsOwnDiagnostic(t *testing.T) {
 }
 
 func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *testing.T) {
-	acpDriveSkipUnlessIgnoredTestsRequested(t, "requires MJ_MUSE_ACP_TEST_BINARY pointing to verified muse-acp 0.25.0")
+	acpDriveSkipUnlessIgnoredTestsRequested(t, "requires MJ_MUSE_ACP_TEST_BINARY pointing to verified muse-acp 0.26.0")
 	adapter, ok := os.LookupEnv("MJ_MUSE_ACP_TEST_BINARY")
 	if !ok {
 		t.Fatal("set adapter path")

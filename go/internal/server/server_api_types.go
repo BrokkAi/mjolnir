@@ -112,7 +112,10 @@ type ApiSession struct {
 	State          string                                 `json:"state"`
 	Lifecycle      sessionruntime.ViewerLifecycleCategory `json:"lifecycle"`
 	ChatPhase      ViewerChatPhase                        `json:"chat_phase"`
-	IsIdle         bool                                   `json:"is_idle"`
+	// IsIdle is whether this session's own worker is idle.
+	IsIdle           bool `json:"is_idle"`
+	SubtreeIdle      bool `json:"subtree_idle" serde:"default"`
+	WorkingSubagents int  `json:"working_subagents" serde:"default"`
 	// ActivityState is what this session is doing, in more detail than
 	// ChatPhase's four values allow: in particular it can say that the
 	// daemon cannot see the worker and report what it last knew, rather than

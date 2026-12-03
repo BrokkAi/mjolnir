@@ -1382,7 +1382,7 @@ func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 	return consent, nil
 }
 
-func SaveFailedClose(session *core.SessionRecord) (core.SessionRecord, error) {
+func SaveFailedClose(session *core.SessionRecord, preserveCloseIntent bool) (core.SessionRecord, error) {
 	sessionCopy := *session
 	return submitDatabaseWrite("save failed close", func(connection *Connection) (core.SessionRecord, error) {
 		if err := validateSessionRecord(&sessionCopy); err != nil {
@@ -1398,32 +1398,34 @@ func SaveFailedClose(session *core.SessionRecord) (core.SessionRecord, error) {
 			return core.SessionRecord{}, err
 		}
 		sessionCopy.State = storedSessionState(current)
-		operation, err := loadMoveOperationWith(tx, sessionCopy.ID)
-		if err != nil {
-			return core.SessionRecord{}, err
-		}
-		var rowID string
-		var closeID *string
-		err = tx.QueryRow("SELECT operation_id, close_requested_operation_id FROM session_moves WHERE session_id=?1", sessionCopy.ID).Scan(&rowID, &closeID)
-		closeIntent := true
-		if errors.Is(err, sql.ErrNoRows) {
-			closeIntent = false
-		} else if err != nil {
-			return core.SessionRecord{}, err
-		}
-		acceptedMoveClose := operation != nil && !operation.IsResolved() && closeIntent &&
-			exactMoveCloseIntent(operation.OperationID, rowID, closeID)
-		unresolvedMove := operation != nil && !operation.IsResolved()
-		if (sessionCopy.State == core.SessionStateClosing && (!unresolvedMove || acceptedMoveClose)) ||
-			(sessionCopy.State == core.SessionStateProvisioning && acceptedMoveClose) {
-			sessionCopy.State = core.SessionStateError
+		if !preserveCloseIntent {
+			operation, err := loadMoveOperationWith(tx, sessionCopy.ID)
+			if err != nil {
+				return core.SessionRecord{}, err
+			}
+			var rowID string
+			var closeID *string
+			err = tx.QueryRow("SELECT operation_id, close_requested_operation_id FROM session_moves WHERE session_id=?1", sessionCopy.ID).Scan(&rowID, &closeID)
+			closeIntent := true
+			if errors.Is(err, sql.ErrNoRows) {
+				closeIntent = false
+			} else if err != nil {
+				return core.SessionRecord{}, err
+			}
+			acceptedMoveClose := operation != nil && !operation.IsResolved() && closeIntent &&
+				exactMoveCloseIntent(operation.OperationID, rowID, closeID)
+			unresolvedMove := operation != nil && !operation.IsResolved()
+			if (sessionCopy.State == core.SessionStateClosing && (!unresolvedMove || acceptedMoveClose)) ||
+				(sessionCopy.State == core.SessionStateProvisioning && acceptedMoveClose) {
+				sessionCopy.State = core.SessionStateError
+			}
 		}
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return core.SessionRecord{}, err
 		}
-		// Destroying is still an owned, verified teardown, not a terminal
-		// failure. Its request must survive until startup finishes cleanup.
-		if sessionCopy.State != core.SessionStateDestroying {
+		// Verified teardown and an accepted worker stop both remain owned
+		// until cleanup or stop observation settles them.
+		if !preserveCloseIntent && sessionCopy.State != core.SessionStateDestroying {
 			if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", sessionCopy.ID); err != nil {
 				return core.SessionRecord{}, err
 			}

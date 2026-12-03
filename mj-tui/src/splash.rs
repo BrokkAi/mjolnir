@@ -165,20 +165,27 @@ fn draw_status(area: Rect, buf: &mut Buffer, status: Option<&str>, t: f32) {
     let dots = ((t * 3.0) as usize) % 4;
     let text = format!(
         "{}{:<3}",
-        status.unwrap_or("Starting Mjolnir"),
+        mj_core::transcript::sanitize_terminal_line(status.unwrap_or("Starting Mjolnir")),
         ".".repeat(dots)
     );
-    let width = text.chars().count().min(usize::from(area.width));
+    let width = ratatui::text::Line::raw(text.as_str())
+        .width()
+        .min(usize::from(area.width));
     let x = area.x + (area.width - width as u16) / 2;
     let y = area.bottom() - 1;
-    for (offset, character) in text.chars().take(width).enumerate() {
-        let cell = &mut buf[(x + offset as u16, y)];
+    for offset in 0..width as u16 {
+        let cell = &mut buf[(x + offset, y)];
         let background = cell.bg;
         cell.reset();
-        cell.set_char(character);
-        cell.set_fg(canvas::color([140, 152, 184]));
         cell.set_bg(background);
     }
+    buf.set_stringn(
+        x,
+        y,
+        &text,
+        width,
+        ratatui::style::Style::default().fg(canvas::color([140, 152, 184])),
+    );
 }
 
 /// Maps canvas pixels to scene units: the origin is the screen centre, `y`
@@ -309,6 +316,21 @@ mod tests {
             status: None,
             background: Color::Reset,
         }
+    }
+
+    #[test]
+    fn splash_status_does_not_write_controls_or_overflow_wide_text() {
+        let buf = rendered(
+            60,
+            20,
+            &SplashFrame {
+                status: Some("等待\n\x1b[31merror\x1b[0m\tend\rnow"),
+                ..frame(MS(5_000), SplashTimeline::default())
+            },
+        );
+        let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("error end now"), "{text}");
+        assert!(!text.chars().any(char::is_control));
     }
 
     #[test]

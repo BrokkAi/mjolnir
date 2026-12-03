@@ -24,11 +24,6 @@ fn accept_mailbox_event(
     });
 }
 
-/// Sessions projected before delivery rows existed keep one accumulated row
-/// under `system:mailbox:external-events`. Delivery rows use this prefix and
-/// an event key, so the two can never share an identity.
-const EXTERNAL_EVENTS_ITEM_PREFIX: &str = "system:mailbox:delivered:";
-
 /// Queue presentation shared by ordinary replay, current-state recovery and
 /// archive restore. A mailbox wake keeps no payload here: its messages are
 /// rows of their own, the rendered prompt can exceed a transcript turn's
@@ -1194,7 +1189,13 @@ pub(super) fn external_events_item_id(events: &[mj_core::mailbox::MailboxEvent])
     events
         .iter()
         .find(|event| event.message_text().is_none())
-        .map(|event| format!("{EXTERNAL_EVENTS_ITEM_PREFIX}{}", event.key))
+        .map(|event| {
+            format!(
+                "{}{}",
+                mj_core::transcript::MAILBOX_EVENTS_ITEM_PREFIX,
+                event.key
+            )
+        })
 }
 
 /// A replayed delivery leaves the rows it made where they are, whether they

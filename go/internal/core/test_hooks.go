@@ -139,6 +139,18 @@ func FakeCommandDispatcher() string {
 	return filepath.Join(filepath.Dir(source), "testdata", "test_hooks", "fake-command.sh")
 }
 
+// ScriptOnlyFakeDispatcher is a checked-in dispatcher that runs the
+// adjacent .script without the lifecycle shortcuts in
+// FakeCommandDispatcher (testdata/test_hooks/script-only-command.sh). Unix
+// only.
+func ScriptOnlyFakeDispatcher() string {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("the script-only dispatcher's source directory is unknown")
+	}
+	return filepath.Join(filepath.Dir(source), "testdata", "test_hooks", "script-only-command.sh")
+}
+
 // FakeWorkerDispatcher is a worker stand-in carrying the build identity a
 // test binary reports. Built before tests start, so executing it cannot race
 // a test's writer. Unix only.

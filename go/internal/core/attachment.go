@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"unicode"
@@ -164,6 +165,14 @@ type FileAttachmentRef struct {
 
 func (r *FileAttachmentRef) UnmarshalJSON(data []byte) error {
 	type plain FileAttachmentRef
+	// serde refuses null for every member; encoding/json would leave the
+	// field at its zero value.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err == nil {
+		if err := relayRejectNullFields(members, reflect.TypeOf(plain{}), nil); err != nil {
+			return err
+		}
+	}
 	if err := transcriptStrictDecode(data, (*plain)(r), true); err != nil {
 		return err
 	}
@@ -289,6 +298,11 @@ func FileAttachmentRefFromURI(uri string) (*FileAttachmentRef, error) {
 	}
 	if len(uri) > 2048 {
 		return nil, errors.New("file attachment reference is too large")
+	}
+	// Go's decoders skip CR and LF even in strict mode; Rust's
+	// URL_SAFE_NO_PAD refuses them.
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("decode file attachment reference: invalid byte: line break")
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil {

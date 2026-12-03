@@ -1,11 +1,11 @@
 // Port of mj-chat/src/chat/pasted_paths.rs.
 
-// Image files named by pasted or dropped text.
+// Files named by pasted or dropped text.
 //
 // A terminal delivers a dropped file, and Explorer's "Copy as path", as text.
 // A container or remote session cannot open a path on this machine, so a
-// paste made only of image paths becomes image attachments instead. The
-// files are read later, on the attachment task.
+// paste made only of file paths becomes attachments instead. The files are
+// read later, on the attachment task.
 
 package chat
 
@@ -49,40 +49,45 @@ func (p PastedPathLocal) resolve() (string, error) { return p.Path, nil }
 
 func (p PastedPathWindows) resolve() (string, error) { return windowsPathOnThisHost(p.Path) }
 
-// PastedImagePath is one image path in pasted text. byteRange (Rust's
+// PastedFilePath is one file path in pasted text. byteRange (Rust's
 // `range`, a Go keyword) covers it as pasted, quotes and escapes included,
 // so a failed read can put back exactly what was pasted.
-type PastedImagePath struct {
+type PastedFilePath struct {
 	byteRange ByteRange
 	path      PastedPath
+	isImage   bool
 }
 
-// imagePaths returns the image paths pasted consists of, or false when it
+// filePaths returns the file paths pasted consists of, or false when it
 // holds anything else. Every non-blank line must be one or more absolute
-// PNG, JPEG or WebP paths: quoted, backslash-escaped as macOS terminals drop
-// them, `file://` URLs, or Windows drive and UNC paths.
-func imagePaths(pasted string) ([]PastedImagePath, bool) {
-	var found []PastedImagePath
+// file paths: quoted, backslash-escaped as macOS terminals drop them,
+// `file://` URLs, or Windows drive and UNC paths.
+func filePaths(pasted string) ([]PastedFilePath, bool) {
+	var found []PastedFilePath
 	lineOffset := 0
 	for _, line := range strings.Split(pasted, "\n") {
 		offset := lineOffset
 		lineOffset += len(line) + 1
-		paths, ok := lineImagePaths(line)
+		paths, ok := lineFilePaths(line)
 		if !ok {
 			// An unquoted path with spaces, as a Windows path is often
 			// pasted, only parses as the whole line.
 			trimmed := strings.TrimSpace(line)
 			start := len(line) - len(strings.TrimLeftFunc(line, unicode.IsSpace))
-			path := imagePath(trimmed)
+			if !isWindowsPath(trimmed) || strings.HasPrefix(trimmed, "\"") || strings.HasPrefix(trimmed, "'") {
+				return nil, false
+			}
+			path := filePath(trimmed, false)
 			if path == nil {
 				return nil, false
 			}
-			paths = []PastedImagePath{{byteRange: ByteRange{Start: start, End: start + len(trimmed)}, path: path}}
+			paths = []PastedFilePath{{byteRange: ByteRange{Start: start, End: start + len(trimmed)}, path: path}}
 		}
 		for _, path := range paths {
-			found = append(found, PastedImagePath{
+			found = append(found, PastedFilePath{
 				byteRange: ByteRange{Start: path.byteRange.Start + offset, End: path.byteRange.End + offset},
 				path:      path.path,
+				isImage:   pastedPathIsImageExtension(path.path),
 			})
 		}
 	}
@@ -92,20 +97,22 @@ func imagePaths(pasted string) ([]PastedImagePath, bool) {
 	return found, true
 }
 
-// lineImagePaths is every token of line as an image path, or false when the
-// line does not tokenize or one of its tokens is not an image path.
-func lineImagePaths(line string) ([]PastedImagePath, bool) {
+// lineFilePaths is every token of line as a file path, or false when the
+// line does not tokenize or one of its tokens is not a file path.
+func lineFilePaths(line string) ([]PastedFilePath, bool) {
 	tokens, ok := lineTokens(line)
 	if !ok {
 		return nil, false
 	}
-	paths := make([]PastedImagePath, 0, len(tokens))
+	paths := make([]PastedFilePath, 0, len(tokens))
 	for _, token := range tokens {
-		path := imagePath(token.text)
+		pasted := line[token.byteRange.Start:token.byteRange.End]
+		quoted := strings.HasPrefix(pasted, "\"") || strings.HasPrefix(pasted, "'")
+		path := filePath(token.text, quoted)
 		if path == nil {
 			return nil, false
 		}
-		paths = append(paths, PastedImagePath{byteRange: token.byteRange, path: path})
+		paths = append(paths, PastedFilePath{byteRange: token.byteRange, path: path})
 	}
 	return paths, true
 }
@@ -126,34 +133,99 @@ func pathArgument(argument string) PastedPath {
 	return PastedPathLocal{Path: argument}
 }
 
-// imagePath is the image file text names, or nil.
-func imagePath(text string) PastedPath {
-	path := pathFrom(text)
-	var name string
+// pastedPathFilename is the path's file name: for a local path Rust's
+// Path::file_name on this platform, for a Windows path the text after its
+// last separator. False when there is none or it is not valid UTF-8.
+func pastedPathFilename(path PastedPath) (string, bool) {
 	switch path := path.(type) {
 	case PastedPathLocal:
-		name = path.Path
+		name, ok := pastedPathFileName(path.Path)
+		if !ok || !utf8.ValidString(name) {
+			return "", false
+		}
+		return name, true
 	case PastedPathWindows:
-		name = path.Path
-	default:
-		return nil
+		name := path.Path[strings.LastIndexAny(path.Path, "/\\")+1:]
+		return name, name != ""
+	}
+	return "", false
+}
+
+// pastedPathDisplayFilename is the sanitized file name a marker shows.
+func pastedPathDisplayFilename(path PastedPath) string {
+	name, _ := pastedPathFilename(path)
+	return core.SanitizeFilename(name)
+}
+
+// pastedPathIsImageExtension reports a PNG, JPEG or WebP file name.
+func pastedPathIsImageExtension(path PastedPath) bool {
+	name, ok := pastedPathFilename(path)
+	if !ok {
+		return false
 	}
 	extension, ok := pastedPathExtension(name)
 	if !ok {
-		return nil
+		return false
 	}
 	for _, image := range imageExtensions {
 		if pastedEqualFold(extension, image) {
-			return path
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
-// pastedPathExtension is Rust's Path::extension on this platform: the text after
-// the last dot of the file name, where a leading dot does not count.
-// Separators are this platform's, so a Windows path on Unix is one name.
-func pastedPathExtension(path string) (string, bool) {
+// filePath is the file text names, or nil. A directory-shaped path (ending
+// in a separator, `.` or `..`), a UNC path short of a file, and an unquoted
+// absolute path of a single component (a slash command such as `/clear`)
+// name no file.
+func filePath(text string, quoted bool) PastedPath {
+	path := pathFrom(text)
+	if path == nil {
+		return nil
+	}
+	filename, ok := pastedPathFilename(path)
+	if !ok {
+		return nil
+	}
+	if filename == "." || filename == ".." || strings.HasSuffix(text, "/") ||
+		(isWindowsPath(text) && strings.HasSuffix(text, "\\")) {
+		return nil
+	}
+	if unc, isUNC := strings.CutPrefix(text, "\\\\"); isUNC {
+		parts := 0
+		for _, part := range strings.FieldsFunc(unc, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if part != "" {
+				parts++
+			}
+		}
+		if parts < 3 {
+			return nil
+		}
+	} else if strings.HasPrefix(text, "/") && !quoted && pastedNormalComponents(text) < 2 {
+		return nil
+	}
+	return path
+}
+
+// pastedNormalComponents counts the normal components of a path on this
+// platform, as Rust's Path::components filtered to Component::Normal.
+func pastedNormalComponents(path string) int {
+	isSeparator := func(r rune) bool { return r == '/' || (runtime.GOOS == "windows" && r == '\\') }
+	count := 0
+	for _, part := range strings.FieldsFunc(path, isSeparator) {
+		if part != "." && part != ".." {
+			count++
+		}
+	}
+	return count
+}
+
+// pastedPathFileName is Rust's Path::file_name on this platform: the last
+// component, where trailing separators and a trailing `.` do not count;
+// false for `..`, `.` or a root. Separators are this platform's, so a
+// Windows path on Unix is one name.
+func pastedPathFileName(path string) (string, bool) {
 	isSeparator := func(b byte) bool { return b == '/' || (runtime.GOOS == "windows" && b == '\\') }
 	end := len(path)
 	for {
@@ -173,6 +245,16 @@ func pastedPathExtension(path string) (string, bool) {
 	}
 	name := path[start:end]
 	if name == "" || name == "." || name == ".." {
+		return "", false
+	}
+	return name, true
+}
+
+// pastedPathExtension is Rust's Path::extension on this platform: the text
+// after the last dot of the file name, where a leading dot does not count.
+func pastedPathExtension(path string) (string, bool) {
+	name, ok := pastedPathFileName(path)
+	if !ok {
 		return "", false
 	}
 	dot := strings.LastIndexByte(name, '.')

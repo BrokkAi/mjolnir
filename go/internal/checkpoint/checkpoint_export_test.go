@@ -1112,6 +1112,48 @@ func TestASubdirectorySessionRestoresWorkAcrossItsWholeCheckout(t *testing.T) {
 // ptrTo is a pointer to a copy of value.
 func ptrTo[T any](value T) *T { return &value }
 
+func TestOriginDeltaExportAcceptsAPreservedLegacyCaptureLaunch(t *testing.T) {
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	checkout := core.Join(spec.WorkspaceRoot, "app")
+	origin := filepath.Join(temp, "origin.git")
+	gitLine(checkout, "clone", "--bare", ".", origin)
+	gitLine(checkout, "remote", "set-url", "origin", origin)
+	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureOriginDelta}
+	spec.ProtocolVersion = CheckpointRepositoryCaptureExportProtocolVersion(spec.Repositories)
+	legacyLaunch := map[string]any{
+		"run_mode":                "checkpoint_only",
+		"session_id":              spec.Session.ID,
+		"harness":                 "codex",
+		"bridge_command":          "codex-acp",
+		"bridge_args":             []any{},
+		"environment":             map[string]any{},
+		"cwd":                     checkout,
+		"force_unrestricted_mode": true,
+	}
+	checkpointNoError(t, core.WorkerSuspendWrite(spec.RelayRoot, "launch.json", legacyLaunch))
+	checkpointNoError(t, core.WorkerSuspendWrite(spec.RelayRoot, core.WorkerSuspendRequest, map[string]any{
+		"operation": "origin-delta-suspend-legacy",
+		"worker":    map[string]any{"pid": 42, "start": 0},
+		"checkout":  checkout,
+	}))
+	checkpointNoError(t, core.WorkerSuspendWrite(spec.RelayRoot, core.WorkerSuspendReceipt, map[string]any{
+		"operation": "other-suspend", "error": nil,
+	}))
+	if _, err := ExportCheckpoint(&spec); err == nil || !strings.Contains(err.Error(), "successful quiescence receipt") {
+		t.Fatalf("export error = %v", err)
+	}
+
+	checkpointNoError(t, core.WorkerSuspendWrite(spec.RelayRoot, core.WorkerSuspendReceipt, map[string]any{
+		"operation": "origin-delta-suspend-legacy", "error": nil,
+	}))
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if archive.Manifest.Repositories[0].Metadata.OriginDelta == nil {
+		t.Fatal("no origin_delta metadata")
+	}
+}
+
 func TestOriginDeltaRawExportCapturesPostLaunchWorkWithoutQuiescenceReceipt(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)

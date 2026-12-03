@@ -140,10 +140,6 @@ func (d *DashboardState) ReviewerCountsFor(parent string) chat.ReviewerCounts {
 	return chat.ReviewerCounts{Total: len(reviewers), Open: open}
 }
 
-func (d *DashboardState) managedActiveChildIDs(parent string) []string {
-	return rowIndexSortedKeys(d.synchronizedRowIndex().activeChildren[parent])
-}
-
 func (d *DashboardState) managedChildIDs(parent string) []string {
 	return rowIndexSortedKeys(d.synchronizedRowIndex().children[parent])
 }

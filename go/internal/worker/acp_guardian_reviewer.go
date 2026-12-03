@@ -152,9 +152,9 @@ func (g *Guardian) review(ctx context.Context, request *schema.RequestPermission
 	deadline := time.Now().Add(core.GuardianReviewTimeout)
 	toolCallID := string(request.ToolCall.ToolCallID)
 	if g.spec.TurnContext.GuardianTripped() {
-		slog.Info("guardian denied several actions this turn; asking the person",
+		slog.Info("several flagged actions were declined this turn; asking the person",
 			"target", "mj_guardian", "tool_call_id", toolCallID)
-		return GuardianDecisionAskPerson{Reason: "it denied several actions in this turn"}
+		return GuardianDecisionAskPerson{Reason: "several flagged actions were declined in this turn"}
 	}
 	sequence := g.reviewSequence.Add(1) - 1
 	reviewID := fmt.Sprintf("%s%d", bridgeID, sequence)
@@ -329,8 +329,21 @@ func guardianPriorReview(
 // Returns whether this denial tripped the breaker.
 func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal runtimeEventPermit) bool {
 	denied := review.Outcome == core.OutcomeDeny
+	g.recordEscalatedReview(review, journal)
+	return g.recordBreakerOutcome(denied)
+}
+
+// recordEscalatedReview records a verdict in the live history and the
+// journal without counting it on the turn's breaker: a denial the person is
+// asked about counts only once its answer is known.
+func (g *Guardian) recordEscalatedReview(review core.PriorGuardianReview, journal runtimeEventPermit) {
 	g.spec.TurnContext.RecordPriorGuardianReview(review)
 	journal.send(core.RuntimeEventGuardianReviewed{Review: review})
+}
+
+// recordBreakerOutcome counts one answer on the turn's denial breaker and
+// reports whether it tripped.
+func (g *Guardian) recordBreakerOutcome(denied bool) bool {
 	return g.spec.TurnContext.RecordGuardianReview(denied)
 }
 

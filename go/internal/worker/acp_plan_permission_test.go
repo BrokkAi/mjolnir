@@ -537,7 +537,7 @@ func offeredChoices(t *testing.T, request any, policy core.ExecutionPolicy) [][2
 	t.Helper()
 	decoded := decodeAs[schema.RequestPermissionRequest](t, request)
 	var choices [][2]string
-	for _, choice := range permissionChoices(&decoded, planPermissionRecognize(&decoded, core.HarnessKindClaude), claudeEnforcement(policy)).choices {
+	for _, choice := range permissionChoices(&decoded, planPermissionRecognize(&decoded, core.HarnessKindClaude), claudeEnforcement(policy), false).choices {
 		choices = append(choices, [2]string{string(choice.optionID), choice.title})
 	}
 	return choices

@@ -56,11 +56,22 @@ type compactionFailingBackend struct {
 	CompactionBackendDefaults
 	message  string
 	attempts atomic.Int64
+	mu       sync.Mutex
+	prompts  []string
 }
 
-func (b *compactionFailingBackend) Compact(context.Context, string) (string, error) {
+func (b *compactionFailingBackend) Compact(_ context.Context, prompt string) (string, error) {
 	b.attempts.Add(1)
+	b.mu.Lock()
+	b.prompts = append(b.prompts, prompt)
+	b.mu.Unlock()
 	return "", errors.New(b.message)
+}
+
+func (b *compactionFailingBackend) recorded() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.prompts...)
 }
 
 // compactionOversizeRejectingBackend rejects an oversize prompt the way a
@@ -789,6 +800,16 @@ func TestAFatalBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	}
 }
 
+// Rust asserts exactly one attempt here. Its buffer_unordered polls all its
+// futures inside one task, in the order they were added, and this fake fails
+// without ever yielding, so the first page's error ends the stream before the
+// second page is polled, on any runtime. A backend that does real I/O yields
+// first, and then the second page is sent too (the pages run concurrently,
+// an initial window of CompactionConcurrency, since b3f1262ee). Go starts the
+// requests on separate goroutines, so both reach even this fake. The test
+// therefore asserts what holds in production in both builds: no page prompt
+// is sent twice, and no attempt goes beyond the two top-level pages, so an
+// unnamed failure earns no smaller retry.
 func TestAnUnrecognizedBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 	large := strings.Repeat("x", 200*1024)
 	input := compactionExchanges(t, [][2]string{{"first", large}, {"second", large}, {"latest", "answer"}})
@@ -799,7 +820,18 @@ func TestAnUnrecognizedBackendFailureSurfacesOnTheFirstRequest(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 
-	if attempts := backend.attempts.Load(); attempts != 1 {
+	const topLevelPages = 2
+	prompts := backend.recorded()
+	seen := map[string]int{}
+	for _, prompt := range prompts {
+		seen[prompt]++
+	}
+	for prompt, count := range seen {
+		if count != 1 {
+			t.Fatalf("only a named size problem earns a smaller retry: a page prompt was sent %d times (%d bytes)", count, len(prompt))
+		}
+	}
+	if attempts := backend.attempts.Load(); attempts < 1 || attempts > topLevelPages || int(attempts) != len(prompts) {
 		t.Fatalf("only a named size problem earns a smaller retry: %d attempts", attempts)
 	}
 	if !strings.Contains(err.Error(), "backend exploded") {
@@ -859,6 +891,211 @@ func TestIndependentPagesRunAtTheCompactionConcurrencyLimit(t *testing.T) {
 	}
 	if active := backend.active.Load(); active != 0 {
 		t.Fatalf("%d still active", active)
+	}
+}
+
+// compactionFakeChecks records a check a fake backend made on a request
+// goroutine and found broken. A fake runs on the goroutines
+// compactionMapConcurrentOrdered starts, where t.Fatal and panic cannot
+// fail the test, so it fails the request and the test reports the check.
+type compactionFakeChecks struct {
+	mu     sync.Mutex
+	broken []string
+}
+
+func (c *compactionFakeChecks) fail(message string) error {
+	c.mu.Lock()
+	c.broken = append(c.broken, message)
+	c.mu.Unlock()
+	return errors.New("fake backend check failed: " + message)
+}
+
+func (c *compactionFakeChecks) report(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.broken) > 0 {
+		t.Fatalf("fake backend checks failed: %q", c.broken)
+	}
+}
+
+// compactionRefillBackend holds the first page until a request beyond the
+// initial window starts, and records the one reduction it is asked for.
+type compactionRefillBackend struct {
+	CompactionBackendDefaults
+	compactionFakeChecks
+	laterPageStarted chan struct{}
+	mu               sync.Mutex
+	reductions       []string
+}
+
+func (b *compactionRefillBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	if strings.Contains(prompt, "<historical_transcript>") {
+		page := -1
+		for candidate := range CompactionConcurrency + 2 {
+			if strings.Contains(prompt, fmt.Sprintf("page-marker-%02d", candidate)) {
+				page = candidate
+				break
+			}
+		}
+		if page < 0 {
+			return "", b.fail("each page has a marker")
+		}
+		if page == 0 {
+			select {
+			case <-b.laterPageStarted:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		} else if page == CompactionConcurrency {
+			close(b.laterPageStarted)
+		}
+		return fmt.Sprintf("summary-%02d", page), nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reductions = append(b.reductions, prompt)
+	return "merged", nil
+}
+
+func TestStalledFirstPageDoesNotBlockRefillOrReorderReduction(t *testing.T) {
+	backend := &compactionRefillBackend{laterPageStarted: make(chan struct{})}
+	pages := []string{}
+	for page := range CompactionConcurrency + 2 {
+		pages = append(pages, fmt.Sprintf("page-marker-%02d", page))
+	}
+	requests := newRequests(backend)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	summaries, err := summarizePages(ctx, pages, requests)
+	backend.report(t)
+	if err != nil {
+		t.Fatalf("the first page cannot finish until a request beyond the initial window starts: %v", err)
+	}
+	_, err = reduceSummaries(ctx, summaries, MinContextBytes, requests)
+	backend.report(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expected := []string{}
+	for page := range CompactionConcurrency + 2 {
+		expected = append(expected, fmt.Sprintf("summary-%02d", page))
+	}
+	if len(backend.reductions) != 1 {
+		t.Fatalf("%d reductions, want one", len(backend.reductions))
+	}
+	if want := reductionPrompt(expected); backend.reductions[0] != want {
+		t.Fatalf("reduction prompt\n%s\nwant\n%s", backend.reductions[0], want)
+	}
+}
+
+// compactionPairBackend refuses to merge more than two summaries, as an
+// oversized prompt fails, and merges a pair by joining it with "+". The two
+// halves of the first split wait for each other, which only requests that
+// run concurrently can do.
+type compactionPairBackend struct {
+	CompactionBackendDefaults
+	compactionFakeChecks
+	splitBarrier *compactionBarrier
+	mu           sync.Mutex
+	prompts      []string
+}
+
+// compactionBarrier is tokio's Barrier: every one of its parties waits until
+// all of them have arrived.
+type compactionBarrier struct {
+	mu      sync.Mutex
+	waiting int
+	parties int
+	release chan struct{}
+}
+
+func newCompactionBarrier(parties int) *compactionBarrier {
+	return &compactionBarrier{parties: parties, release: make(chan struct{})}
+}
+
+func (b *compactionBarrier) wait(ctx context.Context) error {
+	b.mu.Lock()
+	b.waiting++
+	release := b.release
+	if b.waiting == b.parties {
+		close(b.release)
+		b.waiting = 0
+		b.release = make(chan struct{})
+	}
+	b.mu.Unlock()
+	select {
+	case <-release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *compactionPairBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	parts := []string{}
+	for _, part := range strings.Split(prompt, "</snapshot>") {
+		if _, summary, found := strings.Cut(part, "\">\n"); found {
+			parts = append(parts, strings.TrimSpace(summary))
+		}
+	}
+	var result string
+	var err error
+	if len(parts) > 2 {
+		err = errors.New("maximum context length exceeded")
+	} else {
+		if len(parts) != 2 {
+			return "", b.fail(fmt.Sprintf("%d parts", len(parts)))
+		}
+		if !slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(part, "+") }) {
+			// Proves the split halves run concurrently rather than
+			// serially inside one request.
+			if err := b.splitBarrier.wait(ctx); err != nil {
+				return "", err
+			}
+		}
+		result = strings.Join(parts, "+")
+	}
+	b.mu.Lock()
+	b.prompts = append(b.prompts, prompt)
+	b.mu.Unlock()
+	return result, err
+}
+
+func TestOversizeReductionSplitsIntoOrderedPairsThenMerges(t *testing.T) {
+	backend := &compactionPairBackend{splitBarrier: newCompactionBarrier(2)}
+	summaries := []string{"a", "b", "c", "d"}
+	full := reductionPrompt(summaries)
+	if len(full) >= MinContextBytes {
+		t.Fatalf("the full prompt is %d bytes", len(full))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	merged, err := reduceSummaries(ctx, slices.Clone(summaries), MinContextBytes, newRequests(backend))
+	backend.report(t)
+	if err != nil {
+		t.Fatalf("split reduction halves must run concurrently: %v", err)
+	}
+	if merged != "a+b+c+d" {
+		t.Fatalf("merged %q", merged)
+	}
+	prompts := backend.prompts
+	if len(prompts) != 4 {
+		t.Fatalf("%d prompts", len(prompts))
+	}
+	if prompts[0] != full {
+		t.Fatalf("first prompt\n%s\nwant\n%s", prompts[0], full)
+	}
+	if want := reductionPrompt([]string{"a+b", "c+d"}); prompts[3] != want {
+		t.Fatalf("last prompt\n%s\nwant\n%s", prompts[3], want)
+	}
+	splitPrompts := slices.Clone(prompts[1:3])
+	slices.Sort(splitPrompts)
+	expectedSplits := []string{reductionPrompt(summaries[:2]), reductionPrompt(summaries[2:])}
+	slices.Sort(expectedSplits)
+	if !slices.Equal(splitPrompts, expectedSplits) {
+		t.Fatalf("split prompts\n%q\nwant\n%q", splitPrompts, expectedSplits)
 	}
 }
 

@@ -124,6 +124,7 @@ type chatRemoteOperationPrompt struct {
 	CommandID string
 	Text      string
 	Images    []PromptImage
+	Files     []PromptFile
 }
 
 type chatRemoteOperationRunShell struct {
@@ -243,6 +244,7 @@ type chatRemoteResultPrompt struct {
 	CommandID string
 	Text      string
 	Images    []PromptImage
+	Files     []PromptFile
 	Ordinal   uint64
 	Err       error
 }
@@ -727,16 +729,13 @@ func isDeliveryUnconfirmed(err error) bool {
 	return errors.As(err, &unconfirmed)
 }
 
-// relayCommandBytes is the size serde_json gives a relay command: the JSON
-// without HTML escaping, which encoding/json would otherwise add.
+// relayCommandBytes is the size serde_json gives a relay command.
 func relayCommandBytes(command core.RelayCommand) (int, error) {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(command); err != nil {
+	encoded, err := core.SerdeJSON(command)
+	if err != nil {
 		return 0, err
 	}
-	return encoded.Len() - 1, nil
+	return len(encoded), nil
 }
 
 func textPrompt(text string) core.RelayCommandPrompt {
@@ -779,19 +778,18 @@ func enqueueChatRemoteOperation(
 			publish(chatRemoteResultSync{Err: response.Wait(ctx)})
 		})
 	case chatRemoteOperationPrompt:
-		commandID, text, images := operation.CommandID, operation.Text, operation.Images
-		for _, image := range images {
-			if image.Image.Reference == nil {
-				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: images, Err: errors.New("Image attachment is not ready")})
-				return
-			}
+		commandID, text, images, files := operation.CommandID, operation.Text, operation.Images, operation.Files
+		if slices.ContainsFunc(images, func(image PromptImage) bool { return image.Image.Reference == nil }) ||
+			slices.ContainsFunc(files, func(file PromptFile) bool { return file.File.Reference == nil }) {
+			publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: images, Files: files, Err: errors.New("Prompt attachment is not ready")})
+			return
 		}
 		normalized := images
-		payload := PromptPayload{Text: text, Images: slices.Clone(normalized)}
+		payload := PromptPayload{Text: text, Images: slices.Clone(normalized), Files: slices.Clone(files)}
 		command := core.RelayCommandPrompt{Prompt: payload.ContentBlocks()}
 		if size, err := relayCommandBytes(command); err == nil && size > core.RelayCommandByteBudget {
 			publish(chatRemoteResultPrompt{
-				CommandID: commandID, Text: text, Images: slices.Clone(normalized),
+				CommandID: commandID, Text: text, Images: slices.Clone(normalized), Files: slices.Clone(files),
 				Err: errors.New("Prompt exceeds the relay command budget; shorten the text"),
 			})
 			return
@@ -799,13 +797,13 @@ func enqueueChatRemoteOperation(
 		if len(normalized) > 0 {
 			view := session.View()
 			if view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages() {
-				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Err: errors.New(imageCapabilityNotice)})
+				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(imageCapabilityNotice)})
 				return
 			}
 		}
 		response, err := session.EnqueueSubmit(ctx, commandID, command)
 		if err != nil {
-			publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Err: err})
+			publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: err})
 			return
 		}
 		pending.spawn(func() {
@@ -815,10 +813,10 @@ func enqueueChatRemoteOperation(
 					publish(chatRemoteResultDeliveryUnconfirmed{CommandID: commandID, Error: err.Error()})
 					return
 				}
-				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: slices.Clone(normalized), Err: err})
+				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: slices.Clone(normalized), Files: slices.Clone(files), Err: err})
 				return
 			}
-			publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: slices.Clone(normalized), Ordinal: ordinal})
+			publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: slices.Clone(normalized), Files: slices.Clone(files), Ordinal: ordinal})
 		})
 	case chatRemoteOperationRunShell:
 		commandID, command := operation.CommandID, operation.Command
@@ -1002,11 +1000,10 @@ func enqueueChatRemoteOperation(
 }
 
 func restoreUnsentInput(chat *ChatState, input string) {
-	restoreUnsentPrompt(chat, input, nil)
+	restoreUnsentPrompt(chat, PromptPayloadText(input))
 }
 
-func restoreUnsentPrompt(chat *ChatState, text string, images []PromptImage) {
-	payload := PromptPayload{Text: text, Images: images}
+func restoreUnsentPrompt(chat *ChatState, payload PromptPayload) {
 	if draft := chat.draftPayload(); draft.Equal(&payload) {
 		return
 	}
@@ -1087,11 +1084,19 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 		if !chat.finishSubmission(result.CommandID, false) {
 			return
 		}
-		restoreUnsentPrompt(chat, result.Text, slices.Clone(result.Images))
+		command, isCommand := "", false
+		if len(result.Files) == 0 {
+			command, isCommand = refusedSlashCommand(result.Text, result.Images)
+		}
+		restoreUnsentPrompt(chat, PromptPayload{
+			Text:   result.Text,
+			Images: slices.Clone(result.Images),
+			Files:  slices.Clone(result.Files),
+		})
 		// A refusal is an event in the conversation, and the draft already
 		// holds the text for a retry. It becomes a dated notice in time
 		// order instead of a row pinned below every later turn (I1-12).
-		if command, ok := refusedSlashCommand(result.Text, result.Images); ok {
+		if isCommand {
 			chat.conversationNotice(command + " was not run: " + result.Err.Error())
 			return
 		}
@@ -1226,7 +1231,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
 		chat.beginSubmission(operation.CommandID, SubmissionKindPrompt,
-			PromptPayload{Text: operation.Text, Images: slices.Clone(operation.Images)}, "Sending…")
+			PromptPayload{Text: operation.Text, Images: slices.Clone(operation.Images), Files: slices.Clone(operation.Files)}, "Sending…")
 	case chatRemoteOperationRunShell:
 		chat.beginSubmission(operation.CommandID, SubmissionKindShell, PromptPayloadText(operation.Command), "Sending…")
 	case chatRemoteOperationPlanCommand:
@@ -1250,7 +1255,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
 		chat.finishSubmission(operation.CommandID, false)
-		restoreUnsentPrompt(chat, operation.Text, operation.Images)
+		restoreUnsentPrompt(chat, PromptPayload{Text: operation.Text, Images: operation.Images, Files: operation.Files})
 		reportRefusedSubmission(chat, SubmissionKindPrompt, operation.Text, queueFull)
 	case chatRemoteOperationRunShell:
 		chat.finishSubmission(operation.CommandID, false)

@@ -345,8 +345,33 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 		}
 		promptLines = append(promptLines, LineFrom(StyledSpan(placeholder, Muted())))
 	default:
+		lineStart := 0
+		files := chat.inputFiles
 		for _, line := range strings.Split(chat.input, "\n") {
-			promptLines = append(promptLines, RawLine(line))
+			lineEnd := lineStart + len(line)
+			cursor := lineStart
+			spans := []Span{}
+			for len(files) > 0 && files[0].Range.Start < lineEnd {
+				file := files[0]
+				files = files[1:]
+				if cursor < file.Range.Start {
+					spans = append(spans, RawSpan(chat.input[cursor:file.Range.Start]))
+				}
+				style := Style{}.Foreground(ThemePalette().Accent)
+				switch {
+				case file.File.IsFailed():
+					style = Style{}.Foreground(ThemePalette().Warning)
+				case file.File.IsPending():
+					style = Muted()
+				}
+				spans = append(spans, StyledSpan(chat.input[file.Range.Start:file.Range.End], style))
+				cursor = file.Range.End
+			}
+			if cursor < lineEnd {
+				spans = append(spans, RawSpan(chat.input[cursor:lineEnd]))
+			}
+			lineStart = lineEnd + 1
+			promptLines = append(promptLines, LineFrom(spans...))
 		}
 	}
 	_, cursorRow := InputCursorVisualPosition(chat.input, chat.inputCursor, promptWidth)

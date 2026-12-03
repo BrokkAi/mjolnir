@@ -4096,6 +4096,65 @@ fn a_failed_session_shows_its_error_instead_of_an_attach_that_cannot_finish() {
     );
 }
 
+// Hard-won: image refresh errors containing newlines scrolled the alternate screen.
+#[test]
+fn footer_and_notice_log_keep_image_errors_out_of_terminal_cells() {
+    let mut dashboard = dashboard_with_session(running_session());
+    dashboard.focus_sessions();
+    dashboard.set_failure_notice("Earlier failure");
+    dashboard.set_failure_notice("Could not pull image: Error: interrupted: \"XPC connection error: Connection invalid\"\nEnsure container system service has been started with `container system start`.\t\x1b[31mend\x1b[0m");
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut dashboard))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("2 failures"), "{text}");
+    assert!(!text.chars().any(char::is_control));
+    dashboard.dispatch_command(CommandId::NoticeLog);
+    terminal
+        .draw(|frame| render(frame, &mut dashboard))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("container system start"), "{text}");
+    assert!(text.contains("Connection invalid"), "{text}");
+    assert!(!text.chars().any(char::is_control));
+}
+
+#[test]
+fn failed_session_error_cells_do_not_contain_controls() {
+    let mut session = running_session();
+    session.state = SessionState::Error;
+    session.last_error = Some("target\n\x1b[31mfailed\x1b[0m\twith\rreason".into());
+    let mut dashboard = dashboard_with_session(session);
+    dashboard.focus_sessions();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut dashboard))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("failed with"), "{text}");
+    assert!(text.contains("reason"), "{text}");
+    assert!(!text.chars().any(char::is_control));
+}
+
 // Hard-won: b9e5e3b: long failure notices lost their diagnostic tail at terminal width.
 #[test]
 fn the_notice_log_wraps_a_long_failure_instead_of_cutting_its_tail() {
@@ -5254,6 +5313,13 @@ fn a_subagent_the_worker_reports_as_running_counts_as_working_for_its_parent() {
         "the child's own row reads it as working"
     );
     assert_eq!(dashboard.working_subagent_count_for(&parent), 1);
+
+    // Nested working descendants (e.g. under an orchestrator) are included, matching the dashboard row.
+    let mut verdict = dashboard.verdict(&parent);
+    verdict.working_children = 2;
+    verdict.working_descendants = 9;
+    dashboard.session_verdicts.insert(parent.clone(), verdict);
+    assert_eq!(dashboard.working_subagent_count_for(&parent), 9);
 }
 
 #[tokio::test]

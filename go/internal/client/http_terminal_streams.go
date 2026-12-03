@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -229,8 +230,12 @@ func (c *HttpDaemonClient) RuntimeChangesForSubagentParents(
 	}
 	response, lease, err := c.send(ctx, spec, false)
 	if err != nil {
+		// Rust marks only a reqwest connect or request error lost, not a
+		// failed read of an error body (TransportError): here that is a
+		// failed send, net/http's *url.Error.
 		var failure *HttpApiError
-		if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable || IsTransportError(err) {
+		var sent *url.Error
+		if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable || errors.As(err, &sent) {
 			return RuntimeFrame{}, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
 		}
 		return RuntimeFrame{}, err

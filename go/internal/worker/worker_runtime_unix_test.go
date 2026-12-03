@@ -234,9 +234,16 @@ func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rust's accept.abort() means the server is never polled again; here that
+	// is the abort and its join, which returns once every served connection
+	// has stopped writing the relay. Cleanups run last first, so the root's
+	// TempDir is removed after this.
 	t.Cleanup(func() {
 		abort()
 		_ = conn.Close()
+		if _, err := accept.Join(context.Background()); err != nil {
+			t.Error(err)
+		}
 	})
 	return preparationControlServer{accept: accept, abort: abort, reader: bufio.NewReader(conn), conn: conn}
 }
@@ -386,6 +393,113 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			}
 			server.abort()
 			_, _ = server.accept.Join(context.Background())
+		})
+	}
+}
+
+// An aborted accept loop returns once its connections have stopped, and an
+// aborted connection touches no relay state afterwards, as Rust's aborted
+// JoinSet task, dropped at its await, does not: a checkpoint barrier the
+// connection holds stays held (only a disconnect releases it), and a live
+// baseline wait does not promote the queue it was holding.
+func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
+	for _, mode := range []string{"barrier", "live-baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			temp := t.TempDir()
+			relay := preparationTestRelay(t, temp)
+			wake := newDispatchWakeChannel()
+			preparation := core.NewWatch(preparationSnapshot{})
+			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
+			server.request(t, "hello", preparationHello())
+			if mode == "barrier" {
+				checkpoint := server.request(t, "barrier", core.RelayRequestSubmit{
+					CommandID: "checkpoint-barrier",
+					Command:   core.RelayCommandBeginCheckpoint{},
+				})
+				if _, ok := checkpoint.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("%#v", checkpoint)
+				}
+				observed, ok := runtimeUnixPayload(t, server.request(t, "look", core.RelayRequestWaitForChange{})).(core.RelayResponsePayloadChangeObserved)
+				if !ok {
+					t.Fatal("no change observed")
+				}
+				digest := observed.StateDigest
+				runtimeUnixSend(t, server.conn, "wait", core.RelayRequestWaitForChange{
+					AfterOrdinal: observed.LatestOrdinal,
+					StateDigest:  &digest,
+				})
+			} else {
+				for _, submitted := range []struct {
+					id      string
+					command core.RelayCommand
+				}{
+					{"running-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("first")}},
+					{"next-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("second")}},
+				} {
+					response := server.request(t, submitted.id, core.RelayRequestSubmit{CommandID: submitted.id, Command: submitted.command})
+					if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+						t.Fatalf("%#v", response)
+					}
+				}
+				guard := relay.Lock()
+				if _, err := guard.ClaimPendingCommands(true); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				// A live harness terminal keeps the wait going once the turn
+				// ends, without holding the queue itself.
+				if err := guard.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "terminal", Command: "sleep 600", StartedAtMs: 1}); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				guard.Unlock()
+				response := server.request(t, "cut", core.RelayRequestBeginLiveBaseline{})
+				if _, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatalf("%#v", response)
+				}
+				guard = relay.Lock()
+				_, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+				queued := len(guard.snapshot.QueuedPrompts)
+				guard.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if queued != 1 {
+					t.Fatalf("the wait did not hold the next prompt: %d queued", queued)
+				}
+				// The wait reports the terminal it still waits for.
+				if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, server.reader, server.conn)).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatal("the wait ended while the terminal ran")
+				}
+			}
+			// Let the connection reach its wait before the abort.
+			time.Sleep(50 * time.Millisecond)
+			guard := relay.Lock()
+			before := guard.LatestOrdinal()
+			guard.Unlock()
+
+			server.abort()
+			testSupportWaitFor("the aborted accept loop", func() struct{} {
+				if _, err := server.accept.Join(context.Background()); err != nil {
+					panic(err)
+				}
+				return struct{}{}
+			})
+
+			guard = relay.Lock()
+			after := guard.LatestOrdinal()
+			barrier := guard.snapshot.CheckpointBarrier
+			queued := len(guard.snapshot.QueuedPrompts)
+			guard.Unlock()
+			if after != before {
+				t.Fatalf("the aborted connection wrote to the relay: ordinal %d became %d", before, after)
+			}
+			if mode == "barrier" && (barrier == nil || *barrier != "checkpoint-barrier") {
+				t.Fatalf("the aborted connection released its barrier: %v", barrier)
+			}
+			if mode == "live-baseline" && queued != 1 {
+				t.Fatalf("the aborted wait promoted the queue: %d queued", queued)
+			}
 		})
 	}
 }
@@ -1227,8 +1341,8 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	sourceWrapper := filepath.Join(startup.gitSetup.path, "bin", "gh")
 	expected := startup.launch.Spec.Environment
 	expectedPath := filepath.SplitList(expected["PATH"])
-	if expectedPath[0] != filepath.Join(startup.gitSetup.path, "bin") {
-		t.Fatalf("PATH %q does not start with the Git setup's bin", expected["PATH"])
+	if !slices.Contains(expectedPath, filepath.Join(startup.gitSetup.path, "bin")) {
+		t.Fatalf("the accepted Git setup remains on PATH: %q", expectedPath)
 	}
 	if expected["GIT_CONFIG_GLOBAL"] != sourceConfig {
 		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", expected["GIT_CONFIG_GLOBAL"], sourceConfig)
@@ -1280,6 +1394,12 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		if rejectOptOut {
 			request.Resolved <- errors.New("turn active")
 		} else {
+			if request.OnRestart == nil {
+				panic("the accepted reload has no harness transition")
+			}
+			if err := applyHarnessReloadTransition(relay, &taskMonitors{}, request.OnRestart); err != nil {
+				panic(err)
+			}
 			request.Resolved <- nil
 		}
 		if request.SupervisorSpec == nil {
@@ -1331,10 +1451,17 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 			t.Fatalf("response = %#v", response.Body)
 		}
 		replacementPath := filepath.SplitList(environments.spec["PATH"])
-		if replacementPath[0] != filepath.Join(candidateDir, "bin") {
-			t.Fatalf("replacement PATH %q does not start with the candidate's bin", environments.spec["PATH"])
+		sourceIndex := slices.Index(expectedPath, filepath.Join(filepath.Dir(sourceConfig), "bin"))
+		if sourceIndex < 0 {
+			t.Fatalf("the accepted Git setup is on PATH: %q", expectedPath)
 		}
-		if !slices.Equal(replacementPath[1:], expectedPath[1:]) {
+		if replacementPath[sourceIndex] != filepath.Join(candidateDir, "bin") {
+			t.Fatalf("replacement PATH %q does not hold the candidate's bin where the startup PATH held the source's", environments.spec["PATH"])
+		}
+		if !slices.Equal(replacementPath[:sourceIndex], expectedPath[:sourceIndex]) {
+			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+		}
+		if !slices.Equal(replacementPath[sourceIndex+1:], expectedPath[sourceIndex+1:]) {
 			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
 		}
 		for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
@@ -1371,10 +1498,39 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 	}{
 		{"blocking step", boundedBlockingPreparationStep[struct{}]},
 		{"bounded step", boundedPreparationStep[struct{}]},
+		// The step's own goroutine stops waiting when the step times out;
+		// the blocking work it started must still hold the gate, as every
+		// spawn_blocking inside Rust's track_blocking_work does.
+		{"blocking work nested in a bounded step", func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error) {
+			return boundedPreparationStep(ctx, budget, func(stepCtx context.Context) (struct{}, error) {
+				type result struct{ err error }
+				nested, err := core.SpawnBlockingIn(stepCtx, func() result {
+					_, err := operation(stepCtx)
+					return result{err}
+				}).Join(stepCtx)
+				if err != nil {
+					return struct{}{}, err
+				}
+				return struct{}{}, nested.err
+			})
+		}},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			exerciseTimedOutPreparationWriterRefusal(t, step.run)
 		})
+	}
+}
+
+// A panic inside a bounded step runs on the step's goroutine. It must fail
+// the step as Rust's catch_preparation_panic fails the preparation, not end
+// the worker.
+func TestAPanicInABoundedPreparationStepFailsTheStep(t *testing.T) {
+	budget := newPreparationStepBudget(context.Background(), "login environment", time.Minute)
+	_, err := boundedPreparationStep(context.Background(), &budget, func(context.Context) (struct{}, error) {
+		panic("boom")
+	})
+	if err == nil || err.Error() != "harness preparation panicked: boom" {
+		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -1518,6 +1674,12 @@ func exerciseTimedOutPreparationWriterRefusal(
 		if !ok {
 			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
 		}
+		if reload.OnRestart == nil {
+			panic("restart C has no harness transition")
+		}
+		if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			panic(err)
+		}
 		reload.Resolved <- nil
 		if reload.Leases != nil {
 			reload.Leases.Release()
@@ -1560,6 +1722,19 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
+	{
+		state := relay.Lock()
+		state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
+		if err := state.retireHarnessProcessState(); err != nil {
+			state.Unlock()
+			t.Fatal(err)
+		}
+		known := state.OperationalState().BackgroundWorkKnown
+		state.Unlock()
+		if known == nil || *known {
+			t.Fatalf("background work known %v, want Some(false)", known)
+		}
+	}
 	commands := newCommandChannel(4)
 	restartOn := func(commands *commandChannel, id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
@@ -1687,6 +1862,11 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
+		if reload.OnRestart == nil {
+			t.Error("the accepted reload has no harness transition")
+		} else if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			t.Error(err)
+		}
 		reload.Resolved <- nil
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
@@ -1750,6 +1930,12 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatalf("response = %#v", okResponse.Body)
 	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
 		t.Fatalf("payload = %#v", accepted.Payload)
+	}
+	guard = relay.Lock()
+	known := guard.OperationalState().BackgroundWorkKnown
+	guard.Unlock()
+	if known != nil {
+		t.Fatalf("background work known %v after the restart, want None", *known)
 	}
 	reloaded, joinErr := acceptor.Join(context.Background())
 	if joinErr != nil {

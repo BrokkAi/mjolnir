@@ -261,7 +261,10 @@ type WorkerLaunchConfig struct {
 	// Resume/Restart; recovery preserves it in the relay.
 	GoalResumeRequest *string
 	RunMode           WorkerRunMode
-	SessionID         string
+	// SuspendCapture is the writer proof for the accepted suspend, performed
+	// before checkpoint recovery. Omitted when nil.
+	SuspendCapture *SuspendCapture
+	SessionID      string
 	// Subagents is the resolved delegation policy; independently controls
 	// MCP exposure and native suppression. Also read as "subagent_tools".
 	Subagents SubagentPolicy
@@ -375,6 +378,7 @@ type workerLaunchConfigWireOut struct {
 	ReviewerLaunch        *ReviewerLaunchConfig      `json:"reviewer_launch,omitempty"`
 	GoalResumeRequest     *string                    `json:"goal_resume_request,omitempty"`
 	RunMode               WorkerRunMode              `json:"run_mode"`
+	SuspendCapture        *SuspendCapture            `json:"suspend_capture,omitempty"`
 	SessionID             string                     `json:"session_id"`
 	Subagents             SubagentPolicy             `json:"subagents"`
 	HandbackTool          bool                       `json:"handback_tool"`
@@ -412,6 +416,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		ReviewerLaunch:        c.ReviewerLaunch,
 		GoalResumeRequest:     c.GoalResumeRequest,
 		RunMode:               c.RunMode,
+		SuspendCapture:        c.SuspendCapture,
 		SessionID:             c.SessionID,
 		Subagents:             c.Subagents,
 		HandbackTool:          c.HandbackTool,
@@ -454,7 +459,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		guardian := c.MjolnirGuardian
 		out.MjolnirGuardian = &guardian
 	}
-	return json.Marshal(out)
+	return SerdeJSON(out)
 }
 
 type workerLaunchConfigWireIn struct {
@@ -464,6 +469,7 @@ type workerLaunchConfigWireIn struct {
 	ReviewerLaunch        *ReviewerLaunchConfig      `json:"reviewer_launch"`
 	GoalResumeRequest     *string                    `json:"goal_resume_request"`
 	RunMode               WorkerRunMode              `json:"run_mode"`
+	SuspendCapture        *SuspendCapture            `json:"suspend_capture"`
 	SessionID             *string                    `json:"session_id"`
 	Subagents             json.RawMessage            `json:"subagents"`
 	SubagentTools         json.RawMessage            `json:"subagent_tools"`
@@ -554,6 +560,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		ReviewerLaunch:        in.ReviewerLaunch,
 		GoalResumeRequest:     in.GoalResumeRequest,
 		RunMode:               in.RunMode,
+		SuspendCapture:        in.SuspendCapture,
 		SessionID:             *in.SessionID,
 		Subagents:             subagents,
 		HandbackTool:          in.HandbackTool,
@@ -1020,15 +1027,10 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return err
 	}
-	// serde_json::to_vec_pretty: two-space indent, no HTML escapes.
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(c); err != nil {
+	body, err := SerdeJSONPretty(c)
+	if err != nil {
 		return err
 	}
-	body := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	if err := os.WriteFile(path, body, 0o666); err != nil {
 		return err
 	}

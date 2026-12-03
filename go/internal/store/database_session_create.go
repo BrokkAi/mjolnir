@@ -78,11 +78,7 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		return nil, err
 	}
 	defer snapshot.Rollback()
-	var unfinished bool
-	err = snapshot.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM session_create_intents WHERE session_id = ?1)",
-		sessionID,
-	).Scan(&unfinished)
+	unfinished, err := hasCreateIntentWith(snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +103,24 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		return CreateEndFailed{Message: message}, nil
 	}
 	return CreateEndFinished{}, nil
+}
+
+func HasSessionCreateIntent(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	return hasCreateIntentWith(connection, sessionID)
+}
+
+func hasCreateIntentWith(connection Queryer, sessionID string) (bool, error) {
+	var exists bool
+	err := connection.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM session_create_intents WHERE session_id = ?1)",
+		sessionID,
+	).Scan(&exists)
+	return exists, err
 }
 
 // insertCreateIntent writes session's create intent and returns its
@@ -301,7 +315,35 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
+		current, err := loadSessionWith(tx, session.ID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if current == nil {
+			return struct{}{}, errors.New("cannot reset Create for a missing session")
+		}
+		unfinished := false
+		if !CreateIntentIsStale(current) {
+			if unfinished, err = hasCreateIntentWith(tx, session.ID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if !unfinished {
+			return struct{}{}, fmt.Errorf("session %s no longer has an unfinished Create", session.ID)
+		}
+		// The lifecycle owner fences relay attachment and confirms worker
+		// stop before calling this, so no page from the retired worker can
+		// arrive.
 		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", session.ID); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", session.ID); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id) VALUES (?1)", session.ID); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec("UPDATE sessions SET acp_session_title = NULL, native_session_id = NULL WHERE session_id = ?1", session.ID); err != nil {
 			return struct{}{}, err
 		}
 		if err := updateLifecycleFields(tx, session); err != nil {

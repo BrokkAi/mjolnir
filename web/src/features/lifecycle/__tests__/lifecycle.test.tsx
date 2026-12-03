@@ -115,6 +115,26 @@ afterEach(() => {
 });
 
 describe('Session lifecycle dialogs', () => {
+  it('shows raw checkout files and submits without discard consent', async () => {
+    const actions: ControllerAction[] = [];
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () =>
+        jsonResponse({ ...preflight, raw: true, operations: [] }),
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+
+    render(<SessionActionModal />);
+    openModal('suspend');
+
+    expect(await screen.findByText('scratch.txt')).toBeInTheDocument();
+    expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
+    await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
+  });
+
   it('runs suspend preflight and sends PascalCase shown consent', async () => {
     const actions: ControllerAction[] = [];
     const fetchMock = mockFetch({

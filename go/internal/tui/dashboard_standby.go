@@ -440,7 +440,7 @@ func (d *DashboardState) handleStandbyPromptKey(key tea.KeyMsg) DashboardAction 
 		d.recordEventHandled()
 		prompt := d.standbyPromptMut(sessionID).RecalledStartupPrompt(action.ID, action.Text)
 		return DashboardActionWithdrawStartupPrompt{SessionID: sessionID, Prompt: prompt}
-	case chat.ChatActionPasteFromClipboard, chat.ChatActionAttachPaste:
+	case chat.ChatActionPasteFromClipboard, chat.ChatActionAttachPaste, chat.ChatActionAttach:
 		d.standbyPromptMut(sessionID).DispatchComposerAction(action)
 	}
 	d.recordEventHandled()

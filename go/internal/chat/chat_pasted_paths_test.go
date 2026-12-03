@@ -8,14 +8,14 @@ import (
 	"testing"
 )
 
-// foundPastedPath is one image path as it was pasted and what it names.
+// foundPastedPath is one file path as it was pasted and what it names.
 type foundPastedPath struct {
 	pasted string
 	path   PastedPath
 }
 
 func foundPastedPaths(pasted string) ([]foundPastedPath, bool) {
-	paths, ok := imagePaths(pasted)
+	paths, ok := filePaths(pasted)
 	if !ok {
 		return nil, false
 	}
@@ -37,10 +37,52 @@ func assertFoundPastedPaths(t *testing.T, pasted string, want []foundPastedPath)
 	t.Helper()
 	found, ok := foundPastedPaths(pasted)
 	if !ok {
-		t.Fatalf("%q: no image paths, want %#v", pasted, want)
+		t.Fatalf("%q: no file paths, want %#v", pasted, want)
 	}
 	if !reflect.DeepEqual(found, want) {
 		t.Fatalf("%q: found %#v, want %#v", pasted, found, want)
+	}
+}
+
+func TestArbitraryPathsPreserveSourceRangesAndDistinguishImageExtensions(t *testing.T) {
+	input := `"C:\Documents\draft report.pdf" \\server\share\photo.WeBP`
+	paths, ok := filePaths(input)
+	if !ok {
+		t.Fatalf("%q: no file paths", input)
+	}
+	if name := pastedPathDisplayFilename(paths[0].path); name != "draft report.pdf" {
+		t.Fatalf("first name %q", name)
+	}
+	if paths[0].isImage {
+		t.Fatal("a PDF is an image")
+	}
+	if name := pastedPathDisplayFilename(paths[1].path); name != "photo.WeBP" {
+		t.Fatalf("second name %q", name)
+	}
+	if !paths[1].isImage {
+		t.Fatal("a WebP is not an image")
+	}
+	if runtime.GOOS != "windows" {
+		input := `/tmp/My\ Doc.pdf file:///tmp/b%C3%A9.txt '/tmp/no extension'`
+		paths, ok := filePaths(input)
+		if !ok {
+			t.Fatalf("%q: no file paths", input)
+		}
+		names := []string{}
+		for _, entry := range paths {
+			names = append(names, pastedPathDisplayFilename(entry.path))
+		}
+		if !reflect.DeepEqual(names, []string{"My Doc.pdf", "bé.txt", "no extension"}) {
+			t.Fatalf("names = %q", names)
+		}
+		if pasted := input[paths[2].byteRange.Start:paths[2].byteRange.End]; pasted != "'/tmp/no extension'" {
+			t.Fatalf("third range covers %q", pasted)
+		}
+		for _, entry := range paths {
+			if entry.isImage {
+				t.Fatalf("%#v is an image", entry.path)
+			}
+		}
 	}
 }
 
@@ -84,7 +126,13 @@ func TestPastedImagePathsAreRecognizedInEveryFormTerminalsProduce(t *testing.T) 
 		"\n\n",
 		`"C:\Users\me\shot.png" we have a graphical bug`,
 		"look at /tmp/shot.png",
-		"/tmp/notes.txt",
+		"/",
+		"/clear",
+		"C:\\",
+		`\\server\share`,
+		"https://example.com/image.png",
+		"http://example.com/notes.txt",
+		"/tmp/shot.png please review",
 		"relative/shot.png",
 		`"C:\unterminated.png`,
 	} {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -530,7 +529,7 @@ func (m *NativeMetadata) UnmarshalJSON(data []byte) error {
 
 // absoluteNativeCwd is cwd when it is a non-blank absolute path.
 func absoluteNativeCwd(cwd string) (string, bool) {
-	if strings.TrimSpace(cwd) == "" || !filepath.IsAbs(cwd) {
+	if strings.TrimSpace(cwd) == "" || !core.IsAbsoluteOnHostOrTarget(cwd) {
 		return "", false
 	}
 	return cwd, true

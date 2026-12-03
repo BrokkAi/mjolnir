@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -271,8 +272,25 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	if len(workers) != 2 {
 		t.Fatalf("workers = %d", len(workers))
 	}
+	members, err := environmentQuiescenceSessionIDsWith(connection, parent.ID)
+	must(err)
+	if !slices.Equal(members, []string{child.ID}) {
+		t.Fatalf("quiescence members = %q", members)
+	}
+	_, err = connection.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", child.ID, sourceEnvironment)
+	must(err)
+	members, err = environmentQuiescenceSessionIDsWith(connection, parent.ID)
+	must(err)
+	if len(members) != 0 {
+		t.Fatalf("quiescence members after the child moved = %q", members)
+	}
 	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=?1", child.ID)
 	must(err)
+	members, err = environmentQuiescenceSessionIDsWith(connection, parent.ID)
+	must(err)
+	if !slices.Equal(members, []string{child.ID}) {
+		t.Fatalf("quiescence members after the child was deleted = %q", members)
+	}
 	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=?1", parent.ID)
 	must(err)
 	must(connection.Close())

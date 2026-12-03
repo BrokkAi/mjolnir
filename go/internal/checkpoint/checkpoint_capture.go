@@ -1084,7 +1084,7 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if slices.ContainsFunc(spec.Repositories, func(repository CheckpointRepositorySpec) bool {
 		return repository.Capture.Equal(CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureOriginDelta})
 	}) {
-		if err := verifyOriginDeltaQuiescence(relayRoot, workspaceRoot, spec.Repositories, git); err != nil {
+		if err := verifyOriginDeltaCaptureScope(relayRoot, workspaceRoot, spec.Session.ID, spec.Repositories, git); err != nil {
 			return TargetCheckpoint{}, err
 		}
 	}
@@ -1132,52 +1132,61 @@ func collectCheckpointRepositories(workspaceRoot string, specifications []Checkp
 		UntrackedFilesInclude, &CaptureConsent{})
 }
 
-func verifyOriginDeltaQuiescence(relayRoot string, workspaceRoot string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
-	var originDeltaRepositories []*CheckpointRepositorySpec
-	for index := range repositories {
-		if repositories[index].Capture.Mode == CheckpointRepositoryCaptureOriginDelta {
-			originDeltaRepositories = append(originDeltaRepositories, &repositories[index])
-		}
-	}
-	if len(originDeltaRepositories) == 0 {
-		return errors.New("managed clone suspend requires at least one origin-delta repository")
-	}
-	request, ok, err := core.WorkerSuspendRead[core.SuspendRequest](relayRoot, core.WorkerSuspendRequest)
+func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessionID string, repositories []CheckpointRepositorySpec, git GitCommandRunner) error {
+	launch, err := core.WorkerLaunchConfigRead(core.Join(relayRoot, "launch.json"))
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return errors.New("managed clone capture has no quiescence request")
+	if launch.SessionID != sessionID || launch.RunMode != core.WorkerRunModeCheckpointOnly {
+		return errors.New("managed clone capture requires a checkpoint-only worker for this session")
 	}
-	receipt, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](relayRoot, core.WorkerSuspendReceipt)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("managed clone capture has no quiescence receipt")
-	}
-	quiesced := false
-	if receipt.Operation == request.Operation && receipt.Error == nil {
-		alive, err := request.Worker.IsAlive()
+	var checkout string
+	if capture := launch.SuspendCapture; capture != nil {
+		// The caller holds the relay barrier. This worker serves that
+		// barrier only after draining writers under its root lock.
+		operation, ok, err := core.WorkerSuspendRead[string](relayRoot, core.WorkerSuspendAccepted)
 		if err != nil {
 			return err
 		}
-		if !alive {
-			launch, err := core.WorkerLaunchConfigRead(core.Join(relayRoot, "launch.json"))
-			if err != nil {
-				return err
-			}
-			quiesced = launch.RunMode == core.WorkerRunModeCheckpointOnly
+		if !ok {
+			return errors.New("managed clone capture has no accepted suspend operation")
 		}
+		if capture.Operation != operation {
+			return errors.New("capture worker belongs to a different suspend operation")
+		}
+		checkout = capture.Checkout
+	} else {
+		// restart_worker_for_checkpoint can replace hel while retaining a
+		// legacy capture launch. Keep its receipt until those launches can
+		// no longer reach the current exporter through that restart.
+		request, ok, err := core.WorkerSuspendRead[core.SuspendRequest](relayRoot, core.WorkerSuspendRequest)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("managed clone capture has no quiescence request")
+		}
+		receipt, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](relayRoot, core.WorkerSuspendReceipt)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("managed clone capture has no quiescence receipt")
+		}
+		if receipt.Operation != request.Operation || receipt.Error != nil {
+			return errors.New("managed clone capture requires a successful quiescence receipt")
+		}
+		checkout = request.Checkout
 	}
-	if !quiesced {
-		return errors.New("managed clone capture requires a quiesced worker")
-	}
-	quiescedCheckout, err := checkpointCanonicalize(request.Checkout)
+	quiescedCheckout, err := checkpointCanonicalize(checkout)
 	if err != nil {
 		return err
 	}
-	for _, repository := range originDeltaRepositories {
+	for index := range repositories {
+		repository := &repositories[index]
+		if repository.Capture.Mode != CheckpointRepositoryCaptureOriginDelta {
+			continue
+		}
 		location, err := locateCheckout(git, core.Join(workspaceRoot, repository.RelativeDestination))
 		if err != nil {
 			return err
@@ -1187,7 +1196,7 @@ func verifyOriginDeltaQuiescence(relayRoot string, workspaceRoot string, reposit
 			return err
 		}
 		if !checkpointPathStartsWith(topLevel, quiescedCheckout) {
-			return errors.New("quiescence receipt belongs to a different checkout")
+			return errors.New("suspend capture scope belongs to a different checkout")
 		}
 	}
 	return nil

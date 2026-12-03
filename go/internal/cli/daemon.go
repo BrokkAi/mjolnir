@@ -37,6 +37,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -102,15 +104,18 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		argv = append(argv, "--instance", instance)
 	}
 	argv = append(argv, args...)
-	var sshArgs []string
-	if interactive {
-		sshArgs = append(sshArgs, "-t")
-	}
-	sshArgs = append(sshArgs, placement.SSHArgs...)
-	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
-	status, err := core.RunInherited(exec.Command("ssh", sshArgs...))
-	if err != nil {
-		return false, err
+	var status *os.ProcessState
+	stdoutTTY, stderrTTY := term.IsTerminal(os.Stdout.Fd()), term.IsTerminal(os.Stderr.Fd())
+	if runtime.GOOS == "windows" && !interactive && (!stdoutTTY || !stderrTTY) {
+		status, err = client.RunRemoteForwarded(ctx, placement, host, argv, stdoutTTY, stderrTTY)
+		if err != nil {
+			return false, fmt.Errorf("run SSH command: %w", err)
+		}
+	} else {
+		status, err = runRemoteInherited(placement, host, argv, interactive)
+		if err != nil {
+			return false, err
+		}
 	}
 	if status.ExitCode() == 127 {
 		fmt.Fprintf(os.Stderr, "[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release)\n",
@@ -124,6 +129,16 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		os.Exit(code)
 	}
 	return true, nil
+}
+
+func runRemoteInherited(placement core.DaemonConfig, host string, argv []string, interactive bool) (*os.ProcessState, error) {
+	var sshArgs []string
+	if interactive {
+		sshArgs = append(sshArgs, "-t")
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	return core.RunInherited(exec.Command("ssh", sshArgs...))
 }
 
 const devRestartStaleDaemonEnv = "MJ_DEV_RESTART_STALE_DAEMON"

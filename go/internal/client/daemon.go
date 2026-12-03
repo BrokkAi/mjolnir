@@ -1362,7 +1362,9 @@ type CreateSessionRequest struct {
 	ProfileID            string  `json:"profile_id"`
 	// Provider: when ProfileID is empty and this is set, load-balance across
 	// enabled profiles belonging to this provider instead of
-	// `[[subagents.primary]]`. Nil is none.
+	// `[[subagents.primary]]`. A named profile with a provider keeps that
+	// automatic selection pinned; creation still validates its target
+	// eligibility and accounts for its placement. Nil is none.
 	Provider         core.QuotaProvider     `json:"provider,omitempty"`
 	BundleID         string                 `json:"bundle_id"`
 	ProjectDirectory *string                `json:"project_directory"`

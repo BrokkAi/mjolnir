@@ -135,55 +135,162 @@ const START_NOTICE_DELAY: Duration = Duration::from_secs(8);
 /// Large stores can take more than a minute to rebuild a table during an
 /// upgrade. Keep startup bounded while allowing those migrations to finish.
 const START_TIMEOUT: Duration = Duration::from_secs(300);
-/// Where slow-startup notices go while a splash owns the terminal. `None`
-/// means stderr, as for every command that has no splash.
-static STARTUP_NOTICES: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> =
-    std::sync::Mutex::new(None);
+enum NoticeSink {
+    Splash(u64, tokio::sync::mpsc::UnboundedSender<String>),
+    Dashboard(mj_chat::chat::Notices),
+}
 
-/// Reports startup that is taking a while. A splash on the alternate screen
-/// shows the message itself, since stderr would scribble over its frame.
-fn startup_notice(message: String) {
-    let route = STARTUP_NOTICES
+struct RouterState {
+    terminal_owned: bool,
+    sink: Option<NoticeSink>,
+    buffered: Vec<String>,
+    next_route: u64,
+    #[cfg(test)]
+    stderr: Option<Vec<String>>,
+}
+
+static TERMINAL_NOTICES: std::sync::Mutex<RouterState> = std::sync::Mutex::new(RouterState {
+    terminal_owned: false,
+    sink: None,
+    buffered: Vec::new(),
+    next_route: 0,
+    #[cfg(test)]
+    stderr: None,
+});
+
+#[cfg(test)]
+pub(crate) static NOTICE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn capture_notice_stderr() {
+    TERMINAL_NOTICES.lock().unwrap().stderr = Some(Vec::new());
+}
+
+#[cfg(test)]
+pub(crate) fn take_notice_stderr() -> Vec<String> {
+    TERMINAL_NOTICES.lock().unwrap().stderr.take().unwrap()
+}
+
+pub(crate) fn emit_terminal_notice(message: String) {
+    let mut state = TERMINAL_NOTICES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let undelivered = match route.as_ref() {
-        Some(splash) => splash.send(message).err().map(|error| error.0),
-        None => Some(message),
-    };
-    if let Some(message) = undelivered {
-        eprintln!("{message}");
+    match state.sink.as_ref() {
+        Some(NoticeSink::Splash(_, sender)) => match sender.send(message) {
+            Ok(()) => return,
+            Err(error) => {
+                let message = error.0;
+                if state.terminal_owned {
+                    tracing::info!(notice = %message, "terminal notice dropped after splash closed");
+                    return;
+                }
+                write_notice_stderr(&mut state, message);
+                return;
+            }
+        },
+        Some(NoticeSink::Dashboard(notices)) => {
+            // Keep TERMINAL_NOTICES held across `notices.set` so live delivery
+            // stays serialized with `route_notices_to_dashboard`'s backlog drain.
+            // `mj_chat::Notices` only locks its leaf slot mutex and cannot call
+            // back into `mj-cli`.
+            notices.set(message);
+            return;
+        }
+        None if state.terminal_owned => {
+            tracing::info!(notice = %message, "terminal notice buffered");
+            state.buffered.push(message);
+            return;
+        }
+        None => {}
+    }
+    write_notice_stderr(&mut state, message);
+}
+
+fn write_notice_stderr(_state: &mut RouterState, message: String) {
+    #[cfg(test)]
+    if let Some(stderr) = &mut _state.stderr {
+        stderr.push(message);
+        return;
+    }
+    eprintln!("{message}");
+}
+
+fn startup_notice(message: String) {
+    tracing::info!(notice = %message, "daemon startup notice");
+    emit_terminal_notice(message);
+}
+
+/// Holds notice routing until after the terminal has been restored.
+pub(crate) struct TerminalNoticeOwnership;
+
+impl TerminalNoticeOwnership {
+    pub(crate) fn claim() -> Self {
+        let mut state = TERMINAL_NOTICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!state.terminal_owned, "terminal is already owned");
+        state.terminal_owned = true;
+        Self
     }
 }
 
+impl Drop for TerminalNoticeOwnership {
+    fn drop(&mut self) {
+        let mut state = TERMINAL_NOTICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.terminal_owned = false;
+        state.sink = None;
+        state.buffered.clear();
+    }
+}
+
+pub(crate) fn route_notices_to_dashboard(notices: mj_chat::chat::Notices) {
+    let mut state = TERMINAL_NOTICES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for message in state.buffered.drain(..) {
+        notices.set(message);
+    }
+    state.sink = Some(NoticeSink::Dashboard(notices));
+}
+
 /// Sends startup notices to the returned receiver until the route drops.
-pub(crate) struct StartupNoticeRoute(());
+pub(crate) struct StartupNoticeRoute(u64);
 
 impl StartupNoticeRoute {
     pub(crate) fn open() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        *STARTUP_NOTICES
+        let mut state = TERMINAL_NOTICES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
-        (Self(()), receiver)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_route = state.next_route.wrapping_add(1);
+        let id = state.next_route;
+        for message in state.buffered.drain(..) {
+            let _ = sender.send(message); // Receiver was just created and is still alive.
+        }
+        state.sink = Some(NoticeSink::Splash(id, sender));
+        (Self(id), receiver)
     }
 }
 
 impl Drop for StartupNoticeRoute {
     fn drop(&mut self) {
-        STARTUP_NOTICES
+        let mut state = TERMINAL_NOTICES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(&state.sink, Some(NoticeSink::Splash(id, _)) if *id == self.0) {
+            state.sink = None;
+        }
     }
 }
 
-/// The splash replaces its status line; stderr notices remain infrequent.
+/// The splash replaces its status line; other notices remain infrequent.
 fn startup_notice_interval() -> Duration {
-    if STARTUP_NOTICES
+    let state = TERMINAL_NOTICES
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some()
-    {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if matches!(state.sink, Some(NoticeSink::Splash(..))) {
         Duration::from_secs(1)
     } else {
         Duration::from_secs(30)
@@ -4583,6 +4690,56 @@ esac
         assert!(matches!(outcome, StartupOutcome::Ready(())));
     }
 
+    #[test]
+    fn terminal_notice_routes_follow_ownership_and_splash_lifetime() {
+        let _lock = NOTICE_TEST_LOCK.blocking_lock();
+        capture_notice_stderr();
+        assert_eq!(startup_notice_interval(), Duration::from_secs(30));
+        let owner = TerminalNoticeOwnership::claim();
+        emit_terminal_notice("before splash".into());
+        assert_eq!(startup_notice_interval(), Duration::from_secs(30));
+        let (route, mut receiver) = StartupNoticeRoute::open();
+        assert_eq!(startup_notice_interval(), Duration::from_secs(1));
+        assert_eq!(receiver.try_recv().unwrap(), "before splash");
+        drop(route);
+        emit_terminal_notice("gap".into());
+        let notices = mj_chat::chat::Notices::default();
+        route_notices_to_dashboard(notices.clone());
+        assert_eq!(notices.current().as_deref(), Some("gap"));
+        assert_eq!(startup_notice_interval(), Duration::from_secs(30));
+        emit_terminal_notice("dashboard".into());
+        assert_eq!(notices.current().as_deref(), Some("dashboard"));
+        drop(owner);
+        emit_terminal_notice("after".into());
+        assert_eq!(take_notice_stderr(), ["after"]);
+    }
+
+    #[test]
+    fn closed_splash_receiver_never_writes_while_terminal_owned() {
+        let _lock = NOTICE_TEST_LOCK.blocking_lock();
+        capture_notice_stderr();
+        let owner = TerminalNoticeOwnership::claim();
+        let (route, receiver) = StartupNoticeRoute::open();
+        drop(receiver);
+        emit_terminal_notice("lost".into());
+        assert!(take_notice_stderr().is_empty());
+        drop(route);
+        drop(owner);
+    }
+
+    #[test]
+    fn old_splash_route_does_not_clear_new_dashboard_sink() {
+        let _lock = NOTICE_TEST_LOCK.blocking_lock();
+        let owner = TerminalNoticeOwnership::claim();
+        let (route, _receiver) = StartupNoticeRoute::open();
+        let notices = mj_chat::chat::Notices::default();
+        route_notices_to_dashboard(notices.clone());
+        drop(route);
+        emit_terminal_notice("still routed".into());
+        assert_eq!(notices.current().as_deref(), Some("still routed"));
+        drop(owner);
+    }
+
     // Hard-won: #1568: a slow blocker query held up startup lock retries.
     #[tokio::test(start_paused = true)]
     async fn startup_lock_retries_and_aborts_its_pending_blocker_query() {
@@ -4592,6 +4749,7 @@ esac
         if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
             return;
         }
+        let _notice_lock = NOTICE_TEST_LOCK.lock().await;
         let path = DataLayout::current().daemon_start_lock();
         let held = acquire_start_guard(path.clone()).await.unwrap();
         let (listener, metadata) = fake_daemon(std::process::id()).await;
@@ -4970,6 +5128,7 @@ esac
         if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
             return;
         }
+        let _notice_lock = NOTICE_TEST_LOCK.lock().await;
         // A live daemon owns the store; the handoff treats a free store as a
         // daemon that has gone.
         let _store = ControllerStoreGuard::acquire().unwrap();

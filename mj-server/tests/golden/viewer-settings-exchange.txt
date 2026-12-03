@@ -123,15 +123,6 @@
               },
               {
                 "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
-              },
-              {
-                "path": [
                   "sessionwiki"
                 ],
                 "label": "SessionWiki",
@@ -495,15 +486,6 @@
                 "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
-              },
-              {
-                "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
               },
               {
                 "path": [
@@ -874,15 +856,6 @@
                 "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
-              },
-              {
-                "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
               },
               {
                 "path": [

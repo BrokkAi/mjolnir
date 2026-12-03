@@ -193,6 +193,9 @@ func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) 
 		Status:    "starting the reviewer…",
 	}
 
+	verdict := dashboard.verdict("session-1")
+	verdict.Working = true
+	dashboard.setSessionVerdict("session-1", verdict)
 	dashboard.SetSessionReviews([]client.RuntimeReviewView{review})
 	if len(dashboard.sessionReviews("session-1")) == 0 {
 		t.Fatal("the review should be listed")
@@ -214,6 +217,8 @@ func TestRuntimeReviewProjectionRestoresAndRemovesSessionActivity(t *testing.T) 
 
 	// Runtime snapshots are complete projections: an empty replacement
 	// closes the badge rather than leaving the previous review stuck.
+	verdict.Working = false
+	dashboard.setSessionVerdict("session-1", verdict)
 	dashboard.SetSessionReviews(nil)
 	if len(dashboard.sessionReviews("session-1")) != 0 {
 		t.Fatal("an empty projection should close every review")

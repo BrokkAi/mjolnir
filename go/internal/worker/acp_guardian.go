@@ -141,8 +141,8 @@ func allowOnceResponse(request *schema.RequestPermissionRequest) *schema.Request
 
 // rejectionResponse refuses this one call: the request's one-time
 // rejection, never a rejection the harness would remember as a rule, or a
-// cancelled request when it offers none. Both the guardian's denials and
-// every request the reviewer itself raises are answered this way.
+// cancelled request when it offers none. Used to refuse every permission
+// request the read-only ACP guardian reviewer itself raises.
 func rejectionResponse(request *schema.RequestPermissionRequest) schema.RequestPermissionResponse {
 	for _, option := range request.Options {
 		if option.Kind == schema.PermissionOptionKindRejectOnce {
@@ -158,10 +158,11 @@ func rejectionResponse(request *schema.RequestPermissionRequest) schema.RequestP
 	}}
 }
 
-// denialNotice is the transcript notice for a denied action (Rust
-// re-exports mj_core::guardian::denial_notice).
-func denialNotice(subject, rationale string) string {
-	return core.DenialNotice(subject, rationale)
+// deniedEscalationPreface is the line the person's form opens with when the
+// guardian flagged the request (Rust re-exports
+// mj_core::guardian::denied_escalation_preface).
+func deniedEscalationPreface(riskLevel *core.RiskLevel, rationale string) string {
+	return core.DeniedEscalationPreface(riskLevel, rationale)
 }
 
 // askPersonPreface is the line the person's form opens with when the

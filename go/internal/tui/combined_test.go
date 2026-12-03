@@ -131,7 +131,7 @@ func combinedActionDebug(action DashboardAction) string {
 	case DashboardActionCopySessionId:
 		return fmt.Sprintf("CopySessionId { session_id: %s }", core.RustDebugString(action.SessionID))
 	case DashboardActionSuspendPreflight:
-		return fmt.Sprintf("SuspendPreflight { session_id: %s }", core.RustDebugString(action.SessionID))
+		return fmt.Sprintf("SuspendPreflight { session_id: %s, request_id: %d }", core.RustDebugString(action.SessionID), action.RequestID)
 	case DashboardActionSelectWorkspace:
 		return fmt.Sprintf("SelectWorkspace { workspace_id: %s }", core.RustDebugString(action.WorkspaceID))
 	case DashboardActionLoadWorkspaceManagement:

@@ -109,7 +109,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 	for key, value := range environment {
 		search[key] = value
 	}
-	result, err := core.SpawnBlocking(func() found {
+	result, err := core.SpawnBlockingIn(ctx, func() found {
 		path, pathOK := search["PATH"]
 		if !pathOK {
 			path, pathOK = os.LookupEnv("PATH")

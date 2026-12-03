@@ -174,19 +174,22 @@ func TestNodePreflightExplainsWhenTheTargetHasNoManagedRuntime(t *testing.T) {
 	requireErrorContains(t, err, "managed Node.js has no artifact")
 }
 
-func TestDshPreflightAcceptsOnlyItsNativeBinaryWithoutNodeOrCurl(t *testing.T) {
+func TestDshPreflightRequiresCompatibleNodeEvenWithACurrentBinary(t *testing.T) {
 	directory := t.TempDir()
 	current := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp %s'; fi\n", core.DshACPVersion)
 	core.InstallFakeCommand(directory, "dsh-acp", current)
 	profile := profileWithPath(core.HarnessKindDsh, directory, directory)
 
+	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
+	requireErrorContains(t, err, "provide Node.js 24.9.0+ with npm and npx", "managed Node.js has no artifact")
+
+	core.InstallFakeCommand(directory, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.21.0; fi\nexit 0\n")
+	for _, command := range []string{"npm", "npx"} {
+		core.InstallFakeCommand(directory, command, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.19.0; fi\nexit 0\n")
+	}
 	if err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
-
-	core.InstallFakeCommand(directory, "dsh-acp", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp 0.3.0'; fi\n")
-	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
-	requireErrorContains(t, err, "provide Node.js 22+ with npm and npx", "managed Node.js has no artifact")
 }
 
 // runBridge runs a bridge launch with a clean environment of environment.
@@ -231,8 +234,9 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "fake-bin")
 	makeFixtureDir(t, bin)
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'dsh-acp %s\\n'; exit 0; fi\nprintf '%%s|%%s|%%s' \"$*\" \"$DSH_ACP_SYSTEM_PROMPT\" \"$DSH_ACP_DATA_DIR\"\n", core.DshACPVersion)
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'dsh-acp %s\\n'; exit 0; fi\nprintf '%%s|%%s|%%s|%%s' \"$*\" \"$DSH_ACP_SYSTEM_PROMPT\" \"$DSH_ACP_DATA_DIR\" \"$DSH_ACP_DSH_HOME\"\n", core.DshACPVersion)
 	core.InstallFakeCommand(bin, "dsh-acp", script)
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.21.0; fi\nexit 0\n")
 	staged := filepath.Join(root, "staged")
 	makeFixtureDir(t, staged)
 	instructions := "Keep durable results in the repository.\n\nQuote \"this\", `not this`, $HOME and 'that'."
@@ -251,7 +255,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	}
 
 	output := launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
 
@@ -298,7 +302,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	output = launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q", output.Status, output.Stdout)
 	}
 	writeFixture(t, own, []byte(largest+"x"))
@@ -365,7 +369,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	output = launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q", output.Status, output.Stdout)
 	}
 
@@ -399,7 +403,8 @@ func TestDshLaunchDoesNotSelectAPreNativeLoader(t *testing.T) {
 		return runBridge(t, "/bin/sh", arguments, "HOME="+root, "PATH="+path, core.HarnessKindDsh.HomeEnv()+"="+staged)
 	}
 
-	output := launch(legacyBin + string(os.PathListSeparator) + toolsBin)
+	fallbackPath := legacyBin + string(os.PathListSeparator) + toolsBin
+	output := launch(fallbackPath)
 	if !output.Status.Success() || string(output.Stdout) != fmt.Sprintf("npx|-y %s@%s", core.DshACPPackage, core.DshACPVersion) {
 		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
@@ -408,8 +413,15 @@ func TestDshLaunchDoesNotSelectAPreNativeLoader(t *testing.T) {
 	stderr := lossyText(output.Stderr)
 	if output.Status.Success() ||
 		!strings.Contains(stderr, fmt.Sprintf("requires dsh-acp %s or newer", core.DshACPVersion)) ||
-		!strings.Contains(stderr, "upgrade it or install Node.js 22+, npm, and npx") {
+		!strings.Contains(stderr, "install or upgrade dsh-acp, Node.js, npm, and npx in the target environment") {
 		t.Fatalf("%v %s", output.Status, stderr)
+	}
+
+	core.InstallFakeCommand(toolsBin, "node", "#!/bin/sh\nif [ \"$1\" = -e ]; then exit 1; fi\nexit 0\n")
+	output = launch(fallbackPath)
+	stderr = lossyText(output.Stderr)
+	if output.Status.Success() || !strings.Contains(stderr, "Node.js 24.9.0+") || !strings.Contains(stderr, "npm, and npx") {
+		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
 }
 

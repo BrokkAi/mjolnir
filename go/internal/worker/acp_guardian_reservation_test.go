@@ -65,7 +65,7 @@ func guardianReservationRequest() *schema.RequestPermissionRequest {
 func startGuardianReservationReview(d *bridgeDriver) <-chan guardianReservationOutcome {
 	done := make(chan guardianReservationOutcome, 1)
 	go func() {
-		answer, _, answered, err := d.guardianReview(context.Background(), guardianReservationRequest(),
+		answer, _, _, answered, err := d.guardianReview(context.Background(), guardianReservationRequest(),
 			map[string]any{"command": "make deploy"})
 		done <- guardianReservationOutcome{answer: answer, answered: answered, err: err}
 	}()

@@ -1,6 +1,7 @@
 // Port of mj-worker/src/worker_runtime/unix.rs: a Unix worker other than
 // Linux or macOS has no suspend signal, so its wait never ends (Rust's
-// pending future) and the finish is unreachable.
+// pending future) and the finish is unreachable; it refuses a checkpoint
+// capture's checkout quiescence.
 
 //go:build unix && !linux && !darwin
 
@@ -23,4 +24,10 @@ func waitForSuspend(ctx context.Context, _ *SuspendSignal) (core.SuspendRequest,
 
 func finishSuspend(context.Context, string, string, core.SuspendRequest) error {
 	panic("unreachable: an unsupported suspend signal is always pending")
+}
+
+// quiesceCheckpointCheckout refuses: only Linux and macOS can prove a
+// checkout quiet.
+func quiesceCheckpointCheckout(string, string, *core.SuspendCapture) error {
+	return core.RefusalPrecondition("Managed checkout quiescence requires Linux or macOS")
 }

@@ -12,11 +12,14 @@
 package chat
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // HandleSingleLinePromptKey: a single-line host uses the real Prompt editor;
@@ -123,10 +126,10 @@ func (s *ChatState) DrawSingleLinePrompt(frame *Frame, area uv.Rectangle, focuse
 // replaceInputRange replaces the composer bytes in r with inserted
 // and returns what it removed.
 func (s *ChatState) replaceInputRange(r ByteRange, inserted *PromptPayload) PromptPayload {
-	if r.Start >= r.End && inserted.Text == "" && len(inserted.Images) == 0 {
+	if r.Start >= r.End && inserted.Text == "" {
 		return PromptPayloadText("")
 	}
-	cursor, removed := replaceRange(&s.input, &s.inputImages, r, inserted)
+	cursor, removed := replaceRange(&s.input, &s.inputImages, &s.inputFiles, r, inserted)
 	s.inputCursor = cursor
 	s.inputGeneration++
 	s.composerRuntime.submitWhenReady = nil
@@ -140,6 +143,7 @@ func (s *ChatState) replaceInputRange(r ByteRange, inserted *PromptPayload) Prom
 		next = max(next, following)
 	}
 	s.nextImageNumber = max(s.nextImageNumber, next)
+	s.advanceFileNumber()
 	s.historyIndex = nil
 	s.preferredColumn = nil
 	s.updateAutocomplete()
@@ -172,15 +176,14 @@ func (s *ChatState) handleTerminalPaste(pasted string) ChatAction {
 	return s.pasteOrAttach(pasted)
 }
 
-// pasteOrAttach pastes into the composer, or, when the paste is only image
-// paths and the agent takes images, asks for those files to be attached.
+// pasteOrAttach pastes plain text or dispatches a paste made entirely of
+// paths.
 func (s *ChatState) pasteOrAttach(pasted string) ChatAction {
-	if s.elicitation == nil && s.historySearch == nil &&
-		(s.standby || s.composerRuntime.acceptingStaged || s.promptImagesSupported) {
+	if s.elicitation == nil && s.historySearch == nil {
 		if _, composer := s.clipboardTarget().(clipboardTargetComposer); composer {
 			text := sanitizeTerminalText(pasted)
-			if images, ok := imagePaths(text); ok {
-				return ChatActionAttachPaste{Text: text, Images: images}
+			if paths, ok := filePaths(text); ok {
+				return ChatActionAttachPaste{Text: text, Paths: paths}
 			}
 		}
 	}
@@ -243,7 +246,7 @@ func (s *ChatState) moveInputCursor(delta int) {
 	} else {
 		s.inputCursor = NextGrapheme(s.input, s.inputCursor)
 	}
-	s.inputCursor = snapCursor(s.inputImages, s.inputCursor, delta)
+	s.inputCursor = snapCursor(s.inputImages, s.inputFiles, s.inputCursor, delta)
 	s.preferredColumn = nil
 	s.updateAutocomplete()
 }
@@ -310,9 +313,9 @@ func (s *ChatState) moveVertical(direction int) {
 			break
 		}
 	}
-	// Only the composer needs this: a cursor that lands inside an `[image N]`
-	// marker is pushed to the near edge of the whole marker.
-	s.inputCursor = snapCursor(s.inputImages, s.inputCursor, direction)
+	// Only the composer needs this: a cursor that lands inside a marker is
+	// pushed to the near edge of the whole marker.
+	s.inputCursor = snapCursor(s.inputImages, s.inputFiles, s.inputCursor, direction)
 	s.preferredColumn = &column
 	s.updateAutocomplete()
 }
@@ -323,7 +326,7 @@ func (s *ChatState) moveWord(direction int) {
 	} else {
 		s.inputCursor = NextWordEnd(s.input, s.inputCursor)
 	}
-	s.inputCursor = snapCursor(s.inputImages, s.inputCursor, direction)
+	s.inputCursor = snapCursor(s.inputImages, s.inputFiles, s.inputCursor, direction)
 	s.preferredColumn = nil
 	s.updateAutocomplete()
 }
@@ -335,8 +338,15 @@ func (s *ChatState) killRange(r ByteRange) {
 	}
 	payload := PromptPayloadText("")
 	removed := s.replaceInputRange(r, &payload)
+	// A yanked marker cannot inherit the job owned by its former position.
+	for index := range removed.Files {
+		if removed.Files[index].File.IsPending() {
+			removed.Files[index].File = AttachedFileFailed(removed.Files[index].File.Filename)
+		}
+	}
 	s.killBuffer = removed.Text
 	s.killImages = removed.Images
+	s.killFiles = removed.Files
 }
 
 func (s *ChatState) killToLineStart() {
@@ -362,13 +372,14 @@ func (s *ChatState) killToLineEnd(chained bool) {
 	}
 	previous := PromptPayloadText("")
 	if chained {
-		previous = PromptPayload{Text: s.killBuffer, Images: s.killImages}
+		previous = PromptPayload{Text: s.killBuffer, Images: s.killImages, Files: s.killFiles}
 		s.killBuffer = ""
 		s.killImages = nil
+		s.killFiles = nil
 	}
 	s.killRange(r)
 	if previous.Text != "" {
-		replaceRange(&s.killBuffer, &s.killImages, ByteRange{}, &previous)
+		replaceRange(&s.killBuffer, &s.killImages, &s.killFiles, ByteRange{}, &previous)
 	}
 }
 
@@ -376,6 +387,14 @@ func (s *ChatState) yank() {
 	if s.killBuffer == "" {
 		return
 	}
-	payload := PromptPayload{Text: s.killBuffer, Images: append([]PromptImage(nil), s.killImages...)}
+	if len(s.inputFiles)+len(s.killFiles) > core.MaxFiles {
+		s.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
+		return
+	}
+	payload := PromptPayload{
+		Text:   s.killBuffer,
+		Images: append([]PromptImage(nil), s.killImages...),
+		Files:  append([]PromptFile(nil), s.killFiles...),
+	}
 	s.replaceInputRange(ByteRange{Start: s.inputCursor, End: s.inputCursor}, &payload)
 }

@@ -1412,7 +1412,6 @@ func (d *DashboardState) NeedsFastTick() bool {
 		return true
 	}
 	operations := *d.sessionOperations.Get()
-	reviews := *d.sessionReviewsField.Get()
 	for _, session := range d.orderedSessions() {
 		if _, ok := operations[session.ID]; ok {
 			return true
@@ -1425,9 +1424,6 @@ func (d *DashboardState) NeedsFastTick() bool {
 			}
 		}
 		if d.sessionIsWorking(session.ID) {
-			return true
-		}
-		if views, ok := reviews[session.ID]; ok && client.AnyWorking(resumeReviewViews(views)) {
 			return true
 		}
 	}
@@ -3294,18 +3290,6 @@ func resumeWikiRankKey(row *ResumeRow) int {
 		return math.MaxInt
 	}
 	return *row.wikiRank
-}
-
-// resumeReviewViews iterates a session's review views for
-// client.AnyWorking.
-func resumeReviewViews(views []client.RuntimeReviewView) iter.Seq[*client.RuntimeReviewView] {
-	return func(yield func(*client.RuntimeReviewView) bool) {
-		for index := range views {
-			if !yield(&views[index]) {
-				return
-			}
-		}
-	}
 }
 
 // resumeHitCount is how many rows the current query matched on tab (Rust's

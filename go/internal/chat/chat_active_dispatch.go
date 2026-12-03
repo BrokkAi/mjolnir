@@ -232,21 +232,25 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			queueChatRemoteOperation(c.remote.operations(), operation, c.ChatState)
 		}
 	case ChatActionPrompt:
-		images := c.takeSubmittingImages()
+		images := c.submittingImages
+		c.submittingImages = nil
+		files := c.submittingFiles
+		c.submittingFiles = nil
 		if len(images) > 0 && !c.promptImagesSupported {
-			restoreUnsentPrompt(c.ChatState, action.Text, images)
+			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			c.SetNotice(imageCapabilityNotice)
 			return ChatEventOutcomeHandled{}
 		}
 		commandID, ok := c.commandID("prompt")
 		if !ok {
-			restoreUnsentPrompt(c.ChatState, action.Text, images)
+			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			return ChatEventOutcomeHandled{}
 		}
 		queueChatRemoteOperation(c.remote.operations(), chatRemoteOperationPrompt{
 			CommandID: commandID,
 			Text:      action.Text,
 			Images:    images,
+			Files:     files,
 		}, c.ChatState)
 	case ChatActionAttach, ChatActionAttachPaste:
 		c.DispatchComposerAction(action)

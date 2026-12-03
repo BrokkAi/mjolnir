@@ -2382,6 +2382,9 @@ func waitReportLines(response *server.WaitResponse) []string {
 // one line per entry.
 func sessionReportLines(session *server.ApiSession, nowMS int64) []string {
 	lines := []string{fmt.Sprintf("%s  %s  %s", session.ID, listedState(session), session.Title)}
+	if session.WorkingSubagents > 0 {
+		lines = append(lines, fmt.Sprintf("subagents: %d working (session worker is %s)", session.WorkingSubagents, workerStateLabel(session)))
+	}
 	if operation := session.Operation; operation != nil {
 		kind := map[server.ViewerOperationKind]string{
 			server.ViewerOperationKindCreate:     "create",
@@ -2800,6 +2803,19 @@ func selectSessions(sessions []server.ApiSession, rows []core.HostCapacityRow, t
 	return selected, nil
 }
 
+func workerStateLabel(session *server.ApiSession) string {
+	if session.IsIdle {
+		return "idle"
+	}
+	computing := session.ActivityState != nil &&
+		session.ActivityState.Kind != core.ActivityStateUnknown &&
+		session.ActivityState.IsComputing(len(session.PendingElicitations) > 0, len(session.BackgroundTasks) > 0)
+	if computing {
+		return "working"
+	}
+	return "not idle"
+}
+
 // listedState is the STATE column: the session's state, and "disk full"
 // when its target cannot take writes. `--session` prints the whole reason.
 func listedState(session *server.ApiSession) string {
@@ -2813,6 +2829,10 @@ func listedState(session *server.ApiSession) string {
 		state += " (failed)"
 	case core.SessionAttentionUnreachable:
 		state += " (unreachable)"
+	}
+	if session.WorkingSubagents > 0 {
+		subagents := core.Counted(session.WorkingSubagents, "subagent", "subagents")
+		state += fmt.Sprintf(" (%s, %s working)", workerStateLabel(session), subagents)
 	}
 	if session.StorageProblem != nil {
 		state += " (disk full)"

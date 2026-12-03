@@ -6,6 +6,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -117,6 +118,69 @@ func sshDiagnostics(stderr []byte, logPath string) string {
 	return mergeDiagnostics(lossy, strings.ToValidUTF8(string(log), "\uFFFD"))
 }
 
+// RunRemoteForwarded runs a remote daemon command, forwarding stderr and
+// console stdout live.
+func RunRemoteForwarded(ctx context.Context, placement core.DaemonConfig, host string, argv []string, inheritStdout, inheritStderr bool) (*os.ProcessState, error) {
+	if strings.HasPrefix(host, "-") {
+		return nil, errors.New("[daemon] host cannot be an SSH option")
+	}
+	var sshArgs []string
+	clientLog := ""
+	if !inheritStderr {
+		logArgs, path, err := redirectClientLog(placement.SSHArgs)
+		if err != nil {
+			return nil, err
+		}
+		defer removeClientLog(path)
+		sshArgs, clientLog = logArgs, path
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	status, err := core.RunForwardedWithOptionalStdoutFile(ctx, exec.Command("ssh", sshArgs...), inheritStdout, inheritStderr)
+	if clientLog != "" {
+		if log, _ := os.ReadFile(clientLog); len(log) > 0 {
+			if !bytes.HasSuffix(log, []byte("\n")) {
+				log = append(log, '\n')
+			}
+			if _, writeErr := os.Stderr.Write(log); writeErr != nil {
+				return nil, fmt.Errorf("write OpenSSH client log to stderr: %w", writeErr)
+			}
+		}
+	}
+	return status, err
+}
+
+func captureRemote(ctx context.Context, placement core.DaemonConfig, host string, argv []string, batchMode bool) (core.ProcessOutput, error) {
+	if strings.HasPrefix(host, "-") {
+		return core.ProcessOutput{}, errors.New("[daemon] host cannot be an SSH option")
+	}
+	logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
+	if err != nil {
+		return core.ProcessOutput{}, err
+	}
+	defer removeClientLog(clientLog)
+	sshArgs := logArgs
+	if batchMode {
+		sshArgs = append(sshArgs, "-o", "BatchMode=yes")
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	command := exec.Command("ssh", sshArgs...)
+	if runtime.GOOS != "windows" {
+		return core.Capture(ctx, command)
+	}
+	output, err := core.CaptureWithStdoutFile(ctx, command)
+	if err != nil {
+		return core.ProcessOutput{}, err
+	}
+	merged := sshDiagnostics(output.Stderr, clientLog)
+	if merged != "" {
+		merged += "\n"
+	}
+	output.Stderr = []byte(merged)
+	return output, nil
+}
+
 // Discover discovers process-private remote credentials. No client-side
 // daemon or store is consulted. Cancelling ctx cancels the SSH process
 // group.
@@ -127,9 +191,6 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 		return DaemonEndpoint{}, errors.New("[daemon] host is required for SSH placement")
 	}
 	host := *placement.Host
-	if strings.HasPrefix(host, "-") {
-		return DaemonEndpoint{}, errors.New("[daemon] host cannot be an SSH option")
-	}
 	args := []string{placement.RemoteCommandOrDefault()}
 	if remoteInstance != nil {
 		args = append(args, "--instance", *remoteInstance)
@@ -138,20 +199,12 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 	if intent == DiscoveryIntentExisting {
 		args = append(args, "--existing")
 	}
-	logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
-	if err != nil {
-		return DaemonEndpoint{}, err
-	}
-	defer removeClientLog(clientLog)
-	sshArgs := append(logArgs, "-o", "BatchMode=yes")
-	sshArgs = append(sshArgs, placement.SSHArgs...)
-	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(args))
-	output, err := core.Capture(ctx, exec.Command("ssh", sshArgs...))
+	output, err := captureRemote(ctx, placement, host, args, true)
 	if err != nil {
 		return DaemonEndpoint{}, fmt.Errorf("discover SSH daemon: %w", err)
 	}
 	if !output.Status.Success() {
-		stderr := strings.TrimSpace(sshDiagnostics(output.Stderr, clientLog))
+		stderr := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD"))
 		if output.Status.ExitCode() == 127 {
 			return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
 				sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)

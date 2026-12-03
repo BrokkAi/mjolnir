@@ -610,7 +610,7 @@ func (c *ChatState) MaterializedSession() core.MaterializedSession {
 			AcceptedOrdinal: nil,
 			CommandID:       prompt.id,
 			Kind:            prompt.kind,
-			Content:         promptContentBlocks(prompt.text, prompt.images),
+			Content:         promptContentBlocks(prompt.text, prompt.images, prompt.files),
 			QueuedAtMs:      0,
 		})
 	}

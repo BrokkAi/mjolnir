@@ -5,14 +5,18 @@ package chat
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -958,7 +962,7 @@ func TestEditingQueuedImagesPreservesPayloadAndRecoversFailedRemoval(t *testing.
 		AcceptedOrdinal: nil,
 		CommandID:       "queued-image",
 		Kind:            core.QueuedCommandKindPrompt{},
-		Content:         promptContentBlocks(payload.Text, payload.Images),
+		Content:         promptContentBlocks(payload.Text, payload.Images, payload.Files),
 		QueuedAtMs:      10,
 	})
 	chat := ChatStateFromMaterialized(&session, nil, nil)
@@ -1460,25 +1464,170 @@ func TestSavedImageDraftsRequireCurrentCapabilityWithoutLosingContent(t *testing
 	requireEqual(t, reopened.takeSubmittingImages(), payload.Images)
 }
 
-// Hard-won: 6a66a7d0: A refused slash command remained in the draft and contaminated later input.
-func TestAttachRequiresCapabilityAndClearsTheCommandOnRefusal(t *testing.T) {
+func TestPastedNonfilesRestoreExactTextSilentlyAndExplicitAttachReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	oversized := filepath.Join(dir, "oversized.log")
+	file, err := os.Create(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(int64(core.MaxFileBytes) + 1); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	nonexistent := "/api/v1/sessions"
+	if runtime.GOOS == "windows" {
+		nonexistent = `C:\api\v1\sessions`
+	}
+	for _, c := range []struct {
+		path          string
+		reason        string
+		silentOnPaste bool
+	}{
+		{nonexistent, "inspect", true},
+		{dir, "not a regular file", true},
+		{oversized, "5 MiB", false},
+	} {
+		for _, command := range []bool{false, true} {
+			path := `"` + c.path + `"`
+			chat := newTestChat()
+			original := path
+			if command {
+				original = "/attach " + path
+			}
+			if command {
+				chat.setInput(original)
+				action := chat.submitInput()
+				if _, ok := action.(ChatActionAttach); !ok {
+					t.Fatalf("%s: action %#v", original, action)
+				}
+				chat.DispatchComposerAction(action)
+			} else {
+				chat.HandleComposerPaste(original)
+			}
+			job := chat.composerRuntime.attachmentQueue[0]
+			chat.composerRuntime.attachmentQueue = chat.composerRuntime.attachmentQueue[1:]
+			if !command {
+				chat.pastePlain(" rest")
+			}
+			ready, failure := prepareComposerAttachment(context.Background(), "unbound", job.source)
+			chat.applyAttachmentResult(attachmentResult{
+				sequence: job.sequence,
+				result:   ready,
+				err:      failure,
+				fallback: job.fallback,
+			})
+			expected := original + " rest"
+			if command {
+				expected = original
+			}
+			if chat.input != expected {
+				t.Fatalf("input = %q, want %q", chat.input, expected)
+			}
+			if chat.inputCursor != len(expected) {
+				t.Fatalf("%s: cursor = %d, want %d", original, chat.inputCursor, len(expected))
+			}
+			if len(chat.inputFiles) != 0 {
+				t.Fatalf("%s: files = %+v", original, chat.inputFiles)
+			}
+			notice, ok := chat.Notice()
+			if !command && c.silentOnPaste {
+				if ok {
+					t.Fatalf("%s: notice %q", original, notice)
+				}
+			} else if !ok || !strings.HasPrefix(notice, "Attachment failed:") || !strings.Contains(notice, c.reason) {
+				t.Fatalf("%s: notice %q (%t)", original, notice, ok)
+			}
+		}
+	}
+}
+
+func TestPngPathsFallBackToFilesWithoutImageCapability(t *testing.T) {
+	path := "/tmp/picture.png"
+	if runtime.GOOS == "windows" {
+		path = `C:\tmp\picture.png`
+	}
+	for _, command := range []bool{false, true} {
+		chat := newTestChat()
+		if command {
+			chat.setInput("/attach " + path)
+			action := chat.submitInput()
+			chat.DispatchComposerAction(action)
+		} else {
+			chat.HandleComposerPaste(path)
+		}
+		job := chat.composerRuntime.attachmentQueue[0]
+		chat.composerRuntime.attachmentQueue = chat.composerRuntime.attachmentQueue[1:]
+		if _, ok := job.source.(attachmentSourceFilePath); !ok {
+			t.Fatalf("source %#v", job.source)
+		}
+		if chat.input != "[file 1: picture.png]" {
+			t.Fatalf("input = %q", chat.input)
+		}
+		if !chat.inputFiles[0].File.IsPending() {
+			t.Fatal("the file marker is not pending")
+		}
+		requireChatAction(t, chat.submitInput(), ChatActionNone{})
+		reference, err := core.NewFileAttachmentRef([]byte("png data"), "renamed.png", "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := AttachedFileFromReference(reference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chat.applyAttachmentResult(attachmentResult{
+			sequence: job.sequence,
+			fallback: job.fallback,
+			result:   readyAttachmentFile{file: file},
+		})
+		if chat.input != "[file 1: renamed.png]" {
+			t.Fatalf("input = %q", chat.input)
+		}
+		if chat.inputCursor != len(chat.input) {
+			t.Fatalf("cursor = %d", chat.inputCursor)
+		}
+		draft := chat.draftPayload()
+		got, err := json.Marshal(draft.ContentBlocks())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal([]schema.ContentBlock{fileReferenceBlock(&reference)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("blocks %s, want %s", got, want)
+		}
+		if _, ok := chat.submitInput().(ChatActionPrompt); !ok {
+			t.Fatal("the ready file was not submitted")
+		}
+		if submitted := chat.submittingFiles[0].File.Reference; submitted == nil || *submitted != reference {
+			t.Fatalf("submitting reference %+v", submitted)
+		}
+	}
+}
+
+func TestMixedPathPasteKeepsTheFileLimitNoticeWhenALaterImageFits(t *testing.T) {
 	chat := newTestChat()
-	chat.setInput("/attach picture.png")
-	requireChatAction(t, chat.submitInput(), ChatActionNone{})
-	if chat.input != "" {
+	chat.setPromptImagesSupported(true)
+	notes, picture := "/tmp/notes.txt", "/tmp/picture.png"
+	if runtime.GOOS == "windows" {
+		notes, picture = `C:\tmp\notes.txt`, `C:\tmp\picture.png`
+	}
+	limit := core.MaxFiles
+	pasted := strings.Repeat(notes+" ", limit+1) + picture
+	chat.HandleComposerPaste(pasted)
+	if len(chat.inputFiles) != limit {
+		t.Fatalf("files = %d", len(chat.inputFiles))
+	}
+	if len(chat.inputImages) != 1 {
+		t.Fatalf("images = %d", len(chat.inputImages))
+	}
+	if !strings.HasSuffix(chat.input, notes+" [image 1]") {
 		t.Fatalf("input = %q", chat.input)
 	}
-	notice, ok := chat.Notice()
-	if !ok || notice != attachUnsupportedNotice {
+	if notice, ok := chat.Notice(); !ok || !strings.Contains(notice, fmt.Sprintf("at most %d files", limit)) {
 		t.Fatalf("notice = %q (%t)", notice, ok)
-	}
-	if strings.Contains(notice, "marker") {
-		t.Fatalf("notice mentions markers: %q", notice)
-	}
-	if chat.reserveAttachment(1) {
-		t.Fatal("an attachment was reserved without image support")
-	}
-	if len(chat.inputImages) != 0 {
-		t.Fatalf("images = %d", len(chat.inputImages))
 	}
 }

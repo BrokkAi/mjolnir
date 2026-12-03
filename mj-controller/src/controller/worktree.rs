@@ -1448,7 +1448,8 @@ pub(super) fn raw_conversion_preview_with_checkout(
     // after the session has been stopped.
     reject_dirty_submodules_for_move(&ExecutorGit::local(executor), checkout)?;
     let default_branch = mj_core::remote_git::default_branch(&conversion.source, executor)?;
-    let position = read_checkout_position(executor, &ManagedWorktreeTarget::Local, checkout)?;
+    let position =
+        read_checkout_position(executor, &ManagedWorktreeTarget::Local, checkout, false)?;
     let unpushed_commits = unpushed_commit_count(executor, checkout)?;
     let dirty = dirty_file_counts(executor, checkout)?;
     // A raw session has no container, so the move builds it one and the
@@ -1796,6 +1797,7 @@ fn read_checkout_position(
     executor: &impl CommandExecutor,
     target: &ManagedWorktreeTarget,
     directory: &Path,
+    full_branch_ref: bool,
 ) -> Result<CheckoutPosition> {
     let head_commit = managed_git_stdout(
         executor,
@@ -1808,7 +1810,11 @@ fn read_checkout_position(
         SshTrafficClass::Control,
         target,
         directory,
-        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        if full_branch_ref {
+            &["symbolic-ref", "--quiet", "HEAD"][..]
+        } else {
+            &["symbolic-ref", "--quiet", "--short", "HEAD"][..]
+        },
         "resolve checkout branch",
     );
     let branch_output = executor.execute(&branch_command)?;
@@ -1862,7 +1868,7 @@ pub(super) fn managed_worktree_base_commit(
             return Ok(creation.trim().to_owned());
         }
     }
-    let head = read_checkout_position(executor, &worktree.target, &worktree.worktree_root)?;
+    let head = read_checkout_position(executor, &worktree.target, &worktree.worktree_root, false)?;
     tracing::warn!(
         branch = %worktree.branch,
         "the reflog for this session branch is gone, so its checkpoint bundle will carry no commits"
@@ -1885,7 +1891,14 @@ pub(super) fn raw_checkout_position(
             path: project_directory,
         },
     };
-    raw_checkout_position_with_checkout(session, &checkout, config, project_directory, executor)
+    raw_checkout_position_with_checkout(
+        session,
+        &checkout,
+        config,
+        project_directory,
+        false,
+        executor,
+    )
 }
 
 pub(super) fn raw_checkout_position_with_checkout(
@@ -1893,6 +1906,7 @@ pub(super) fn raw_checkout_position_with_checkout(
     checkout: &mj_core::state::Checkout<'_>,
     config: &Config,
     project_directory: &Path,
+    full_branch_ref: bool,
     executor: &impl CommandExecutor,
 ) -> Result<CheckoutPosition> {
     let target = match checkout.effective() {
@@ -1917,7 +1931,7 @@ pub(super) fn raw_checkout_position_with_checkout(
             bail!("the session's recorded target is not a bare checkout")
         }
     };
-    read_checkout_position(executor, &target, project_directory)
+    read_checkout_position(executor, &target, project_directory, full_branch_ref)
 }
 
 /// One conversation line for a raw session whose checkout moved on while the
