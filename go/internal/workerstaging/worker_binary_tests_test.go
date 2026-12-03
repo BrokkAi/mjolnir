@@ -191,6 +191,15 @@ func TestAStaleWorkerBinaryOverrideFailsInsteadOfFallingBack(t *testing.T) {
 			Run()
 		return
 	}
+	cache := filepath.Join(core.DataDir(), "workers", "pinned")
+	source := filepath.Join(cache, "source")
+	if err := os.MkdirAll(cache, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, source, StampedWorker([]byte("matching cached worker")))
+	WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityLocal{Path: source, Source: "test"}, nil
+	})
 	// A matching worker in MJ_WORKER_DIR must not replace the named
 	// override.
 	_, err := WorkerBinaryPrerequisiteForArch("x86_64")

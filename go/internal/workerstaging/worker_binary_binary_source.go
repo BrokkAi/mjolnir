@@ -310,6 +310,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 			}
 			outcome := pinnedPaths[availability.Path]
 			if outcome.err == nil {
+				recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, outcome.cached)
 				slog.Info("worker source selected", "triple", requirement.Triple(arch), "source", availability.Source,
 					"path", availability.Path, "pinned", outcome.cached, "build", core.WorkerBuildID(),
 					"resolve_ms", result.elapsed.Milliseconds(), "pin_ms", outcome.elapsed.Milliseconds())
@@ -399,9 +400,115 @@ func captureWorkerBinarySources() (*WorkerBinarySourceSnapshot, error) {
 	}
 	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
 	return WorkerBinarySourceSnapshotCapture(cacheRoot, func(arch string, requirement WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
-		return WorkerBinaryPrerequisiteWithVerifier(arch, requirement, current, isFile,
-			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) })
+		return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile,
+			func(path string) error { return VerifyWorkerBuildIndexed(cacheRoot, path) }, &cacheRoot)
 	}), nil
+}
+
+// buildPinEntry is the index entry that names the pinned worker of one
+// build, architecture and requirement.
+func buildPinEntry(cacheRoot, buildID, arch string, requirement WorkerBinaryRequirement) string {
+	key := sha256.New()
+	key.Write([]byte("by-build\x00"))
+	key.Write([]byte(buildID))
+	key.Write([]byte{0})
+	key.Write([]byte(arch))
+	key.Write([]byte{0})
+	var requirementKey string
+	switch requirement {
+	case WorkerBinaryRequirementLocalHost:
+		key.Write([]byte("local-host\x00"))
+		requirementKey = rustOS()
+	case WorkerBinaryRequirementPortableLinux:
+		requirementKey = "portable-linux"
+	case WorkerBinaryRequirementDarwin:
+		requirementKey = "darwin"
+	}
+	key.Write([]byte(requirementKey))
+	return pathJoin(cacheRoot, "index", core.LowerHex(key.Sum(nil)))
+}
+
+// recordBuildPin indexes pinned as this build's worker for arch and
+// requirement, so a daemon of this build can still find it once the
+// installed worker has been replaced by a newer build.
+func recordBuildPin(cacheRoot, buildID, arch string, requirement WorkerBinaryRequirement, pinned string) {
+	write := func() error {
+		parent, ok := pathParent(pinned)
+		if !ok {
+			return errors.New("pinned worker has no digest directory")
+		}
+		digest, ok := pathFileName(parent)
+		if !ok {
+			return errors.New("pinned worker has no digest directory")
+		}
+		entry := buildPinEntry(cacheRoot, buildID, arch, requirement)
+		directory, _ := pathParent(entry)
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			return err
+		}
+		staged, err := os.CreateTemp(directory, ".tmp")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(staged.Name())
+		if _, err := staged.WriteString(digest); err != nil {
+			staged.Close()
+			return err
+		}
+		if err := staged.Close(); err != nil {
+			return err
+		}
+		return os.Rename(staged.Name(), entry)
+	}
+	if err := write(); err != nil {
+		slog.Warn("could not record build-target worker pin", "error", rustIOError(err).Error())
+	}
+}
+
+// lookupBuildPinnedWorker is the pinned worker this build recorded for arch
+// and requirement, when it is still present, passes verify and still has the
+// digest it was pinned under; false otherwise.
+func lookupBuildPinnedWorker(cacheRoot, buildID, arch string, requirement WorkerBinaryRequirement, isFile func(path string) bool, verify func(path string) error) (string, bool) {
+	lookup := func() (string, bool, error) {
+		recorded, err := os.ReadFile(buildPinEntry(cacheRoot, buildID, arch, requirement))
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, rustIOError(err)
+		}
+		digest := strings.TrimSpace(string(recorded))
+		valid := len(digest) == 64
+		for index := 0; valid && index < len(digest); index++ {
+			b := digest[index]
+			valid = b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+		}
+		if !valid {
+			return "", false, errors.New("invalid build-target worker digest")
+		}
+		pinned := pathJoin(cacheRoot, digest, "hel")
+		if !isFile(pinned) {
+			return "", false, fmt.Errorf("pinned worker is missing: %s", pinned)
+		}
+		if err := verify(pinned); err != nil {
+			return "", false, err
+		}
+		actual, err := core.WorkerExecutableDigest(pinned)
+		if err != nil {
+			return "", false, err
+		}
+		if actual != digest {
+			return "", false, fmt.Errorf("pinned worker checksum mismatch: %s", pinned)
+		}
+		return pinned, true, nil
+	}
+	path, ok, err := lookup()
+	if err != nil {
+		slog.Warn("could not use build-target worker pin", "error", err.Error(), "build_id", buildID,
+			"arch", arch, "requirement", string(requirement))
+		return "", false
+	}
+	return path, ok
 }
 
 // indexEntryPath is the cached record of a source file this daemon already
@@ -685,7 +792,8 @@ func WorkerBinaryForArch(arch string, requirement WorkerBinaryRequirement) (Work
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
-	return WorkerBinaryPrerequisiteForCurrent(arch, requirement, current, isFile)
+	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
+	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 }
 
 // PinnedSourceIsUsable is whether a pinned worker source (Rust:
@@ -719,7 +827,8 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mjolnir controller binary: %w", rustIOError(err))
 	}
-	resolved, err := WorkerBinaryPrerequisiteForCurrent(arch, requirement, current, isFile)
+	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
+	resolved, err := workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, core.VerifyWorkerBuild, &cacheRoot)
 	if err != nil {
 		// Report what the daemon found at startup as well: it may name a
 		// different, more useful absence than this attempt does.
@@ -732,11 +841,11 @@ func resolveWorkerSourceAgain(arch string, requirement WorkerBinaryRequirement, 
 	if !ok {
 		return resolved, nil
 	}
-	cacheRoot := pathJoin(core.DataDir(), "workers", "pinned")
 	path, err := CopyWorkerSourceToCache(local.Path, cacheRoot)
 	if err != nil {
 		return nil, fmt.Errorf("pin the re-resolved worker source: %w", err)
 	}
+	recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, path)
 	slog.Info("re-resolved a worker source the daemon could not pin at startup",
 		"arch", arch, "requirement", string(requirement), "source", local.Source)
 	return WorkerBinaryAvailabilityLocal{Path: path, Source: local.Source}, nil
@@ -753,6 +862,13 @@ func WorkerBinaryPrerequisiteForCurrent(arch string, requirement WorkerBinaryReq
 // check passed in. Startup pinning passes a check that skips files it
 // already verified; other callers use the process-local executable memo.
 func WorkerBinaryPrerequisiteWithVerifier(arch string, requirement WorkerBinaryRequirement, current string, isFile func(path string) bool, verify func(path string) error) (WorkerBinaryAvailability, error) {
+	return workerBinaryPrerequisiteWithCache(arch, requirement, current, isFile, verify, nil)
+}
+
+// workerBinaryPrerequisiteWithCache is the lookup that, when cacheRoot is
+// set, falls back to the worker this build pinned there before, so a daemon
+// whose installed worker was replaced by a newer build can still run its own.
+func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequirement, current string, isFile func(path string) bool, verify func(path string) error, cacheRoot *string) (WorkerBinaryAvailability, error) {
 	triple := requirement.Triple(arch)
 	var rejected []string
 	matchesBuild := func(path string) bool {
@@ -803,6 +919,11 @@ func WorkerBinaryPrerequisiteWithVerifier(arch string, requirement WorkerBinaryR
 	if !controllerReplaced {
 		if path, source, ok := SelectSiblingWorker(current, triple, matchesBuild); ok {
 			return WorkerBinaryAvailabilityLocal{Path: path, Source: source}, nil
+		}
+	}
+	if cacheRoot != nil {
+		if path, ok := lookupBuildPinnedWorker(*cacheRoot, core.WorkerBuildID(), arch, requirement, isFile, verify); ok {
+			return WorkerBinaryAvailabilityLocal{Path: path, Source: "pinned worker cache"}, nil
 		}
 	}
 	if template, ok := core.EnvOverride("WORKER_URL"); ok {
