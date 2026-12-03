@@ -3219,6 +3219,67 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	}
 }
 
+func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.T) {
+	temp := t.TempDir()
+	main := filepath.Join(temp, "main")
+	initializeRepository(t, main)
+	commitFile(t, main, "tracked.txt", []byte("base\n"), "base")
+	base := gitLine(main, "rev-parse", "HEAD")
+	// A sibling's branch and tag, with a commit of their own.
+	git(main, "checkout", "-q", "-b", "other")
+	commitFile(t, main, "other.txt", []byte("other\n"), "other")
+	other := gitLine(main, "rev-parse", "HEAD")
+	git(main, "tag", "sibling-tag")
+	git(main, "checkout", "-q", "main")
+	worktree := filepath.Join(temp, "worktree")
+	git(main, "worktree", "add", "-q", "-b", "session", worktree, base)
+
+	// Nothing of the worktree's own beyond the base: the sibling's commits
+	// are not its work.
+	_, exportErr := SessionBundleBytes(SystemGit{}, worktree, &base, nil, false, nil)
+	reason, ok := exportErr.(SessionExportErrorRefused)
+	if !ok {
+		t.Fatalf("expected a refusal: %#v", exportErr)
+	}
+	if !strings.Contains(string(reason), "no commits beyond the session base") {
+		t.Fatalf("%s", reason)
+	}
+
+	git(worktree, "config", "user.name", "Hel Test")
+	git(worktree, "config", "user.email", "hel@example.test")
+	commitFile(t, worktree, "session.txt", []byte("session\n"), "session")
+	head := gitLine(worktree, "rev-parse", "HEAD")
+	bundleBytes, exportErr := SessionBundleBytes(SystemGit{}, worktree, &base, nil, false, nil)
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	bundle := filepath.Join(temp, "session.bundle")
+	archiveWriteFile(t, bundle, bundleBytes)
+	heads := gitLine(main, "bundle", "list-heads", bundle)
+	if !strings.Contains(heads, head) || !strings.Contains(heads, "refs/heads/session") {
+		t.Fatalf("%s", heads)
+	}
+	for _, foreign := range []string{"refs/heads/other", "refs/heads/main", "sibling-tag", other} {
+		if strings.Contains(heads, foreign) {
+			t.Fatalf("%s carries %s", heads, foreign)
+		}
+	}
+	// Applied to a repository that holds only the base, the bundle brings
+	// the worktree's commit and nothing of the sibling's.
+	git(main, "bundle", "verify", bundle)
+	unbundled := filepath.Join(temp, "unbundled")
+	initializeRepository(t, unbundled)
+	git(unbundled, "fetch", "-q", main, "refs/heads/main:refs/heads/seed")
+	git(unbundled, "fetch", "-q", bundle, "HEAD:refs/heads/imported")
+	if got := gitLine(unbundled, "rev-parse", "imported"); got != head {
+		t.Fatalf("imported %s, want %s", got, head)
+	}
+	missing := archiveMust[GitOutput](t)(SystemGit{}.Run(unbundled, &GitCommand{Arguments: []string{"cat-file", "-e", other}}))
+	if missing.Status == 0 {
+		t.Fatal("the sibling's commit travelled in the bundle")
+	}
+}
+
 func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "upstream")

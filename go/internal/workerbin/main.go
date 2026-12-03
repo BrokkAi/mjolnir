@@ -865,7 +865,9 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		return writeStdout([]byte(result.Diff))
 	case workerCommandBundle:
-		bundle, failure := checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch, false, nil)
+		// A checkout that recorded no launch base is bundled against what
+		// its origin already has, as a suspended session's is.
+		bundle, failure := checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch, true, nil)
 		if failure != nil {
 			return exportError(failure)
 		}

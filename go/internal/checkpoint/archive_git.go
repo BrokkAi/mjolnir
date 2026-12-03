@@ -3954,7 +3954,9 @@ func resolveCommit(runner GitCommandRunner, topLevel string, base string) (strin
 // selectedRefs names exactly the refs to bundle besides `HEAD`, for a
 // checkout whose branches and tags are not all the session's: one rebuilt
 // from a seed repository also holds what the seed gained since. Nil bundles
-// every local branch and tag.
+// every local branch and tag of a checkout that owns its Git directory. A
+// linked worktree shares branches and tags with its siblings, so it bundles
+// only its own `HEAD` and the branch checked out there.
 func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool, selectedRefs []string) ([]byte, SessionExportError) {
 	failed := func(err error) ([]byte, SessionExportError) {
 		return nil, SessionExportErrorFailed{Err: err}
@@ -3992,12 +3994,41 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	default:
 		return nil, SessionExportErrorRefused("no session base recorded")
 	}
+	gitDir, commonDir, err := gitDirectories(runner, topLevel)
+	if err != nil {
+		return failed(err)
+	}
+	ownsGitDir, err := sameDirectory(gitDir, commonDir)
+	if err != nil {
+		return failed(err)
+	}
+	ownRefs := selectedRefs
+	if selectedRefs == nil && !ownsGitDir {
+		// Git lets one worktree hold a branch, and it names the same commit
+		// as `HEAD`; a detached `HEAD` has none.
+		branch, err := runGit(runner, topLevel, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		if err != nil {
+			return failed(err)
+		}
+		switch branch.Status {
+		case 0:
+			name, err := trimOutput(branch.Stdout, "read the checked-out branch")
+			if err != nil {
+				return failed(err)
+			}
+			ownRefs = []string{name}
+		case 1:
+			ownRefs = []string{}
+		default:
+			return failed(gitFailure("read the checked-out branch", &branch))
+		}
+	}
 	selection := func(verb ...string) []string {
-		if selectedRefs == nil {
+		if ownRefs == nil {
 			return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
 		}
 		// A BTreeSet in Rust: each ref once, in byte order.
-		refs := slices.Compact(slices.Sorted(slices.Values(selectedRefs)))
+		refs := slices.Compact(slices.Sorted(slices.Values(ownRefs)))
 		return slices.Concat(verb, []string{"HEAD"}, refs, exclusion)
 	}
 	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")

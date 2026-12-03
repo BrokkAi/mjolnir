@@ -130,3 +130,62 @@ func TestSessionBundleWorkerWritesANativeBundleOfTheCommitsBeyondItsBase(t *test
 		t.Fatalf("%s", reason)
 	}
 }
+
+func TestSessionBundleWorkerWithoutARecordedBaseBundlesWhatOriginLacks(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	sessionBundleGit(t, root, "init", "-q", "--bare", "-b", "main", origin)
+	work := filepath.Join(root, "work")
+	sessionBundleGit(t, root, "clone", "-q", origin, work)
+	sessionBundleGit(t, work, "config", "user.name", "Test")
+	sessionBundleGit(t, work, "config", "user.email", "test@example.com")
+	write := func(path string, content []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(work, "tracked.txt"), []byte("base\n"))
+	sessionBundleGit(t, work, "add", ".")
+	sessionBundleGit(t, work, "commit", "-qm", "pushed")
+	sessionBundleGit(t, work, "push", "-q", "-u", "origin", "main")
+	pushed := sessionBundleGit(t, work, "rev-parse", "HEAD")
+
+	// Nothing beyond origin yet: a refusal, not an empty bundle.
+	refused := sessionBundle(t, work)
+	if refused.Status != checkpoint.ExportRefusedExitCode {
+		t.Fatalf("status %d: %s", refused.Status, core.LossyUTF8(refused.Stderr))
+	}
+	if !utf8.Valid(refused.Stdout) {
+		t.Fatalf("reason is not UTF-8: %q", refused.Stdout)
+	}
+	if reason := string(refused.Stdout); !strings.Contains(reason, "no commits beyond origin") {
+		t.Fatalf("%s", reason)
+	}
+
+	write(filepath.Join(work, "local.txt"), []byte("local\n"))
+	sessionBundleGit(t, work, "add", ".")
+	sessionBundleGit(t, work, "commit", "-qm", "local")
+	head := sessionBundleGit(t, work, "rev-parse", "HEAD")
+	output := sessionBundle(t, work)
+	if output.Status != 0 {
+		t.Fatalf("%s", core.LossyUTF8(output.Stderr))
+	}
+	file := filepath.Join(root, "session.bundle")
+	write(file, output.Stdout)
+	// The bundle assumes origin's commit and carries only the local one.
+	header := core.LossyUTF8(output.Stdout[:min(len(output.Stdout), 1024)])
+	if !strings.Contains(header, "\n-"+pushed) {
+		t.Fatalf("%s", header)
+	}
+	fresh := filepath.Join(root, "fresh")
+	sessionBundleGit(t, root, "clone", "-q", origin, fresh)
+	sessionBundleGit(t, fresh, "bundle", "verify", file)
+	sessionBundleGit(t, fresh, "fetch", "-q", file, "HEAD:refs/heads/imported")
+	if got := sessionBundleGit(t, fresh, "rev-parse", "imported"); got != head {
+		t.Fatalf("imported %s, want %s", got, head)
+	}
+	if got := sessionBundleGit(t, fresh, "rev-list", "--count", "imported", "^origin/main"); got != "1" {
+		t.Fatalf("commits beyond origin = %s", got)
+	}
+}
