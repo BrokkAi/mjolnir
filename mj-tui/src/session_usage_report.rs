@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UsageControl {
+    Provider,
     Profile,
     Suspended,
     /// The hourly bar graph; its columns are the selectable hours.
@@ -49,6 +50,7 @@ pub(crate) struct SessionUsageDialog {
     pub(crate) query: SessionUsageQuery,
     pub(crate) report: Option<Result<SessionUsageReport, String>>,
     pub(crate) profiles: Vec<String>,
+    profile_providers: BTreeMap<String, String>,
     /// The latest bars, kept while a new read is in flight so the graph the
     /// user clicked stays on screen.
     hours: Vec<HourlyUsage>,
@@ -72,11 +74,55 @@ pub(crate) struct SessionUsageDialog {
     pub(crate) form: RefCell<Dialog<UsageControl>>,
 }
 
+impl SessionUsageDialog {
+    fn filter_options(&self, control: UsageControl) -> Vec<&str> {
+        let choices = match control {
+            UsageControl::Provider => self
+                .profile_providers
+                .values()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            UsageControl::Profile => self
+                .profiles
+                .iter()
+                .filter(|id| {
+                    self.query
+                        .provider
+                        .as_ref()
+                        .is_none_or(|name| self.profile_providers.get(*id) == Some(name))
+                })
+                .map(String::as_str)
+                .collect(),
+            _ => unreachable!("usage filter control"),
+        };
+        std::iter::once("All").chain(choices).collect()
+    }
+
+    fn filter_value(&self, control: UsageControl) -> Option<&str> {
+        match control {
+            UsageControl::Provider => self.query.provider.as_deref(),
+            UsageControl::Profile => self.query.profile.as_deref(),
+            _ => unreachable!("usage filter control"),
+        }
+    }
+}
+
+fn filter_index(options: &[&str], value: Option<&str>) -> usize {
+    options
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(index, &option)| (Some(option) == value).then_some(index))
+        .unwrap_or(0)
+}
+
 impl DashboardState {
     pub(crate) fn begin_session_usage_report(&mut self, profile: Option<String>) {
         self.usage_request_generation = self.usage_request_generation.wrapping_add(1);
         let mut form = Dialog::default();
-        form.focus(UsageControl::Profile);
+        form.focus(UsageControl::Provider);
         self.mode = Mode::SessionUsageReport(SessionUsageDialog {
             generation: self.usage_request_generation,
             query: SessionUsageQuery {
@@ -85,6 +131,7 @@ impl DashboardState {
             },
             report: None,
             profiles: self.config.profiles.keys().cloned().collect(),
+            profile_providers: BTreeMap::new(),
             hours: Vec::new(),
             hidden_hours: Cell::new(0),
             hour_anchor: None,
@@ -154,10 +201,14 @@ impl DashboardState {
                     .profiles
                     .iter()
                     .chain(&report.profiles)
+                    .chain(report.profile_providers.keys())
                     .cloned()
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                dialog
+                    .profile_providers
+                    .clone_from(&report.profile_providers);
                 if let Some(selected) = &mut dialog.query.hour_starts_ms {
                     let before = selected.len();
                     selected.retain(|hour| graph_hours.contains(hour));
@@ -347,21 +398,37 @@ impl DashboardState {
                 self.cancel_modal();
                 return DashboardAction::None;
             }
-            Some(Interaction::Activate(UsageControl::Profile)) => {
-                let index = dialog
-                    .query
-                    .profile
-                    .as_ref()
-                    .and_then(|p| dialog.profiles.iter().position(|v| v == p))
-                    .map_or(0, |i| i + 1);
-                dialog.combo.open(UsageControl::Profile, index);
+            Some(Interaction::Activate(
+                control @ (UsageControl::Provider | UsageControl::Profile),
+            )) => {
+                let index = filter_index(
+                    &dialog.filter_options(control),
+                    dialog.filter_value(control),
+                );
+                dialog.combo.open(control, index);
             }
-            Some(Interaction::ComboBoxCommit(UsageControl::Profile, index)) => {
-                dialog.query.profile = index
-                    .checked_sub(1)
-                    .and_then(|i| dialog.profiles.get(i))
-                    .cloned();
-                reload = true;
+            Some(Interaction::ComboBoxCommit(
+                control @ (UsageControl::Provider | UsageControl::Profile),
+                index,
+            )) => {
+                let options = dialog.filter_options(control);
+                if let Some(&value) = options.get(index) {
+                    let value = (index != 0).then(|| value.to_owned());
+                    match control {
+                        UsageControl::Provider => {
+                            dialog.query.provider = value;
+                            if !dialog.query.includes_profile(
+                                dialog.query.profile.as_deref(),
+                                &dialog.profile_providers,
+                            ) {
+                                dialog.query.profile = None;
+                            }
+                        }
+                        UsageControl::Profile => dialog.query.profile = value,
+                        _ => unreachable!("usage filter control"),
+                    }
+                    reload = true;
+                }
             }
             Some(Interaction::Select(UsageControl::Hours, index)) => {
                 if let Some(bar) = dialog.hours.get(dialog.hidden_hours.get() + index) {
@@ -941,20 +1008,16 @@ fn is_weekly_projection(p: &mj_core::usage::ProfileQuotaProjection) -> bool {
 }
 
 fn provider_rows(
-    dashboard: &DashboardState,
     dialog: &SessionUsageDialog,
     report: &SessionUsageReport,
     width: u16,
 ) -> (Vec<Line<'static>>, Vec<Option<usize>>, Vec<Option<String>>) {
     let label = |id: &str| {
-        dashboard.config.profiles.get(id).map_or_else(
-            || format!("{id} (unconfigured)"),
-            |p| {
-                crate::render::quota_pools::profile_provider(id, p, &dashboard.quota_providers)
-                    .display_name()
-                    .to_owned()
-            },
-        )
+        report
+            .profile_providers
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| format!("{id} (unconfigured)"))
     };
     let mut providers: BTreeMap<String, Provider> = BTreeMap::new();
     for q in &report.quota_usage {
@@ -1303,7 +1366,6 @@ fn provider_rows(
 pub(crate) fn render(
     frame: &mut Frame,
     area: Rect,
-    dashboard: &DashboardState,
     dialog: &SessionUsageDialog,
     surfaces: &mut FrameSurfaces,
 ) {
@@ -1328,26 +1390,49 @@ pub(crate) fn render(
     }
     // A short terminal drops the blank lines between the controls.
     let compact = inner.height < 14;
-    let selected_profile = dialog
-        .query
-        .profile
-        .as_ref()
-        .and_then(|p| dialog.profiles.iter().position(|v| v == p))
-        .map_or(0, |i| i + 1);
-    form.declare(
-        UsageControl::Profile,
-        ControlKind::ComboBox {
-            len: dialog.profiles.len() + 1,
-            selected: dialog
-                .combo
-                .selection(UsageControl::Profile, selected_profile),
-            expanded: dialog.combo.is_open(UsageControl::Profile),
-        },
-    );
-    frame.render_widget(
-        Paragraph::new("Profile"),
-        Rect::new(inner.x, inner.y, 8.min(inner.width), 1),
-    );
+    let provider_width = (inner.width / 2).min(31);
+    let filters = [
+        (UsageControl::Provider, "Provider", inner.x, provider_width),
+        (
+            UsageControl::Profile,
+            "Profile",
+            inner.x + provider_width,
+            inner.width - provider_width,
+        ),
+    ]
+    .map(|(control, label, x, width)| {
+        let options = dialog.filter_options(control);
+        let value = dialog.filter_value(control);
+        let selected = dialog
+            .combo
+            .selection(control, filter_index(&options, value));
+        let expanded = dialog.combo.is_open(control);
+        form.declare(
+            control,
+            ControlKind::ComboBox {
+                len: options.len(),
+                selected,
+                expanded,
+            },
+        );
+        let label_width = (label.len() as u16 + 1).min(width);
+        frame.render_widget(Paragraph::new(label), Rect::new(x, inner.y, label_width, 1));
+        let field = Rect::new(
+            x + label_width,
+            inner.y,
+            (width - label_width).saturating_sub(1).min(40),
+            1,
+        );
+        (
+            control,
+            label,
+            field,
+            options,
+            value.unwrap_or("All"),
+            selected,
+            expanded,
+        )
+    });
     Checkbox::render(
         frame,
         Rect::new(
@@ -1409,7 +1494,7 @@ pub(crate) fn render(
     let visible_hints = &hints[usize::from(compact)..];
     let footer_height = visible_hints.len() as u16 + 1;
     let (provider_lines, provider_map, provider_keys) = match &dialog.report {
-        Some(Ok(report)) => provider_rows(dashboard, dialog, report, inner.width),
+        Some(Ok(report)) => provider_rows(dialog, report, inner.width),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
     let base_summary_budget = inner
@@ -1688,31 +1773,24 @@ pub(crate) fn render(
         &mut form,
     );
     // Dropdown popups draw last so they own the cells and pointer surface beneath them.
-    let profile_options: Vec<Line<'_>> = std::iter::once(Line::raw("All"))
-        .chain(dialog.profiles.iter().cloned().map(Line::raw))
-        .collect();
-    ComboBox::render(
-        frame,
-        area,
-        Rect::new(
-            inner.x + 8,
-            inner.y,
-            inner.width.saturating_sub(8).min(40),
-            1,
-        ),
-        dialog.query.profile.as_deref().unwrap_or("All"),
-        &profile_options,
-        dialog
-            .combo
-            .selection(UsageControl::Profile, selected_profile),
-        dialog.combo.is_open(UsageControl::Profile),
-        true,
-        "Profile",
-        PopupSide::Below,
-        ComboBox::DEFAULT_MAX_VISIBLE_ROWS,
-        &mut form,
-        UsageControl::Profile,
-    );
+    for (control, label, field, options, value, selected, expanded) in filters {
+        let options: Vec<_> = options.into_iter().map(Line::raw).collect();
+        ComboBox::render(
+            frame,
+            area,
+            field,
+            value,
+            &options,
+            selected,
+            expanded,
+            true,
+            label,
+            PopupSide::Below,
+            ComboBox::DEFAULT_MAX_VISIBLE_ROWS,
+            &mut form,
+            control,
+        );
+    }
     form.end_frame(UsageControl::Close);
 }
 
