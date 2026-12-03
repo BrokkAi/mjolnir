@@ -1,6 +1,6 @@
 // Port of brokk-sessionwiki 0.34.30 src/model.rs.
 //
-// Mjolnir never serializes Message, EditEvent or Session itself (it builds
+// Mjolnir never serializes Message or Session itself (it builds
 // its own JSON from their fields), so they carry no JSON encoding yet; the
 // crate's Serialize forms are only used by the standalone command.
 
