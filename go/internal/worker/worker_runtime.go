@@ -199,13 +199,11 @@ func githubCLILoginShellCommand(command string) string {
 func restoreMbxLauncher(root string, home *string, environment map[string]string) error {
 	if _, present := environment[core.SessionMbxBinEnv]; !present {
 		if _, cached := environment["MBX_SHIMS_DIR"]; cached {
-			bin := filepath.Join(root, "bin")
+			// Paths join and become absolute as Rust's Path::join and
+			// std::path::absolute do, keeping `..` components rather than
+			// cleaning them away as filepath.Join and filepath.Abs would.
+			bin := core.Join(root, "bin")
 			if info, err := os.Stat(bin); err == nil && info.IsDir() {
-				absolute, err := filepath.Abs(bin)
-				if err != nil {
-					return fmt.Errorf("resolve mbx launcher directory: %w", err)
-				}
-				bin = absolute
 				environment[core.SessionMbxBinEnv] = bin
 			}
 		}
@@ -213,11 +211,11 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 	if bin := environment[core.SessionMbxBinEnv]; bin != "" {
 		if !filepath.IsAbs(bin) {
 			if home != nil && filepath.IsAbs(*home) {
-				bin = filepath.Join(*home, bin)
+				bin = core.Join(*home, bin)
 			} else {
-				bin = filepath.Join(root, "bin")
+				bin = core.Join(root, "bin")
 			}
-			absolute, err := filepath.Abs(bin)
+			absolute, err := core.AbsolutePath(bin)
 			if err != nil {
 				return fmt.Errorf("resolve mbx launcher directory: %w", err)
 			}
