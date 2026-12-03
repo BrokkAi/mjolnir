@@ -59,16 +59,16 @@ func RuntimeLaunchConfigFrom(metadata *client.RuntimeMetadata) RuntimeLaunchConf
 // RuntimeStateUpdate carries records and lifecycle ownership, which must
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
-	Verdicts             core.SnapshotMap[string, client.SessionVerdict]
-	SubagentParents      map[string]struct{}
-	OperatorPresence     core.OperatorPresence
-	SessionCPU           core.SnapshotMap[string, client.SessionCpuView]
-	LastSubagentPolicies map[string]core.SubagentPolicy
-	NativeAgents         core.SnapshotMap[string, core.NativeAgentView]
-	WorkspaceNames       map[string]string
-	Revision             uint64
-	Records              core.SnapshotMap[string, core.SessionRecord]
-	EnvironmentOwners    core.SnapshotMap[string, string]
+	Verdicts          core.SnapshotMap[string, client.SessionVerdict]
+	SubagentParents   map[string]struct{}
+	OperatorPresence  core.OperatorPresence
+	SessionCPU        core.SnapshotMap[string, client.SessionCpuView]
+	LaunchPreferences core.LaunchPreferences
+	NativeAgents      core.SnapshotMap[string, core.NativeAgentView]
+	WorkspaceNames    map[string]string
+	Revision          uint64
+	Records           core.SnapshotMap[string, core.SessionRecord]
+	EnvironmentOwners core.SnapshotMap[string, string]
 	// Sessions are the live worker views, including the controller-owned
 	// session config policy.
 	Sessions   core.SnapshotMap[string, client.RuntimeSessionView]

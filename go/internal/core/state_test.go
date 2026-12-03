@@ -1976,3 +1976,48 @@ func TestResolveDefaultContainerSizePreservesPrecedenceAndClamping(t *testing.T)
 		t.Fatal("an overflowing limit parsed")
 	}
 }
+
+// Go-only part of mj-cli's remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updates
+// (990b32bdd), whose dashboard half needs LoadedDashboard::from_daemon, still
+// unported: applying the feed's preferences, with the same assertions.
+func TestApplyLaunchPreferencesReportsChangesAndKeepsTheSavedOracleChoice(t *testing.T) {
+	draftOracle := func(state *StateState) bool { return state.LastOracleChoiceFor("codex-1") }
+	// Apply takes the maps, as Rust's takes the value; Rust's callers clone.
+	cloned := func(preferences LaunchPreferences) LaunchPreferences {
+		return LaunchPreferences{
+			LastSubagentPolicies: maps.Clone(preferences.LastSubagentPolicies),
+			LastOracleChoices:    maps.Clone(preferences.LastOracleChoices),
+		}
+	}
+	daemon := NewStateState()
+	daemon.LastOracleChoices["codex-1"] = false
+	state := NewStateState()
+	if !state.ApplyLaunchPreferences(daemon.LaunchPreferences()) {
+		t.Fatal("startup preferences were not applied")
+	}
+	if draftOracle(&state) {
+		t.Fatal("startup keeps the saved choice")
+	}
+
+	// An update that changes only another preference leaves the choice alone.
+	update := daemon.LaunchPreferences()
+	update.LastSubagentPolicies["codex-1"] = SubagentPolicy{Mode: SubagentPolicyNone}
+	if !state.ApplyLaunchPreferences(cloned(update)) {
+		t.Fatal("a changed policy was not applied")
+	}
+	if draftOracle(&state) {
+		t.Fatal("the choice was lost by an unrelated update")
+	}
+	if state.ApplyLaunchPreferences(cloned(update)) {
+		t.Fatal("unchanged")
+	}
+
+	// A later choice replaces it.
+	clear(update.LastOracleChoices)
+	if !state.ApplyLaunchPreferences(cloned(update)) {
+		t.Fatal("a cleared choice was not applied")
+	}
+	if !draftOracle(&state) {
+		t.Fatal("the cleared choice must default to enabled")
+	}
+}

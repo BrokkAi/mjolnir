@@ -877,13 +877,14 @@ type RuntimeMetadata struct {
 	// that predates the field sends none, which leaves every target looking
 	// user-written.
 	DefaultTargets sortedStringSet `json:"default_targets"`
-	// LastSubagentPolicies is also read from the legacy
+	// LaunchPreferences is the remembered new-session choices; flattened
+	// (Rust `#[serde(flatten)]`, Go's embedding) so the wire keeps its
+	// per-preference keys. LastSubagentPolicies is also read from the legacy
 	// `last_subagent_policy` (core.DeserializePolicyMap).
-	LastSubagentPolicies map[string]core.SubagentPolicy                   `json:"last_subagent_policies"`
-	WorkspaceNames       map[string]string                                `json:"workspace_names"`
-	Workspaces           []core.WorkspaceRecord                           `json:"workspaces,omitempty"`
-	ContainerSizes       core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
-	LastOracleChoices    map[string]bool                                  `json:"last_oracle_choices,omitempty"`
+	core.LaunchPreferences
+	WorkspaceNames map[string]string                                `json:"workspace_names"`
+	Workspaces     []core.WorkspaceRecord                           `json:"workspaces,omitempty"`
+	ContainerSizes core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
 	// MountHistory is read by the browser directly from the capture. Native
 	// paths may contain bytes JSON cannot represent, so it is never
 	// serialized.

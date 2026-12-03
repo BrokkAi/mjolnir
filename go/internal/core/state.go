@@ -3667,6 +3667,24 @@ func (p *OperatorPresence) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(p))
 }
 
+// LaunchPreferences is the per-profile choices a new session starts from.
+// The runtime feed flattens this into its metadata and StateState holds the
+// same fields; every copy between them goes through
+// StateState.LaunchPreferences and StateState.ApplyLaunchPreferences, which
+// name every field so a new preference cannot be forgotten at one site.
+//
+// It has no JSON methods of its own, so that embedding it in the runtime
+// metadata flattens its fields as `#[serde(flatten)]` does. The legacy
+// `last_subagent_policy` alias and the policy map's own decoder are applied
+// by the owner that decodes it (client.RuntimeMetadata, StateState).
+type LaunchPreferences struct {
+	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
+	// DeserializePolicyMap.
+	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
+	// LastOracleChoices is the most recent Oracle choice for each profile.
+	LastOracleChoices map[string]bool `json:"last_oracle_choices,omitempty"`
+}
+
 // StateState is state.rs State (prefixed: activity/question_locator also
 // declares State). It is the controller's durable state.
 type StateState struct {
@@ -3770,6 +3788,28 @@ func NewStateState() StateState {
 		MountHistory:         NewSnapshotMap[string, []string](),
 		ContainerSizes:       NewSnapshotMap[string, HostContainerSize](),
 	}
+}
+
+// LaunchPreferences is the remembered launch choices, as the runtime feed
+// carries them.
+func (s *StateState) LaunchPreferences() LaunchPreferences {
+	return LaunchPreferences{
+		LastSubagentPolicies: maps.Clone(s.LastSubagentPolicies),
+		LastOracleChoices:    maps.Clone(s.LastOracleChoices),
+	}
+}
+
+// ApplyLaunchPreferences replaces the remembered launch choices with the
+// feed's. It reports whether anything changed.
+func (s *StateState) ApplyLaunchPreferences(preferences LaunchPreferences) bool {
+	changed := !maps.EqualFunc(s.LastSubagentPolicies, preferences.LastSubagentPolicies,
+		func(a, b SubagentPolicy) bool { return reflect.DeepEqual(a, b) }) ||
+		!maps.Equal(s.LastOracleChoices, preferences.LastOracleChoices)
+	if changed {
+		s.LastSubagentPolicies = preferences.LastSubagentPolicies
+		s.LastOracleChoices = preferences.LastOracleChoices
+	}
+	return changed
 }
 
 // LastSubagentPolicyFor is the remembered choice for a profile, falling
