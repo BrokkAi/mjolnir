@@ -1,0 +1,791 @@
+//! Materialization of an unpublished mirror generation.
+#![allow(dead_code)] // Consumed by the session actor in the next integration change.
+
+use anyhow::{Context, Result, ensure};
+use mj_core::relay::protocol::{
+    GitCapture, KnownFile, KnownFileState, SyncFile, SyncFileDelta, SyncType,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) trait SyncByteSource: Send {
+    fn read<'a>(
+        &'a mut self,
+        file: &'a str,
+        offset: u64,
+        len: u64,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>>;
+}
+
+pub(crate) struct PrepareSyncAnswer {
+    pub prepare_id: String,
+    pub files: Vec<SyncFile>,
+    pub worker_fields_ordinal: u64,
+    pub git: GitCapture,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    pub files: Vec<ManifestFile>,
+    pub worker_fields_ordinal: u64,
+    pub trigger: String,
+    pub git: GitCapture,
+    pub git_ordinal: Option<u64>,
+    pub git_notices: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ManifestFile {
+    pub path: String,
+    pub sync_type: SyncType,
+    pub identity: Option<String>,
+    /// Relative to the session mirror directory.
+    pub storage: PathBuf,
+    pub len: u64,
+    pub sha256: String,
+    pub page_size: Option<u32>,
+    pub page_hashes: Vec<String>,
+}
+pub(crate) struct BuiltGeneration {
+    pub build_dir: PathBuf,
+    pub manifest: Manifest,
+    pub unreferenced: Vec<PathBuf>,
+}
+
+pub(crate) fn known_files(published: Option<&Manifest>) -> Vec<KnownFile> {
+    published
+        .into_iter()
+        .flat_map(|m| &m.files)
+        .map(|f| KnownFile {
+            path: f.path.clone(),
+            sync_type: f.sync_type,
+            identity: f.identity.clone(),
+            state: match f.sync_type {
+                SyncType::AppendLog | SyncType::CompressedAppendLog => KnownFileState::Append {
+                    len: f.len,
+                    prefix_sha256: f.sha256.clone(),
+                },
+                SyncType::WholeFile => KnownFileState::Whole {
+                    sha256: f.sha256.clone(),
+                },
+                SyncType::SqlitePages => KnownFileState::Pages {
+                    page_size: f.page_size.expect("SQLite manifest has a page size"),
+                    page_hashes: f.page_hashes.clone(),
+                },
+            },
+        })
+        .collect()
+}
+
+/// Readers must use the published prefix even while a later sync appends.
+pub(crate) async fn open_published_file(
+    session_dir: &Path,
+    file: &ManifestFile,
+) -> Result<tokio::io::Take<tokio::fs::File>> {
+    Ok(tokio::fs::File::open(session_dir.join(&file.storage))
+        .await?
+        .take(file.len))
+}
+
+const CHUNK: u64 = 1024 * 1024;
+async fn transfer(
+    source: &mut dyn SyncByteSource,
+    path: &str,
+    start: u64,
+    len: u64,
+    output: &mut tokio::fs::File,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut done = 0;
+    while done < len {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        let n = (len - done).min(CHUNK);
+        let data = tokio::select! {
+            result = source.read(path, start + done, n) => result?,
+            () = cancel.cancelled() => anyhow::bail!("sync cancelled"),
+        };
+        ensure!(data.len() as u64 == n, "short sync read for {path}");
+        hash.update(&data);
+        output.write_all(&data).await?;
+        done += n;
+    }
+    Ok(mj_core::hex::lower_hex(hash.finalize()))
+}
+async fn hash_file(
+    path: &Path,
+    page_size: Option<u32>,
+    cancel: &CancellationToken,
+) -> Result<(String, Vec<String>)> {
+    let mut f = tokio::fs::File::open(path).await?;
+    let mut hash = Sha256::new();
+    let mut pages = Vec::new();
+    let size = page_size.map(|n| n as usize).unwrap_or(CHUNK as usize);
+    let mut buf = vec![0; size];
+    loop {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        let mut used = 0;
+        while used < size {
+            let n = f.read(&mut buf[used..]).await?;
+            if n == 0 {
+                break;
+            }
+            used += n;
+        }
+        if used == 0 {
+            break;
+        }
+        if page_size.is_some() {
+            ensure!(used == size, "incomplete SQLite page");
+            pages.push(mj_core::hex::lower_hex(Sha256::digest(&buf[..used])));
+        }
+        hash.update(&buf[..used]);
+    }
+    Ok((mj_core::hex::lower_hex(hash.finalize()), pages))
+}
+// Linux filesystems can clone extents without rewriting a large database.
+#[cfg(target_os = "linux")]
+async fn reflink(source: PathBuf, destination: PathBuf) -> Result<bool> {
+    use std::os::fd::AsRawFd;
+    mj_core::runtime::spawn_blocking(move || {
+        let src = std::fs::File::open(source)?;
+        let dst = std::fs::File::create(destination)?;
+        // FICLONE takes an open source descriptor and clones into dst.
+        let result = unsafe { libc::ioctl(dst.as_raw_fd(), 0x4004_9409, src.as_raw_fd()) };
+        Ok(result == 0)
+    })
+    .await?
+}
+#[cfg(not(target_os = "linux"))]
+async fn reflink(_source: PathBuf, _destination: PathBuf) -> Result<bool> {
+    Ok(false)
+}
+
+async fn copy_chunks(
+    input: &mut tokio::fs::File,
+    output: &mut tokio::fs::File,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let mut buffer = vec![0; CHUNK as usize];
+    loop {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        let len = input.read(&mut buffer).await?;
+        if len == 0 {
+            break;
+        }
+        output.write_all(&buffer[..len]).await?;
+    }
+    Ok(())
+}
+async fn sync_dir(path: PathBuf) -> Result<()> {
+    mj_core::runtime::spawn_blocking(move || std::fs::File::open(path)?.sync_all()).await??;
+    Ok(())
+}
+
+pub(crate) async fn materialize_generation(
+    session_dir: &Path,
+    published: Option<&Manifest>,
+    answer: &PrepareSyncAnswer,
+    trigger: String,
+    source: &mut dyn SyncByteSource,
+    cancel: &CancellationToken,
+) -> Result<BuiltGeneration> {
+    tokio::fs::create_dir_all(session_dir).await?;
+    let build = tempfile::Builder::new()
+        .prefix("build-")
+        .tempdir_in(session_dir)?
+        .keep();
+    let build_name = build
+        .file_name()
+        .context("build directory name")?
+        .to_owned();
+    let live = session_dir.join(mj_core::config::SESSION_MIRROR_LIVE_DIR);
+    tokio::fs::create_dir_all(&live).await?;
+    // A prior failed writer may have left an unpublished tail. The actor owns
+    // the exclusive sync slot, and readers are limited to the published prefix.
+    for old in published.into_iter().flat_map(|m| &m.files) {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        if matches!(
+            old.sync_type,
+            SyncType::AppendLog | SyncType::CompressedAppendLog
+        ) {
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(session_dir.join(&old.storage))
+                .await?;
+            let len = file.metadata().await?.len();
+            ensure!(len >= old.len, "published live log is truncated");
+            if len > old.len {
+                file.set_len(old.len).await?;
+                file.sync_all().await?;
+            }
+        }
+    }
+    let previous: HashMap<_, _> = published
+        .into_iter()
+        .flat_map(|m| &m.files)
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    let mut items = answer.files.clone();
+    let git_ordinal = match &answer.git {
+        GitCapture::Borrowed => None,
+        GitCapture::Captured => Some(answer.worker_fields_ordinal),
+        GitCapture::Failed { .. } => {
+            let old = published.context("Git capture failed without a published generation")?;
+            let ordinal = old
+                .git_ordinal
+                .context("Git capture failed without a previous Git capture")?;
+            ensure!(
+                !items.iter().any(|f| f.path.starts_with("git/")),
+                "failed capture supplied Git files"
+            );
+            items.extend(
+                old.files
+                    .iter()
+                    .filter(|f| f.path.starts_with("git/"))
+                    .map(|f| SyncFile {
+                        path: f.path.clone(),
+                        sync_type: f.sync_type,
+                        identity: f.identity.clone(),
+                        delta: SyncFileDelta::Unchanged,
+                    }),
+            );
+            Some(ordinal)
+        }
+    };
+    if matches!(answer.git, GitCapture::Captured) {
+        ensure!(
+            items.iter().any(|f| f.path == "git/metadata.json"),
+            "Git capture missing metadata"
+        );
+    }
+    for (index, item) in items.iter().enumerate() {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        ensure!(
+            !item.path.is_empty()
+                && Path::new(&item.path)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "invalid sync path"
+        );
+        ensure!(seen.insert(&item.path), "duplicate sync path {}", item.path);
+        let old = previous.get(item.path.as_str()).copied();
+        let mut f = ManifestFile {
+            path: item.path.clone(),
+            sync_type: item.sync_type,
+            identity: item.identity.clone(),
+            storage: PathBuf::new(),
+            len: 0,
+            sha256: String::new(),
+            page_size: None,
+            page_hashes: Vec::new(),
+        };
+        match &item.delta {
+            SyncFileDelta::Unchanged => {
+                let old = old.context("unchanged file has no published version")?;
+                ensure!(
+                    old.sync_type == item.sync_type,
+                    "sync type changed for unchanged file"
+                );
+                f = old.clone();
+                f.identity = item.identity.clone();
+                if !matches!(
+                    item.sync_type,
+                    SyncType::AppendLog | SyncType::CompressedAppendLog
+                ) {
+                    let relative = PathBuf::from(&build_name).join(format!("retained-{index}"));
+                    let destination = session_dir.join(&relative);
+                    if tokio::fs::hard_link(session_dir.join(&old.storage), &destination)
+                        .await
+                        .is_err()
+                    {
+                        let mut input =
+                            tokio::fs::File::open(session_dir.join(&old.storage)).await?;
+                        let mut output = tokio::fs::File::create(&destination).await?;
+                        copy_chunks(&mut input, &mut output, cancel).await?;
+                    }
+                    tokio::fs::File::open(&destination)
+                        .await?
+                        .sync_all()
+                        .await?;
+                    f.storage = relative;
+                }
+            }
+            SyncFileDelta::Whole { len, sha256 } => {
+                ensure!(
+                    item.sync_type != SyncType::SqlitePages,
+                    "whole SQLite file is not a page delta"
+                );
+                let relative = if matches!(
+                    item.sync_type,
+                    SyncType::AppendLog | SyncType::CompressedAppendLog
+                ) {
+                    PathBuf::from(mj_core::config::SESSION_MIRROR_LIVE_DIR)
+                        .join(format!("{}-{index}", build_name.to_string_lossy()))
+                } else {
+                    PathBuf::from(&build_name).join(format!("file-{index}-{sha256}"))
+                };
+                ensure!(
+                    sha256.len() == 64 && sha256.bytes().all(|c| c.is_ascii_hexdigit()),
+                    "invalid hash"
+                );
+                let path = session_dir.join(&relative);
+                let mut output = tokio::fs::File::create(&path).await?;
+                ensure!(
+                    transfer(source, &item.path, 0, *len, &mut output, cancel).await? == *sha256,
+                    "hash mismatch for {}",
+                    item.path
+                );
+                output.sync_all().await?;
+                f.storage = relative;
+                f.len = *len;
+                f.sha256 = sha256.clone();
+            }
+            SyncFileDelta::Append {
+                from,
+                to,
+                range_sha256,
+            } => {
+                ensure!(
+                    matches!(
+                        item.sync_type,
+                        SyncType::AppendLog | SyncType::CompressedAppendLog
+                    ),
+                    "append on non-log"
+                );
+                let old = old.context("append has no published version")?;
+                ensure!(
+                    old.sync_type == item.sync_type && old.len == *from && to >= from,
+                    "invalid append bounds"
+                );
+                let path = session_dir.join(&old.storage);
+                ensure!(
+                    tokio::fs::metadata(&path).await?.len() == *from,
+                    "live log length differs from published length"
+                );
+                let staging = build.join(format!("append-{index}"));
+                let mut tmp = tokio::fs::File::create(&staging).await?;
+                ensure!(
+                    transfer(source, &item.path, *from, to - from, &mut tmp, cancel).await?
+                        == *range_sha256,
+                    "hash mismatch for {}",
+                    item.path
+                );
+                tmp.flush().await?;
+                drop(tmp);
+                let mut input = tokio::fs::File::open(&staging).await?;
+                let mut output = tokio::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .await?;
+                copy_chunks(&mut input, &mut output, cancel).await?;
+                output.sync_all().await?;
+                tokio::fs::remove_file(staging).await?;
+                f.storage = old.storage.clone();
+                f.len = *to;
+                f.sha256 = hash_file(&path, None, cancel).await?.0;
+            }
+            SyncFileDelta::Pages {
+                page_size,
+                page_count,
+                changed,
+            } => {
+                ensure!(
+                    item.sync_type == SyncType::SqlitePages
+                        && *page_size >= 512
+                        && page_size.is_power_of_two()
+                        && *page_size <= 65536,
+                    "invalid SQLite page size"
+                );
+                let relative = PathBuf::from(&build_name).join(format!("db-{index}"));
+                let path = session_dir.join(&relative);
+                if let Some(old) = old {
+                    ensure!(
+                        old.sync_type == SyncType::SqlitePages && old.page_size == Some(*page_size),
+                        "SQLite page size changed"
+                    );
+                    let source_path = session_dir.join(&old.storage);
+                    if !reflink(source_path.clone(), path.clone()).await? {
+                        let mut input = tokio::fs::File::open(source_path).await?;
+                        let mut output = tokio::fs::File::create(&path).await?;
+                        copy_chunks(&mut input, &mut output, cancel).await?;
+                    }
+                } else {
+                    tokio::fs::File::create(&path).await?;
+                }
+                let mut out = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .await?;
+                let mut pages = HashSet::new();
+                for page in changed {
+                    ensure!(
+                        *page < *page_count && pages.insert(*page),
+                        "invalid changed page"
+                    );
+                    let offset = u64::from(*page) * u64::from(*page_size);
+                    out.seek(std::io::SeekFrom::Start(offset)).await?;
+                    transfer(
+                        source,
+                        &item.path,
+                        offset,
+                        u64::from(*page_size),
+                        &mut out,
+                        cancel,
+                    )
+                    .await?;
+                }
+                let old_count = old.map_or(0, |o| o.page_hashes.len() as u32);
+                ensure!(
+                    (old_count..*page_count).all(|p| pages.contains(&p)),
+                    "missing appended SQLite page"
+                );
+                out.set_len(u64::from(*page_size) * u64::from(*page_count))
+                    .await?;
+                out.sync_all().await?;
+                let (hash, hashes) = hash_file(&path, Some(*page_size), cancel).await?;
+                f.storage = relative;
+                f.len = u64::from(*page_size) * u64::from(*page_count);
+                f.sha256 = hash;
+                f.page_size = Some(*page_size);
+                f.page_hashes = hashes;
+            }
+        }
+        files.push(f);
+    }
+    ensure!(!cancel.is_cancelled(), "sync cancelled");
+    let git_notices = if let Some(metadata) = files.iter().find(|f| f.path == "git/metadata.json") {
+        let bytes = tokio::fs::read(session_dir.join(&metadata.storage)).await?;
+        let metadata: mj_core::archive::WorkspaceSnapshotMetadata =
+            serde_json::from_slice(&bytes).context("parse Git capture metadata")?;
+        metadata.notices
+    } else {
+        Vec::new()
+    };
+    let manifest = Manifest {
+        files,
+        worker_fields_ordinal: answer.worker_fields_ordinal,
+        trigger,
+        git: answer.git.clone(),
+        git_ordinal,
+        git_notices,
+    };
+    sync_dir(live.clone()).await?;
+    sync_dir(build.clone()).await?;
+    sync_dir(session_dir.to_owned()).await?;
+    ensure!(!cancel.is_cancelled(), "sync cancelled");
+    let mut manifest_file = tokio::fs::File::create(build.join("manifest.json")).await?;
+    manifest_file
+        .write_all(&serde_json::to_vec(&manifest)?)
+        .await?;
+    manifest_file.sync_all().await?;
+    sync_dir(live).await?;
+    sync_dir(build.clone()).await?;
+    sync_dir(session_dir.to_owned()).await?;
+    let refs: HashSet<_> = manifest.files.iter().map(|f| &f.storage).collect();
+    let unreferenced = published
+        .into_iter()
+        .flat_map(|m| &m.files)
+        .filter(|f| !refs.contains(&f.storage))
+        .map(|f| session_dir.join(&f.storage))
+        .collect();
+    Ok(BuiltGeneration {
+        build_dir: build,
+        manifest,
+        unreferenced,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Source(Vec<u8>);
+    impl SyncByteSource for Source {
+        fn read<'a>(
+            &'a mut self,
+            _: &'a str,
+            offset: u64,
+            len: u64,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>> {
+            Box::pin(async move { Ok(self.0[offset as usize..(offset + len) as usize].to_vec()) })
+        }
+    }
+    fn answer(delta: SyncFileDelta, sync_type: SyncType) -> PrepareSyncAnswer {
+        PrepareSyncAnswer {
+            prepare_id: "p".into(),
+            files: vec![SyncFile {
+                path: "native/test".into(),
+                sync_type,
+                identity: Some("inode".into()),
+                delta,
+            }],
+            worker_fields_ordinal: 1,
+            git: GitCapture::Borrowed,
+        }
+    }
+    fn digest(data: &[u8]) -> String {
+        mj_core::hex::lower_hex(Sha256::digest(data))
+    }
+    async fn whole(dir: &Path, data: &[u8], published: Option<&Manifest>) -> BuiltGeneration {
+        materialize_generation(
+            dir,
+            published,
+            &answer(
+                SyncFileDelta::Whole {
+                    len: data.len() as u64,
+                    sha256: digest(data),
+                },
+                SyncType::AppendLog,
+            ),
+            "test".into(),
+            &mut Source(data.to_vec()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_append_and_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = whole(dir.path(), b"before", None).await;
+        let append = answer(
+            SyncFileDelta::Append {
+                from: 6,
+                to: 12,
+                range_sha256: digest(b" after"),
+            },
+            SyncType::AppendLog,
+        );
+        let next = materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &append,
+            "test".into(),
+            &mut Source(b"before after".to_vec()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let bytes = tokio::fs::read(dir.path().join(&old.manifest.files[0].storage))
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..old.manifest.files[0].len as usize], b"before");
+        let replacement = whole(dir.path(), b"replacement", Some(&next.manifest)).await;
+        assert_ne!(
+            replacement.manifest.files[0].storage,
+            old.manifest.files[0].storage
+        );
+        assert_eq!(
+            tokio::fs::read(dir.path().join(&old.manifest.files[0].storage))
+                .await
+                .unwrap(),
+            b"before after"
+        );
+        assert_eq!(
+            known_files(Some(&next.manifest))[0].state,
+            KnownFileState::Append {
+                len: 12,
+                prefix_sha256: digest(b"before after")
+            }
+        );
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_hash_mismatch_and_large_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = whole(dir.path(), b"start", None).await;
+        let bytes = vec![b'x'; 2_500_000];
+        let mut data = b"start".to_vec();
+        data.extend(&bytes);
+        let mut delta = answer(
+            SyncFileDelta::Append {
+                from: 5,
+                to: data.len() as u64,
+                range_sha256: digest(b"wrong"),
+            },
+            SyncType::AppendLog,
+        );
+        assert!(
+            materialize_generation(
+                dir.path(),
+                Some(&old.manifest),
+                &delta,
+                "test".into(),
+                &mut Source(data.clone()),
+                &CancellationToken::new(),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            tokio::fs::read(dir.path().join(&old.manifest.files[0].storage))
+                .await
+                .unwrap(),
+            b"start"
+        );
+        delta.files[0].delta = SyncFileDelta::Append {
+            from: 5,
+            to: data.len() as u64,
+            range_sha256: digest(&bytes),
+        };
+        let next = materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &delta,
+            "test".into(),
+            &mut Source(data.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::fs::read(dir.path().join(&next.manifest.files[0].storage))
+                .await
+                .unwrap(),
+            data
+        );
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_cancellation_between_chunks() {
+        struct CancellingSource(CancellationToken);
+        impl SyncByteSource for CancellingSource {
+            fn read<'a>(
+                &'a mut self,
+                _: &'a str,
+                _: u64,
+                len: u64,
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>>> + Send + 'a>> {
+                Box::pin(async move {
+                    self.0.cancel();
+                    Ok(vec![0; len as usize])
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let token = CancellationToken::new();
+        let data = vec![0; CHUNK as usize + 1];
+        let request = answer(
+            SyncFileDelta::Whole {
+                len: data.len() as u64,
+                sha256: digest(&data),
+            },
+            SyncType::WholeFile,
+        );
+        assert!(
+            materialize_generation(
+                dir.path(),
+                None,
+                &request,
+                "test".into(),
+                &mut CancellingSource(token.clone()),
+                &token
+            )
+            .await
+            .is_err()
+        );
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_recovers_unpublished_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = whole(dir.path(), b"start", None).await;
+        let path = dir.path().join(&old.manifest.files[0].storage);
+        let mut file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .await
+            .unwrap();
+        file.write_all(b"unpublished").await.unwrap();
+        file.sync_all().await.unwrap();
+        let mut reader = open_published_file(dir.path(), &old.manifest.files[0])
+            .await
+            .unwrap();
+        let mut prefix = Vec::new();
+        reader.read_to_end(&mut prefix).await.unwrap();
+        assert_eq!(prefix, b"start");
+        let delta = answer(
+            SyncFileDelta::Append {
+                from: 5,
+                to: 9,
+                range_sha256: digest(b" new"),
+            },
+            SyncType::AppendLog,
+        );
+        materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &delta,
+            "test".into(),
+            &mut Source(b"start new".to_vec()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tokio::fs::read(path).await.unwrap(), b"start new");
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_sqlite_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("source.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE items(value TEXT); INSERT INTO items VALUES ('first');")
+            .unwrap();
+        let data = std::fs::read(&db).unwrap();
+        let page_size = u16::from_be_bytes([data[16], data[17]]) as u32;
+        let count = data.len() as u32 / page_size;
+        let delta = |changed| {
+            answer(
+                SyncFileDelta::Pages {
+                    page_size,
+                    page_count: count,
+                    changed,
+                },
+                SyncType::SqlitePages,
+            )
+        };
+        let first = materialize_generation(
+            dir.path(),
+            None,
+            &delta((0..count).collect()),
+            "test".into(),
+            &mut Source(data.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        conn.execute("UPDATE items SET value='second'", []).unwrap();
+        let updated = std::fs::read(&db).unwrap();
+        let changed = (0..count)
+            .filter(|p| {
+                let i = *p as usize * page_size as usize;
+                data[i..i + page_size as usize] != updated[i..i + page_size as usize]
+            })
+            .collect();
+        let second = materialize_generation(
+            dir.path(),
+            Some(&first.manifest),
+            &delta(changed),
+            "test".into(),
+            &mut Source(updated),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        for (generation, expected) in [(&first, "first"), (&second, "second")] {
+            let copy =
+                rusqlite::Connection::open(dir.path().join(&generation.manifest.files[0].storage))
+                    .unwrap();
+            let value: String = copy
+                .query_row("SELECT value FROM items", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(value, expected);
+        }
+    }
+}

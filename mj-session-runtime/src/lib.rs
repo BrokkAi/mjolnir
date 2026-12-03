@@ -25,6 +25,7 @@ pub mod checkpoint_transfer;
 pub mod github_app;
 pub mod github_credential;
 pub mod host_git_config;
+pub(crate) mod live_sync;
 pub mod project_memory_merge;
 pub mod readiness;
 pub mod session_manager;
