@@ -1119,6 +1119,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			AdditionalDirectories: request.AdditionalDirectories,
 			SupervisorSpec:        request.SupervisorSpec,
 			Leases:                request.Leases,
+			OnRestart:             request.OnRestart,
 			ResumeSession:         resumeSession,
 			Resolved:              request.Resolved,
 		}, true, nil

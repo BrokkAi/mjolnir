@@ -19,7 +19,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // nativeCompaction is one compact-boundary/summary pair of a Claude
@@ -56,19 +55,18 @@ func priorCompactionFromArchive(ctx context.Context, archivePath string, manifes
 	if descriptor == nil {
 		return nil, nil
 	}
-	scanner := newClaudeCompactionScanner(ctx)
-	reader, err := checkpoint.CheckpointPayloadReaderOpen(archivePath)
+	parsed, err := scanTranscript(ctx, func(writer io.Writer) error {
+		reader, err := checkpoint.CheckpointPayloadReaderOpen(archivePath)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		return reader.CopyPayload(descriptor, writer)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
-	if err := reader.CopyPayload(descriptor, scanner); err != nil {
-		return nil, err
-	}
-	if err := scanner.finish(); err != nil {
-		return nil, err
-	}
-	return priorCompactionFromTranscript(scanner, snapshot)
+	return priorCompactionFromTranscript(ctx, parsed, snapshot)
 }
 
 // nativePathComponents is a relative path's normal components as Rust's
@@ -154,47 +152,53 @@ func priorCompactionFromReader(ctx context.Context, reader io.Reader, snapshot *
 	if err := checkCancel(ctx); err != nil {
 		return nil, err
 	}
-	scanner := newClaudeCompactionScanner(ctx)
-	// The scanner implements only Write, so io.Copy hands it each read as
-	// Rust's io::copy does.
-	if _, err := io.Copy(scanner, reader); err != nil {
+	parsed, err := scanTranscript(ctx, func(writer io.Writer) error {
+		// The scanner implements only Write, so io.Copy hands it each read
+		// as Rust's io::copy does.
+		_, err := io.Copy(writer, reader)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return priorCompactionFromTranscript(ctx, parsed, snapshot)
+}
+
+func scanTranscript(ctx context.Context, feed func(writer io.Writer) error) (*claudeTranscript, error) {
+	parsed := &claudeTranscript{}
+	scanner := newLineScanner(ctx, func(line []byte, lineNumber int) error {
+		if err := parsed.parseRecord(line); err != nil {
+			return fmt.Errorf("parse Claude native transcript line %d: %w", lineNumber, err)
+		}
+		return nil
+	})
+	if err := feed(scanner); err != nil {
 		return nil, err
 	}
 	if err := scanner.finish(); err != nil {
 		return nil, err
 	}
-	return priorCompactionFromTranscript(scanner, snapshot)
+	return parsed, nil
 }
 
-func priorCompactionFromTranscript(scanner *claudeCompactionScanner, snapshot *core.CanonicalSessionSnapshot) (*PriorCompaction, error) {
-	contextStart := snapshot.CurrentContextStart()
-	lineageStart := contextStart
-	if state, ok := transcript.ReusableHandoff(snapshot); ok {
-		lineageStart = max(contextStart, state.ThroughPosition)
-	}
+func priorCompactionFromTranscript(ctx context.Context, parsed *claudeTranscript, snapshot *core.CanonicalSessionSnapshot) (*PriorCompaction, error) {
+	lineageStart := lineageStart(snapshot)
 	var prior *PriorCompaction
-	for index := len(scanner.compactions) - 1; index >= 0; index-- {
-		if err := checkCancel(scanner.ctx); err != nil {
+	for index := len(parsed.compactions) - 1; index >= 0; index-- {
+		if err := checkCancel(ctx); err != nil {
 			return nil, err
 		}
-		native := scanner.compactions[index]
-		preceding, following := scanner.events[:native.beforeEvent], scanner.events[native.beforeEvent:]
+		native := parsed.compactions[index]
+		preceding, following := parsed.events[:native.beforeEvent], parsed.events[native.beforeEvent:]
 		prior = mapCompaction(native, preceding, following, snapshot, lineageStart)
 		if prior != nil {
 			break
 		}
 	}
-	if err := checkCancel(scanner.ctx); err != nil {
+	if err := checkCancel(ctx); err != nil {
 		return nil, err
 	}
 	return prior, nil
-}
-
-func checkCancel(ctx context.Context) error {
-	if ctx.Err() != nil {
-		return errors.New("Claude native compaction preparation cancelled")
-	}
-	return nil
 }
 
 // toolCallID is a canonical tool call's `toolCallId`, when it is a string.
@@ -255,105 +259,12 @@ func mapCompaction(native nativeCompaction, preceding, following []toolEvent, sn
 	if cutoff <= lineageStart {
 		return nil
 	}
-	retainedPositions := []uint64{}
-	var latestPlan *uint64
-	for index := range snapshot.Transcript {
-		item := &snapshot.Transcript[index]
-		if !(lineageStart < item.Position && item.Position < toolPosition) {
-			continue
-		}
-		switch body := item.Body.(type) {
-		case core.CanonicalTranscriptBodyTool:
-			if !coveredTool(body.Call) {
-				retainedPositions = append(retainedPositions, item.Position)
-			}
-		case core.CanonicalTranscriptBodyAgent:
-			if item.LatestContentEventOrdinal == nil || *item.LatestContentEventOrdinal >= toolPosition {
-				retainedPositions = append(retainedPositions, item.Position)
-			}
-		case core.CanonicalTranscriptBodyPlan:
-			if latestPlan == nil || item.Position > *latestPlan {
-				position := item.Position
-				latestPlan = &position
-			}
-		}
-	}
-	if latestPlan != nil {
-		retainedPositions = append(retainedPositions, *latestPlan)
-	}
-	slices.Sort(retainedPositions)
+	retainedPositions := collectRetainedPositions(snapshot, lineageStart, toolPosition, coveredTool)
 	return &PriorCompaction{
 		ThroughPosition:   cutoff,
 		Summary:           native.summary,
 		RetainedPositions: retainedPositions,
 	}
-}
-
-// claudeStructFields reads a value as serde reads a derived struct: an
-// object, whose members are taken by name (unknown members ignored), or an
-// array holding exactly one element per field in declaration order. A
-// missing member reads as nil.
-func claudeStructFields(value any, what string, names ...string) (map[string]any, error) {
-	fields := make(map[string]any, len(names))
-	switch value := value.(type) {
-	case jsonvalue.Object:
-		for _, name := range names {
-			if member, ok := value.Get(name); ok {
-				fields[name] = member
-			}
-		}
-		return fields, nil
-	case []any:
-		if len(value) != len(names) {
-			return nil, fmt.Errorf("invalid length %d, expected struct %s with %d elements", len(value), what, len(names))
-		}
-		for index, name := range names {
-			fields[name] = value[index]
-		}
-		return fields, nil
-	}
-	return nil, fmt.Errorf("invalid type: %s, expected struct %s", claudeJSONKind(value), what)
-}
-
-// claudeOptionalString reads an `Option<String>` field: absent or null is
-// nil, a string is itself, anything else fails as serde does.
-func claudeOptionalString(fields map[string]any, name string) (*string, error) {
-	switch value := fields[name].(type) {
-	case nil:
-		return nil, nil
-	case string:
-		return &value, nil
-	default:
-		return nil, fmt.Errorf("field `%s`: invalid type: %s, expected a string", name, claudeJSONKind(value))
-	}
-}
-
-// claudeOptionalBool reads an `Option<bool>` field as serde does.
-func claudeOptionalBool(fields map[string]any, name string) (*bool, error) {
-	switch value := fields[name].(type) {
-	case nil:
-		return nil, nil
-	case bool:
-		return &value, nil
-	default:
-		return nil, fmt.Errorf("field `%s`: invalid type: %s, expected a boolean", name, claudeJSONKind(value))
-	}
-}
-
-func claudeJSONKind(value any) string {
-	switch value.(type) {
-	case nil:
-		return "null"
-	case bool:
-		return "boolean"
-	case string:
-		return "string"
-	case []any:
-		return "sequence"
-	case jsonvalue.Object:
-		return "map"
-	}
-	return "number"
 }
 
 func claudeIsTrue(flag *bool) bool { return flag != nil && *flag }
@@ -367,15 +278,15 @@ func summaryText(content any) (string, error) {
 	case []any:
 		var texts []string
 		for _, element := range content {
-			fields, err := claudeStructFields(element, "TextBlock", "type", "text")
+			fields, err := nativeStructFields(element, "TextBlock", "type", "text")
 			if err != nil {
 				return "", err
 			}
-			kind, err := claudeOptionalString(fields, "type")
+			kind, err := nativeOptionalString(fields, "type")
 			if err != nil {
 				return "", err
 			}
-			text, err := claudeOptionalString(fields, "text")
+			text, err := nativeOptionalString(fields, "text")
 			if err != nil {
 				return "", err
 			}
@@ -388,88 +299,41 @@ func summaryText(content any) (string, error) {
 	return "", nil
 }
 
-// claudeCompactionScanner reads a Claude transcript written to it line by
-// line, keeping only the tool events and compactions the barrier needs.
-type claudeCompactionScanner struct {
-	ctx             context.Context
-	lineBuf         []byte
-	lineNumber      int
+// claudeTranscript keeps only the tool events and compactions of a Claude
+// transcript that the barrier needs.
+type claudeTranscript struct {
 	pendingBoundary bool
 	events          []toolEvent
 	compactions     []nativeCompaction
 }
 
-func newClaudeCompactionScanner(ctx context.Context) *claudeCompactionScanner {
-	return &claudeCompactionScanner{ctx: ctx}
-}
-
-func (s *claudeCompactionScanner) finish() error {
-	if err := checkCancel(s.ctx); err != nil {
-		return err
-	}
-	if len(s.lineBuf) != 0 {
-		return s.parseLine()
-	}
-	return nil
-}
-
-// isASCIIWhitespace is Rust's u8::is_ascii_whitespace.
-func isASCIIWhitespace(character byte) bool {
-	switch character {
-	case ' ', '\t', '\n', '\x0C', '\r':
-		return true
-	}
-	return false
-}
-
-func (s *claudeCompactionScanner) parseLine() error {
-	if err := checkCancel(s.ctx); err != nil {
-		return err
-	}
-	s.lineNumber++
-	blank := true
-	for _, character := range s.lineBuf {
-		if !isASCIIWhitespace(character) {
-			blank = false
-			break
-		}
-	}
-	if !blank {
-		if err := s.parseRecord(); err != nil {
-			return fmt.Errorf("parse Claude native transcript line %d: %w", s.lineNumber, err)
-		}
-	}
-	s.lineBuf = s.lineBuf[:0]
-	return nil
-}
-
-func (s *claudeCompactionScanner) parseRecord() error {
-	line, err := jsonvalue.Parse(s.lineBuf)
+func (s *claudeTranscript) parseRecord(data []byte) error {
+	line, err := jsonvalue.Parse(data)
 	if err != nil {
 		return err
 	}
-	record, err := claudeStructFields(line, "RawRecord",
+	record, err := nativeStructFields(line, "RawRecord",
 		"type", "subtype", "isMeta", "isSidechain", "isCompactSummary", "message")
 	if err != nil {
 		return err
 	}
-	kind, err := claudeOptionalString(record, "type")
+	kind, err := nativeOptionalString(record, "type")
 	if err != nil {
 		return err
 	}
-	subtype, err := claudeOptionalString(record, "subtype")
+	subtype, err := nativeOptionalString(record, "subtype")
 	if err != nil {
 		return err
 	}
-	isMeta, err := claudeOptionalBool(record, "isMeta")
+	isMeta, err := nativeOptionalBool(record, "isMeta")
 	if err != nil {
 		return err
 	}
-	isSidechain, err := claudeOptionalBool(record, "isSidechain")
+	isSidechain, err := nativeOptionalBool(record, "isSidechain")
 	if err != nil {
 		return err
 	}
-	recordSummary, err := claudeOptionalBool(record, "isCompactSummary")
+	recordSummary, err := nativeOptionalBool(record, "isCompactSummary")
 	if err != nil {
 		return err
 	}
@@ -497,11 +361,11 @@ func (s *claudeCompactionScanner) parseRecord() error {
 	if !ok {
 		return nil
 	}
-	message, err := claudeStructFields(messageValue, "RawMessage", "isCompactSummary", "content")
+	message, err := nativeStructFields(messageValue, "RawMessage", "isCompactSummary", "content")
 	if err != nil {
 		return err
 	}
-	messageSummary, err := claudeOptionalBool(message, "isCompactSummary")
+	messageSummary, err := nativeOptionalBool(message, "isCompactSummary")
 	if err != nil {
 		return err
 	}
@@ -529,19 +393,19 @@ func (s *claudeCompactionScanner) parseRecord() error {
 		return nil
 	}
 	for _, element := range blocks {
-		block, err := claudeStructFields(element, "RawToolBlock", "type", "id", "tool_use_id")
+		block, err := nativeStructFields(element, "RawToolBlock", "type", "id", "tool_use_id")
 		if err != nil {
 			return err
 		}
-		blockKind, err := claudeOptionalString(block, "type")
+		blockKind, err := nativeOptionalString(block, "type")
 		if err != nil {
 			return err
 		}
-		id, err := claudeOptionalString(block, "id")
+		id, err := nativeOptionalString(block, "id")
 		if err != nil {
 			return err
 		}
-		toolUseID, err := claudeOptionalString(block, "tool_use_id")
+		toolUseID, err := nativeOptionalString(block, "tool_use_id")
 		if err != nil {
 			return err
 		}
@@ -557,26 +421,4 @@ func (s *claudeCompactionScanner) parseRecord() error {
 		}
 	}
 	return nil
-}
-
-// Write takes the next bytes of the transcript, parsing every line they
-// complete. It checks for cancellation before each write and each line.
-func (s *claudeCompactionScanner) Write(data []byte) (int, error) {
-	if err := checkCancel(s.ctx); err != nil {
-		return 0, err
-	}
-	rest := data
-	for len(rest) > 0 {
-		end := slices.Index(rest, '\n')
-		if end < 0 {
-			s.lineBuf = append(s.lineBuf, rest...)
-			break
-		}
-		s.lineBuf = append(s.lineBuf, rest[:end]...)
-		rest = rest[end+1:]
-		if err := s.parseLine(); err != nil {
-			return 0, err
-		}
-	}
-	return len(data), nil
 }

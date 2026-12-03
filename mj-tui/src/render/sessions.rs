@@ -1891,15 +1891,15 @@ pub(crate) fn permission_badge(mode: Option<PermissionMode>) -> Option<Span<'sta
     })
 }
 
-/// The targets a Targets row lists. A standard runtime whose engine was never
-/// installed is not listed: the user never configured it. Any other missing
-/// runtime stays, marked unavailable.
+/// The targets a Targets row lists. Omit switched-off runtimes and standard
+/// runtimes whose engines are absent. Other missing runtimes appear as unavailable.
 pub(crate) fn listed_capacity_targets<'a>(
     target_ids: &'a [String],
     dashboard: &'a DashboardState,
 ) -> impl Iterator<Item = &'a String> + 'a {
     target_ids
         .iter()
+        .filter(|id| !dashboard.config.disabled_targets.contains(*id))
         .filter(|id| !dashboard.default_engine_missing(id))
 }
 

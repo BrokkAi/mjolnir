@@ -1027,15 +1027,22 @@ func TestThePreviewReportsNativeCacheValuesWithoutCreatingDirectories(t *testing
 	}
 }
 
-// Hard-won: #1597: invalid config silently measured default filesystems.
-func TestStorageConfigRejectsBrokenFiles(t *testing.T) {
+// Hard-won: #1597: broken configuration silently measured default filesystems.
+func TestLocalStorageConfigReportsBrokenFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if text, err := readLocalStorageConfig(path); err != nil || text != nil {
 		t.Fatalf("missing: %v %v", text, err)
 	}
-	for _, text := range []string{"[", "cache_dir = 3", "[target]\nroot = 3", "target = 3"} {
-		if _, err := resolveLocalStoragePaths(stringPointer("/override"), nil, &text, nil); err == nil {
-			t.Fatalf("accepted %q", text)
+	for _, written := range []string{"[", "cache_dir = 3", "[target]\nroot = 3", "target = 3"} {
+		if err := os.WriteFile(path, []byte(written), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		text, err := readLocalStorageConfig(path)
+		if err != nil || text == nil {
+			t.Fatalf("read %q: %v %v", written, text, err)
+		}
+		if _, err := resolveLocalStoragePaths(stringPointer("/override"), nil, text, nil); err == nil {
+			t.Fatalf("accepted %q", written)
 		}
 	}
 	for _, text := range []string{
@@ -1048,11 +1055,14 @@ func TestStorageConfigRejectsBrokenFiles(t *testing.T) {
 			t.Fatal(message)
 		}
 	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if runtime.GOOS != "windows" {
-		if err := os.Symlink(path+"-missing", path); err != nil {
+		if err := os.Symlink(filepath.Join(filepath.Dir(path), "missing"), path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) {
+		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "dangling symlink") {
 			t.Fatalf("dangling: %v", err)
 		}
 	}

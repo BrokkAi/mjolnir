@@ -411,14 +411,17 @@ func TestBackendPageBytesFollowThePrimaryCandidate(t *testing.T) {
 }
 
 // compactionReply answers a compaction request with a state snapshot, or
-// fails it with a provider's error text.
+// fails it with a provider's error text. It is a compaction backend, which
+// runs on the goroutines compactionMapConcurrentOrdered starts, so a broken
+// check fails the request and is recorded in checks for the test to report.
 type compactionReply struct {
+	checks  *compactionFakeChecks
 	summary *string
 	failure string
 }
 
-func (compactionReply) ListModels(context.Context) ([]string, error) {
-	panic("compaction uses the already selected model")
+func (r compactionReply) ListModels(context.Context) ([]string, error) {
+	return nil, r.checks.fail("compaction uses the already selected model")
 }
 
 func (r compactionReply) StreamChat(context.Context, anvilclient.StreamChatRequest) (anvilclient.LlmResponse, error) {
@@ -427,7 +430,7 @@ func (r compactionReply) StreamChat(context.Context, anvilclient.StreamChatReque
 	}
 	text, err := json.Marshal(map[string]string{"state_snapshot": *r.summary})
 	if err != nil {
-		panic(err)
+		return nil, r.checks.fail(err.Error())
 	}
 	return anvilclient.LlmResponseText{Text: string(text)}, nil
 }
@@ -440,10 +443,12 @@ func compactionCandidate(profileID string, reply compactionReply) UtilityCandida
 
 func TestCompactionAcceptsAValidSnapshotLargerThanEightKiB(t *testing.T) {
 	summary := strings.Repeat("s", 12*1024)
+	checks := &compactionFakeChecks{}
 	backend := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{
-		compactionCandidate("primary", compactionReply{summary: &summary}),
+		compactionCandidate("primary", compactionReply{checks: checks, summary: &summary}),
 	})
 	got, err := backend.Compact(context.Background(), "history")
+	checks.report(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,11 +458,13 @@ func TestCompactionAcceptsAValidSnapshotLargerThanEightKiB(t *testing.T) {
 }
 
 func TestDisabledPrimaryDoesNotMaskFallbackContextLengthFailure(t *testing.T) {
+	checks := &compactionFakeChecks{}
 	backend := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{
-		compactionCandidate("primary", compactionReply{failure: "HTTP 401 Unauthorized"}),
-		compactionCandidate("fallback", compactionReply{failure: "maximum context length exceeded"}),
+		compactionCandidate("primary", compactionReply{checks: checks, failure: "HTTP 401 Unauthorized"}),
+		compactionCandidate("fallback", compactionReply{checks: checks, failure: "maximum context length exceeded"}),
 	})
 	_, err := backend.Compact(context.Background(), "history")
+	checks.report(t)
 	if err == nil {
 		t.Fatal("expected an error")
 	}

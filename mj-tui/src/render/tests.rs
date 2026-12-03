@@ -2042,15 +2042,18 @@ fn targets_row_collapses_when_every_target_is_unavailable() {
 /// while a `[targets.docker]` the user wrote stays, marked unavailable.
 // Hard-won: 9a81ac2b: The runtime-fed dashboard could not distinguish a synthesized Docker candidate and showed it as unavailable on hosts without Docker.
 #[test]
-fn feed_installed_config_hides_default_docker_but_keeps_a_user_written_one() {
-    let docker_missing_row = |user_wrote_docker: bool| {
+fn feed_installed_config_hides_missing_default_and_switched_off_docker() {
+    let docker_missing_row = |configured_docker_enabled: Option<bool>| {
         let mut daemon_config = Config::default();
-        if user_wrote_docker {
+        if let Some(enabled) = configured_docker_enabled {
             let mut docker = Config::default().with_local_targets().targets["docker"].clone();
             if let TargetTemplate::LocalDocker { container } = &mut docker {
                 container.image = "example.test/own:latest".into();
             }
             daemon_config.targets.insert("docker".into(), docker);
+            if !enabled {
+                daemon_config.disabled_targets.insert("docker".into());
+            }
         }
         let daemon_config = daemon_config.with_local_targets();
         let sent = mj_client::runtime_feed::RuntimeMetadata {
@@ -2074,13 +2077,15 @@ fn feed_installed_config_hides_default_docker_but_keeps_a_user_written_one() {
         drawn_dashboard(&mut dashboard, 160)
     };
 
-    let default_only = docker_missing_row(false);
+    let default_only = docker_missing_row(None);
     assert!(!default_only.contains("docker"), "{default_only}");
-    let user_written = docker_missing_row(true);
+    let user_written = docker_missing_row(Some(true));
     assert!(
         user_written.contains("docker (unavailable)"),
         "{user_written}"
     );
+    let switched_off = docker_missing_row(Some(false));
+    assert!(!switched_off.contains("docker"), "{switched_off}");
 }
 
 /// precision-3260: an unreachable session on a full disk read as plain

@@ -541,7 +541,10 @@ type CommandRequestReloadLaunchConfig struct {
 	AdditionalDirectories []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
-	Resolved              chan<- error
+	// OnRestart is the harness state the coordinator installs at this
+	// reload's HarnessRestarting, before the replacement bridge starts.
+	OnRestart *HarnessReloadTransition
+	Resolved  chan<- error
 }
 
 // ReloadSupervisorSpec is the supervisor spec a reload writes before its
@@ -707,6 +710,7 @@ type SessionRestartReloadLaunchConfig struct {
 	AdditionalDirectories []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
+	OnRestart             *HarnessReloadTransition
 	ResumeSession         *string
 	Resolved              chan<- error
 }
@@ -739,6 +743,7 @@ type launchConfigReload struct {
 	additionalDirectories []string
 	supervisorSpec        *ReloadSupervisorSpec
 	leases                ReloadLeases
+	onRestart             *HarnessReloadTransition
 	resolved              chan<- error
 }
 
@@ -816,6 +821,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 	// Within this worker, restore readiness can first see any replacement.
 	var firstReplacedUnusedNativeSessionID *string
 	var pendingReloadAck chan<- error
+	var pendingReloadTransition *HarnessReloadTransition
 	var activeReloadLeases ReloadLeases
 	defer func() { releaseReloadLeases(activeReloadLeases) }()
 	var rollback *clearRollback
@@ -840,8 +846,32 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 					message = acpBridgeLostWarning
 				}
 			}
-			if err := emitRuntimeEvent(reporting, events, core.RuntimeEventHarnessRestarting{Message: message}); err != nil {
-				return err
+			restarting := core.RuntimeEventHarnessRestarting{Message: message}
+			var notification error
+			if transition := pendingReloadTransition; transition != nil {
+				pendingReloadTransition = nil
+				reload, applied := newHarnessReload(transition)
+				restarting.Reload = reload
+				// The replacement can run native hooks as soon as it
+				// starts. Wait for the coordinator to retire the old state
+				// and install the new harness state before starting the
+				// process.
+				var shutdown bool
+				shutdown, notification = awaitHarnessReloadApplied(ctx, events, restarting, applied)
+				if shutdown {
+					if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
+						sendResolution(resolved, errors.New("ACP runtime shut down while applying harness reload"))
+					}
+					return nil
+				}
+			} else {
+				notification = emitRuntimeEvent(reporting, events, restarting)
+			}
+			if notification != nil {
+				if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
+					sendResolution(resolved, errors.New(notification.Error()))
+				}
+				return notification
 			}
 		}
 		opened := NewShared[*OpenedSession](nil)
@@ -978,6 +1008,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			releaseReloadLeases(activeReloadLeases)
 			activeReloadLeases = reload.leases
 			pendingReloadAck = reload.resolved
+			pendingReloadTransition = reload.onRestart
 		}
 		goal, unlockGoal := spec.GoalRecovery.Lock()
 		goal.State.Restart()
@@ -1338,6 +1369,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 				additionalDirectories: restart.AdditionalDirectories,
 				supervisorSpec:        restart.SupervisorSpec,
 				leases:                restart.Leases,
+				onRestart:             restart.OnRestart,
 				resolved:              restart.Resolved,
 			},
 			nativeSessionUsed: used,
