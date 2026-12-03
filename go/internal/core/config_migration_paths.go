@@ -15,15 +15,13 @@ func RelocateEc2Path(path *string, oldConfig, newConfig string) {
 }
 
 // RelocateSSHIdentityPath moves an identity file under the old
-// configuration's `ec2` directory, or else one under the old home but
-// outside the old configuration, to the same place on the new host.
+// configuration directory (except its nested instances) to the new one, or
+// else one under the old home to the new home.
 func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
-	if pathStartsWith(*path, rustPathPush(oldConfig, "ec2")) {
-		RelocateEc2Path(path, oldConfig, newConfig)
-	} else if !pathStartsWith(*path, oldConfig) {
-		if relative, ok := pathStripPrefix(*path, oldHome); ok {
-			*path = rustPathPush(newHome, relative)
-		}
+	if relative, ok := pathStripPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
+		*path = rustPathPush(newConfig, relative)
+	} else if relative, ok := pathStripPrefix(*path, oldHome); ok {
+		*path = rustPathPush(newHome, relative)
 	}
 }
 
@@ -42,6 +40,10 @@ func forEachSSHPath(args []string, visit func(path *string, identity bool)) {
 			continue
 		case strings.HasPrefix(arg, "-i"):
 			prefix, identity = "-i", true
+		case strings.HasPrefix(arg, "IdentityFile="):
+			prefix, identity = "IdentityFile=", true
+		case strings.HasPrefix(arg, "-oIdentityFile="):
+			prefix, identity = "-oIdentityFile=", true
 		case strings.HasPrefix(arg, "UserKnownHostsFile="):
 			prefix = "UserKnownHostsFile="
 		case strings.HasPrefix(arg, "-oUserKnownHostsFile="):
