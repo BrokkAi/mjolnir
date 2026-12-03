@@ -4571,6 +4571,33 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 158 is compatible: additive Move credential authority, ignored
+	// by older readers/writers; existing rows and formats remain unchanged.
+	if version < 158 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS pending_retired_logins (
+                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 operation_id TEXT NOT NULL CHECK(length(trim(operation_id)) > 0),
+                 source_profile_id TEXT NOT NULL CHECK(length(trim(source_profile_id)) > 0),
+                 harness_kind TEXT NOT NULL CHECK(length(trim(harness_kind)) > 0),
+                 store_id TEXT NOT NULL CHECK(length(trim(store_id)) > 0),
+                 PRIMARY KEY (session_id, operation_id)
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (158, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=158;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

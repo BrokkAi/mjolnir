@@ -2018,7 +2018,8 @@ func (v RelayRequestReadRetiredLogins) MarshalJSON() ([]byte, error) {
 }
 
 type RelayRequestAckRetiredLogin struct {
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
 }
 
 func (RelayRequestAckRetiredLogin) isRelayRequest() {}
@@ -3227,8 +3228,9 @@ func (v RelayResponsePayloadCredentials) MarshalJSON() ([]byte, error) {
 }
 
 type RelayResponsePayloadRetiredLogins struct {
-	Logins  []RetiredLoginSnapshot `json:"logins"`
-	HasMore bool                   `json:"has_more"`
+	Logins   []RetiredLoginSnapshot `json:"logins"`
+	HasMore  bool                   `json:"has_more"`
+	Deferred bool                   `json:"deferred"`
 }
 
 func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
@@ -3236,8 +3238,9 @@ func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
 // UnmarshalJSON requires logins, as serde does.
 func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
 	var aux struct {
-		Logins  *[]RetiredLoginSnapshot `json:"logins"`
-		HasMore bool                    `json:"has_more"`
+		Logins   *[]RetiredLoginSnapshot `json:"logins"`
+		HasMore  bool                    `json:"has_more"`
+		Deferred bool                    `json:"deferred"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -3247,6 +3250,7 @@ func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
 	}
 	v.Logins = *aux.Logins
 	v.HasMore = aux.HasMore
+	v.Deferred = aux.Deferred
 	return nil
 }
 

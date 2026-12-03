@@ -1630,6 +1630,30 @@ func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *te
 	}
 }
 
+func TestRevision158RetiredLoginAuthorityIsCompatibleAndCascades(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("source", "project"))
+	stampSchemaVersion(t, path, 157)
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	schemaTestExpectState(t, state, 158, 157)
+	schemaTestMust(t, state.ensureSupportedBy(157))
+	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','move','profile','codex','store')")
+	// New harness identifiers never require rebuilding this table.
+	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','future','profile','future-harness','store')")
+	if _, err := upgraded.Exec("INSERT INTO pending_retired_logins VALUES ('missing','move','profile','codex','store')"); err == nil {
+		t.Fatal("a row for a missing session was accepted")
+	}
+	if _, err := upgraded.Exec("INSERT INTO pending_retired_logins VALUES ('source',' ','profile','codex','store')"); err == nil {
+		t.Fatal("a blank operation id was accepted")
+	}
+	schemaTestExec(t, upgraded, "DELETE FROM sessions WHERE session_id='source'")
+	if count := schemaTestInt(t, upgraded, "SELECT count(*) FROM pending_retired_logins"); count != 0 {
+		t.Fatalf("%d rows outlived their session", count)
+	}
+}
+
 func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefusesRevision156(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1941,6 +1965,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 158 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS pending_retired_logins;")
+	}
 	if version < 157 {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS target_secret_scrub_pending;")
 	}

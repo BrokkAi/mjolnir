@@ -1278,12 +1278,23 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 		return serveClientWithSharedCredentials(context.Background(), server, relay, wake, credentials, defaultConnectionRuntime(), fatal)
 	})
 	reader := bufio.NewReader(client)
+	if err := os.WriteFile(filepath.Join(root, core.PendingReloadFile), []byte("pending"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runtimeUnixSend(t, client, "deferred-retired", core.RelayRequestReadRetiredLogins{After: nil})
+	deferred, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || !deferred.Deferred || len(deferred.Logins) != 0 {
+		t.Fatalf("a pending reload must defer retired logins: %#v", deferred)
+	}
+	if err := os.Remove(filepath.Join(root, core.PendingReloadFile)); err != nil {
+		t.Fatal(err)
+	}
 	runtimeUnixSend(t, client, "read-retired", core.RelayRequestReadRetiredLogins{})
 	payload, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
 	if !ok || !reflect.DeepEqual(payload.Logins, []core.RetiredLoginSnapshot{login}) {
 		t.Fatalf("read retired logins = %v", payload.Logins)
 	}
-	runtimeUnixSend(t, client, "ack-retired", core.RelayRequestAckRetiredLogin{ID: "move"})
+	runtimeUnixSend(t, client, "ack-retired", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
 	if _, ok := runtimeUnixReceive(t, reader, client).Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatal("the acknowledgement failed")
 	}
@@ -1299,7 +1310,7 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 	if core.RelayRequestSupportedAt(core.RelayRequestReadRetiredLogins{}, 92) {
 		t.Fatal("read_retired_logins is supported at protocol 92")
 	}
-	if core.RelayRequestSupportedAt(core.RelayRequestAckRetiredLogin{ID: "move"}, 92) {
+	if core.RelayRequestSupportedAt(core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)}, 92) {
 		t.Fatal("ack_retired_login is supported at protocol 92")
 	}
 	_ = client.CloseWrite()
@@ -1351,7 +1362,7 @@ func TestInPlaceMoveRetiredListingSerializesWithAckOnAnotherConnection(t *testin
 	}
 	first, second := connections[0], connections[1]
 	_, lease := credentials.read()
-	runtimeUnixSend(t, first.client, "ack", core.RelayRequestAckRetiredLogin{ID: "move"})
+	runtimeUnixSend(t, first.client, "ack", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
 	deadline := time.Now().Add(ioTimeout)
 	for {
 		if err := first.client.SetReadDeadline(time.Now().Add(time.Millisecond)); err != nil {

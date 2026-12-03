@@ -3453,11 +3453,19 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					err     error
 				}
 				result, joinErr := core.SpawnBlocking(func() answered {
-					if held {
+					deferred := held
+					if !deferred {
+						walPending, err := retiredLoginsDeferred(root)
+						if err != nil {
+							return answered{err: err}
+						}
+						deferred = walPending
+					}
+					if deferred {
 						if _, reading := request.(core.RelayRequestReadRetiredLogins); !reading {
 							return answered{err: errors.New("reload holds retired login acknowledgements")}
 						}
-						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: []core.RetiredLoginSnapshot{}, HasMore: false}}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: []core.RetiredLoginSnapshot{}, HasMore: false, Deferred: true}}
 					}
 					switch request := request.(type) {
 					case core.RelayRequestReadRetiredLogins:
@@ -3465,9 +3473,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						if err != nil {
 							return answered{err: err}
 						}
-						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore}}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore, Deferred: false}}
 					case core.RelayRequestAckRetiredLogin:
-						if err := ackRetiredLogin(root, request.ID); err != nil {
+						if err := ackRetiredLogin(root, request.ID, request.Fingerprint); err != nil {
 							return answered{err: err}
 						}
 						return answered{payload: core.RelayResponsePayloadRetiredLoginAcknowledged{}}

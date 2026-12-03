@@ -37,6 +37,53 @@ func reloadCommitRead(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestAcknowledgementCannotDeleteAReplacedTentativeReceipt(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, retiredLoginsDir), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	old := []byte(`{"last_refresh":"2026-11-24T00:00:00Z"}`)
+	newer := []byte(`{"last_refresh":"2026-11-25T00:00:00Z"}`)
+	record := retiredLoginRecord{
+		OperationID: "move",
+		StoreID:     "store",
+		Login: &core.RetiredLoginSnapshot{
+			ID:                "move",
+			ProfileID:         "profile",
+			Harness:           core.HarnessKindCodex,
+			StoreID:           "store",
+			LoginRelativePath: "auth.json",
+			Bytes:             newer,
+		},
+	}
+	path, err := retiredLoginPath(root, "move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, path, string(encoded))
+	err = ackRetiredLogin(root, "move", core.CredentialFingerprint(old))
+	if err == nil || !strings.Contains(err.Error(), "changed before acknowledgement") {
+		t.Fatalf("%v", err)
+	}
+	logins, err := readRetiredLogins(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logins) == 0 || !bytes.Equal(logins[0].Bytes, newer) {
+		t.Fatalf("retired %v", logins)
+	}
+	if err := ackRetiredLogin(root, "move", core.CredentialFingerprint(newer)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the acknowledged receipt survived: %v", err)
+	}
+}
+
 func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 	for _, kind := range []core.HarnessKind{
 		core.HarnessKindCodex,
@@ -137,7 +184,7 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
 				t.Fatalf("%s cut %d: retired logins during the WAL (%v, %v)", kind, cut, logins, err)
 			}
-			if ackRetiredLogin(root, "move") == nil {
+			if ackRetiredLogin(root, "move", core.CredentialFingerprint(grant(true))) == nil {
 				t.Fatalf("%s cut %d: acknowledged during the WAL", kind, cut)
 			}
 			if cut >= 1 {
@@ -184,14 +231,14 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 				t.Fatalf("%s cut %d: receipt mode %o", kind, cut, mode)
 			}
 			for range 2 {
-				if err := ackRetiredLogin(root, "move"); err != nil {
+				if err := ackRetiredLogin(root, "move", core.CredentialFingerprint(grant(true))); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
 				t.Fatalf("%s cut %d: retired logins after the ack (%v, %v)", kind, cut, logins, err)
 			}
-			if ackRetiredLogin(root, "../launch") == nil {
+			if ackRetiredLogin(root, "../launch", "unused") == nil {
 				t.Fatal("acknowledged a path outside the receipts")
 			}
 		}
@@ -678,8 +725,9 @@ func TestReloadCommitRetiredPagesFitFramesAndAdvanceEvenWithATinyBudget(t *testi
 			RequestID:       "page",
 			ProtocolVersion: 93,
 			Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadRetiredLogins{
-				Logins:  logins,
-				HasMore: hasMore,
+				Logins:   logins,
+				HasMore:  hasMore,
+				Deferred: false,
 			}},
 		}
 		encoded, err := json.Marshal(response)

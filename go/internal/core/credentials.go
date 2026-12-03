@@ -2263,6 +2263,15 @@ func ReadHarvestableCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 	return bytes, nil
 }
 
+// PendingRetiredLogin is the daemon-owned authority for one Move's copied
+// source login.
+type PendingRetiredLogin struct {
+	OperationID     string
+	SourceProfileID string
+	HarnessKind     HarnessKind
+	StoreID         string
+}
+
 // RetiredLoginSnapshot is a secret, connection-only retired login. Never put
 // this in relay observations. Bytes serialize as standard base64.
 type RetiredLoginSnapshot struct {

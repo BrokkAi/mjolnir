@@ -883,3 +883,68 @@ func RetainedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 	}
 	return environmentByID(connection, id)
 }
+
+// RecordPendingRetiredLogin records immutable source ownership before
+// asking a worker to retire it.
+func RecordPendingRetiredLogin(sessionID string, authorization *core.PendingRetiredLogin) error {
+	auth := *authorization
+	_, err := submitDatabaseWrite("record_pending_retired_login", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`INSERT OR IGNORE INTO pending_retired_logins
+             (session_id, operation_id, source_profile_id, harness_kind, store_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)`,
+			sessionID, auth.OperationID, auth.SourceProfileID, auth.HarnessKind.ID(), auth.StoreID)
+		return struct{}{}, err
+	})
+	return err
+}
+
+// PendingRetiredLogins is the session's recorded retirement authority, in
+// operation order.
+func PendingRetiredLogins(sessionID string) ([]core.PendingRetiredLogin, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	type row struct{ operationID, sourceProfileID, harness, storeID string }
+	rows, err := valuesQueryMap(connection, `SELECT operation_id, source_profile_id, harness_kind, store_id
+         FROM pending_retired_logins WHERE session_id=?1 ORDER BY operation_id`, []any{sessionID},
+		func(rows *sql.Rows) (row, error) {
+			var value row
+			err := rows.Scan(&value.operationID, &value.sourceProfileID, &value.harness, &value.storeID)
+			return value, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	logins := make([]core.PendingRetiredLogin, 0, len(rows))
+	for _, value := range rows {
+		harness, err := core.ParseHarnessKind(value.harness)
+		if err != nil {
+			return nil, err
+		}
+		logins = append(logins, core.PendingRetiredLogin{
+			OperationID:     value.operationID,
+			SourceProfileID: value.sourceProfileID,
+			HarnessKind:     harness,
+			StoreID:         value.storeID,
+		})
+	}
+	return logins, nil
+}
+
+func ClearPendingRetiredLogin(sessionID, operationID string) error {
+	_, err := submitDatabaseWrite("clear_pending_retired_login", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec("DELETE FROM pending_retired_logins WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
+		return struct{}{}, err
+	})
+	return err
+}
+
+func RetiredLoginMoveActive(sessionID, operationID string) (bool, error) {
+	operation, err := LoadMoveOperation(sessionID)
+	if err != nil {
+		return false, err
+	}
+	return operation != nil && operation.OperationID == operationID && operation.IsActive(), nil
+}

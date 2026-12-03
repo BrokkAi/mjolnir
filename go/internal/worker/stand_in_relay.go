@@ -317,11 +317,21 @@ func ServeLatchRelay() {
 			}
 			var payload core.RelayResponsePayload
 			if readRetired {
-				logins, hasMore, err := readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
-				standInMust(err, "read retired logins")
-				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore}
+				deferred := relay.inPlaceMoveHoldActive()
+				if !deferred {
+					walPending, err := retiredLoginsDeferred(workerRoot)
+					standInMust(err, "check for a pending reload")
+					deferred = walPending
+				}
+				logins, hasMore := []core.RetiredLoginSnapshot{}, false
+				if !deferred {
+					var err error
+					logins, hasMore, err = readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
+					standInMust(err, "read retired logins")
+				}
+				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore, Deferred: deferred}
 			} else {
-				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID), "acknowledge a retired login")
+				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID, ackRetired.Fingerprint), "acknowledge a retired login")
 				payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}
 			}
 			response = core.RelayResponseEnvelope{

@@ -699,6 +699,18 @@ func readRetiredLogins(root string) ([]core.RetiredLoginSnapshot, error) {
 	return logins, err
 }
 
+// retiredLoginsDeferred reports whether a reload WAL defers retired-login
+// reads and acknowledgements until replay.
+func retiredLoginsDeferred(root string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+		return true, nil
+	} else if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else {
+		return false, err
+	}
+}
+
 // readRetiredLoginsPage is the receipts after the operation id after, in id
 // order, as many as fit maxRawBytes (at least one), and whether more remain.
 func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.RetiredLoginSnapshot, bool, error) {
@@ -777,7 +789,7 @@ func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.
 
 // ackRetiredLogin removes the receipt of a retired login the daemon has
 // adopted. (Rust compiles it for Unix and tests.)
-func ackRetiredLogin(root, id string) error {
+func ackRetiredLogin(root, id, expectedFingerprint string) error {
 	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
 		return errors.New("reload is still committing")
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -786,6 +798,20 @@ func ackRetiredLogin(root, id string) error {
 	path, err := retiredLoginPath(root, id)
 	if err != nil {
 		return err
+	}
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+	var record retiredLoginRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return err
+	}
+	if login := record.Login; login != nil && core.CredentialFingerprint(login.Bytes) != expectedFingerprint {
+		return errors.New("retired login receipt changed before acknowledgement")
 	}
 	switch err := os.Remove(path); {
 	case err == nil:
