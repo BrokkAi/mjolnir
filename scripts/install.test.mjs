@@ -16,6 +16,17 @@ function fixture(os, arch) {
     chmodSync(path.join(scripts, name), 0o755);
   }
   copyFileSync(new URL('lib/build.sh', import.meta.url), path.join(scripts, 'lib', 'build.sh'));
+  if (os === 'Darwin') {
+    writeFileSync(path.join(scripts, 'build-linux-worker.sh'), `#!/bin/bash
+set -eu
+profile=release
+if [ "${'${1:-}'}" = docker ] && [ "${'${2:-}'}" = --profile ]; then profile=$3; fi
+[ "$profile" != dev ] || profile=debug
+mkdir -p "target/worker/aarch64-unknown-linux-musl/$profile"
+echo 'worker from container' > "target/worker/aarch64-unknown-linux-musl/$profile/mj-worker"
+echo aarch64-unknown-linux-musl
+`, { mode: 0o755 });
+  }
   const tool = (name, body) => {
     writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   };
@@ -78,9 +89,10 @@ function fixture(os, arch) {
     done
   `);
   const installRoot = path.join(root, 'cargo-root');
+  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
   const run = (env = {}, args = []) => spawnSync('/bin/bash', [path.join(scripts, 'install.sh'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CARGO_INSTALL_ROOT: installRoot, ...env },
+    env: { ...baseEnv, PATH: `${bin}:${process.env.PATH}`, CARGO_INSTALL_ROOT: installRoot, ...env },
   });
   return { root, installed: (name) => path.join(installRoot, 'bin', name), run };
 }
@@ -110,7 +122,7 @@ for (const [args, profile] of [[[], 'release'], [['--release'], 'release'], [['-
       assert.equal(result.status, 0, result.stderr);
       const triple = 'x86_64-unknown-linux-musl';
       for (const built of [
-        `target/worker/${profile}/mj-worker`,
+        `target/${profile}/mj-worker`,
         `target/worker/${triple}/${profile}/mj-worker`,
         `target/${profile}/mj-voice-worker`,
         `target/${profile}/mj`,
@@ -119,6 +131,25 @@ for (const [args, profile] of [[[], 'release'], [['--release'], 'release'], [['-
       }
       assert.equal(readFileSync(installed('mj-worker'), 'utf8'), 'worker native\n');
       assert.equal(readFileSync(installed(`mj-worker-${triple}`), 'utf8'), `worker ${triple}\n`);
+      const installedOrder = result.stderr
+        .split('\n')
+        .filter(line => line.startsWith('Installed '))
+        .map(line => path.basename(line.slice('Installed '.length)));
+      assert.deepEqual(installedOrder, ['mj-worker', `mj-worker-${triple}`, 'mj-voice-worker', 'mj']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 }
+
+
+test('Darwin installs the native and portable workers with both host binaries', () => {
+  const { root, installed, run } = fixture('Darwin', 'arm64');
+  try {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    for (const name of ['mj', 'mj-voice-worker', 'mj-worker', 'mj-worker-aarch64-unknown-linux-musl']) {
+      assert.ok(existsSync(installed(name)), `missing ${name}`);
+      assert.equal(existsSync(`${installed(name)}.next`), false);
+    }
+    assert.equal(readFileSync(installed('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), 'worker from container\n');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

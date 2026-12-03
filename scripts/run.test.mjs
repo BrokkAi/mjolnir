@@ -66,8 +66,9 @@ if (process.env.NO_ARTIFACT !== '1') console.log(JSON.stringify({ reason: 'compi
 `, { mode: 0o755 });
   const marker = path.join(root, 'client-ran');
   const log = path.join(root, 'builds.jsonl');
+  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
   const run = (args = [], extra = {}) => spawnSync('/bin/bash', [path.join(scripts, 'run.sh'), ...args], {
-    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BUILD_LOG: log, RAN_CLIENT: marker, USER_SETTING: 'preserved', ...extra },
+    encoding: 'utf8', env: { ...baseEnv, PATH: `${bin}:${process.env.PATH}`, BUILD_LOG: log, RAN_CLIENT: marker, USER_SETTING: 'preserved', ...extra },
   });
   return { root, marker, log, run };
 }
@@ -90,5 +91,7 @@ test('the reported artifact supports a custom target directory and profile', () 
     const result = f.run(['--target-dir', path.join(f.root, 'custom artifacts'), '--profile', 'dev', '--', '--version']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(f.marker)).args, ['--version']);
+    assert.ok(existsSync(path.join(f.root, 'custom artifacts/debug/mj-worker')));
+    assert.ok(existsSync(path.join(f.root, 'custom artifacts/worker/x86_64-unknown-linux-musl/debug/mj-worker')));
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
