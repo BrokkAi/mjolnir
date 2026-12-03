@@ -1586,6 +1586,83 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		t.Fatalf("hour %d", *query.HourStartMs)
 	}
 	expectSelected(request(), nil)
+	// Enter resets the cursor immediately, even before another render.
+	usage.HandleKey(key(tea.KeyLeft))
+	expectSelected(request(), []int64{22})
+	usage.HandleKey(key(tea.KeyEnter))
+
+	// A refreshed graph can expire selected hours and their range anchor.
+	reportLoaded := func() bool {
+		t.Helper()
+		dialog, ok := usage.mode.(ModeSessionUsageReport)
+		if !ok {
+			t.Fatalf("mode %T", usage.mode)
+		}
+		return dialog.report != nil
+	}
+	currentRequest := func() uint64 {
+		generation, _, _ := usage.SessionUsageRequest()
+		return generation
+	}
+	oldest := uv.Pos(column-2*pitch, baseRow)
+	roll := func(report core.SessionUsageReport, newestHour int64) core.SessionUsageReport {
+		hours := slices.Clone(report.Hours[1:])
+		newest := hours[len(hours)-1]
+		newest.StartMs = hour(newestHour)
+		report.Hours = append(hours, newest)
+		return report
+	}
+	click(usage, at(2), 0)
+	click(usage, oldest, tea.ModCtrl)
+	oldRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{0, 2})
+	rolled := roll(usageReportCopy(codexReport), 24)
+	usage.ApplySessionUsageResult(oldRequest, rolled, nil)
+	replacement, query, _ := usage.SessionUsageRequest()
+	if replacement == oldRequest {
+		t.Fatal("expiring a selected hour asks again under a new request")
+	}
+	expectSelected(query, []int64{2})
+	if reportLoaded() {
+		t.Fatal("the report with expired hours was applied")
+	}
+	usage.ApplySessionUsageResult(oldRequest, codexReport, nil)
+	if reportLoaded() {
+		t.Fatal("a stale report was applied")
+	}
+	usage.ApplySessionUsageResult(replacement, rolled, nil)
+	if currentRequest() != replacement || !reportLoaded() {
+		t.Fatal("the replacement report was not applied")
+	}
+	drawn(usage, 120, 36)
+	// The expired anchor is cleared: Shift establishes a new singleton.
+	click(usage, at(2), tea.ModShift)
+	expectSelected(request(), []int64{3})
+	click(usage, oldest, tea.ModCtrl)
+	expectSelected(request(), []int64{1, 3})
+	// Expiring the last member preserves an explicit empty selection.
+	click(usage, oldest, 0)
+	oldRequest, _, _ = usage.SessionUsageRequest()
+	rolled = roll(rolled, 25)
+	usage.ApplySessionUsageResult(oldRequest, rolled, nil)
+	replacement, query, _ = usage.SessionUsageRequest()
+	if replacement == oldRequest {
+		t.Fatal("expiring the last selected hour asks again under a new request")
+	}
+	expectSelected(query, []int64{})
+	if reportLoaded() {
+		t.Fatal("the report with the expired hour was applied")
+	}
+	usage.ApplySessionUsageResult(replacement, rolled, nil)
+	if currentRequest() != replacement {
+		t.Fatal("the replacement request changed")
+	}
+	drawn(usage, 120, 36)
+	click(usage, oldest, tea.ModCtrl)
+	expectSelected(request(), []int64{2})
+	usage.HandleKey(key(tea.KeyEnter))
+	allRequest, _, _ := usage.SessionUsageRequest()
+	usage.ApplySessionUsageResult(allRequest, codexReport, nil)
 	// The full dashboard requires 60 columns; render the modal by itself to
 	// exercise hidden-hour mapping at a width where bars actually disappear.
 	narrowBuffer := uv.NewBuffer(28, 36)
