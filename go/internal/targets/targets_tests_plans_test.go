@@ -258,7 +258,7 @@ func TestPodmanPlanUsesOwnedNameLabelAndArgvClones(t *testing.T) {
 		t.Fatalf("%q", clone.Args)
 	}
 	bootstrap := findPurpose(t, plan.Commands, "install Git")
-	for _, expected := range []string{"command -v git", "command -v gh", "gh auth git-credential"} {
+	for _, expected := range []string{"command -v git", "gh --version", "gh auth git-credential"} {
 		if !strings.Contains(lastArg(bootstrap), expected) {
 			t.Fatalf("%s lacks %s", lastArg(bootstrap), expected)
 		}
