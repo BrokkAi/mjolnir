@@ -283,7 +283,12 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		if nitroBuildCache {
 			delete(targetEnvironment, "MJ_MBX_CONFIG_DIR")
 		} else {
-			targetEnvironment["MJ_MBX_CONFIG_DIR"] = core.BuildCacheConfigurationDirectory(buildCache.Directory)
+			// A private snapshot of the host's policy, staged before launch.
+			workerRoot, err := core.WorkerRoot(backend, sessionID)
+			if err != nil {
+				return fail(err)
+			}
+			targetEnvironment["MJ_MBX_CONFIG_DIR"] = core.Text(core.Join(workerRoot, "mbx-config"))
 		}
 		// Compiler symlinks name this worker's private executable. Sharing
 		// them lets another container replace them with an unreachable path.

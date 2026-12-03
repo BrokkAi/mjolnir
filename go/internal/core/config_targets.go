@@ -629,12 +629,6 @@ func BuildCacheSizeFromGigabytes(gigabytes uint64) string {
 	return strconv.FormatUint(gigabytes, 10) + "GB"
 }
 
-// BuildCacheConfigurationDirectory is the shared machine policy, reachable
-// through the cache mount in every container.
-func BuildCacheConfigurationDirectory(directory string) string {
-	return filepath.Join(directory, ".mjolnir/config/mbx")
-}
-
 // defaultContainerImage is the image a container target runs when its table
 // names none: the reference image CI publishes, which first-run setup also
 // writes.

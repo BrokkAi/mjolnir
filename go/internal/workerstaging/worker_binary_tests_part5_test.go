@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1078,5 +1079,173 @@ func TestSessionStateInstructionsAreAppendedOnceForEveryHarness(t *testing.T) {
 		if !strings.HasPrefix(actual, "existing\n") || strings.Count(actual, "## Keeping your work across suspend and move") != 1 || !strings.Contains(actual, text) {
 			t.Fatalf("%v\n%s", harness, actual)
 		}
+	}
+}
+
+// mbxStagingRecorder records every command with its input, and answers
+// `--version` as the container would.
+type mbxStagingRecorder struct {
+	mu               sync.Mutex
+	commands         []core.CommandSpec
+	containerVersion string
+}
+
+func newMbxStagingRecorder(containerVersion string) *mbxStagingRecorder {
+	return &mbxStagingRecorder{containerVersion: containerVersion}
+}
+
+func (r *mbxStagingRecorder) executor() *workerTestExecutor {
+	return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.commands = append(r.commands, *command)
+		line := command.Program + " " + strings.Join(command.Args, " ")
+		stdout := ""
+		if strings.Contains(line, "--version") {
+			stdout = "mbx " + r.containerVersion
+		}
+		return commandOutputOf(0, stdout, ""), nil
+	}}
+}
+
+func (r *mbxStagingRecorder) recorded() []core.CommandSpec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.commands)
+}
+
+func (r *mbxStagingRecorder) lines() []string {
+	var lines []string
+	for _, command := range r.recorded() {
+		lines = append(lines, command.Program+" "+strings.Join(command.Args, " "))
+	}
+	return lines
+}
+
+const mbxSessionWorkerRoot = "/var/lib/hel/workers/0123456789abcdef0123456789abcdef"
+
+func sshPodmanLocator() core.TargetsTargetLocator {
+	return core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &core.SshTarget{Destination: "builder@container-host.test", SSHArgs: []string{}},
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
+}
+
+func TestALocalContainerMbxIsCopiedCheckedAndOnlyThenPublished(t *testing.T) {
+	recorder := newMbxStagingRecorder("1.30.0")
+	locator := core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorLocalPodman,
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
+
+	installed, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := filepath.Join(mbxSessionWorkerRoot, "mbx"); installed != want {
+		t.Fatalf("installed %s, want %s", installed, want)
+	}
+	lines := recorder.lines()
+	if len(lines) == 0 {
+		t.Fatal("nothing ran")
+	}
+	words := strings.Fields(lines[0])
+	staged, ok := strings.CutPrefix(words[len(words)-1], "hel-session:")
+	if !ok {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasPrefix(staged, mbxSessionWorkerRoot+"/.mbx.mj-mbx-") {
+		t.Fatal(staged)
+	}
+	if !strings.HasPrefix(lines[0], "podman cp /home/dev/.local/bin/mbx ") {
+		t.Fatalf("%q", lines)
+	}
+	if len(lines) < 5 {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.Contains(lines[1], "chown") {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[2], "chmod 755 "+staged) {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[3], "hel-session "+staged+" --version") {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[4], "mv -f -- "+staged+" "+installed) {
+		t.Fatalf("the executable is verified before it takes the stable path: %q", lines)
+	}
+	if len(lines) != 5 {
+		t.Fatalf("%q", lines)
+	}
+}
+
+func TestASshContainerMbxIsCopiedByTheEngineOnTheContainerHost(t *testing.T) {
+	recorder := newMbxStagingRecorder("1.30.0")
+	locator := sshPodmanLocator()
+
+	if _, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	commands := recorder.recorded()
+	copied := commands[0]
+	if copied.Program != "ssh" {
+		t.Fatal(copied.Program)
+	}
+	// Drop the shell quoting around each word of the remote step script.
+	script := strings.ReplaceAll(strings.ReplaceAll(copied.Args[len(copied.Args)-1], `'\''`, ""), "'", "")
+	if !strings.Contains(script, "( podman cp /home/dev/.local/bin/mbx hel-session:") {
+		t.Fatalf("the host engine reads the host's own file: %s", script)
+	}
+	if !strings.Contains(script, "chmod 755") {
+		t.Fatal(script)
+	}
+	for _, command := range commands {
+		if command.Program == "scp" || command.Program == "rsync" {
+			t.Fatalf("no bytes pass through the daemon: %q", recorder.lines())
+		}
+	}
+	for _, command := range commands {
+		for _, arg := range command.Args {
+			if strings.Contains(arg, "rm") && strings.Contains(arg, "/home/dev/.local/bin/mbx") {
+				t.Fatal("the host's native mbx is never part of cleanup")
+			}
+		}
+	}
+}
+
+func TestAContainerMbxThatReportsAnotherVersionNeverReplacesTheStablePath(t *testing.T) {
+	recorder := newMbxStagingRecorder("1.29.0")
+	locator := sshPodmanLocator()
+
+	_, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0")
+	if err == nil {
+		t.Fatal("a mismatched mbx was published")
+	}
+
+	if !strings.Contains(err.Error(), "container reports mbx 1.29.0") {
+		t.Fatal(err)
+	}
+	lines := recorder.lines()
+	for _, line := range lines {
+		if strings.Contains(line, "'mv'") || strings.Contains(line, " mv ") {
+			t.Fatalf("%q", lines)
+		}
+	}
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "rm") || !strings.Contains(last, ".mbx.mj-mbx-") {
+		t.Fatalf("the failed staging file is removed: %q", lines)
+	}
+	if strings.Contains(last, "/home/dev/.local/bin/mbx") {
+		t.Fatal(last)
 	}
 }

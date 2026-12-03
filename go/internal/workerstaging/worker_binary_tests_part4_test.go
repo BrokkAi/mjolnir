@@ -219,14 +219,13 @@ func lineRecorder(lines *[]string, mu *sync.Mutex, output core.CommandOutput) *w
 	}}
 }
 
-func TestInstallingTheBuildCachePlacesMarkedSharedCopyShimsOnTheSessionPath(t *testing.T) {
+func TestInstallingTheBuildCachePlacesMarkedSessionMbxShimsOnTheSessionPath(t *testing.T) {
 	var commands []string
 	var mu sync.Mutex
 	executor := lineRecorder(&commands, &mu, core.CommandOutput{})
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "hel-session"}
-	configuration := "/cache/.mjolnir/config/mbx"
 
-	if err := InstallMbxShims(executor, &locator, "/home/hel/.hel/worker", "/mnt/fast/mbx-cache/.mjolnir/bin/mbx", &configuration, nil); err != nil {
+	if err := InstallMbxShims(executor, &locator, "/home/hel/.hel/worker", "/home/hel/.hel/worker/mbx"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -238,27 +237,25 @@ func TestInstallingTheBuildCachePlacesMarkedSharedCopyShimsOnTheSessionPath(t *t
 	if !strings.Contains(shim, "MBX_CARGO_SHIM_PATH=$(command -v \"$0\")") || !strings.Contains(shim, "# mjolnir-mbx-shim") {
 		t.Fatal(shim)
 	}
-	if !strings.Contains(shim, core.PosixQuote("exec '/mnt/fast/mbx-cache/.mjolnir/bin/mbx' \"$@\"")) {
-		t.Fatalf("both wrappers execute the synchronized cache copy: %s", shim)
+	if strings.Count(shim, "exec '/home/hel/.hel/worker/mbx' \"$@\"") != 2 {
+		t.Fatalf("both wrappers execute the session's private mbx: %s", shim)
 	}
 	if slices.ContainsFunc(commands, func(line string) bool { return strings.Contains(line, " cp ") }) {
 		t.Fatalf("%q", commands)
 	}
-	if !slices.ContainsFunc(commands, func(line string) bool {
-		return strings.Contains(line, "'exec' '-i' 'hel-session' 'sh' '-c'") && strings.Contains(line, "config/mbx")
-	}) {
-		t.Fatalf("the machine mbx configuration is linked into the container: %q", commands)
+	if slices.ContainsFunc(commands, func(line string) bool { return strings.Contains(line, ".mjolnir") }) {
+		t.Fatalf("nothing refers to the shared cache mount: %q", commands)
 	}
 }
 
-func TestContainerMbxVersionMustMatchTheSyncedCopyBeforeShimInstallation(t *testing.T) {
+func TestContainerMbxVersionMustMatchTheStagedCopyBeforeShimInstallation(t *testing.T) {
 	var commands []string
 	var mu sync.Mutex
 	executor := lineRecorder(&commands, &mu, commandOutputOf(0, "mbx 1.23.0", ""))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "hel-session"}
-	err := VerifyMbxBinary(executor, &locator, "/mnt/fast/mbx-cache/.mjolnir/bin/mbx", "1.22.0")
+	err := VerifyMbxBinary(executor, &locator, "/var/lib/hel/workers/session/mbx", "1.22.0")
 	requireErrorContains(t, err, "container reports mbx 1.23.0")
-	if len(commands) != 1 || !strings.Contains(commands[0], "podman exec hel-session /mnt/fast/mbx-cache/.mjolnir/bin/mbx --version") {
+	if len(commands) != 1 || !strings.Contains(commands[0], "podman exec hel-session /var/lib/hel/workers/session/mbx --version") {
 		t.Fatalf("%q", commands)
 	}
 }

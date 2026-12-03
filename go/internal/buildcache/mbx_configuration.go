@@ -1,16 +1,12 @@
 // Port of mj-build-cache/src/mbx/configuration.rs.
 //
-// Machine policy. Inspection never writes; application atomically publishes
-// the same document all containers mount. Native mbx configuration is
-// read-only.
-//
-// Rust's test-only DEFAULT_MARKER and managed_document live in this file's
-// tests.
+// The host's own mbx configuration, which is only ever read. Each session's
+// launch stages a private snapshot of it; nothing is published into the
+// shared cache directory.
 
 package buildcache
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -20,13 +16,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// configurationSharedDirectory is already reachable through every session's
-// cache mount, including sessions provisioned before machine-level policy. No
-// container recreation is needed.
-func configurationSharedDirectory(cache string) string {
-	return core.BuildCacheConfigurationDirectory(cache)
-}
 
 // configurationHostDirectory is the directory of the host's own mbx
 // configuration.
@@ -106,75 +95,4 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 		return nil, fmt.Errorf("mbx %s.%s is not a size: %s", table, field, core.RustDebugString(value))
 	}
 	return &value, nil
-}
-
-// A lock belongs to the host, not the container or daemon. Compare-and-replace
-// prevents an inspection made before another application from overwriting it.
-// Atomic rename also leaves the last complete policy intact on cancellation.
-const applyScript = `set -eu
-directory=$1
-expected=$2
-mkdir -p -- "$directory"
-exec 9>"$directory/.mj-apply.lock"
-flock -w 5 9
-file="$directory/config.toml"
-temporary=$(mktemp "$directory/.config.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
-cat > "$temporary"
-chmod 600 "$temporary"
-# Another launch may have applied this same policy since our inspection; the
-# outcome is already what we want, so that is not a conflict.
-if [ -f "$file" ] && cmp -s -- "$temporary" "$file"; then exit 0; fi
-actual=missing
-if [ -f "$file" ]; then actual=$(sha256sum -- "$file"); actual=${actual%% *}; fi
-[ "$actual" = "$expected" ] || exit 75
-mv -f -- "$temporary" "$file"
-`
-
-// configurationApply publishes cache's desired policy when the file still
-// holds the policy the inspection read. False when another application
-// replaced it first.
-func configurationApply(host CacheHost, cache *ResolvedBuildCache, executor core.CommandExecutor) (bool, error) {
-	if optionalStringEqual(cache.PreviousConfig, cache.ConfigFile) {
-		return true, nil
-	}
-	expected := "missing"
-	if cache.PreviousConfig != nil {
-		digest := sha256.Sum256([]byte(*cache.PreviousConfig))
-		expected = core.LowerHex(digest[:])
-	}
-	command := host.ShellCommand(applyScript, label, []string{cache.ConfigDirectory, expected},
-		"apply machine build cache budgets")
-	if cache.ConfigFile == nil {
-		return false, errors.New("missing managed mbx configuration")
-	}
-	command = command.WithSensitiveStdin([]byte(*cache.ConfigFile))
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return false, err
-	}
-	if output.Status == 75 {
-		return false, nil
-	}
-	if _, err := mbxChecked(output, &command); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// configurationApplication is whether the published policy is the desired
-// one.
-func configurationApplication(previous, desired *string) core.BuildCacheApplication {
-	if optionalStringEqual(previous, desired) {
-		return core.BuildCacheApplicationApplied{}
-	}
-	return core.BuildCacheApplicationPending{}
-}
-
-// optionalStringEqual is Rust's `Option<String> ==`.
-func optionalStringEqual(left, right *string) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
 }

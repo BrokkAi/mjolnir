@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -164,25 +163,12 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 
 // InstallBuildCacheShim stages and verifies the session's mbx, then installs
 // marked launchers in the session's `bin` directory on the worker PATH.
-func InstallBuildCacheShim(config *core.Config, state *core.StateState, session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
+func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
 	panic("unported: mj-worker-launch/src/worker_launch.rs install_build_cache_shim")
 }
 
-func PrepareBuildCacheLinks(config *core.Config, state *core.StateState, session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
-	return InstallBuildCacheShim(config, state, session, backend, launch, executor)
-}
-
-// BuildCacheConfiguration is the session's prepared mbx configuration
-// directory and the configuration roots its launch reads.
-func BuildCacheConfiguration(config *core.Config, state *core.StateState, session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) (string, []string, error) {
-	if session.BuildCache == nil {
-		return "", nil, errors.New("session has no build cache")
-	}
-	configuration, err := buildcache.PrepareSessionConfiguration(config, backend, session.BuildCache, executor)
-	if err != nil {
-		return "", nil, err
-	}
-	return configuration, workerstaging.BuildCacheConfigRoots(launch), nil
+func PrepareBuildCacheLinks(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
+	return InstallBuildCacheShim(session, backend, launch, executor)
 }
 
 // DiagnoseWorker probes the installed binary and the worker's recorded state

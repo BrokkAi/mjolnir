@@ -505,17 +505,24 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 	return append(args, paths...)
 }
 
-// mbxConfigScript links every mbx lookup to the one policy already reachable
-// through the shared cache mount. File symlinks follow atomic replacements at
-// the source.
+// mbxConfigScript writes the session's private mbx policy snapshot, then
+// links every mbx lookup to it. The snapshot is replaced atomically, so a
+// reader sees the whole old or whole new document; links follow the
+// replacement.
 const mbxConfigScript = `set -eu
-source=$1
+directory=$1
 shift
-[ -r "$source/config.toml" ] || { echo 'shared machine mbx configuration is missing' >&2; exit 1; }
+mkdir -p -- "$directory"
+temporary=$(mktemp "$directory/.config.XXXXXX")
+trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+cat > "$temporary"
+chmod 644 -- "$temporary"
+mv -f -- "$temporary" "$directory/config.toml"
+trap - EXIT HUP INT TERM
 for root in "$HOME/.config" "$@"; do
     mkdir -p -- "$root/mbx"
     link="$root/mbx/.config.mj-$$"
-    ln -s -- "$source/config.toml" "$link"
+    ln -s -- "$directory/config.toml" "$link"
     mv -Tf -- "$link" "$root/mbx/config.toml"
 done
 `
@@ -600,11 +607,10 @@ func mbxContainer(locator *core.TargetsTargetLocator) (engine string, containerI
 }
 
 // InstallMbxShims installs marked Cargo and mbx launchers pointing at the
-// staged binary. configuration is nil when no shared machine configuration
-// is linked.
-func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, mbxBinary string, configuration *string, configRoots []string) error {
+// staged binary.
+func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, mbxBinary string) error {
 	if !core.IsAbsoluteOnHostOrTarget(mbxBinary) {
-		return fmt.Errorf("shared cache mbx path is not absolute: %s", mbxBinary)
+		return fmt.Errorf("staged mbx path is not absolute: %s", mbxBinary)
 	}
 	bin := workerRoot + "/bin"
 	engine, containerID, ssh, err := mbxContainer(locator)
@@ -620,14 +626,9 @@ func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetL
 	// tools that finished installing after the session started.
 	cargoBody := "MBX_CARGO_SHIM_MODE=1\nMBX_CARGO_SHIM_PATH=$(command -v \"$0\")\nexport MBX_CARGO_SHIM_MODE MBX_CARGO_SHIM_PATH\nif command -v mise >/dev/null 2>&1; then\n    eval \"$(mise env -s bash 2>/dev/null)\" || true\nfi\nexec " + quotedBinary + " \"$@\""
 	mbxBody := "exec " + quotedBinary + " \"$@\""
-	args := []string{engine, "exec", containerID, "sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody}
-	steps := []core.CommandStep{core.NewCommandStep("install the build-cache mbx shims", core.WithEngineArgv(args))}
-	if configuration != nil {
-		steps = append(steps, core.NewCommandStep("link the shared machine mbx configuration",
-			mbxConfigurationArgv(engine, containerID, *configuration, configRoots)))
-	}
-	command := mbxCommand(ssh, core.StepScript(steps)).
-		WithPurpose("install the shared-cache mbx shims").
+	args := core.WithEngineArgv([]string{engine, "exec", containerID, "sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody})
+	command := mbxCommand(ssh, args).
+		WithPurpose("install the session mbx shims").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	_, err = targets.ExecuteChecked(executor, command)
 	return err
@@ -657,11 +658,11 @@ func RemoveGeneratedMbxShims(executor core.CommandExecutor, locator *core.Target
 	return err
 }
 
-// VerifyMbxBinary checks that the synchronized mbx inside the session
-// container reports expectedVersion.
+// VerifyMbxBinary checks that the staged mbx inside the session container
+// reports expectedVersion.
 func VerifyMbxBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, mbxBinary string, expectedVersion string) error {
 	if !core.IsAbsoluteOnHostOrTarget(mbxBinary) {
-		return fmt.Errorf("shared cache mbx path is not absolute: %s", mbxBinary)
+		return fmt.Errorf("staged mbx path is not absolute: %s", mbxBinary)
 	}
 	engine, containerID, ssh, err := mbxContainer(locator)
 	if err != nil {
@@ -669,7 +670,7 @@ func VerifyMbxBinary(executor core.CommandExecutor, locator *core.TargetsTargetL
 	}
 	args := core.WithEngineArgv([]string{engine, "exec", containerID, mbxBinary, "--version"})
 	command := mbxCommand(ssh, args).
-		WithPurpose("verify the synchronized mbx inside the session container").
+		WithPurpose("verify the staged mbx inside the session container").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -696,11 +697,135 @@ func reportedMbxVersion(output core.CommandOutput, command *core.CommandSpec) (s
 	return fields[len(fields)-1], nil
 }
 
-// mbxConfigurationArgv upgrades configuration without touching an executable
-// a live build may use.
-func mbxConfigurationArgv(engine string, containerID string, configuration string, configRoots []string) []string {
-	args := []string{engine, "exec", "-i", containerID, "sh", "-c", mbxConfigScript, "mj-mbx-config", configuration}
-	return append(args, configRoots...)
+// SessionMbxPath is where a session keeps its private mbx executable.
+func SessionMbxPath(workerRoot string) string {
+	return core.Join(workerRoot, "mbx")
+}
+
+// SessionMbxConfigurationDirectory is where a session keeps its private mbx
+// policy snapshot directory.
+func SessionMbxConfigurationDirectory(workerRoot string) string {
+	return core.Join(workerRoot, "mbx-config")
+}
+
+// StageMbxConfiguration writes configuration as the session's mbx policy
+// snapshot, and links the container's `$HOME/.config` and every configRoots
+// entry to it. Nothing is written into the shared cache mount.
+func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configuration string, configRoots []string) (string, error) {
+	if _, _, _, err := mbxContainer(locator); err != nil {
+		return "", err
+	}
+	directory := SessionMbxConfigurationDirectory(workerRoot)
+	args := []string{"sh", "-c", mbxConfigScript, "mj-mbx-config", directory}
+	args = append(args, configRoots...)
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, args).
+		WithSensitiveStdin([]byte(configuration)).
+		WithPurpose("stage the session mbx configuration").
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	if _, err := targets.ExecuteChecked(executor, command); err != nil {
+		return "", err
+	}
+	return directory, nil
+}
+
+// mbxBinaryStageCommands are the commands that copy hostBinary from the
+// container's own host into staged inside the container. On an SSH target
+// they run as one script on that host, so the bytes never pass through the
+// daemon.
+func mbxBinaryStageCommands(locator *core.TargetsTargetLocator, workerRoot string, hostBinary string, staged string) ([]core.CommandSpec, error) {
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return nil, err
+	}
+	if engine == core.MicrovmEngine {
+		return nil, errors.New("Nitro sessions install their own pinned mbx")
+	}
+	commands := []core.CommandSpec{
+		core.NewCommandSpec(engine, []string{"cp", hostBinary, containerID + ":" + staged}).
+			WithPurpose("copy the host mbx into the session container"),
+		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, []string{staged})).
+			WithPurpose("match the staged mbx to the worker directory owner"),
+		core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "755", staged}).
+			WithPurpose("make the staged mbx executable"),
+	}
+	if ssh == nil {
+		for index := range commands {
+			commands[index] = commands[index].WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+		}
+		return commands, nil
+	}
+	steps := make([]core.CommandStep, 0, len(commands))
+	for _, command := range commands {
+		steps = append(steps, core.NewCommandStep(command.Purpose, append([]string{command.Program}, command.Args...)))
+	}
+	return []core.CommandSpec{
+		core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
+			WithPurpose("stage the host mbx in the session container").
+			WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing}),
+	}, nil
+}
+
+func mbxContainerCommand(locator *core.TargetsTargetLocator, verbs []string, purpose string) (core.CommandSpec, error) {
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	args := core.WithEngineArgv(append([]string{engine, "exec", containerID}, verbs...))
+	return mbxCommand(ssh, args).
+		WithPurpose(purpose).
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing}), nil
+}
+
+// StageContainerMbx stages the container host's own hostBinary as
+// `<worker_root>/mbx`.
+//
+// The executable is copied under a unique sibling name by the engine on the
+// host that owns the container, checked there against expectedVersion, and
+// only then renamed over the stable path, so a running launcher always finds
+// a whole executable. The host's hostBinary is only ever read.
+func StageContainerMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, hostBinary string, expectedVersion string) (string, error) {
+	if !core.IsAbsoluteOnHostOrTarget(hostBinary) {
+		return "", fmt.Errorf("host mbx path is not absolute: %s", hostBinary)
+	}
+	destination := SessionMbxPath(workerRoot)
+	id, err := core.NewCommandID("mbx")
+	if err != nil {
+		return "", err
+	}
+	staged := core.Text(core.Join(workerRoot, ".mbx.mj-"+id))
+	stage := func() error {
+		commands, err := mbxBinaryStageCommands(locator, workerRoot, hostBinary, staged)
+		if err != nil {
+			return err
+		}
+		for _, command := range commands {
+			if _, err := targets.ExecuteChecked(executor, command); err != nil {
+				return err
+			}
+		}
+		if err := VerifyMbxBinary(executor, locator, staged, expectedVersion); err != nil {
+			return err
+		}
+		publish, err := mbxContainerCommand(locator, []string{"mv", "-f", "--", staged, destination}, "publish the staged mbx")
+		if err != nil {
+			return err
+		}
+		_, err = targets.ExecuteChecked(executor, publish)
+		return err
+	}
+	if err := stage(); err != nil {
+		// Remove only the private staging name; the host executable is never
+		// part of cleanup.
+		cleanup, cleanupErr := mbxContainerCommand(locator, []string{"rm", "-f", "--", staged}, "remove the failed mbx staging file")
+		if cleanupErr == nil {
+			_, cleanupErr = targets.ExecuteChecked(executor, cleanup)
+		}
+		if cleanupErr != nil {
+			slog.Warn(fmt.Sprintf("could not remove the failed mbx staging file %s: %s", staged, cleanupErr.Error()))
+		}
+		return "", err
+	}
+	return destination, nil
 }
 
 // LinkLegacyMbxConfiguration preserves legacy private mbx installations and
