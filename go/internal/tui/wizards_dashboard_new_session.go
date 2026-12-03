@@ -174,22 +174,23 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
-	// Accepted only for the configuration generation it was asked under and
-	// while the draft still asks the same question; anything else is a reply
-	// to a choice that no longer exists.
+	// The reply to the request in flight settles it, whatever the draft asks
+	// now; a reply to any other request is refused.
 	wizard, ok := d.mode.(ModeNew)
-	current := ok && generation == d.SessionPreflightGeneration()
-	if current {
-		stamp := wizard.profileSelectionRequest
-		request := wizard.providerSelectionRequest(d)
-		current = stamp != nil && stamp.Generation == generation &&
-			request != nil && providerSelectionRequestsEqual(request, &stamp.Request)
-	}
-	if !current {
+	stamped := ok && generation == d.SessionPreflightGeneration() &&
+		wizard.profileSelectionRequest != nil && wizard.profileSelectionRequest.Generation == generation
+	if !stamped {
 		return DashboardActionNone{}
 	}
 	d.mode = ModeDashboard{}
+	asked := wizard.profileSelectionRequest.Request
 	wizard.profileSelectionRequest = nil
+	// Only a draft that still asks the same question may take the answer;
+	// its group or choice may have gone while the daemon worked.
+	if current := wizard.providerSelectionRequest(d); current == nil || !providerSelectionRequestsEqual(&asked, current) {
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
 	if err == nil && !d.profileOffered(profileID) {
 		err = fmt.Errorf("Selected profile %s is no longer available. Choose a profile again.", profileID)
 	}

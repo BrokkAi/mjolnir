@@ -2120,6 +2120,42 @@ func TestADraftWhoseTargetVanishedWithoutAReconcileNeverPanicsInLaunching(t *tes
 	}
 }
 
+func TestAReplySettlesItsRequestEvenWhenTheProviderGroupHasGone(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	readyOpenNewWizard(dashboard)
+	mode, ok := dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new")
+	}
+	dashboard.mode = ModeDashboard{}
+	wizard := mode.NewWizard
+	wizard.step = WizardStepProfile
+	wizard.focusedProvider = core.QuotaProviderAnthropic{}
+	wizard.profileSelectionRequest = nil
+	selection, ok := dashboard.advanceNewWizard(wizard).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("select")
+	}
+	// Discovery removes the focused group while the daemon is still working.
+	newWizard(dashboard).focusedProvider = nil
+	if newWizard(dashboard).ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("Next is enabled while the selection is in flight")
+	}
+	if action := dashboard.ApplyProviderProfileSelection(selection.Generation, "claude-1", nil); !wizardActionIsNone(action) {
+		t.Fatalf("action %s, want None", wzDebug(action))
+	}
+	wizard = newWizard(dashboard)
+	if wizard.step != WizardStepProfile {
+		t.Fatalf("step %v, want Profile", wizard.step)
+	}
+	if wizard.profileSelectionRequest != nil {
+		t.Fatal("the reply did not settle its request")
+	}
+	if !wizard.ProfileAdvanceEnabled(dashboard) {
+		t.Fatal("Next stays disabled")
+	}
+}
+
 func TestAProfileThatChangesProviderBetweenPagesIsRecheckedAgainstCurrentMembership(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")
