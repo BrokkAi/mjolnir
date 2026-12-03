@@ -75,6 +75,8 @@ struct InspectConfig {
     env: Vec<String>,
     #[serde(default)]
     working_dir: String,
+    #[serde(default)]
+    create_command: Vec<String>,
     cmd: Option<Vec<String>>,
     entrypoint: Option<Vec<String>>,
 }
@@ -120,6 +122,16 @@ struct InspectMount {
 #[serde(rename_all = "PascalCase")]
 struct InspectState {
     running: bool,
+}
+
+fn is_nvidia_gpu_device_path(path: &str) -> bool {
+    path.starts_with("nvidia.com/gpu=")
+        || (!path.contains("..")
+            && (path.starts_with("/dev/nvidia")
+                || ["/dev/dri/card", "/dev/dri/renderD"].iter().any(|prefix| {
+                    path.strip_prefix(prefix)
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })))
 }
 
 // The engine env-file parser has a 64 KiB line buffer. A total environment
@@ -259,72 +271,129 @@ pub fn inspect_retained_container(
             _ => true,
         })
     };
-    let gpus = record
-        .config
-        .labels
-        .get(container::CONTAINER_GPUS_LABEL)
-        .map(|value| {
-            mj_core::config::parse_container_gpus(value).map_err(|error| {
-                storage_unavailable(format!("invalid retained GPU label: {error}"))
-            })
-        })
-        .transpose()?;
-    let valid_devices = |value: &Option<serde_json::Value>| {
-        if !nonempty(value) {
-            return true;
-        }
-        gpus.is_some()
-            && value
-                .as_ref()
-                .and_then(|v| v.as_array())
-                .is_some_and(|entries| {
-                    entries.iter().all(|entry| {
-                        entry
-                            .as_str()
-                            .or_else(|| entry.get("PathOnHost").and_then(|v| v.as_str()))
-                            .is_some_and(|path| {
-                                path.starts_with("nvidia.com/gpu=")
-                                    || (path.starts_with("/dev/nvidia") && !path.contains(".."))
-                            })
-                    })
-                })
+    let devices = &record.host_config.devices;
+    let requests = &record.host_config.device_requests;
+    let invalid_gpu = || {
+        storage_unavailable(
+            "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged",
+        )
     };
-    let valid_requests = |value: &Option<serde_json::Value>| {
-        if !nonempty(value) {
-            return true;
-        }
-        gpus.is_some()
-            && value
-                .as_ref()
-                .and_then(|v| v.as_array())
-                .is_some_and(|entries| {
-                    entries.iter().all(|entry| {
-                        entry.is_object()
+    let label = || -> Result<mj_core::config::ContainerGpus> {
+        let value = record
+            .config
+            .labels
+            .get(container::CONTAINER_GPUS_LABEL)
+            .ok_or_else(invalid_gpu)?;
+        mj_core::config::parse_container_gpus(value).map_err(|_| invalid_gpu().into())
+    };
+    let gpus = match host.engine() {
+        "docker" => {
+            ensure!(!nonempty(devices), invalid_gpu());
+            if !nonempty(requests) {
+                None
+            } else {
+                let gpus = label()?;
+                let valid = requests
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|entries| {
+                        if entries.len() != 1 {
+                            return false;
+                        }
+                        let entry = &entries[0];
+                        let driver = entry.is_object()
                             && entry.get("Driver").is_none_or(|v| {
                                 v.is_null()
                                     || v.as_str().is_some_and(|s| s.is_empty() || s == "nvidia")
-                            })
-                            && entry
-                                .get("Capabilities")
-                                .and_then(|v| v.as_array())
-                                .is_some_and(|caps| {
-                                    !caps.is_empty()
-                                        && caps.iter().all(|cap| {
-                                            cap.as_array().is_some_and(|items| {
-                                                items
-                                                    .iter()
-                                                    .any(|item| item.as_str() == Some("gpu"))
-                                            })
+                            });
+                        let capabilities = entry
+                            .get("Capabilities")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|groups| {
+                                !groups.is_empty()
+                                    && groups.iter().all(|group| {
+                                        group.as_array().is_some_and(|items| {
+                                            items.iter().any(|v| v.as_str() == Some("gpu"))
                                         })
-                                })
-                    })
-                })
+                                    })
+                            });
+                        let ids = entry.get("DeviceIDs");
+                        let count = entry.get("Count");
+                        let matches = match &gpus {
+                            mj_core::config::ContainerGpus::All => {
+                                count.and_then(|v| v.as_i64()) == Some(-1)
+                                    && ids.is_none_or(|v| {
+                                        v.is_null() || v.as_array().is_some_and(Vec::is_empty)
+                                    })
+                            }
+                            mj_core::config::ContainerGpus::Devices(expected) => {
+                                count.is_none_or(|v| v.is_null() || v.as_i64() == Some(0))
+                                    && ids.and_then(|v| v.as_array()).is_some_and(|values| {
+                                        values.len() == expected.len()
+                                            && values
+                                                .iter()
+                                                .zip(expected)
+                                                .all(|(v, expected)| v.as_str() == Some(expected))
+                                    })
+                            }
+                        };
+                        driver && capabilities && matches
+                    });
+                ensure!(valid, invalid_gpu());
+                Some(gpus)
+            }
+        }
+        "podman" => {
+            ensure!(!nonempty(requests), invalid_gpu());
+            if !nonempty(devices) {
+                None
+            } else {
+                let gpus = label()?;
+                let valid = devices
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|entries| {
+                        entries.iter().all(|entry| {
+                            entry
+                                .as_str()
+                                .or_else(|| entry.get("PathOnHost").and_then(|v| v.as_str()))
+                                .is_some_and(is_nvidia_gpu_device_path)
+                        })
+                    });
+                ensure!(valid, invalid_gpu());
+                if !record.config.create_command.is_empty() {
+                    let expected: Vec<String> = match &gpus {
+                        mj_core::config::ContainerGpus::All => vec!["nvidia.com/gpu=all".into()],
+                        mj_core::config::ContainerGpus::Devices(devices) => devices
+                            .iter()
+                            .map(|device| format!("nvidia.com/gpu={device}"))
+                            .collect(),
+                    };
+                    let mut actual = Vec::new();
+                    let mut args = record.config.create_command.iter();
+                    while let Some(arg) = args.next() {
+                        if arg == "--" {
+                            break;
+                        }
+                        if arg == "--device" {
+                            actual.push(args.next().ok_or_else(invalid_gpu)?.clone());
+                        } else if let Some(value) = arg.strip_prefix("--device=") {
+                            actual.push(value.to_owned());
+                        }
+                    }
+                    ensure!(actual == expected, invalid_gpu());
+                }
+                Some(gpus)
+            }
+        }
+        _ => {
+            ensure!(!nonempty(devices) && !nonempty(requests), invalid_gpu());
+            None
+        }
     };
     ensure!(
         !record.host_config.privileged
             && !record.host_config.readonly_rootfs
-            && valid_devices(&record.host_config.devices)
-            && valid_requests(&record.host_config.device_requests)
             && !nonempty(&record.host_config.port_bindings)
             && record.host_config.userns_mode.is_empty()
             && record
@@ -1827,11 +1896,18 @@ mod tests {
             inspection[0]["HostConfig"]["ShmSize"] = 1073741824.into();
             if docker {
                 inspection[0]["HostConfig"]["CapAdd"] = serde_json::json!([]);
-                inspection[0]["HostConfig"]["DeviceRequests"] =
-                    serde_json::json!([{"Driver":"nvidia", "Capabilities":[["gpu"]]}]);
+                inspection[0]["HostConfig"]["DeviceRequests"] = serde_json::json!([{"Driver":"nvidia", "Capabilities":[["gpu"]], "Count":0, "DeviceIDs":["0", "2"]}]);
             } else {
-                inspection[0]["HostConfig"]["Devices"] =
-                    serde_json::json!([{"PathOnHost":"/dev/nvidia0"}]);
+                inspection[0]["HostConfig"]["Devices"] = serde_json::json!([{"PathOnHost":"/dev/nvidia0"}, "/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-modeset", "/dev/dri/card1", "/dev/dri/renderD128"]);
+                inspection[0]["Config"]["CreateCommand"] = serde_json::json!([
+                    "podman",
+                    "run",
+                    "--device",
+                    "nvidia.com/gpu=0",
+                    "--device=nvidia.com/gpu=2",
+                    "--",
+                    "image"
+                ]);
             }
             let inspect = |value: &serde_json::Value| {
                 inspect_retained_container(
@@ -1850,6 +1926,29 @@ mod tests {
             let retained = inspect(&inspection).unwrap();
             assert_eq!(retained.gpus.unwrap().as_config_value(), "0,2");
             assert_eq!(retained.shm_size, 1073741824);
+            let mut inherited = inspection.clone();
+            inherited[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+            inherited[0]["HostConfig"][if docker { "DeviceRequests" } else { "Devices" }] =
+                serde_json::json!([]);
+            assert!(inspect(&inherited).unwrap().gpus.is_none());
+            let mut mismatch = inspection.clone();
+            mismatch[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+            assert!(inspect(&mismatch).is_err());
+            if docker {
+                let mut all = mismatch.clone();
+                all[0]["HostConfig"]["DeviceRequests"] =
+                    serde_json::json!([{"Capabilities":[["gpu"]], "Count":-1, "DeviceIDs":null}]);
+                assert_eq!(
+                    inspect(&all).unwrap().gpus,
+                    Some(mj_core::config::ContainerGpus::All)
+                );
+            } else {
+                for bad in ["/dev/sda", "/dev/dri/card1/../sda", "/dev/dri/controlD64"] {
+                    let mut invalid = inspection.clone();
+                    invalid[0]["HostConfig"]["Devices"] = serde_json::json!([bad]);
+                    assert!(inspect(&invalid).is_err(), "{bad}");
+                }
+            }
             let mut unlabeled = inspection.clone();
             unlabeled[0]["Config"]["Labels"]
                 .as_object_mut()
