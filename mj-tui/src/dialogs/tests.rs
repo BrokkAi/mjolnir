@@ -1641,6 +1641,12 @@ fn golden_dashboard_dialogs() {
         &drawn(&mut usage, 120, 36),
     );
     usage.handle_key(key(KeyCode::End));
+    let mut refreshed = report.clone();
+    refreshed
+        .profile_providers
+        .insert("deepseek".into(), "DeepSeek".into());
+    usage.apply_session_usage_result(first, Ok(refreshed));
+    drawn(&mut usage, 120, 36);
     usage.handle_key(key(KeyCode::Enter));
     let (provider_request, query) = usage.session_usage_request().unwrap();
     assert_eq!(query.provider.as_deref(), Some("OpenAI"));
@@ -1992,9 +1998,18 @@ fn golden_dashboard_dialogs() {
     drawn(&mut usage, 120, 36);
     usage.handle_key(key(KeyCode::Up));
     usage.handle_key(key(KeyCode::Enter));
-    let (_, query) = usage.session_usage_request().unwrap();
+    let (anthropic_request, query) = usage.session_usage_request().unwrap();
     assert_eq!(query.provider.as_deref(), Some("Anthropic"));
     assert_eq!(query.profile, None);
+    let mut refreshed = report.clone();
+    refreshed
+        .profile_providers
+        .retain(|_, name| name != "Anthropic");
+    usage.apply_session_usage_result(anthropic_request, Ok(refreshed));
+    let (fallback_request, query) = usage.session_usage_request().unwrap();
+    assert_ne!(fallback_request, anthropic_request);
+    assert_eq!(query.provider, None);
+    assert!(matches!(&usage.mode, Mode::SessionUsageReport(dialog) if dialog.report.is_none()));
     drawn(&mut usage, 120, 36);
     usage.handle_key(key(KeyCode::Esc));
     assert!(usage.session_usage_request().is_none());

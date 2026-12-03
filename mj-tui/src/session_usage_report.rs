@@ -71,6 +71,7 @@ pub(crate) struct SessionUsageDialog {
     row_keys: RefCell<Vec<UsageRow>>,
     selected_row: Cell<usize>,
     combo: ComboBoxState<UsageControl>,
+    popup_options: Vec<String>,
     pub(crate) form: RefCell<Dialog<UsageControl>>,
 }
 
@@ -147,6 +148,7 @@ impl DashboardState {
             row_keys: RefCell::new(Vec::new()),
             selected_row: Cell::new(0),
             combo: ComboBoxState::default(),
+            popup_options: Vec::new(),
             form: RefCell::new(form),
         });
     }
@@ -209,6 +211,24 @@ impl DashboardState {
                 dialog
                     .profile_providers
                     .clone_from(&report.profile_providers);
+                let provider_removed = dialog.query.provider.as_ref().is_some_and(|selected| {
+                    !dialog
+                        .profile_providers
+                        .values()
+                        .any(|name| name == selected)
+                });
+                if provider_removed {
+                    dialog.query.provider = None;
+                }
+                let profile_moved = dialog.query.profile.is_some()
+                    && !dialog.query.includes_profile(
+                        dialog.query.profile.as_deref(),
+                        &dialog.profile_providers,
+                    );
+                if profile_moved {
+                    dialog.query.profile = None;
+                }
+                let mut reload = provider_removed || profile_moved;
                 if let Some(selected) = &mut dialog.query.hour_starts_ms {
                     let before = selected.len();
                     selected.retain(|hour| graph_hours.contains(hour));
@@ -217,15 +237,14 @@ impl DashboardState {
                         dialog.hour_anchor = None;
                         dialog.hour_cursor = None;
                     }
-                    if dialog.query.hour_starts_ms.as_ref().map_or(0, |s| s.len()) != before
-                        || dialog.query.hour_starts_ms.is_none()
-                    {
-                        self.usage_request_generation =
-                            self.usage_request_generation.wrapping_add(1);
-                        dialog.generation = self.usage_request_generation;
-                        dialog.report = None;
-                        return;
-                    }
+                    reload |= dialog.query.hour_starts_ms.as_ref().map_or(0, |s| s.len()) != before
+                        || dialog.query.hour_starts_ms.is_none();
+                }
+                if reload {
+                    self.usage_request_generation = self.usage_request_generation.wrapping_add(1);
+                    dialog.generation = self.usage_request_generation;
+                    dialog.report = None;
+                    return;
                 }
             }
             dialog.report = Some(result);
@@ -401,19 +420,21 @@ impl DashboardState {
             Some(Interaction::Activate(
                 control @ (UsageControl::Provider | UsageControl::Profile),
             )) => {
-                let index = filter_index(
-                    &dialog.filter_options(control),
-                    dialog.filter_value(control),
-                );
+                let options = dialog.filter_options(control);
+                let index = filter_index(&options, dialog.filter_value(control));
+                // Reports can refresh while this popup is open. Keep its row
+                // indices tied to the choices the user opened it with.
+                dialog.popup_options = options.into_iter().map(str::to_owned).collect();
                 dialog.combo.open(control, index);
             }
             Some(Interaction::ComboBoxCommit(
                 control @ (UsageControl::Provider | UsageControl::Profile),
                 index,
             )) => {
-                let options = dialog.filter_options(control);
-                if let Some(&value) = options.get(index) {
-                    let value = (index != 0).then(|| value.to_owned());
+                if let Some(value) = dialog.popup_options.get(index)
+                    && (index == 0 || dialog.filter_options(control)[1..].contains(&value.as_str()))
+                {
+                    let value = (index != 0).then(|| value.clone());
                     match control {
                         UsageControl::Provider => {
                             dialog.query.provider = value;
@@ -589,6 +610,9 @@ impl DashboardState {
                 }
             }
             _ => {}
+        }
+        if dialog.combo.open_id().is_none() {
+            dialog.popup_options.clear();
         }
         if reload {
             self.usage_request_generation = self.usage_request_generation.wrapping_add(1);
@@ -1401,12 +1425,16 @@ pub(crate) fn render(
         ),
     ]
     .map(|(control, label, x, width)| {
-        let options = dialog.filter_options(control);
+        let expanded = dialog.combo.is_open(control);
+        let options = if expanded {
+            dialog.popup_options.iter().map(String::as_str).collect()
+        } else {
+            dialog.filter_options(control)
+        };
         let value = dialog.filter_value(control);
         let selected = dialog
             .combo
             .selection(control, filter_index(&options, value));
-        let expanded = dialog.combo.is_open(control);
         form.declare(
             control,
             ControlKind::ComboBox {
