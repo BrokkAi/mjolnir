@@ -2059,7 +2059,7 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
     );
     // A discovered spot instance names its own request, so cancelling that ID
     // resolves the request even when request tags are missing or not visible.
-    let mut spot_request_id = record.spot_request_id.clone();
+    let mut progress = record.clone();
     if record.launch_uncertain
         && record.spot
         && !spot_request_resolved
@@ -2067,11 +2067,9 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
             .first()
             .and_then(|instance| instance["SpotInstanceRequestId"].as_str())
     {
-        let mut updated = record.clone();
-        updated.spot_request_id = Some(id.to_owned());
-        updated.spot_request_resolved = true;
-        updated.save(root)?;
-        spot_request_id = updated.spot_request_id;
+        progress.spot_request_id = Some(id.to_owned());
+        progress.spot_request_resolved = true;
+        progress.save(root)?;
         spot_request_resolved = true;
     }
     if record.launch_uncertain && record.spot && !spot_request_resolved {
@@ -2106,9 +2104,18 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
                 json!({"InstanceIds":[instance["InstanceId"]]}),
             )?;
         }
+        // Once termination is confirmed, a retry must not depend on EC2 still
+        // listing the terminated VM, so the launch is no longer uncertain.
+        if record.launch_uncertain {
+            progress.launch_uncertain = false;
+            progress.spot_request_resolved = spot_request_resolved;
+            progress.instance_id = instance["InstanceId"].as_str().map(str::to_owned);
+            progress.save(root)?;
+        }
     } else if let Some(id) = &record.instance_id {
         // A saved ID disappearing from tagged inventory does not authorize
         // deleting its key or config while an untagged VM might still run.
+        // A terminated VM cannot run, so it does not block cleanup.
         let response = cloud.ec2(
             "describe-instances",
             json!({"Filters":[{"Name":"instance-id","Values":[id]}]}),
@@ -2116,11 +2123,21 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
         ensure!(
             response["Reservations"]
                 .as_array()
-                .is_some_and(Vec::is_empty),
+                .is_some_and(|reservations| {
+                    reservations.iter().all(|reservation| {
+                        reservation["Instances"]
+                            .as_array()
+                            .is_some_and(|instances| {
+                                instances
+                                    .iter()
+                                    .all(|instance| instance["State"]["Name"] == "terminated")
+                            })
+                    })
+                }),
             "saved instance {id} exists without expected ownership tags; restore its tags before destroying it"
         );
     }
-    if let Some(request_id) = &spot_request_id
+    if let Some(request_id) = &progress.spot_request_id
         && let Err(error) = cloud.ec2(
             "cancel-spot-instance-requests",
             json!({"SpotInstanceRequestIds":[request_id]}),
@@ -2521,7 +2538,7 @@ elif op == 'describe-spot-instance-requests':
     response = {'SpotInstanceRequests':[json.loads((resources/'spot.json').read_text())] if (resources/'spot.json').exists() and not (root/'hide-spot').exists() else []}
 elif op == 'cancel-spot-instance-requests':
     assert request['SpotInstanceRequestIds'] == ['sir-test']
-    (resources/'spot.json').unlink()
+    (resources/'spot.json').unlink(missing_ok=True)
 elif op == 'describe-addresses':
     response={'Addresses':[json.loads((resources/'address.json').read_text())] if (resources/'address.json').exists() else []}
 elif op == 'disassociate-address':
@@ -2537,7 +2554,9 @@ elif op == 'describe-security-groups':
 elif op == 'describe-key-pairs':
     assert any(f['Name']=='tag:mj:operation' for f in request['Filters'])
     response = {'KeyPairs':[json.loads((resources/'key.json').read_text())] if (resources/'key.json').exists() else []}
-elif op == 'delete-security-group': (resources/'group.json').unlink()
+elif op == 'delete-security-group':
+    if (root/'fail-group-delete').exists(): sys.exit('An error occurred (DependencyViolation) when calling the DeleteSecurityGroup operation: in use')
+    (resources/'group.json').unlink()
 elif op == 'delete-key-pair': (resources/'key.json').unlink()
 elif op not in ('authorize-security-group-ingress','wait instance-running','wait instance-terminated'):
     sys.exit('unexpected AWS operation: '+op)
@@ -2946,6 +2965,21 @@ else:
             if mode == "instance" {
                 fs::write(bin.join("hide-tagged"), "").unwrap();
                 fs::remove_file(bin.join("hide-instances")).unwrap();
+                // Termination is confirmed before a later step fails, so the
+                // retry proceeds after EC2 stops listing the terminated VM.
+                fs::write(bin.join("fail-group-delete"), "").unwrap();
+                destroy(
+                    DestroyArgs {
+                        forget_uncertain: false,
+                        host: record.operation.clone(),
+                        aws: AwsArgs::default(),
+                    },
+                    &root,
+                )
+                .unwrap_err();
+                assert!(!records(&root).unwrap()[0].launch_uncertain);
+                fs::remove_file(bin.join("fail-group-delete")).unwrap();
+                fs::write(bin.join("hide-instances"), "").unwrap();
             } else if mode == "tags" {
                 fs::remove_file(bin.join("hide-spot")).unwrap();
                 destroy(
@@ -2975,6 +3009,7 @@ else:
             )
             .unwrap();
             if mode == "instance" {
+                fs::remove_file(bin.join("hide-instances")).unwrap();
                 fs::remove_file(bin.join("hide-spot")).unwrap();
                 assert!(!bin.join("spot.json").exists());
             }
