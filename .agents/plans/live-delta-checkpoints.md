@@ -36,7 +36,11 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) Transfer settled: mj's own sync engine with four sync types (AppendLog, CompressedAppendLog, WholeFile, SqlitePages), no rsync.
 - [x] (2026-12-03) Prototype B: Codex 0.170.0, Claude 2.1.326, DSH 0.2.2-rc.5, OpenCode 2.2.7, Antigravity 1.5.16 and Muse 1.4.25 all recall an established fact after a live copy and a fresh worker. Kimi (quota), Grok (no login) and mcode (not yet on master) are untested. Driver `tests/e2e/live_checkpoint_native_copy.py` and helper `mj-checkpoint/examples/live_native_copy.rs` kept on master (7f400f3a9, c87ca2bed); Prototype A's `live_ckpt_seed` test kept (5212ae00b).
 - [x] (2026-12-03) Milestone 1: live Git capture, `capture_live_workspace_snapshot(runner, checkout, pack_path, origin_override)` in `mj-checkpoint/src/snapshot.rs`; 4 `live_capture` and 55 `snapshot::` tests pass. An in-progress operation records HEAD and refs only (no tracked edits), with a notice; external worktrees and submodule commits are reported as omitted.
-- [ ] Milestone 2: session mirror (store table, compatible), sync through the session actor, transport, triggers.
+- [x] (2026-12-03) Milestone 2 on master (store slice 8ebb15cc0 through f41fb35dc).
+  - **Pieces:** store revision 172 (compatible); the worker sync engine for four sync types, with tail-window identity and file-backed SQLite staging; the materializer (`live/` appends, chunk hashes, SQLite base plus page patches); the shared mirror format and synchronous reader in `mj-checkpoint`; worker handlers on the bulk connection; the session-actor sync owner with coalescing; one sync-slot exclusion taken by restore and both destroy paths; owner-only mirror permissions.
+  - **Tests:** checkpoint 5, controller 1, core 1, daemon 2, server 1, session-runtime 10, worker 3, store 3, web unit 7, deterministic Playwright 29; clippy over all eight packages and `cargo fmt --check` pass.
+  - **Not yet done:** the 400 MiB measurement of wire bytes, daemon bytes written and wall time.
+  - **Follow-up, pre-existing:** stopped destroy runs synchronous controller work on an async worker thread.
 - [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
@@ -402,3 +406,5 @@ Revision note (2026-12-03, Codex goal): Codex goal state syncs as the existing p
 Revision note (2026-12-03, SQLite layers): SQLite mirrors are an immutable base plus page-patch layers with compaction, replacing copy-on-write copies (raised by the daemon slice).
 
 Revision note (2026-12-03, mirror paths): recorded the `native/` mirror prefix and corrected the launch record (a capture-time file honored by live capture, not synced).
+
+Revision note (2026-12-03, Milestone 2): recorded Milestone 2's landing and validation.
