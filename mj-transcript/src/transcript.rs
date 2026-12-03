@@ -15,7 +15,7 @@ const TOOL_SUMMARY_MAX_NESTING: usize = 16;
 /// Stands for a command whose name is an expansion, such as `$E cargo test`.
 const UNNAMED_COMMAND_SUMMARY: &str = "…";
 /// Parser-rule version stored with cached tool summaries.
-pub const TOOL_SUMMARY_VERSION: u8 = 13;
+pub const TOOL_SUMMARY_VERSION: u8 = 14;
 
 const ERROR_LINE_BYTES: usize = 256;
 const EDIT_SNIPPET_BYTES: usize = 512;
@@ -641,19 +641,31 @@ fn presentation_from_title(title: &str, tool_kind: ToolKind) -> ToolCallPresenta
 /// `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 /// `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
 /// `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-/// ` [in_progress]`, which is kept. For other Antigravity MCP calls titled
-/// `Run mcp_<...>`, the leading `Run ` is stripped. Any other title is left
-/// alone. Stored titles and the logic that matches on them keep the raw
-/// spelling.
+/// ` [in_progress]`, which is kept. For any other tool titled `Run <...>`,
+/// the leading `Run ` prefix is stripped. Stored titles and the logic that
+/// matches on them keep the raw spelling.
 pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = title.trim();
     let (stripped_run, rest) = match trimmed.strip_prefix("Run ") {
-        Some(after) if after.starts_with("mcp_") => (true, after),
-        _ => (false, trimmed),
+        Some(after) => {
+            let after = after.trim_start();
+            if !after.is_empty() && !after.starts_with('[') {
+                (true, after)
+            } else {
+                (false, trimmed)
+            }
+        }
+        None => (false, trimmed),
     };
     let (name, suffix) = match rest.split_once(' ') {
         Some((name, tail)) if tail.starts_with('[') => (name, &rest[name.len()..]),
-        Some(_) => return title.into(),
+        Some(_) => {
+            return if stripped_run {
+                rest.into()
+            } else {
+                title.into()
+            };
+        }
         None => (rest, ""),
     };
     let tool = name
@@ -2597,6 +2609,53 @@ mod tests {
             .kind(ToolKind::Execute)
             .raw_input(json!({"command": "cd && ("}));
         assert_eq!(tool_call_presentation(&malformed).summary, "Bash");
+    }
+
+    #[test]
+    fn tool_display_title_strips_run_prefix_for_all_tools() {
+        for (raw, expected) in [
+            ("Run update_steps", "update_steps"),
+            (
+                "Run update_steps [in_progress]",
+                "update_steps [in_progress]",
+            ),
+            ("Run manage_task", "manage_task"),
+            ("Run cargo test", "cargo test"),
+            ("Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"),
+            (
+                "Run mcp_mj-agents_spawn_worker [in_progress]",
+                "mj_spawn_worker [in_progress]",
+            ),
+            ("Run mcp_github_list_issues", "mcp_github_list_issues"),
+            ("Run", "Run"),
+            ("Run [in_progress]", "Run [in_progress]"),
+            ("Running: ls -la", "Running: ls -la"),
+        ] {
+            assert_eq!(tool_display_title(raw), expected, "title: {raw}");
+        }
+
+        let call = ToolCall::new("steps", "Run update_steps").kind(ToolKind::Other);
+        let presentation = tool_call_presentation(&call);
+        assert_eq!(presentation.summary, "update_steps");
+        assert_eq!(presentation.source.text(), "update_steps");
+
+        let stale = ToolCallPresentation {
+            summary: "Run".into(),
+            source: "Run update_steps".into(),
+            source_kind: ToolSummarySourceKind::Title,
+            tool_kind: ToolKind::Other,
+            summary_version: 13,
+            ..Default::default()
+        };
+        let repaired = materialized_tool_call_presentation(Some(&stale), &call);
+        assert_eq!(repaired.summary, "update_steps");
+        assert_eq!(repaired.source.text(), "update_steps");
+        assert_eq!(repaired.summary_version, TOOL_SUMMARY_VERSION);
+
+        let exec_call = ToolCall::new("exec", "Run cargo test").kind(ToolKind::Execute);
+        let exec_presentation = tool_call_presentation(&exec_call);
+        assert_eq!(exec_presentation.summary, "cargo test");
+        assert_eq!(exec_presentation.source.text(), "cargo test");
     }
 
     #[test]
