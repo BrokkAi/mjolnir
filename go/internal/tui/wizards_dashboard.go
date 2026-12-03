@@ -475,6 +475,9 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraft) DashboardAction {
 	targets := d.config.Get().Targets
 	targetTemplateID := wizard.TargetID(d)
+	if _, present := targets[targetTemplateID]; !present {
+		return d.keep(wizard)
+	}
 	switch id {
 	case WizardControlMountSource:
 		if wizard.Mounts().source.IsEmpty() {

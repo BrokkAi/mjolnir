@@ -2046,6 +2046,80 @@ func TestAProviderReplyAskedBeforeAConfigReloadNeverAdvancesThePage(t *testing.T
 	}
 }
 
+func TestATargetRemovedWhileTheReviewIsSkippedReturnsTheDraftToItsStepOrClosesIt(t *testing.T) {
+	launching := func(configuration core.Config) *DashboardState {
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		answerTargetChecks(dashboard, nil)
+		wizard := newWizard(dashboard)
+		// The review was skipped: creation is submitted by closing the
+		// wizard, so a draft in Launching has not been accepted yet.
+		wizard.step = WizardStepLaunching
+		wizard.remotePreflightInFlight = true
+		dashboard.invalidateSessionPreflight()
+		return dashboard
+	}
+
+	// One target of several goes: the draft returns to the target page
+	// showing the replacement, and the check that described the old target
+	// is cancelled.
+	dashboard := launching(standardLocalTargetsConfig())
+	chosen := newWizard(dashboard).target
+	generation := dashboard.SessionPreflightGeneration()
+	reloaded := *dashboard.config.Get()
+	reloaded.Targets = maps.Clone(reloaded.Targets)
+	delete(reloaded.Targets, chosen)
+	dashboard.SetConfig(reloaded)
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", wizard.step)
+	}
+	if wizard.target == chosen {
+		t.Fatalf("target %q is still chosen after its removal", chosen)
+	}
+	if wizard.remotePreflightInFlight {
+		t.Fatal("the check that described the old target is still running")
+	}
+	if dashboard.SessionPreflightGeneration() == generation {
+		t.Fatal("the running check was not invalidated")
+	}
+	if notice, ok := dashboard.Notice(); !ok || !strings.Contains(notice, chosen+" is no longer available") {
+		t.Fatalf("notice %q (%t)", notice, ok)
+	}
+	dashboard.TakePrerequisiteCheck()
+	drawn(dashboard, 140, 40)
+
+	// The last target goes: the wizard closes with the reason.
+	dashboard = launching(standardLocalTargetsConfig())
+	reloaded = *dashboard.config.Get()
+	reloaded.Targets = map[string]core.TargetTemplate{}
+	dashboard.SetConfig(reloaded)
+	if _, ok := dashboard.mode.(ModeDashboard); !ok {
+		t.Fatalf("mode %#v, want the dashboard", dashboard.mode)
+	}
+	if _, ok := dashboard.Notice(); !ok {
+		t.Fatal("the closed wizard gives no reason")
+	}
+	dashboard.TakePrerequisiteCheck()
+	drawn(dashboard, 140, 40)
+}
+
+func TestADraftWhoseTargetVanishedWithoutAReconcileNeverPanicsInLaunching(t *testing.T) {
+	// Nothing reconciled this draft, as when a submitted launch outlives its
+	// configuration: the screens that read the target must tolerate its
+	// absence.
+	dashboard := wzNewDashboard(standardLocalTargetsConfig(), core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	answerTargetChecks(dashboard, nil)
+	newWizard(dashboard).target = "removed"
+	for _, step := range []WizardStep{WizardStepLaunching, WizardStepReview, WizardStepProjectDirectory} {
+		newWizard(dashboard).step = step
+		drawn(dashboard, 140, 40)
+		dashboard.TakePrerequisiteCheck()
+		dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
+	}
+}
+
 func TestAProfileThatChangesProviderBetweenPagesIsRecheckedAgainstCurrentMembership(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")

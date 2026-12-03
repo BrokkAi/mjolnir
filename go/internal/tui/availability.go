@@ -324,7 +324,6 @@ func (d *DashboardState) reconcileNewWizard() {
 	}
 	wizard := mode.NewWizard
 	pending := wizard.profileSelectionRequest != nil
-	step := wizard.step
 	targetID := wizard.target
 	chosen := wizard.profile
 	var resolved *newWizardResolvedProfile
@@ -335,36 +334,66 @@ func (d *DashboardState) reconcileNewWizard() {
 	if pending {
 		d.invalidateSessionPreflight()
 	}
-	if step == WizardStepLaunching {
-		// The launch carries the choices it was submitted with.
-		return
-	}
 	var chosenID *string
 	if !chosen.AutoPrimary {
 		id := chosen.ID
 		chosenID = &id
 	}
+	// A draft in Launching has skipped its review and is waiting on the
+	// checks that precede creation. While the choices it holds are still
+	// configured, a check that now calls one unavailable is left to say so
+	// itself, as for any launch under way (#1370); only a choice the
+	// configuration no longer has is reseated.
+	launching := wizard.step == WizardStepLaunching
+	config := d.config.Get()
+	targetKeys := availabilityTargetKeys(config)
 	firstTarget, haveTarget := "", false
-	for _, id := range availabilityTargetKeys(d.config.Get()) {
+	for _, id := range targetKeys {
 		if d.targetOffered(id) {
 			firstTarget, haveTarget = id, true
 			break
 		}
 	}
+	if !haveTarget && launching && len(targetKeys) > 0 {
+		firstTarget, haveTarget = targetKeys[0], true
+	}
 	noProfiles := true
-	for range d.offeredProfiles() {
-		noProfiles = false
-		break
+	if launching {
+		for range config.EnabledProfiles() {
+			noProfiles = false
+			break
+		}
+	} else {
+		for range d.offeredProfiles() {
+			noProfiles = false
+			break
+		}
 	}
 	if !haveTarget || noProfiles {
 		d.closeWizardWithoutChoices(chosenID, targetID, noProfiles)
 		return
 	}
-	_, profileFound := d.newWizardProfileRow(chosen)
-	profileGone := !profileFound
+	var profileGone bool
+	switch {
+	case !launching:
+		_, profileFound := d.newWizardProfileRow(chosen)
+		profileGone = !profileFound
+	case chosen.AutoPrimary:
+		profileGone = !d.newWizardHasAutoPrimary()
+	default:
+		_, enabled := config.EnabledProfile(chosen.ID)
+		profileGone = !enabled
+	}
 	// A provider's pick must still belong to the provider it was made for.
-	resolvedStale := resolved != nil && newWizardProviderForProfile(d, resolved.id) != resolved.provider
-	targetGone := !d.targetOffered(targetID)
+	resolvedStale := !launching && resolved != nil &&
+		newWizardProviderForProfile(d, resolved.id) != resolved.provider
+	var targetGone bool
+	if launching {
+		_, present := config.Targets[targetID]
+		targetGone = !present
+	} else {
+		targetGone = !d.targetOffered(targetID)
+	}
 	var replacement *ProfileChoice
 	if profileGone {
 		if choice, ok := d.newWizardChoiceAt(0); ok {
@@ -389,7 +418,24 @@ func (d *DashboardState) reconcileNewWizard() {
 	if targetGone {
 		wizard.target = firstTarget
 	}
+	changed := profileGone || resolvedStale || targetGone
+	if changed {
+		// A new-session draft in Launching has only skipped its review:
+		// creation is submitted by closing the wizard, so no launch has been
+		// accepted yet. Any check still running described the old choices;
+		// its reply is refused by the generation bump below and the review
+		// asks again.
+		if wizard.step == WizardStepLaunching {
+			wizard.step = WizardStepReview
+		}
+		wizard.remoteRepositories = nil
+		wizard.remotePreflightInFlight = false
+		wizard.remotePreflightError = nil
+	}
 	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone)
+	if changed {
+		d.invalidateSessionPreflight()
+	}
 	if moved {
 		id := ""
 		if chosenID != nil {

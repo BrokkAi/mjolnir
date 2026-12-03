@@ -834,8 +834,8 @@ func wizardsContentRaw(content []any) []json.RawMessage {
 
 func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, view ReviewWizardView, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
-	target := config.Targets[view.targetID]
-	canAttach := core.OffersAttachedDirectories(target)
+	target, targetPresent := config.Targets[view.targetID]
+	canAttach := targetPresent && target != nil && core.OffersAttachedDirectories(target)
 	muted := chat.Muted()
 	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error)
@@ -856,7 +856,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.LineFrom(
 			chat.StyledSpan("Target: ", muted),
 			chat.StyledSpan(view.targetID, chat.Style{}.Foreground(chat.ThemePalette().Accent)),
-			chat.StyledSpan(fmt.Sprintf(" (%s)", targetLabel(target)), muted),
+			chat.StyledSpan(reviewTargetLabel(target), muted),
 		),
 		chat.LineFrom(
 			chat.StyledSpan("Compute: ", muted),
@@ -1713,4 +1713,13 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		&wizard.form,
 		surfaces,
 	)
+}
+
+// reviewTargetLabel is the review's " (label)" after the target id, empty
+// when the target left the configuration.
+func reviewTargetLabel(target core.TargetTemplate) string {
+	if target == nil {
+		return ""
+	}
+	return fmt.Sprintf(" (%s)", targetLabel(target))
 }

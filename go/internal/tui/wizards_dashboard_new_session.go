@@ -266,7 +266,12 @@ func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
 	targetTemplateID := wizard.target
-	if !core.IsBareProjectTarget(config.Targets[targetTemplateID]) {
+	target, present := config.Targets[targetTemplateID]
+	if !present {
+		d.mode = ModeNew{wizard}
+		return DashboardActionNone{}
+	}
+	if !core.IsBareProjectTarget(target) {
 		if wizard.remoteRepositories != nil && wizard.remotePreflightError == nil {
 			return d.createSessionAction(wizard)
 		}
@@ -403,7 +408,11 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		return nil, false
 	}
 	targetTemplateID := wizard.target
-	if core.IsBareProjectTarget(config.Targets[targetTemplateID]) {
+	target, present := config.Targets[targetTemplateID]
+	if !present {
+		return nil, false
+	}
+	if core.IsBareProjectTarget(target) {
 		if _, ok := wizard.selectedWorktreeOptions(); ok {
 			return nil, false
 		}
