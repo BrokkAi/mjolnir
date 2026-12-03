@@ -24,11 +24,23 @@ import (
 // directory say where the row was written, so a copy can tell it is not the
 // original.
 type StoreFenceRecord struct {
-	Destination   string
-	FencedAt      string
-	FencedHost    string
-	FencedDataDir string
-	Note          *string
+	Destination   string  `json:"destination"`
+	FencedAt      string  `json:"fenced_at"`
+	FencedHost    string  `json:"fenced_host"`
+	FencedDataDir string  `json:"fenced_data_dir"`
+	Note          *string `json:"note"`
+}
+
+// UnmarshalJSON decodes as serde's derive does: every field but the note is
+// required.
+func (r *StoreFenceRecord) UnmarshalJSON(data []byte) error {
+	type plain StoreFenceRecord
+	var decoded plain
+	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	*r = StoreFenceRecord(decoded)
+	return nil
 }
 
 // Refusal is the refusal a daemon or client at currentDataDir on this host

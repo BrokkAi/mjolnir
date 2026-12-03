@@ -229,14 +229,15 @@ func WorkerLaunchConfig(session *core.SessionRecord, profile *core.HarnessProfil
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
-	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource)
+	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource, nil)
 }
 
 // WorkerLaunchConfigWithCheckout is WorkerLaunchConfig for checkout, with
 // the AWS credential source already resolved (nil when the session receives
 // none). targetEnvironment is target.LaunchEnvironment(), resolved once by
-// the caller; this function takes ownership of it.
-func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+// the caller; this function takes ownership of it. pinnedMemoryKey is the
+// legacy project-memory key a host migration pinned; nil when none is.
+func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource, pinnedMemoryKey *string) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -390,7 +391,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree, pinnedMemoryKey)
 	if err != nil {
 		return fail(err)
 	}

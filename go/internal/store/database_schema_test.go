@@ -639,6 +639,34 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
 	}
 }
 
+func TestMemoryKeySidecarUpgrades163WithoutRaisingCompatibilityFloor(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "upgrade.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	stampSchemaVersion(t, path, 163)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 164, 163)
+	schemaTestMust(t, state.ensureSupportedBy(163))
+	schemaTestMust(t, pinSessionMemoryKeyWith(connection, "kept", "pinned"))
+	expectKey := func(want *string) {
+		t.Helper()
+		got, err := readPinnedMemoryKeyWith(connection, "kept")
+		schemaTestMust(t, err)
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Fatalf("pinned key %v, want %v", got, want)
+		}
+	}
+	pinned := "pinned"
+	expectKey(&pinned)
+	schemaTestExec(t, connection, "UPDATE sessions SET title='old writer' WHERE session_id='kept'")
+	expectKey(&pinned)
+	schemaTestExec(t, connection, "DELETE FROM sessions WHERE session_id='kept'")
+	expectKey(nil)
+}
+
 func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
@@ -1794,7 +1822,7 @@ func TestStoreFenceRefusesBeforeMigrationAndAnUnfencedStoreRaisesTheFloor(t *tes
 	unfenced := filepath.Join(directory, "unfenced", "mj.sqlite3")
 	for _, path := range []string{fenced, unfenced} {
 		schemaTestSaveSession(t, path, session("kept", "project"))
-		stampSchemaVersion(t, path, schemaVersion-1)
+		stampSchemaVersion(t, path, 161)
 	}
 	previous := schemaTestOpen(t, fenced)
 	schemaTestExec(t, previous, `CREATE TABLE store_fence (
@@ -1821,7 +1849,7 @@ func TestStoreFenceRefusesBeforeMigrationAndAnUnfencedStoreRaisesTheFloor(t *tes
 	var revision int64
 	schemaTestMust(t, raw.QueryRow("PRAGMA user_version").Scan(&revision))
 	schemaTestMust(t, raw.Close())
-	if revision != schemaVersion-1 {
+	if revision != 161 {
 		t.Fatalf("refused before migrating: revision %d", revision)
 	}
 	// Readers still open a fenced store.
@@ -1832,7 +1860,7 @@ func TestStoreFenceRefusesBeforeMigrationAndAnUnfencedStoreRaisesTheFloor(t *tes
 	upgraded := schemaTestWriter(t, unfenced)
 	state := schemaTestState(t, upgraded)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	if state.ensureSupportedBy(schemaVersion-1) == nil {
+	if state.ensureSupportedBy(161) == nil {
 		t.Fatal("the previous revision can still open the store")
 	}
 	if fence, err := readStoreFence(upgraded); err != nil || fence != nil {
@@ -2467,6 +2495,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 164 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_memory_keys;")
+	}
 	if version < 163 {
 		restoreV162Targets(t, connection)
 	}

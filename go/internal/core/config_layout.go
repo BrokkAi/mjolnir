@@ -186,6 +186,14 @@ var dataEntries = []layoutEntry{
 	{layoutLogs, MigrateActionCopyOptional},
 	{layoutDiagnostics, MigrateActionCopyOptional},
 	{layoutJevDecisions, MigrateActionCopyOptional},
+	// Legacy leftovers; current code no longer writes these diagnostics.
+	{"backups", MigrateActionCopyOptional},
+	{"moves", MigrateActionCopyOptional},
+	// Legacy caches and log, no longer written by current code.
+	{"git-brokers", MigrateActionSkip},
+	{"git-seeds", MigrateActionSkip},
+	{"update-check.json", MigrateActionSkip},
+	{"node.log", MigrateActionSkip},
 }
 
 // configEntries are the top-level configuration entries.
@@ -269,10 +277,14 @@ func ClassifyDataEntry(relative string) Classification {
 	case first == layoutSessions && strings.HasSuffix(second, layoutCheckpointArchiveSuffix):
 		return knownClassification(MigrateActionCopy)
 	case first == layoutSessions:
-		// `sessions/<session-id>/attachments`. Nothing else is written there.
+		// The tombstone prevents a late upload from recreating deleted
+		// attachments.
 		third, ok := layoutThirdName(relative)
-		if !ok || third == AttachmentDir {
+		switch {
+		case !ok || third == AttachmentDir || third == "attachments.deleted":
 			return knownClassification(MigrateActionCopy)
+		case third == "attachments.lock":
+			return knownClassification(MigrateActionSkip)
 		}
 		return Classification{Kind: ClassificationUnknown}
 	default:
