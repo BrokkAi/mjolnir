@@ -30,8 +30,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) User direction recorded: one common checkpoint mechanism, captured without quiescing, transferring deltas of our session log and the native log. The earlier commit-snapshot design is shelved on local branch `commit-snapshots` (22 commits).
 - [x] (2026-12-03) Reconnaissance: quiescence dependencies, checkpoint bytes and transfer options, crash recovery as the restore model, and whether relay state is a fold of streamed journal events. Reports are in `.mj/agents/` (untracked).
 - [x] (2026-12-03) User decisions: rsync for native files, unless every harness's latest version is append-only, in which case our own append-offset sync is acceptable (possibly after upgrading the Grok pin); sync at turn end, at mid-turn commits and at suspend.
-- [x] (2026-12-03) Per-harness native write patterns checked; not all append-only, so rsync. The host provides it, and mj image build and host bootstrap supply it (Decision Log).
-- [ ] Milestone 0, prototypes: a journal rebuilt from streamed events recovers a worker; per-harness tolerance of a live-copied native session.
+- [x] (2026-12-03) Per-harness native write patterns checked from source; not conclusive.
+- [ ] Measure per-harness change classes and bytes per turn (Prototype B) and decide between append-offset and rsync.
+- [ ] Milestone 0, prototypes: a journal rebuilt from streamed events recovers a worker; per-harness tolerance of a live-copied native session, plus change classes and bytes per turn.
 - [ ] Milestone 1: live Git capture.
 - [ ] Milestone 2: the session mirror, the worker's sync staging, host rsync transport and triggers.
 - [ ] Milestone 3: restore from the mirror as crash recovery (Resume and Move).
@@ -96,6 +97,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 
 - Decision: sync runs at the end of every turn, after every commit (usually mid-turn), and at suspend. The worker detects commits by checking the ref state after each completed tool call; that check is a cheap `git for-each-ref` plus HEAD read. Syncs for a session are serialized by one daemon-owned task with a rerun flag, so triggers that arrive during a sync coalesce into one follow-up.
   Rationale: user ruling ("turn end + commit + suspend; commits will usually be mid-turn"). Agents commit through tool calls, so a post-tool-call ref check catches commits without filesystem watching.
+  Date/Author: 2026-12-03, user and plan author.
+
+- Decision (2026-12-03, reopens the transfer choice; supersedes the two rsync decisions below until measured): the transfer method is provisional. The evidence for rsync was weaker than recorded: Grok's atomic replace comes from public source older than the current binary; mcode's per-turn replacement frequency is unmeasured; DSH truncates only on a failed write or a crash repair; SQLite stores need an online backup either way; Claude's and Codex's write patterns are unverified. rsync also reads every large file in full on both ends at each sync to compute block checksums. The default candidate is "ship what's appended": the worker sends bytes past the last synced offset after confirming that a hash of the previously synced prefix (or of its tail) is unchanged, and sends the whole file when the file was replaced (new inode), truncated or rewritten. This is correct for every observed pattern and reads only new bytes. rsync is chosen only if Prototype B's measurement shows large native files replaced or rewritten every turn.
+  Rationale: the user asked whether rsync's necessity was validated, and it was not.
   Date/Author: 2026-12-03, user and plan author.
 
 - Decision (supersedes the managed rsync binary): native files, the worker's relay snapshot and generated artifacts (SQLite backups, the Git delta) are transferred with rsync, and the host provides rsync. Each target uses its system rsync, and so does the daemon's host. mj supplies it where mj builds the environment:
@@ -303,3 +308,5 @@ Revision note (2026-12-03, keep lifetime): the keep prefix is also deleted on su
 Revision note (2026-12-03, mcode): recorded mcode's native storage and added the JSONL trim at restore.
 
 Revision note (2026-12-03, host rsync): rsync is host-provided, baked into mj-built images and installed by host bootstrap, at the user's direction; the managed-binary decision is superseded.
+
+Revision note (2026-12-03, transfer reopened): the user asked whether rsync was validated; it wasn't. The transfer choice is provisional, with append-offset plus whole-file fallback as the default candidate, pending Prototype B's measurement.
