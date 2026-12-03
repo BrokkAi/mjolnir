@@ -11464,6 +11464,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
                     state_digest,
                     subagent_queue_changed,
                     guardian_queue_changed: false,
+                    ..
                 },
         } => (latest_ordinal, state_digest, subagent_queue_changed),
         other => panic!("expected an observed change, got {other:?}"),

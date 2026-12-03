@@ -795,6 +795,7 @@ pub(crate) async fn wait_for_change(
                 state_digest: digest,
                 subagent_queue_changed,
                 guardian_queue_changed,
+                git_refs_changed: false,
             },
         };
         if changed {

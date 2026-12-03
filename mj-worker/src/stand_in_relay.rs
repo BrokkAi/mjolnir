@@ -977,6 +977,7 @@ fn subagent_connection_response(
                 state_digest: state_digest.clone().unwrap_or_default(),
                 subagent_queue_changed: !requests().is_empty() || !results().is_empty(),
                 guardian_queue_changed: false,
+                git_refs_changed: false,
             }
         }
         _ => return None,
@@ -1171,6 +1172,7 @@ pub fn serve_leased_relay() {
                                 state_digest: state_digest.clone().unwrap_or_default(),
                                 subagent_queue_changed: queue_changed,
                                 guardian_queue_changed,
+                                git_refs_changed: false,
                             },
                         },
                     },
