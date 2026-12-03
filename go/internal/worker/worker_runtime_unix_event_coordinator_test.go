@@ -35,7 +35,7 @@ func TestAStoppedEventCoordinatorRefusesNewReservations(t *testing.T) {
 	}
 	endpoint := &GuardianEndpoint{}
 	d, spec := guardianReservationDriver(t, endpoint, events)
-	task, abort := spawnEventCoordinator(setup, relay, newDispatchWakeChannel(), nil, nil)
+	task, abort := spawnEventCoordinator(setup, relay, newDispatchWakeChannel(), &taskMonitors{}, nil)
 
 	done := startGuardianReservationReview(d)
 	request := guardianWaitForRequest(t, endpoint)

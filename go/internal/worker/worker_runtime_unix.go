@@ -164,7 +164,7 @@ type harnessPreparationSetup struct {
 	config               core.WorkerLaunchConfig
 	relay                *RelayCell
 	restarting           bool
-	taskMonitorTargets   *core.Watch[taskMonitorGeneration]
+	taskMonitors         *taskMonitors
 	resumeSession        *string
 	nativeSessionHistory NativeSessionHistory
 	// capture is what a sub-agent's worker observes at the end of each turn.
@@ -646,7 +646,7 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // exists, and nothing after the publication can fail, so a Started worker
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
-func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, taskMonitorTargets *core.Watch[taskMonitorGeneration], capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
 		reviewer:  setup.reviewer,
@@ -678,13 +678,13 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 		defer commands.closeReceiver()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
-	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, taskMonitorTargets, capture)
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture)
 	return started, nil
 }
 
 // spawnEventCoordinator starts the relay coordinator on setup's runtime
 // events, outside any preparation's token, and returns its task and abort.
-func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, taskMonitorTargets *core.Watch[taskMonitorGeneration], capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
 	events := setup.eventsTx
 	task := core.Spawn(func() error {
@@ -693,7 +693,7 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, taskMonitorTargets, capture, newHarnessStartup())
+			setup.userShells, monitors, capture, newHarnessStartup())
 	})
 	return task, eventAbort
 }
@@ -1382,8 +1382,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
 	runtime.hasSubagentTools = hasSubagentRole
-	sharedCredentials := newSharedCredentials(config.Harness, credentials)
-	taskMonitorTargets := sharedCredentials.subscribeTaskMonitors()
+	monitors := newTaskMonitors(config.Harness, credentials)
+	sharedCredentials := newSharedCredentials(credentials)
 	clientContext, abortClients := context.WithCancel(context.Background())
 	clientTask := core.Spawn(func() error {
 		return acceptWorkerClients(clientContext, listener, guard, relay, dispatchWake, sharedCredentials, runtime, fatal)
@@ -1410,7 +1410,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		config:               config,
 		relay:                relay,
 		restarting:           restarting,
-		taskMonitorTargets:   taskMonitorTargets,
+		taskMonitors:         monitors,
 		resumeSession:        resumeSession,
 		nativeSessionHistory: nativeSessionHistory,
 		capture:              capture,
@@ -2766,7 +2766,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
-	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.taskMonitorTargets, setup.capture, core.CurrentRuntime(), status)
+	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
 		if preparedACP.subagentSocketGuard != nil {
 			preparedACP.subagentSocketGuard.Release()
@@ -2918,11 +2918,7 @@ func (f connectionFrame) disconnected() (bool, error) {
 
 // serveClientWithMemory serves one relay connection until it closes.
 func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *RelayCell, dispatchWake *dispatchWakeChannel, credentials credentialEndpointResult, runtime connectionRuntime, fatal chan<- error) error {
-	harness := core.HarnessKindCodex
-	if credentials.err == nil {
-		harness = credentials.endpoint.Harness
-	}
-	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(harness, credentials), runtime, fatal)
+	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
 }
 
 // serveClientWithSharedCredentials serves one relay connection with the
@@ -3524,8 +3520,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			var response core.RelayResponseEnvelope
 			var err error
 			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
-				antigravityHome := credentials.antigravityHome()
-				response, err = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
+				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
 			}
@@ -3813,61 +3808,29 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 	}
 }
 
-// taskMonitorTargetKind is which native task monitor a harness has.
-type taskMonitorTargetKind int
-
-const (
-	taskMonitorTargetNone taskMonitorTargetKind = iota
-	taskMonitorTargetKimi
-	taskMonitorTargetAntigravity
-)
-
-// taskMonitorTarget is the native task monitor the live harness needs, and
-// the home it reads (Rust: TaskMonitorTarget).
-type taskMonitorTarget struct {
-	kind taskMonitorTargetKind
-	// home is the harness home; unused for taskMonitorTargetNone.
-	home kimiHome
+// HarnessReloadTransition is the harness state an in-place restart installs.
+// The coordinator applies it at the restart's HarnessRestarting, after the
+// old harness's state is retired and before the replacement bridge starts.
+type HarnessReloadTransition struct {
+	harness                      core.HarnessKind
+	claudeLoginPath              *string
+	boundaryMailboxHookAvailable bool
+	mailboxDeliveryMode          *core.MailboxDeliveryMode
+	credentials                  credentialEndpointResult
+	sharedCredentials            *sharedCredentials
 }
 
-func taskMonitorTargetFromHarness(harness core.HarnessKind, credentials credentialEndpointResult) taskMonitorTarget {
-	home := kimiHome{path: credentials.endpoint.Home, err: credentials.err}
-	if credentials.err != nil {
-		home.path = ""
-	}
-	switch harness {
-	case core.HarnessKindKimi:
-		return taskMonitorTarget{kind: taskMonitorTargetKimi, home: home}
-	case core.HarnessKindAntigravity:
-		return taskMonitorTarget{kind: taskMonitorTargetAntigravity, home: home}
-	}
-	return taskMonitorTarget{kind: taskMonitorTargetNone}
-}
-
-// taskMonitorGeneration is the versioned value of the task monitor watch:
-// each set publishes the next generation.
-type taskMonitorGeneration struct {
-	generation uint64
-	target     taskMonitorTarget
-}
-
-// sharedCredentials is the worker-wide credentials and monitor target shared
-// across proxy connections. Credential requests hold a read guard through
-// their filesystem operation. An in-place move drains those requests before
+// sharedCredentials is the worker-wide credential endpoint shared across
+// proxy connections. Credential requests hold a read guard through their
+// filesystem operation. An in-place move drains those requests before
 // swapping the endpoint.
 type sharedCredentials struct {
 	mu    sync.RWMutex
 	value credentialEndpointResult
-	// monitorTargets is the task monitor the live harness needs, which the
-	// relay coordinator follows.
-	monitorTargets *core.Watch[taskMonitorGeneration]
 }
 
-func newSharedCredentials(harness core.HarnessKind, initial credentialEndpointResult) *sharedCredentials {
-	return &sharedCredentials{
-		value:          initial,
-		monitorTargets: core.NewWatch(taskMonitorGeneration{target: taskMonitorTargetFromHarness(harness, initial)}),
-	}
+func newSharedCredentials(initial credentialEndpointResult) *sharedCredentials {
+	return &sharedCredentials{value: initial}
 }
 
 // read takes the read guard; call release when the request is done with the
@@ -3883,33 +3846,10 @@ func (c *sharedCredentials) drain() {
 	c.mu.Unlock()
 }
 
-// set swaps the endpoint and, under the same write guard, publishes the
-// next generation of the task monitor target.
-func (c *sharedCredentials) set(harness core.HarnessKind, updated credentialEndpointResult) {
-	target := taskMonitorTargetFromHarness(harness, updated)
+func (c *sharedCredentials) set(updated credentialEndpointResult) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.value = updated
-	// Setters are serialized by the write guard, so the generation read
-	// here is the one this send replaces.
-	generation := c.monitorTargets.Borrow().generation
-	c.monitorTargets.SendReplace(taskMonitorGeneration{generation: generation + 1, target: target})
-}
-
-// antigravityHome is the live Antigravity home an Antigravity Stop samples;
-// nil when the live harness is not Antigravity or has no endpoint.
-func (c *sharedCredentials) antigravityHome() *string {
-	value, release := c.read()
-	defer release()
-	if value.err != nil || value.endpoint.Harness != core.HarnessKindAntigravity {
-		return nil
-	}
-	home := value.endpoint.Home
-	return &home
-}
-
-func (c *sharedCredentials) subscribeTaskMonitors() *core.Watch[taskMonitorGeneration] {
-	return c.monitorTargets
+	c.mu.Unlock()
 }
 
 func (c *sharedCredentials) snapshot() credentialEndpointResult {
@@ -4021,10 +3961,16 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness
-	var updatedClaudeLoginPath *string
+	transition := &HarnessReloadTransition{
+		harness:                      updatedHarness,
+		boundaryMailboxHookAvailable: boundaryMailboxHookAvailable,
+		mailboxDeliveryMode:          updatedMailboxDeliveryMode,
+		credentials:                  updatedCredentials,
+		sharedCredentials:            credentials,
+	}
 	if updatedHarness == core.HarnessKindClaude {
 		if path, ok := core.ClaudeOauthLoginPath(launchConfig.Environment); ok {
-			updatedClaudeLoginPath = &path
+			transition.claudeLoginPath = &path
 		}
 	}
 	writer.gate.setStep("reload harness", time.Now())
@@ -4035,6 +3981,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		AdditionalDirectories: additionalDirectories,
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: prepared.Spec},
 		Leases:                prepared,
+		OnRestart:             transition,
 		Resolved:              resolved,
 	}
 	if err := commands.send(ctx, reload); err != nil {
@@ -4054,24 +4001,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	if resolution != nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState, resolution.Error()))
 	}
-	// The replacement bridge is now live under the updated launch config.
-	// Publish its relay policies before waking the new task monitor through
-	// the credential endpoint update.
 	guard = relay.Lock()
-	guard.SetTurnVerdictHarness(updatedHarness)
-	guard.authenticationLoginPath = updatedClaudeLoginPath
-	guard.SetSteeringDeliveryMode(updatedHarness, boundaryMailboxHookAvailable)
-	guard.updateMailboxDeliveryMode(updatedMailboxDeliveryMode)
-	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(updatedHarness))
-	guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(updatedHarness))
-	if err := guard.retireHarnessProcessState(); err != nil {
-		guard.Unlock()
-		return answer(compactionError(core.RelayErrorCodeInternal,
-			fmt.Sprintf("retire previous harness state after in-place restart: %v", err)))
-	}
 	loginIdentity := guard.loginIdentity
 	guard.Unlock()
-	credentials.set(updatedHarness, updatedCredentials)
 	if updatedEndpointErr == nil {
 		if err := observeInitialLogin(ctx, &updatedEndpoint, loginIdentity); err != nil {
 			if ctx.Err() != nil {
