@@ -4511,7 +4511,7 @@ fn golden_rich_transcript_tool_presentation() {
     );
 
     let mut chat = ChatState::new(&snapshot(), &[]);
-    let command = "mj ec2 create --help";
+    let command = "mj ec2 create --help\r\nprintf '%s\\n' '**done**'";
     chat.apply_session_update(
         1,
         &serde_json::json!({
@@ -4527,7 +4527,7 @@ fn golden_rich_transcript_tool_presentation() {
     click_rendered_text(&mut chat, &rows, "mj ec2");
     append_transcript_golden_state(
         &mut output,
-        "expanded command title appears once",
+        "expanded multiline command title appears once",
         80,
         24,
         &crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 80, 24)),

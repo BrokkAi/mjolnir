@@ -927,9 +927,12 @@ pub(super) fn entry_logical_lines(
             .as_ref()
             .and_then(Value::as_object)
             .and_then(|fields| {
-                let key = ["command", "CommandLine"]
-                    .into_iter()
-                    .find(|key| fields.get(*key).and_then(Value::as_str) == Some(title.as_ref()))?;
+                let key = ["command", "CommandLine"].into_iter().find(|key| {
+                    fields
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| sanitize_terminal_text(command) == title.as_ref())
+                })?;
                 Some((fields, key))
             });
         let title = if entry.leading_omitted {
