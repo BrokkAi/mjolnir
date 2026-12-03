@@ -19,7 +19,7 @@ use crate::worker_launch::ReviewMcpServer;
 pub const RESERVED_MCP_SERVER_NAMES: [&str; 4] = [
     crate::subagent::SUBAGENT_MCP_SERVER,
     crate::subagent::REVIEW_MCP_SERVER,
-    crate::claude_mcp::CLAUDE_MCP_SERVER,
+    crate::util_mcp::UTIL_MCP_SERVER,
     crate::worker_launch::MEMORY_MCP_SERVER,
 ];
 

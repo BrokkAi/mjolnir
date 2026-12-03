@@ -502,6 +502,7 @@ fn cache_test_launch(
         parked_move: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         orchestrator: false,
         orchestrators_enabled: false,

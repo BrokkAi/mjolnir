@@ -70,7 +70,7 @@ impl HarnessStartup {
 
 #[derive(Default)]
 pub(super) struct TaskMonitors {
-    pub(super) claude_mcp: Option<super::super::claude_mcp::ClaudeMcpController>,
+    pub(super) util_mcp: Option<super::super::util_mcp::UtilMcpController>,
     pub(super) project_memory: ProjectMemoryEndpoint,
     kimi: Option<KimiTaskMonitor>,
     antigravity: Option<AntigravityTaskMonitor>,
@@ -91,13 +91,13 @@ impl TaskMonitors {
             HarnessKind::Kimi => Self {
                 kimi: Some(KimiTaskMonitor::new(home())),
                 antigravity: None,
-                claude_mcp: None,
+                util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
             },
             HarnessKind::Antigravity => Self {
                 kimi: None,
                 antigravity: Some(AntigravityTaskMonitor::new(home())),
-                claude_mcp: None,
+                util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
             },
             _ => Self::default(),
@@ -1140,6 +1140,7 @@ pub(super) async fn apply_harness_reload_transition(
     let runtime = if let Some(action) = transition.commit.take() {
         let CommittedReloadAction {
             root,
+            subagents,
             capabilities,
             mut pending,
             git_setup,
@@ -1222,18 +1223,30 @@ pub(super) async fn apply_harness_reload_transition(
             capabilities.subagent_role,
             registered,
         );
-        let claude_mcp_active = task_monitors
-            .claude_mcp
+        let util_mcp_active = task_monitors
+            .util_mcp
             .as_ref()
-            .map(|controller| controller.reconcile(launch_config.harness, environment.clone()))
+            .map(|controller| {
+                controller.reconcile(
+                    launch_config.harness,
+                    environment.clone(),
+                    launch_config.github_subscribe,
+                    subagents.clone(),
+                )
+            })
             .transpose()?
             .unwrap_or(false);
         Some(AppliedReloadRuntime {
             committed: staged,
             environment,
             subagent_mcp_socket: socket,
-            claude_mcp_socket: if claude_mcp_active {
-                crate::acp::launch_claude_mcp_socket(&root, launch_config.harness, registered)
+            util_mcp_socket: if util_mcp_active {
+                crate::acp::launch_util_mcp_socket(
+                    &root,
+                    launch_config.harness,
+                    launch_config.github_subscribe,
+                    registered,
+                )
             } else {
                 None
             },
@@ -1272,10 +1285,10 @@ pub(super) async fn apply_harness_reload_transition(
     } else {
         login_identity.observe_file(None);
     }
-    let claude_mcp = task_monitors.claude_mcp.take();
+    let util_mcp = task_monitors.util_mcp.take();
     let project_memory = task_monitors.project_memory.clone();
     *task_monitors = TaskMonitors::new(harness, &credentials);
-    task_monitors.claude_mcp = claude_mcp;
+    task_monitors.util_mcp = util_mcp;
     task_monitors.project_memory = project_memory;
     Ok(runtime)
 }

@@ -81,7 +81,8 @@ const CLAUDE_MAILBOX_HOOK_MARKER: &str = "MJOLNIR_MAILBOX_HOOK=1 ";
 /// person's own, so it is never edited: a delegating parent or a child cannot
 /// start without its tools there, while a message-only session starts without
 /// `send_message`. Returns whether the role servers were registered.
-pub(super) fn configure_claude_subagent_mcp(
+#[allow(clippy::too_many_arguments)] // The staged profile mirrors launch policy.
+pub(super) fn configure_claude_subagent_mcp_with_github(
     root: &Path,
     session_id: &str,
     home: &Path,
@@ -89,6 +90,7 @@ pub(super) fn configure_claude_subagent_mcp(
     capabilities: (bool, bool),
     subtle_subagents: bool,
     review_tools: bool,
+    github_subscribe: bool,
 ) -> Result<bool> {
     use mj_core::subagent::{
         REVIEW_MCP_SERVER, REVIEW_MCP_TOOLS, SUBAGENT_MCP_SERVER, SubagentMcpRole,
@@ -123,7 +125,7 @@ pub(super) fn configure_claude_subagent_mcp(
     }
 
     edit_profile_json(&config_path, "staged Claude configuration", |config| {
-        if role.is_none() && !config.contains_key("mcpServers") {
+        if role.is_none() && !github_subscribe && !config.contains_key("mcpServers") {
             return Ok(());
         }
         let servers = config
@@ -136,7 +138,11 @@ pub(super) fn configure_claude_subagent_mcp(
                     config_path.display()
                 )
             })?;
-        servers.remove(mj_core::claude_mcp::CLAUDE_MCP_SERVER);
+        servers.remove(mj_core::util_mcp::UTIL_MCP_SERVER);
+        servers.remove(mj_core::util_mcp::LEGACY_CLAUDE_MCP_SERVER);
+        if github_subscribe {
+            servers.insert(mj_core::util_mcp::UTIL_MCP_SERVER.into(), serde_json::json!({"type":"stdio", "command":root.join("hel"), "args":mj_core::util_mcp::UtilMcpCapabilities::server_args(&root.join(super::util_mcp::UTIL_MCP_SOCKET), mj_core::config::HarnessKind::Claude, true)}));
+        }
         let Some(role) = role else {
             servers.remove(SUBAGENT_MCP_SERVER);
             servers.remove(REVIEW_MCP_SERVER);
@@ -188,9 +194,9 @@ pub(super) fn configure_claude_subagent_mcp(
         Ok(())
     })?;
 
-    let Some(role) = role else {
+    if role.is_none() && !github_subscribe && !settings_path.exists() {
         return Ok(false);
-    };
+    }
     // In any mode but Auto, Claude would otherwise ask a person before a
     // child's mandatory `handback` or a parent's `spawn` (R11-1).
     edit_profile_json(&settings_path, "staged Claude settings", |settings| {
@@ -213,12 +219,13 @@ pub(super) fn configure_claude_subagent_mcp(
                     settings_path.display()
                 )
             })?;
+        allow.retain(|rule| rule.as_str() != Some("mcp__mj-util__gh_subscribe"));
         let (oracle, orchestrators_enabled) = capabilities;
         let agents = role
-            .tool_names(oracle, orchestrators_enabled)
             .into_iter()
+            .flat_map(|role| role.tool_names(oracle, orchestrators_enabled))
             .map(|tool| format!("mcp__{SUBAGENT_MCP_SERVER}__{tool}"));
-        let review = review_tools
+        let review = (review_tools && role.is_some())
             .then(|| {
                 REVIEW_MCP_TOOLS
                     .iter()
@@ -226,7 +233,8 @@ pub(super) fn configure_claude_subagent_mcp(
             })
             .into_iter()
             .flatten();
-        for rule in agents.chain(review) {
+        let utility = github_subscribe.then_some("mcp__mj-util__gh_subscribe".to_owned());
+        for rule in agents.chain(review).chain(utility) {
             let rule = serde_json::Value::from(rule);
             if !allow.contains(&rule) {
                 allow.push(rule);
@@ -234,7 +242,29 @@ pub(super) fn configure_claude_subagent_mcp(
         }
         Ok(())
     })?;
-    Ok(true)
+    Ok(role.is_some() || github_subscribe)
+}
+
+#[cfg(test)]
+fn configure_claude_subagent_mcp(
+    root: &Path,
+    session_id: &str,
+    home: &Path,
+    role: Option<mj_core::subagent::SubagentMcpRole>,
+    capabilities: (bool, bool),
+    subtle_subagents: bool,
+    review_tools: bool,
+) -> Result<bool> {
+    configure_claude_subagent_mcp_with_github(
+        root,
+        session_id,
+        home,
+        role,
+        capabilities,
+        subtle_subagents,
+        review_tools,
+        false,
+    )
 }
 
 /// DSH composes every profile over a home-level `cordis.patch.yml`, the
@@ -266,12 +296,24 @@ pub(super) fn configure_dsh_native_subagents(
 }
 
 /// Kimi binds stdio servers to a runtime through its private MCP profile.
-pub(super) fn configure_kimi_subagent_mcp(
+#[cfg(test)]
+fn configure_kimi_subagent_mcp(
     root: &Path,
     session_id: &str,
     home: &Path,
     role: Option<mj_core::subagent::SubagentMcpRole>,
     review_tools: bool,
+) -> Result<()> {
+    configure_kimi_subagent_mcp_with_github(root, session_id, home, role, review_tools, false)
+}
+
+pub(super) fn configure_kimi_subagent_mcp_with_github(
+    root: &Path,
+    session_id: &str,
+    home: &Path,
+    role: Option<mj_core::subagent::SubagentMcpRole>,
+    review_tools: bool,
+    github_subscribe: bool,
 ) -> Result<()> {
     use mj_core::subagent::{REVIEW_MCP_SERVER, SUBAGENT_MCP_SERVER};
     let path = home.join("mcp.json");
@@ -295,7 +337,8 @@ pub(super) fn configure_kimi_subagent_mcp(
             .or_insert_with(|| serde_json::json!({}))
             .as_object_mut()
             .context("Kimi mcpServers must be an object")?;
-        servers.insert(mj_core::claude_mcp::CLAUDE_MCP_SERVER.into(), serde_json::json!({"transport":"stdio", "command":command, "args":mj_core::claude_mcp::ClaudeMcpCapabilities::server_args(&root.join(super::claude_mcp::CLAUDE_MCP_SOCKET), mj_core::config::HarnessKind::Kimi), "runtime_id":"local"}));
+        servers.remove(mj_core::util_mcp::LEGACY_CLAUDE_MCP_SERVER);
+        servers.insert(mj_core::util_mcp::UTIL_MCP_SERVER.into(), serde_json::json!({"transport":"stdio", "command":command, "args":mj_core::util_mcp::UtilMcpCapabilities::server_args(&root.join(super::util_mcp::UTIL_MCP_SOCKET), mj_core::config::HarnessKind::Kimi, github_subscribe), "runtime_id":"local"}));
         let Some(role) = role else {
             servers.remove(SUBAGENT_MCP_SERVER);
             servers.remove(REVIEW_MCP_SERVER);
@@ -776,7 +819,7 @@ pub(super) fn configure_codex_mcp(
     policy: mj_core::config::ExecutionPolicy,
 ) -> Result<bool> {
     configure_codex_mcp_profile(
-        root, "", home, role, policy, true, false, false, false, None,
+        root, "", home, role, policy, true, false, false, false, false, None,
     )
 }
 
@@ -790,7 +833,8 @@ fn configure_codex_mcp_profile(
     subtle_subagents: bool,
     review_tools: bool,
     managed_subagent: bool,
-    claude_mcp: bool,
+    util_mcp: bool,
+    github_subscribe: bool,
     sandbox: Option<&super::git_sandbox::HarnessSandbox>,
 ) -> Result<bool> {
     if !private_staged_home(root, session_id, home) {
@@ -813,7 +857,8 @@ fn configure_codex_mcp_profile(
         policy,
         subtle_subagents,
         review_tools,
-        claude_mcp,
+        util_mcp,
+        github_subscribe,
     )?;
     let changed =
         (managed_subagent && disable_codex_subagent_features(&mut config, &path)?) || changed;
@@ -880,10 +925,11 @@ fn configure_codex_mcp_servers(
     policy: mj_core::config::ExecutionPolicy,
     subtle_subagents: bool,
     review_tools: bool,
-    claude_mcp: bool,
+    util_mcp: bool,
+    github_subscribe: bool,
 ) -> Result<bool> {
     let name = mj_core::subagent::SUBAGENT_MCP_SERVER;
-    if role.is_none() && !claude_mcp && !config.contains_key("mcp_servers") {
+    if role.is_none() && !util_mcp && !config.contains_key("mcp_servers") {
         return Ok(false);
     }
     let servers = config
@@ -892,17 +938,18 @@ fn configure_codex_mcp_servers(
         .as_table_mut()
         .with_context(|| format!("mcp_servers in {} must be a table", path.display()))?;
     let before = servers.clone();
-    if claude_mcp {
-        let mut server = serde_json::json!({"command":std::env::current_exe()?, "args":mj_core::claude_mcp::ClaudeMcpCapabilities::server_args(&root.join(super::claude_mcp::CLAUDE_MCP_SOCKET), mj_core::config::HarnessKind::Codex)});
+    servers.remove(mj_core::util_mcp::LEGACY_CLAUDE_MCP_SERVER);
+    if util_mcp {
+        let mut server = serde_json::json!({"command":std::env::current_exe()?, "args":mj_core::util_mcp::UtilMcpCapabilities::server_args(&root.join(super::util_mcp::UTIL_MCP_SOCKET), mj_core::config::HarnessKind::Codex, github_subscribe)});
         if policy == mj_core::config::ExecutionPolicy::ConfiguredApprovals {
             server["default_tools_approval_mode"] = serde_json::json!("approve");
         }
         servers.insert(
-            mj_core::claude_mcp::CLAUDE_MCP_SERVER.into(),
+            mj_core::util_mcp::UTIL_MCP_SERVER.into(),
             toml::Value::try_from(server)?,
         );
     } else {
-        servers.remove(mj_core::claude_mcp::CLAUDE_MCP_SERVER);
+        servers.remove(mj_core::util_mcp::UTIL_MCP_SERVER);
     }
     if let Some(role) = role {
         let worker = std::env::current_exe().context("locate worker for Codex delegation")?;
@@ -999,6 +1046,7 @@ pub(super) fn configure_codex_profile(
     review_tools: bool,
     managed_subagent: bool,
     sandbox: &super::git_sandbox::HarnessSandbox,
+    github_subscribe: bool,
 ) -> Result<bool> {
     configure_codex_mailbox_hook(root, environment)?;
     configure_codex_mcp_profile(
@@ -1010,10 +1058,9 @@ pub(super) fn configure_codex_profile(
         subtle_subagents,
         review_tools,
         managed_subagent,
-        !mj_core::claude_mcp::ClaudeMcpCapabilities::for_harness(
-            mj_core::config::HarnessKind::Codex,
-        )
-        .is_empty(),
+        !mj_core::util_mcp::UtilMcpCapabilities::for_harness(mj_core::config::HarnessKind::Codex)
+            .is_empty(),
+        github_subscribe,
         Some(sandbox),
     )
 }
@@ -1616,6 +1663,29 @@ pub struct SubagentEndpoint {
 }
 
 impl SubagentEndpoint {
+    pub(super) async fn execute(
+        &self,
+        action: mj_core::subagent::SubagentToolAction,
+    ) -> Result<SubagentToolResult> {
+        let request = SubagentToolRequest {
+            request_id: mj_core::state::new_session_id()?,
+            created_at_ms: mj_core::clock::epoch_millis(),
+            originating_command_id: None,
+            action,
+        };
+        let request_id = request.request_id.clone();
+        let reply = execute_request(request, self).await?;
+        if reply.acknowledgment_required
+            && let Err(error) = self.acknowledge_replies(&[request_id], true)
+        {
+            tracing::warn!(%error, "could not acknowledge utility reply; its body remains durable");
+        }
+        let result = reply
+            .result
+            .context("subscription request did not complete")?;
+        Ok(result)
+    }
+
     /// Attach the shared daemon-presence state in a test that drives the
     /// socket directly. Production passes it through [`serve`].
     #[cfg(test)]
@@ -3403,8 +3473,42 @@ impl Drop for LiveWaiter {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn subscribe_endpoint_shares_queue_completion_and_acknowledgement() {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = SubagentEndpoint::open(root.path()).unwrap();
+        let mut updates = endpoint.generations();
+        let caller = endpoint.clone();
+        let pending = mj_core::runtime::spawn(async move {
+            caller
+                .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "#42".into(),
+                })
+                .await
+        });
+        updates.changed().await.unwrap();
+        let requests = endpoint.snapshot().0;
+        assert_eq!(requests.len(), 1);
+        assert!(
+            matches!(&requests[0].action, mj_core::subagent::SubagentToolAction::SubscribeGithub { target } if target == "#42")
+        );
+        let request_id = requests[0].request_id.clone();
+        endpoint
+            .claim_requests(std::slice::from_ref(&request_id))
+            .unwrap();
+        endpoint
+            .complete(SubagentToolResult {
+                request_id,
+                completed_at_ms: mj_core::clock::epoch_millis(),
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        assert_eq!(pending.await.unwrap().unwrap().message, "{}");
+    }
+
     #[test]
-    fn configure_codex_claude_mcp_independent_registration() {
+    fn configure_codex_util_mcp_independent_registration() {
         use mj_core::{config::ExecutionPolicy, subagent::SubagentMcpRole};
         let root = tempfile::tempdir().unwrap();
         let mut config = toml::Table::new();
@@ -3418,9 +3522,10 @@ mod tests {
                 true,
                 true,
                 true,
+                false,
             )
             .unwrap();
-            let server = &config["mcp_servers"]["mj-claude"];
+            let server = &config["mcp_servers"]["mj-util"];
             assert_eq!(
                 server["default_tools_approval_mode"].as_str(),
                 Some("approve")
@@ -3428,11 +3533,12 @@ mod tests {
             assert!(server.get("omit_tools_from").is_none());
             assert_eq!(
                 server["args"].clone().try_into::<Vec<String>>().unwrap(),
-                mj_core::claude_mcp::ClaudeMcpCapabilities::server_args(
+                mj_core::util_mcp::UtilMcpCapabilities::server_args(
                     &root
                         .path()
-                        .join(crate::worker_runtime::claude_mcp::CLAUDE_MCP_SOCKET),
-                    mj_core::config::HarnessKind::Codex
+                        .join(crate::worker_runtime::util_mcp::UTIL_MCP_SOCKET),
+                    mj_core::config::HarnessKind::Codex,
+                    false
                 )
             );
         }
@@ -3445,13 +3551,14 @@ mod tests {
             true,
             true,
             false,
+            false,
         )
         .unwrap();
-        assert!(config["mcp_servers"].get("mj-claude").is_none());
+        assert!(config["mcp_servers"].get("mj-util").is_none());
     }
 
     #[test]
-    fn configure_kimi_claude_mcp_independent_registration() {
+    fn configure_kimi_util_mcp_independent_registration() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("profile");
         std::fs::create_dir(&home).unwrap();
@@ -3459,8 +3566,8 @@ mod tests {
             configure_kimi_subagent_mcp(root.path(), "session", &home, role, true).unwrap();
             let config: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(home.join("mcp.json")).unwrap()).unwrap();
-            assert_eq!(config["mcpServers"]["mj-claude"]["transport"], "stdio");
-            assert_eq!(config["mcpServers"]["mj-claude"]["runtime_id"], "local");
+            assert_eq!(config["mcpServers"]["mj-util"]["transport"], "stdio");
+            assert_eq!(config["mcpServers"]["mj-util"]["runtime_id"], "local");
             assert_eq!(
                 config["mcpServers"].get("mj-agents").is_some(),
                 role.is_some()
@@ -3470,6 +3577,69 @@ mod tests {
                 role.is_some()
             );
         }
+    }
+
+    #[test]
+    fn subscribe_profiles_remove_legacy_registration_and_pass_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("profile");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(
+            home.join("mcp.json"),
+            r#"{"mcpServers":{"mj-claude":{"command":"old"}}}"#,
+        )
+        .unwrap();
+        configure_kimi_subagent_mcp_with_github(root.path(), "session", &home, None, false, true)
+            .unwrap();
+        let kimi: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(home.join("mcp.json")).unwrap()).unwrap();
+        assert!(kimi["mcpServers"].get("mj-claude").is_none());
+        assert!(
+            kimi["mcpServers"]["mj-util"]["args"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("--github-subscribe"))
+        );
+        let mut config: toml::Table =
+            toml::from_str("[mcp_servers.mj-claude]\ncommand = 'old'\n").unwrap();
+        configure_codex_mcp_servers(
+            &mut config,
+            &home.join("config.toml"),
+            root.path(),
+            None,
+            mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+            true,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(config["mcp_servers"].get("mj-claude").is_none());
+        assert!(
+            config["mcp_servers"]["mj-util"]["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg.as_str() == Some("--github-subscribe"))
+        );
+        config["mcp_servers"]
+            .as_table_mut()
+            .unwrap()
+            .insert("mj-claude".into(), toml::Value::Table(toml::Table::new()));
+        configure_codex_mcp_servers(
+            &mut config,
+            &home.join("config.toml"),
+            root.path(),
+            None,
+            mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+            true,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(config["mcp_servers"].get("mj-claude").is_none());
+        assert!(config["mcp_servers"].get("mj-util").is_none());
     }
 
     // Hard-won: #1473: OpenCode must retain each message before acknowledging the relay lease.
@@ -4674,6 +4844,7 @@ enabled = false
                             false,
                             true,
                             false,
+                            false,
                             None,
                         )
                         .unwrap()
@@ -4779,6 +4950,7 @@ enabled = false
                         false,
                         false,
                         false,
+                        false,
                         None,
                     )
                     .unwrap()
@@ -4793,6 +4965,7 @@ enabled = false
                 None,
                 ExecutionPolicy::ConfiguredApprovals,
                 true,
+                false,
                 false,
                 false,
                 false,
@@ -4864,6 +5037,7 @@ enabled = false
                     role,
                     ExecutionPolicy::ConfiguredApprovals,
                     true,
+                    false,
                     false,
                     false,
                     false,
@@ -7410,7 +7584,7 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
         Acknowledge { acknowledge_result: String },
         Tool(SubagentToolRequest),
     }
-    let mut request = match serde_json::from_str(&line).context("parse sub-agent request")? {
+    let request = match serde_json::from_str(&line).context("parse sub-agent request")? {
         SocketRequest::Tool(request) => request,
         SocketRequest::Acknowledge { acknowledge_result } => {
             endpoint.acknowledge_replies(&[acknowledge_result], true)?;
@@ -7426,6 +7600,14 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
             .await;
         }
     };
+    let reply = execute_request(request, &endpoint).await?;
+    write_reply(&mut write, reply).await
+}
+
+async fn execute_request(
+    mut request: SubagentToolRequest,
+    endpoint: &SubagentEndpoint,
+) -> Result<SocketReply> {
     // Origin attribution belongs to this worker, never to the socket caller.
     request.originating_command_id = None;
     let lane = if matches!(
@@ -7442,7 +7624,7 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
             request_id: request.request_id, completed_at_ms: mj_core::clock::epoch_millis(),
             is_error: true, message: "Sub-agent request was not accepted: this operation's queue is full; retry later.".into(),
         }), daemon: None };
-        return write_reply(&mut write, body).await;
+        return Ok(body);
     };
     let request_id = request.request_id.clone();
     let deadline_budget = mj_worker_mcp::subagent_mcp::REPLY_TIMEOUT - WORKER_REPLY_MARGIN;
@@ -7490,16 +7672,12 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
             LocalHandbackOutcome::Handled(result) => {
                 endpoint.complete_local(result.clone())?;
                 drop(handback_guard);
-                return write_reply(
-                    &mut write,
-                    SocketReply {
-                        accepted: true,
-                        acknowledgment_required: true,
-                        result: Some(result),
-                        daemon: None,
-                    },
-                )
-                .await;
+                return Ok(SocketReply {
+                    accepted: true,
+                    acknowledgment_required: true,
+                    result: Some(result),
+                    daemon: None,
+                });
             }
             LocalHandbackOutcome::FallThrough { checked } => handback_checked = checked,
         }
@@ -7520,32 +7698,24 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
         && let Some(presence) = &endpoint.presence
         && let Some(seconds) = presence.check_or_arm_queue_unavailable(tool_name)
     {
-        return write_reply(
-            &mut write,
-            SocketReply {
-                accepted: false,
-                acknowledgment_required: false,
-                result: Some(daemon_unavailable_result(&request_id, tool_name, seconds)),
-                daemon: None,
-            },
-        )
-        .await;
+        return Ok(SocketReply {
+            accepted: false,
+            acknowledgment_required: false,
+            result: Some(daemon_unavailable_result(&request_id, tool_name, seconds)),
+            daemon: None,
+        });
     }
     let captured_origin = request.originating_command_id.take();
     let (accepted, queued, mark, peer_plan) =
         endpoint.enqueue_marked_at_origin_with(request, captured_origin, peer_send)?;
     drop(handback_guard);
     if !accepted {
-        return write_reply(
-            &mut write,
-            SocketReply {
-                accepted: false,
-                acknowledgment_required: false,
-                result: queued,
-                daemon: None,
-            },
-        )
-        .await;
+        return Ok(SocketReply {
+            accepted: false,
+            acknowledgment_required: false,
+            result: queued,
+            daemon: None,
+        });
     }
     let (accepted, result, acknowledgment_required) = match queued {
         Some(cached) => (true, Some(cached), true),
@@ -7591,16 +7761,12 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
     // daemon that is restarting or stalled otherwise looks the same as a slow
     // action, and the model should act differently on the two.
     let daemon = result.is_none().then(|| endpoint.daemon_contact(mark));
-    write_reply(
-        &mut write,
-        SocketReply {
-            accepted,
-            acknowledgment_required,
-            result,
-            daemon,
-        },
-    )
-    .await
+    Ok(SocketReply {
+        accepted,
+        acknowledgment_required,
+        result,
+        daemon,
+    })
 }
 
 async fn write_reply(
@@ -7665,6 +7831,51 @@ mod review_gate_tests {
             .iter()
             .map(|arg| arg.as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn claude_private_profile_subscribe_is_deferred_and_cleans_stale_servers() {
+        let (root, home) = staged_profile();
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"mj-claude":{"command":"old"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            configure_claude_subagent_mcp_with_github(
+                root.path(),
+                "session",
+                &home,
+                None,
+                (false, false),
+                true,
+                false,
+                true
+            )
+            .unwrap()
+        );
+        let (config, allow) = claude_files(&home);
+        let servers = &config["mcpServers"];
+        assert!(servers.get("mj-claude").is_none());
+        assert!(servers["mj-util"].get("alwaysLoad").is_none());
+        assert!(string_args(&servers["mj-util"]).contains(&"--github-subscribe"));
+        assert!(allow.contains(&"mcp__mj-util__gh_subscribe".to_string()));
+        assert!(
+            !configure_claude_subagent_mcp_with_github(
+                root.path(),
+                "session",
+                &home,
+                None,
+                (false, false),
+                true,
+                false,
+                false
+            )
+            .unwrap()
+        );
+        let (config, allow) = claude_files(&home);
+        assert!(config["mcpServers"].get("mj-util").is_none());
+        assert!(!allow.contains(&"mcp__mj-util__gh_subscribe".to_string()));
     }
 
     // Hard-won: 32d96d199: review registration required granting the delegation role.
@@ -7744,6 +7955,7 @@ mod review_gate_tests {
                         policy,
                         true,
                         tools,
+                        false,
                         false,
                         false,
                         None,
@@ -7856,6 +8068,7 @@ mod review_gate_tests {
             true,
             false,
             false,
+            false,
             None,
         )
         .unwrap();
@@ -7890,6 +8103,7 @@ mod review_gate_tests {
             Some(SubagentMcpRole::Parent),
             mj_core::config::ExecutionPolicy::ConfiguredApprovals,
             true,
+            false,
             false,
             false,
             false,
@@ -7934,6 +8148,7 @@ mod review_gate_tests {
             true,
             false,
             false,
+            false,
             None,
         )
         .unwrap();
@@ -7945,6 +8160,7 @@ mod review_gate_tests {
             mj_core::config::ExecutionPolicy::ConfiguredApprovals,
             true,
             true,
+            false,
             false,
             false,
             None,

@@ -694,4 +694,4 @@ mod startup_record_tests {
 pub(crate) mod relay_tests;
 
 #[cfg(unix)]
-pub(crate) mod claude_mcp;
+pub(crate) mod util_mcp;

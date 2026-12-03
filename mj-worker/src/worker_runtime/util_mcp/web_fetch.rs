@@ -345,7 +345,7 @@ pub(super) async fn fetch(cache: &FetchCache, a: Value) -> Result<Value> {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn claude_mcp_http_redirect_html_unicode_paging() {
+    async fn util_mcp_http_redirect_html_unicode_paging() {
         use tokio::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_negotiation_and_decoding() {
+    async fn util_mcp_http_negotiation_and_decoding() {
         // Both compressed bodies decode to <html><h1>Compressed</h1></html>.
         let gzip = vec![
             31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 40, 201, 205, 177, 179, 201, 48, 180, 115,
@@ -490,7 +490,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_pagination_cache_refresh_and_eviction() {
+    async fn util_mcp_http_pagination_cache_refresh_and_eviction() {
         let response = (
             "200 OK\r\nContent-Type: text/plain".to_string(),
             b"abcdefghij".to_vec(),
@@ -523,7 +523,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_notices_for_stubs_and_blocks() {
+    async fn util_mcp_http_notices_for_stubs_and_blocks() {
         let cases = [
             (
                 "200 OK",
@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_older_fetch_cannot_replace_newer_cache() {
+    async fn util_mcp_http_older_fetch_cannot_replace_newer_cache() {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_expired_cache_refetches() {
+    async fn util_mcp_http_expired_cache_refetches() {
         let response = (
             "200 OK\r\nContent-Type: text/plain".into(),
             b"abcdefghij".to_vec(),
@@ -633,7 +633,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_cache_lru_entry_and_byte_limits() {
+    async fn util_mcp_http_cache_lru_entry_and_byte_limits() {
         let response = (
             "200 OK\r\nContent-Type: text/plain".into(),
             b"abcdefghij".to_vec(),
@@ -695,7 +695,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_http_oversized_document_is_served_without_retention() {
+    async fn util_mcp_http_oversized_document_is_served_without_retention() {
         let response = (
             "200 OK\r\nContent-Type: text/plain".into(),
             b"abcdefghij".to_vec(),

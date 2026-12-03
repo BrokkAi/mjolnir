@@ -966,6 +966,7 @@ fn session_launch_config_with_source(
         aws_source,
         pinned_memory_key.as_deref(),
     )?;
+    launch.github_subscribe = github_subscribe_enabled(config, session, subagent);
     launch.reviewer_launch = if subagent.is_some() {
         crate::database::load_subagent(session_id)?
             .context("sub-agent launch record is missing")?
@@ -1373,6 +1374,18 @@ pub fn reconnect_command(
         .context("reconnect plan is empty")
 }
 
+fn github_subscribe_enabled(
+    config: &Config,
+    session: &mj_core::state::SessionRecord,
+    subagent: Option<&mj_core::subagent::SubagentMetadata>,
+) -> bool {
+    config.github_events_enabled()
+        && !session.no_github_events
+        && subagent.is_none_or(|child| {
+            child.kind == mj_core::subagent::SubagentKind::Worker && child.orchestrator
+        })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1380,6 +1393,44 @@ mod tests {
     use mj_core::state::{SessionState, TargetLocator};
     use mj_core::subagent::{CHILD_REPORT_DIR_ENV, SubagentKind, SubagentRecord};
     use mj_targets::test_isolation::{IsolatedTest, test_name};
+
+    #[test]
+    fn github_subscribe_is_limited_to_enabled_owners() {
+        let mut config = Config::default();
+        config.github.watch.enabled = true;
+        let mut session = crate::database::test_fixtures::checkpoint_test_session("session");
+        let child = SubagentRecord {
+            child_session_id: "child".into(),
+            parent_session_id: "parent".into(),
+            task_name: "task".into(),
+            profile_id: "profile".into(),
+            working_directory: PathBuf::new(),
+            request_key: "key".into(),
+            created_at: session.created_at.clone(),
+            kind: SubagentKind::Worker,
+            reviewer_launch: None,
+            model: None,
+            effort: None,
+            initial_prompt: "task".into(),
+            noticed_turn: None,
+            reported_finish: None,
+            handback_tool: true,
+            orchestrator: false,
+            resume_with_parent: false,
+        };
+        let mut child = mj_core::subagent::SubagentMetadata::from(&child);
+        assert!(github_subscribe_enabled(&config, &session, None));
+        assert!(!github_subscribe_enabled(&config, &session, Some(&child)));
+        child.orchestrator = true;
+        assert!(github_subscribe_enabled(&config, &session, Some(&child)));
+        child.kind = SubagentKind::Reviewer;
+        assert!(!github_subscribe_enabled(&config, &session, Some(&child)));
+        session.no_github_events = true;
+        assert!(!github_subscribe_enabled(&config, &session, None));
+        session.no_github_events = false;
+        config.github.watch.enabled = false;
+        assert!(!github_subscribe_enabled(&config, &session, None));
+    }
 
     // A sub-agent records no checkout of its own, so its configuration must
     // be judged by its owner's: a plain project directory needs no bundle.

@@ -37,3 +37,5 @@ You can inspect the session conversation and agent response to see whether the e
 ## Privacy and data flow
 
 GitHub Watch polls the configured GitHub API (`api_base`) using the daemon's GitHub credentials; when a [GitHub App](/github-app/) is configured, installation lookup and token minting also contact `https://api.github.com`. No GitHub item text or session conversation is sent to Jev or GLiDE. Disable `[github.watch].enabled` to stop GitHub event polling. See [Security](/security/) for the full data-flow table and [Configuration](/configuration/) for the settings reference.
+
+Sessions can call the `mj-util` tool `gh_subscribe` to follow an existing issue or pull request. Give it a GitHub URL, `owner/repo#number`, or `#number` when the session has a single GitHub repository. Future comments, reviews, and pull request state changes arrive as GitHub Watch notifications.

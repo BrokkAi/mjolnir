@@ -557,7 +557,12 @@ async fn run(
                                     return Ok(Completed::Unaccepted);
                                 }
                             }
-                            let _admission = if matches!(
+                            let _admission = if matches!(request.action, SubagentToolAction::SubscribeGithub { .. }) {
+                                let Ok(work) = mj_controller::upgrade::activity_unless_draining("GitHub subscription") else {
+                                    return Ok(Completed::Unaccepted);
+                                };
+                                Some(work)
+                            } else if matches!(
                                 request.action,
                                 SubagentToolAction::SendInput { .. }
                                     | SubagentToolAction::SendMessage { .. }

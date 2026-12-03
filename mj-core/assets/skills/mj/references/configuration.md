@@ -715,7 +715,7 @@ see [Profiles and harnesses](/profiles/).
 
 `[mcp.servers.<name>]` adds a stdio MCP server to every session Mjolnir
 starts, in addition to Mjolnir's own `mj-agents`, `mj-memory`, `mj-review`, and
-`mj-claude` servers. The name is how each harness namespaces the server's
+`mj-util` servers. The name is how each harness namespaces the server's
 tools, so it may use only ASCII letters, digits, `-`, and `_`, and may not
 be one of those four reserved names.
 

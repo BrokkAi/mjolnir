@@ -551,6 +551,7 @@ pub fn worker_launch_config_with_checkout(
             accepted_reload_operation_id: None,
             cpu_accounting: backend.cpu_accounting(),
             no_github_credentials: session.no_github_credentials,
+            github_subscribe: false,
             oracle: false,
             initial_commands: Vec::new(),
             reviewer_launch: None,

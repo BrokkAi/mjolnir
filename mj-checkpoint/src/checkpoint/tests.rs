@@ -2584,6 +2584,7 @@ fn checkpoint_collects_the_configured_memory_replica_for_non_claude_harnesses() 
         accepted_reload_operation_id: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         orchestrator: false,
         orchestrators_enabled: false,
