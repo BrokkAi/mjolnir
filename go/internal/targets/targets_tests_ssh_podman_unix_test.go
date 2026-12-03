@@ -532,3 +532,100 @@ func TestAnSshPodmanCleanupRunsInOneCommandAndStopsAtARefusedContainer(t *testin
 		}
 	}
 }
+
+// Hard-won: #1708: Podman returned exit 1 for a broken rootless namespace and live sessions were discarded.
+func TestPodmanRuntimeFailureIsNotResourceAbsence(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeCommand(bin, "podman", `#!/bin/sh
+printf '%s\n' "$*" >>"$MJ_PODMAN_TEST_LOG"
+case "$1 $2" in
+    'container exists'|'volume exists') exit 1 ;;
+    'container inspect') printf 'true|%s\n' "$MJ_PODMAN_TEST_SESSION"; exit 0 ;;
+    'info ')
+        if [ "$MJ_PODMAN_TEST_HEALTH" = broken ]; then
+            echo 'invalid internal status: could not find any running process' >&2
+            exit 1
+        fi
+        exit 0 ;;
+    'stop '*|'rm '*) exit 0 ;;
+    *) echo 'unexpected Podman test invocation' >&2; exit 90 ;;
+esac
+`)
+	name := mustResourceName(t, testSession)
+	locator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{
+		Kind: core.TargetsPodmanWorkspaceLocatorVolume,
+		Name: name + "-workspace",
+	})
+	recovery, err := TargetRecoveryPlan(locator, testSession)
+	if err != nil || recovery == nil {
+		t.Fatalf("%v %v", recovery, err)
+	}
+	absence := podmanAbsenceCommand(nil, name, &locator.WorkspaceStorage, testSession)
+	quiesce, err := QuiescePlan(locator, testSession)
+	if err != nil || quiesce == nil {
+		t.Fatalf("%v %v", quiesce, err)
+	}
+	cleanup, err := podmanCleanupPlan(locator, testSession, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(command *core.CommandSpec, health string) core.CommandOutput {
+		t.Helper()
+		cloned := command.Clone()
+		if cloned.Env == nil {
+			cloned.Env = map[string]string{}
+		}
+		cloned.Env["PATH"] = bin + ":/usr/bin:/bin"
+		cloned.Env["MJ_PODMAN_TEST_LOG"] = filepath.Join(root, "calls")
+		cloned.Env["MJ_PODMAN_TEST_SESSION"] = testSession
+		cloned.Env["MJ_PODMAN_TEST_HEALTH"] = health
+		output, err := core.ProcessExecutor{}.Execute(&cloned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output
+	}
+	// Every negative observation, including post-stop/remove verification,
+	// must remain unknown when the independent engine read also fails.
+	for _, command := range []*core.CommandSpec{
+		&recovery.Exists,
+		&absence,
+		&quiesce.Commands[0],
+		&cleanup.Commands[0],
+	} {
+		if status := run(command, "broken").Status; status == 0 {
+			t.Fatalf("%s: status 0", command.Purpose)
+		}
+	}
+	if status := run(&recovery.Exists, "broken").Status; status != 125 {
+		t.Fatal(status)
+	}
+	if status := run(&absence, "broken").Status; status != 2 {
+		t.Fatal(status)
+	}
+	if status := run(&recovery.Exists, "healthy").Status; status != 1 {
+		t.Fatal(status)
+	}
+	if status := run(&absence, "healthy").Status; status != 0 {
+		t.Fatal(status)
+	}
+	if status := run(&quiesce.Commands[0], "healthy").Status; status != 0 {
+		t.Fatal(status)
+	}
+	if status := run(&cleanup.Commands[0], "healthy").Status; status != 0 {
+		t.Fatal(status)
+	}
+	calls, err := os.ReadFile(filepath.Join(root, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(line, "volume rm") {
+			t.Fatalf("a volume was removed: %q", calls)
+		}
+	}
+}

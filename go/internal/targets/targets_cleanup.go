@@ -259,6 +259,20 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 	return NewWorkerControlPlan("clean up sub-agent worker "+childSessionID, []ControlCommand{command}, locator, childSessionID)
 }
 
+// podmanResourceExistsScript: Podman 5.7 can return the same exit status
+// for a missing resource and a broken rootless runtime. A negative
+// observation needs an independent healthy engine read before it can
+// authorize Lost, cleanup, or storage retirement.
+const podmanResourceExistsScript = `podman_resource_exists() {
+    mj_exists_status=0
+    podman "$1" exists "$2" || mj_exists_status=$?
+    if [ "$mj_exists_status" -eq 1 ]; then
+        podman info >/dev/null 2>&1 || return 125
+    fi
+    return "$mj_exists_status"
+}
+`
+
 const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
@@ -300,12 +314,12 @@ func QuiescePlan(locator *core.TargetsTargetLocator, sessionID string) (*core.Co
 	default:
 		return nil, nil
 	}
-	script := podmanContainerIdentityScript + `if podman container inspect "$container" >/dev/null 2>&1; then
+	script := podmanResourceExistsScript + podmanContainerIdentityScript + `if podman container inspect "$container" >/dev/null 2>&1; then
     stop_err=$(podman stop --time 0 --ignore "$container" 2>&1 >/dev/null) || true
     [ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
-    # ` + "`container exists`" + ` exits 1 only for a definite absence; 125 is an error.
+    # Confirm engine health before accepting absence.
     status=0
-    podman container exists "$container" || status=$?
+    podman_resource_exists container "$container" || status=$?
     case $status in
         0)
             running=$(podman container inspect --format '{{.State.Running}}' "$container")
@@ -412,11 +426,11 @@ func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, rem
 		panic("Podman cleanup requires a Podman locator")
 	}
 	containerID, workspaceStorage := locator.ContainerID, locator.WorkspaceStorage
-	removeContainerScript := podmanContainerIdentityScript + `rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
+	removeContainerScript := podmanResourceExistsScript + podmanContainerIdentityScript + `rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
 [ -z "$rm_err" ] || printf '%s\n' "$rm_err" >&2
-# ` + "`container exists`" + ` exits 1 only for a definite absence; 125 is an error.
+# Confirm engine health before accepting absence.
 status=0
-podman container exists "$container" || status=$?
+podman_resource_exists container "$container" || status=$?
 case $status in
     1) ;;
     0) echo 'Podman session container is still present' >&2; exit 1 ;;
@@ -587,7 +601,7 @@ func podmanAbsenceCommand(ssh *core.SshTarget, containerID string, workspaceStor
 	var storageCheck, storage string
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
-		storageCheck = `podman volume exists "$3"
+		storageCheck = `podman_resource_exists volume "$3"
 case $? in
     0) exit 1 ;;
     1) exit 0 ;;
@@ -607,13 +621,13 @@ esac`, "{helper}", helper)
 		storageCheck = "exit 0"
 		storage = "-"
 	}
-	script := `podman container exists "$1"
+	script := podmanResourceExistsScript + `podman_resource_exists container "$1"
 case $? in
     0) exit 1 ;;
     1) ;;
     *) exit 2 ;;
 esac
-podman volume exists "$4"
+podman_resource_exists volume "$4"
 case $? in
     0) exit 1 ;;
     1) ;;
