@@ -1677,6 +1677,9 @@ func (v RelayRequestReadCheckpointMailbox) MarshalJSON() ([]byte, error) {
 type RelayRequestReadCheckpointNativeUse struct {
 	BarrierCommandID string      `json:"barrier_command_id"`
 	Cut              RelayCursor `json:"cut"`
+	// PendingContextOffset is the UTF-8 byte offset into pending context;
+	// absent starts at zero. Each page uses the same barrier and cut.
+	PendingContextOffset *uint64 `json:"pending_context_offset,omitempty"`
 }
 
 func (RelayRequestReadCheckpointNativeUse) isRelayRequest() {}
@@ -2995,6 +2998,14 @@ func (v RelayResponsePayloadCheckpointMailbox) MarshalJSON() ([]byte, error) {
 // at a ready checkpoint cut (protocol 80); nil when the worker has none.
 type RelayResponsePayloadCheckpointNativeUse struct {
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence"`
+	// PendingPromptContext is a UTF-8 page, present at protocol 95 when
+	// context is pending at the cut. An empty string remains distinct from
+	// absent context.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
+	// NextContextOffset is the absolute UTF-8 byte offset of the next page,
+	// at a character boundary and strictly greater than the requested
+	// offset; absent when complete.
+	NextContextOffset *uint64 `json:"next_context_offset,omitempty"`
 }
 
 func (RelayResponsePayloadCheckpointNativeUse) isRelayResponsePayload() {}

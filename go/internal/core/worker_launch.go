@@ -543,6 +543,9 @@ func workerLaunchPathList(raw json.RawMessage, field string) ([]string, error) {
 		if bytes.Equal(bytes.TrimSpace(entry), []byte("null")) {
 			return nil, fmt.Errorf("invalid type: null in field `%s`, expected a path string", field)
 		}
+		if err := SerdeStringLiteralError(entry); err != nil {
+			return nil, fmt.Errorf("field `%s`: %w", field, err)
+		}
 		var path string
 		if err := json.Unmarshal(entry, &path); err != nil {
 			return nil, fmt.Errorf("field `%s`: %w", field, err)

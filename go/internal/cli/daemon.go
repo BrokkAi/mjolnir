@@ -649,7 +649,7 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	}
 	if runtime.GOOS == "windows" {
 		// Windows does not replace an existing destination with rename.
-		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := client.RemoveFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("replace daemon metadata %s: %w", path, err)
 		}
 	}
@@ -1073,7 +1073,7 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 func retireLegacyNode() {
 	data := core.DataDir()
 	for _, name := range []string{"node-endpoint.json", "node-id", "node.lock"} {
-		if err := removeFile(filepath.Join(data, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := client.RemoveFile(filepath.Join(data, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("could not remove a file of the retired node", "error", err, "file", name)
 		}
 	}
@@ -1748,7 +1748,7 @@ func isDaemonNotRunning(err error) bool {
 
 func clearUnreadableContainerOwner() error {
 	path := client.ContainerOwnerPath()
-	if err := removeFile(path); err != nil {
+	if err := client.RemoveFile(path); err != nil {
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	fmt.Fprintf(os.Stderr, "Cleared the unreadable container daemon record in %s.\n", path)
@@ -2161,7 +2161,7 @@ func (d *launchedDaemon) failure(reason, output, logPath string) error {
 // launchDiagnostics finds the launched daemon's diagnostic log (nil when it
 // has none yet) and, for a daemon that already exited, its exit record.
 func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitRecord, error) {
-	path, found, err := daemonLogPath(directory, pid)
+	path, found, err := client.DaemonLogPath(directory, pid)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2180,7 +2180,7 @@ func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitR
 			if err != nil || record.WaiterPid == nil || *record.WaiterPid != pid {
 				continue
 			}
-			logPath, found, err := daemonLogPath(directory, record.Pid)
+			logPath, found, err := client.DaemonLogPath(directory, record.Pid)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -2193,7 +2193,7 @@ func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitR
 	// A launch that is still starting has a child process and no exit
 	// record.
 	for _, child := range childProcessIDs(pid) {
-		path, found, err := daemonLogPath(directory, child)
+		path, found, err := client.DaemonLogPath(directory, child)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2607,7 +2607,7 @@ func removeMatchingMetadata(previous *client.DaemonMetadata) (bool, error) {
 		return false, nil
 	}
 	path := client.MetadataPath()
-	switch err := removeFile(path); {
+	switch err := client.RemoveFile(path); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, fs.ErrNotExist):

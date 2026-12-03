@@ -98,6 +98,10 @@ const ArchiveSchemaVersionOriginDelta uint32 = 14
 // (including origin-delta and mailbox).
 const ArchiveSchemaVersionNativeUse uint32 = 15
 
+// ArchiveSchemaVersionPromptContext: pending hidden prompt context must
+// survive restore; older readers reject it.
+const ArchiveSchemaVersionPromptContext uint32 = 16
+
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
 // some name a bare tree.
@@ -809,6 +813,9 @@ type CanonicalSessionSnapshot struct {
 	// session was used. Absent in legacy archives (schema <= 14) and from
 	// workers older than relay protocol 80.
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
+	// PendingPromptContext is worker-owned context awaiting the next prompt,
+	// without dispatch bookkeeping.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 
 func (s *CanonicalSessionSnapshot) UnmarshalJSON(data []byte) error {
@@ -844,6 +851,7 @@ func (s *CanonicalSessionSnapshot) ContentMatches(other *CanonicalSessionSnapsho
 		TranscriptValuesEqual(s.QueuedPrompts, other.QueuedPrompts) &&
 		TranscriptValuesEqual(s.Mailbox, other.Mailbox) &&
 		TranscriptValuesEqual(s.NativeUseEvidence, other.NativeUseEvidence) &&
+		TranscriptValuesEqual(s.PendingPromptContext, other.PendingPromptContext) &&
 		TranscriptValuesEqual(s.Session.withoutActivityWatermark(), other.Session.withoutActivityWatermark())
 }
 

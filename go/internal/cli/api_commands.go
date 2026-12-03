@@ -1251,8 +1251,8 @@ type suspendArgs struct {
 // bind declares the suspend options on cmd.
 func (args *suspendArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.flag(&args.fixBlockers, "fix_blockers", "Clear hidden index flags and move eligible worktrees inside the clone", conflictsWith("without_checkpoint", "dry_run"))
 	meta.flag(&args.historyOnly, "history_only", "Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees", conflictsWith("without_checkpoint", "fix_blockers"))
+	meta.flag(&args.fixBlockers, "fix_blockers", "Clear hidden index flags and move eligible worktrees inside the clone", conflictsWith("without_checkpoint", "dry_run"))
 	meta.option("session", sessionIDHelp, storeOptional(&args.session))
 	meta.positional("misplaced_session", "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted", storeOptional(&args.misplacedSession), withValueName("SESSION"), hidden())
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents")

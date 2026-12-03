@@ -103,7 +103,7 @@ func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.R
 	}
 	spoiled, barrier := r.cutSpoiledFor, r.snapshot.CheckpointBarrier
 	if (spoiled == nil) == (barrier == nil) && (spoiled == nil || *spoiled == *barrier) {
-		return "background work started after the checkpoint cut", true
+		return "background work started after the checkpoint cut or checkpoint state changed", true
 	}
 	return "", false
 }
@@ -151,19 +151,27 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 
 // checkpointNativeUse is the worker-owned native-session-use evidence at a
 // ready barrier's cut, or the reason it cannot be read there.
-func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, string) {
-	if !r.atCheckpointCut(barrierCommandID, cut) {
-		return nil, "the relay is no longer at this checkpoint cut"
+func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, *string, string) {
+	if !r.atCheckpointCut(barrierCommandID, cut) ||
+		(r.cutSpoiledFor != nil && *r.cutSpoiledFor == barrierCommandID) {
+		return nil, nil, "the relay is no longer at this checkpoint cut"
 	}
-	if r.snapshot.NativeUseEvidence == nil {
-		return nil, ""
+	var evidence *core.NativeSessionUseEvidence
+	if r.snapshot.NativeUseEvidence != nil {
+		copied := *r.snapshot.NativeUseEvidence
+		evidence = &copied
 	}
-	evidence := *r.snapshot.NativeUseEvidence
-	return &evidence, ""
+	var context *string
+	if r.snapshot.PendingPromptContext != nil {
+		text := r.snapshot.PendingPromptContext.Text
+		context = &text
+	}
+	return evidence, context, ""
 }
 
-// spoilCheckpointCut marks the ready barrier's cut spoiled by background
-// work that started after it, and ends its hold.
+// spoilCheckpointCut spoils the ready barrier's cut for changes the frontier
+// cannot show (background work started after it, or checkpoint state
+// changed without a journal event), and ends its hold.
 func (r *DurableRelay) spoilCheckpointCut() error {
 	if r.snapshot.CheckpointReadyThrough == nil || r.snapshot.CheckpointBarrier == nil {
 		return nil

@@ -1,6 +1,6 @@
-// Port of the tests in mj-cli/src/logging.rs.
+// Port of the tests in mj-client/src/logging.rs.
 
-package cli
+package client
 
 import (
 	"bytes"
@@ -17,6 +17,14 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// check is Rust's unwrap of a unit result.
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
 
 func TestReliableWriterQueuesEveryLineWithoutDroppingABurst(t *testing.T) {
 	directory := t.TempDir()

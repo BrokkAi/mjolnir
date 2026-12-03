@@ -24,7 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// startClaudeMCPService starts a service (Rust's test-only
+// startClaudeMCPService starts a service for a test (Rust's test-only
 // start_claude_mcp_service).
 func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
 	return claudeMCPStartService(workerRoot, cwd, environment, harness, relay, dispatchWake)
@@ -431,6 +431,40 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+// Shutdown returns only after every monitor has killed and reaped its
+// process group, so a worker that exits right after leaves no persistent
+// monitor running (Rust kills the group when the runtime drops the task).
+func TestClaudeMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
+	root := t.TempDir()
+	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	defer guard.Shutdown()
+	if _, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+		{Key: "description", Value: "persistent"},
+		{Key: "command", Value: "echo $$ > leader.pid; exec tail -f /dev/null"},
+		{Key: "persistent", Value: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	group := 0
+	for deadline := time.Now().Add(3 * time.Second); group == 0; {
+		if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+				group = parsed
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no monitor pid")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	guard.Shutdown()
+	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
+		syscall.Kill(-group, syscall.SIGKILL)
+		t.Fatalf("the monitor's process group %d outlived Shutdown: %v", group, err)
 	}
 }
 

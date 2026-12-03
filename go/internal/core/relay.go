@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
@@ -259,7 +260,10 @@ const (
 	// 94 adds read_session backward paging (tail/before),
 	// max_message_chars, "self", and role="dialogue".
 	RelayReadSessionV2Protocol uint32 = 94
-	RelayProtocolVersion       uint32 = RelayReadSessionV2Protocol
+	// The cut-checked checkpoint native-use reply also carries pending prompt
+	// context.
+	RelayCheckpointPromptContextProtocol uint32 = 95
+	RelayProtocolVersion                 uint32 = RelayCheckpointPromptContextProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -547,6 +551,9 @@ type RestoredRelaySeed struct {
 	// Preserves Unknown vs Used vs Unused across suspend/resume. Seeds from
 	// older releases omit it.
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
+	// Context awaiting the first prompt, whether or not native history
+	// continues.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 
 // UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
@@ -667,6 +674,76 @@ func SerdeJSON(v any) ([]byte, error) {
 		return nil, err
 	}
 	return encoded, nil
+}
+
+// SerdeStringLiteralError is why serde_json refuses to decode the JSON
+// string literal raw (quotes included) as a Rust String, where
+// encoding/json accepts it: invalid UTF-8, or a \u escape naming an unpaired
+// UTF-16 surrogate. encoding/json replaces both with U+FFFD. It is nil when
+// serde accepts the string, and for anything that is not a string literal,
+// which the caller's own decoding reports. serde_json only skips an ignored
+// string, so call this only for strings serde decodes: values, and member
+// names of structs.
+func SerdeStringLiteralError(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil
+	}
+	body := raw[1 : len(raw)-1]
+	if !utf8.Valid(body) {
+		return errors.New("invalid unicode code point")
+	}
+	hex := func(at int) (uint32, bool) {
+		if at+4 > len(body) {
+			return 0, false
+		}
+		var value uint32
+		for _, digit := range body[at : at+4] {
+			switch {
+			case digit >= '0' && digit <= '9':
+				value = value<<4 | uint32(digit-'0')
+			case digit >= 'a' && digit <= 'f':
+				value = value<<4 | uint32(digit-'a'+10)
+			case digit >= 'A' && digit <= 'F':
+				value = value<<4 | uint32(digit-'A'+10)
+			default:
+				return 0, false
+			}
+		}
+		return value, true
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(body) || body[i] != 'u' {
+			continue
+		}
+		code, ok := hex(i + 1)
+		if !ok {
+			// A malformed escape is the caller's decoding error.
+			return nil
+		}
+		i += 4
+		switch {
+		case code >= 0xDC00 && code <= 0xDFFF:
+			return errors.New("lone leading surrogate in hex escape")
+		case code >= 0xD800 && code <= 0xDBFF:
+			if i+2 >= len(body) || body[i+1] != '\\' || body[i+2] != 'u' {
+				return errors.New("unexpected end of hex escape")
+			}
+			trailing, ok := hex(i + 3)
+			if !ok {
+				return nil
+			}
+			if trailing < 0xDC00 || trailing > 0xDFFF {
+				return errors.New("lone leading surrogate in hex escape")
+			}
+			i += 6
+		}
+	}
+	return nil
 }
 
 // SerdeJSONPretty encodes v as serde_json::to_vec_pretty does: SerdeJSON's

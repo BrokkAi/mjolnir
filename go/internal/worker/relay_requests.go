@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -222,11 +223,18 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadCheckpointMailbox{Mailbox: mailbox}
 	case core.RelayRequestReadCheckpointNativeUse:
-		evidence, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
+		evidence, pendingContext, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
 		if refusal != "" {
 			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
 		}
-		payload = core.RelayResponsePayloadCheckpointNativeUse{NativeUseEvidence: evidence}
+		answer, failure, err := checkpointNativeUsePage(envelope, request.PendingContextOffset, evidence, pendingContext)
+		if err != nil {
+			return nil, err
+		}
+		if failure != nil {
+			return failure, nil
+		}
+		payload = answer
 	case core.RelayRequestReadPendingElicitation:
 		pending := core.RelayResponsePayloadPendingElicitation{}
 		if body := r.snapshot.PendingElicitations[request.ElicitationID]; body != nil {
@@ -453,4 +461,105 @@ func relayErrorDisplay(err error) string {
 		return err.span.Error()
 	}
 	return err.Error()
+}
+
+// checkpointNativeUsePage is the native-use answer at a checkpoint cut, with
+// the page of pending context that starts at offset: the whole rest when its
+// response fits one relay frame, otherwise the longest prefix ending at a
+// character boundary that does, with the offset of the next page. failure is
+// the protocol error to answer instead.
+func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uint64, evidence *core.NativeSessionUseEvidence, pendingContext *string) (core.RelayResponsePayloadCheckpointNativeUse, core.RelayResponseBody, error) {
+	var text *string
+	if envelope.ProtocolVersion >= core.RelayCheckpointPromptContextProtocol {
+		text = pendingContext
+	}
+	var start uint64
+	if requested != nil {
+		start = *requested
+	}
+	valid := start == 0
+	if text != nil {
+		valid = start <= uint64(len(*text)) && relayIsCharBoundary(*text, int(start))
+	}
+	if !valid {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, core.RelayError(core.RelayErrorCodeInvalidRequest,
+			"invalid checkpoint prompt context offset", false, nil), nil
+	}
+	offset := int(start)
+	page := func(end int, next *uint64) core.RelayResponsePayloadCheckpointNativeUse {
+		answer := core.RelayResponsePayloadCheckpointNativeUse{NativeUseEvidence: evidence, NextContextOffset: next}
+		if text != nil {
+			slice := (*text)[offset:end]
+			answer.PendingPromptContext = &slice
+		}
+		return answer
+	}
+	// The response, including JSON escaping, the request ID and newline,
+	// must fit the transport's actual frame limit.
+	fits := func(answer core.RelayResponsePayloadCheckpointNativeUse) (bool, error) {
+		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: answer},
+		})
+		if err != nil {
+			return false, err
+		}
+		return len(encoded)+1 <= core.MaxFrameBytes, nil
+	}
+	end := 0
+	if text != nil {
+		end = len(*text)
+	}
+	if end-offset <= core.MaxFrameBytes {
+		whole := page(end, nil)
+		fit, err := fits(whole)
+		if err != nil {
+			return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
+		}
+		if fit {
+			return whole, nil, nil
+		}
+	}
+	if text == nil {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, core.RelayError(core.RelayErrorCodeInvalidState,
+			"checkpoint native-use evidence cannot fit in a relay response frame", false, nil), nil
+	}
+	low, high, best := offset, min(offset+core.MaxFrameBytes, end), offset
+	for low < high {
+		mid := low + (high-low+1)/2
+		boundary := mid
+		for !relayIsCharBoundary(*text, boundary) {
+			boundary--
+		}
+		next := uint64(boundary)
+		fit, err := fits(page(boundary, &next))
+		if err != nil {
+			return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
+		}
+		if fit {
+			low = mid
+			best = boundary
+		} else {
+			high = mid - 1
+		}
+	}
+	if best == offset {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, core.RelayError(core.RelayErrorCodeInvalidState,
+			"checkpoint prompt context cannot fit in a relay response frame", false, nil), nil
+	}
+	next := uint64(best)
+	return page(best, &next), nil, nil
+}
+
+// relayIsCharBoundary is Rust's str::is_char_boundary: index starts a
+// character, or is the end of text.
+func relayIsCharBoundary(text string, index int) bool {
+	if index == 0 || index == len(text) {
+		return true
+	}
+	if index < 0 || index > len(text) {
+		return false
+	}
+	return utf8.RuneStart(text[index])
 }

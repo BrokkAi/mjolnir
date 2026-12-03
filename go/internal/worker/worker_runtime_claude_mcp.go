@@ -123,10 +123,15 @@ type claudeMCPService struct {
 
 	monitorsMu sync.Mutex
 	monitors   map[string]*claudeMCPMonitor
-	jobsMu     sync.Mutex
-	jobs       map[string]*claudeMCPJob
-	wakeupMu   sync.Mutex
-	wakeup     *claudeMCPTask
+	// supervisors counts the monitor supervisors still running. A
+	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
+	// which cancels ctx and then takes monitorsMu, waits for every one
+	// started (Rust kills the group when the runtime drops the task).
+	supervisors sync.WaitGroup
+	jobsMu      sync.Mutex
+	jobs        map[string]*claudeMCPJob
+	wakeupMu    sync.Mutex
+	wakeup      *claudeMCPTask
 }
 
 func (s *claudeMCPService) environmentSnapshot() map[string]string {
@@ -374,6 +379,11 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 			job.task()
 		}
 		s.jobsMu.Unlock()
+		// Every monitor started before the cancellation kills and reaps its
+		// process group before Shutdown returns; none starts after it.
+		s.monitorsMu.Lock()
+		s.monitorsMu.Unlock()
+		s.supervisors.Wait()
 		g.listener.Close()
 		if err := os.Remove(g.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("unlink utility socket", "error", err)

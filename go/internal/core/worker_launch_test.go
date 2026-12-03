@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -109,6 +110,32 @@ func TestWritableDirectoriesRefuseNullAsSerdeDoes(t *testing.T) {
 		if _, err := workerLaunchFromValue[WorkerLaunchConfig](t, launch); err == nil {
 			t.Fatalf("%v was accepted", refused)
 		}
+	}
+	// serde also refuses a path whose escapes name an unpaired surrogate,
+	// which encoding/json reads as U+FFFD.
+	for _, escaped := range []string{`"\udc00"`, `"/a\ud800"`, `"\ud800\u0041"`} {
+		launch := workerLaunchJSON()
+		launch["writable_directories"] = []any{"PLACEHOLDER"}
+		encoded, err := json.Marshal(launch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = bytes.Replace(encoded, []byte(`"PLACEHOLDER"`), []byte(escaped), 1)
+		var decoded WorkerLaunchConfig
+		if err := json.Unmarshal(encoded, &decoded); err == nil {
+			t.Fatalf("%s was accepted as %q", escaped, decoded.WritableDirectories)
+		}
+	}
+	paired := workerLaunchJSON()
+	paired["writable_directories"] = []any{"PLACEHOLDER"}
+	encoded, err := json.Marshal(paired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = bytes.Replace(encoded, []byte(`"PLACEHOLDER"`), []byte(`"/\ud83d\ude00"`), 1)
+	var decoded WorkerLaunchConfig
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !slices.Equal(decoded.WritableDirectories, []string{"/😀"}) {
+		t.Fatalf("%q (%v)", decoded.WritableDirectories, err)
 	}
 }
 
