@@ -2698,9 +2698,8 @@ type SessionRecord struct {
 	// MachineID is the configured machine this placement runs on, stored
 	// beside the placement (`session_targets.machine_id`) and nowhere else.
 	// nil means unknown: a row written before machines were recorded whose
-	// template is gone. Database-owned; omitted from portable session
-	// formats (serde skip).
-	MachineID            *MachineID `json:"-"`
+	// template is gone. A Move snapshot carries it with the locator.
+	MachineID            *MachineID `json:"machine_id,omitempty"`
 	NativeSessionID      *string    `json:"native_session_id,omitempty"`
 	ACPSessionTitle      *string    `json:"acp_session_title,omitempty"`
 	SessionTitleOverride *string    `json:"session_title_override,omitempty"`
@@ -4943,24 +4942,25 @@ func (r *ResumeRepositorySourceReceipt) UnmarshalJSON(data []byte) error {
 func TargetRuntimeSettingsFor(sessionID, targetTemplateID string, machineID *MachineID, target TargetLocator, runtime *TargetRuntimeSettings, config *Config) (*TargetRuntimeSettings, error) {
 	if runtime != nil {
 		// How to reach the target follows the machine's current ssh options;
-		// where it is stays as recorded (launch finding R3-7). The recorded
-		// machine is asked first, so a placement whose template was removed
-		// or renamed still follows `[machines.<id>]`; the template is the
-		// answer for a placement that records no machine.
-		var refreshed *TargetRuntimeSettings
+		// where it is stays as recorded (launch finding R3-7). A recorded
+		// machine that reaches this placement answers for it, changed or
+		// not, so a placement whose template was removed or repointed still
+		// follows `[machines.<id>]`. Only a placement with no machine, or one
+		// the machine does not reach, asks its template. Rust borrows the
+		// recorded settings when the machine changes nothing; Go returns an
+		// equal copy.
 		if machineID != nil {
 			if machine, ok := config.Machines[*machineID]; ok {
-				refreshed = runtime.WithCurrentMachineSSHOptions(machine)
+				if refreshed := runtime.FollowingMachine(machine); refreshed != nil {
+					return refreshed, nil
+				}
 			}
 		}
-		if refreshed == nil {
-			if template, ok := config.Targets[targetTemplateID]; ok {
-				current := TargetRuntimeSettingsFromTemplate(template)
-				refreshed = runtime.WithCurrentSSHOptions(&current)
+		if template, ok := config.Targets[targetTemplateID]; ok {
+			current := TargetRuntimeSettingsFromTemplate(template)
+			if refreshed := runtime.WithCurrentSSHOptions(&current); refreshed != nil {
+				return refreshed, nil
 			}
-		}
-		if refreshed != nil {
-			return refreshed, nil
 		}
 		return runtime, nil
 	}

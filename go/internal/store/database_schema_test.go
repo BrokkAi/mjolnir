@@ -3222,7 +3222,8 @@ func TestOutcomeFactsMigrationRaisesTheFloor(t *testing.T) {
 	if retained.TargetRuntime.ContainerSettings.ResourceAllocation != expectedSnapshot {
 		t.Fatalf("retained snapshot %#v", retained.TargetRuntime.ContainerSettings.ResourceAllocation)
 	}
-	environment, err := readEnvironment(raw, environmentID)
+	// This store is mid-migration, before `machine_id` exists.
+	environment, err := readEnvironmentBeforeMachineID(raw, environmentID)
 	schemaTestMust(t, err)
 	if environment == nil {
 		t.Fatal("the environment is gone")

@@ -1644,6 +1644,19 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 	return targets, rows.Err()
 }
 
+// decodeMachine is the optional machine id in column index.
+func decodeMachine(row []any, index int) (*core.MachineID, error) {
+	text, err := sqlRowOptText(row, index)
+	if err != nil || text == nil {
+		return nil, err
+	}
+	machineID, err := core.NewMachineID(*text)
+	if err != nil {
+		return nil, sqlConversionFailure(index, err)
+	}
+	return &machineID, nil
+}
+
 // sortedTargetIDs is readTargets' keys in Rust's BTreeMap order.
 func sortedTargetIDs(targets map[string]core.TargetLocator) []string {
 	return slices.Sorted(maps.Keys(targets))
@@ -1946,6 +1959,13 @@ func readCheckpoints(connection Queryer, id *string, sessionsRoot string) ([]Ses
 	return checkpoints, rows.Err()
 }
 
+// TemplateMachine is a target template's machine, by id and as configured,
+// for BackfillMachineIDs (Rust's `(MachineId, Machine)` tuple).
+type TemplateMachine struct {
+	MachineID core.MachineID
+	Machine   core.Machine
+}
+
 // localTargetKinds are the target kinds that run on this computer, so on the
 // machine `local` whatever the configuration says.
 const localTargetKinds = "'local-bare','local-podman','local-docker','apple-container'"
@@ -1959,12 +1979,15 @@ const remoteTargetKinds = "'ssh-bare','ssh-podman','ssh-docker','ssh-apple-conta
 // copies.
 //
 // A local placement is on `local` by its kind. An SSH or legacy EC2
-// placement takes the machine of its target template, templates, when that
-// template still exists. A placement whose template is gone stays NULL:
-// nothing else records which machine it ran on, and a guess could send
-// sessions to the wrong host. Only rows still NULL change, so a concurrent
-// writer's value is kept.
-func BackfillMachineIDs(templates map[string]core.MachineID) (map[string]core.MachineID, error) {
+// placement takes the machine of its target template, from templates, only
+// when that machine is where the placement itself says it runs
+// (core.MachineHostsPlacement): a template repointed to another host since
+// the placement was made would otherwise hand the placement the wrong
+// machine. A placement whose template is gone, or whose template no longer
+// names its host, stays NULL: nothing else records which machine it ran on,
+// and a guess could send sessions to the wrong host. Only rows still NULL
+// change, so a concurrent writer's value is kept.
+func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.MachineID, error) {
 	templates = maps.Clone(templates)
 	return submitDatabaseWrite("backfill_machine_ids", func(*Connection) (map[string]core.MachineID, error) {
 		connection, err := open(DatabasePath())
@@ -1977,19 +2000,41 @@ func BackfillMachineIDs(templates map[string]core.MachineID) (map[string]core.Ma
 			return nil, err
 		}
 		defer tx.Rollback()
-		pairs := func(query string) ([][2]string, error) {
+		candidate := func(templateID string, host, runtimeJSON *string) (*core.MachineID, error) {
+			template, ok := templates[templateID]
+			if !ok {
+				return nil, nil
+			}
+			var runtime *core.TargetRuntimeSettings
+			if runtimeJSON != nil {
+				runtime = new(core.TargetRuntimeSettings)
+				if err := json.Unmarshal([]byte(*runtimeJSON), runtime); err != nil {
+					return nil, fmt.Errorf("read placement access settings for its machine: %w", err)
+				}
+			}
+			if !core.MachineHostsPlacement(template.Machine, host, runtime) {
+				return nil, nil
+			}
+			machineID := template.MachineID
+			return &machineID, nil
+		}
+		type placementRow struct {
+			key, templateID string
+			host, runtime   *string
+		}
+		placements := func(query string) ([]placementRow, error) {
 			rows, err := tx.Query(query)
 			if err != nil {
 				return nil, err
 			}
 			defer rows.Close()
-			var result [][2]string
+			var result []placementRow
 			for rows.Next() {
-				var pair [2]string
-				if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+				var row placementRow
+				if err := rows.Scan(&row.key, &row.templateID, &row.host, &row.runtime); err != nil {
 					return nil, err
 				}
-				result = append(result, pair)
+				result = append(result, row)
 			}
 			return result, rows.Err()
 		}
@@ -2011,15 +2056,19 @@ func BackfillMachineIDs(templates map[string]core.MachineID) (map[string]core.Ma
 			return nil, err
 		}
 		local.Close()
-		remote, err := pairs(`SELECT t.session_id, s.target_template_id FROM session_targets t
-                 JOIN sessions s USING(session_id)
+		remote, err := placements(`SELECT t.session_id, s.target_template_id, t.host, s.target_runtime_json
+                 FROM session_targets t JOIN sessions s USING(session_id)
                  WHERE t.machine_id IS NULL AND t.kind IN (` + remoteTargetKinds + ")")
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range remote {
-			if machineID, ok := templates[row[1]]; ok {
-				filled[row[0]] = machineID
+			machineID, err := candidate(row.templateID, row.host, row.runtime)
+			if err != nil {
+				return nil, err
+			}
+			if machineID != nil {
+				filled[row.key] = *machineID
 			}
 		}
 		for _, sessionID := range slices.Sorted(maps.Keys(filled)) {
@@ -2031,15 +2080,19 @@ func BackfillMachineIDs(templates map[string]core.MachineID) (map[string]core.Ma
 		if _, err := tx.Exec("UPDATE environment_workers SET machine_id = 'local' WHERE machine_id IS NULL AND kind IN (" + localTargetKinds + ")"); err != nil {
 			return nil, err
 		}
-		workers, err := pairs(`SELECT lease_id, target_template_id FROM environment_workers
+		workers, err := placements(`SELECT lease_id, target_template_id, host, runtime_json FROM environment_workers
                  WHERE machine_id IS NULL AND kind IN (` + remoteTargetKinds + ")")
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range workers {
-			if machineID, ok := templates[row[1]]; ok {
+			machineID, err := candidate(row.templateID, row.host, row.runtime)
+			if err != nil {
+				return nil, err
+			}
+			if machineID != nil {
 				if _, err := tx.Exec("UPDATE environment_workers SET machine_id = ?2 WHERE lease_id = ?1 AND machine_id IS NULL",
-					row[0], machineID.String()); err != nil {
+					row.key, machineID.String()); err != nil {
 					return nil, err
 				}
 			}
