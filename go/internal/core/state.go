@@ -4266,6 +4266,14 @@ func (s *StateState) ConfigurationIssue(session *SessionRecord, config *Config) 
 	return session.ConfigurationIssueIn(checkout, config)
 }
 
+// ValidateSessionConfiguration is ConfigurationIssue as a refusal.
+func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config *Config) error {
+	if issue, ok := s.ConfigurationIssue(session, config); ok {
+		return RefusalPrecondition(issue)
+	}
+	return nil
+}
+
 // WorkspaceOwner is the record holding the physical checkout and workspace
 // history.
 func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
@@ -4612,8 +4620,8 @@ func (s *StateState) ValidateAgainstConfig(config *Config) error {
 		return err
 	}
 	for session := range s.Sessions.Values() {
-		if issue, ok := s.ConfigurationIssue(session, config); ok {
-			return RefusalPrecondition(issue)
+		if err := s.ValidateSessionConfiguration(session, config); err != nil {
+			return err
 		}
 	}
 	return nil
