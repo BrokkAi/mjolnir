@@ -30,10 +30,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) User direction recorded: one common checkpoint mechanism, captured without quiescing, transferring deltas of our session log and the native log. The earlier commit-snapshot design is shelved on local branch `commit-snapshots` (22 commits).
 - [x] (2026-12-03) Reconnaissance: quiescence dependencies, checkpoint bytes and transfer options, crash recovery as the restore model, and whether relay state is a fold of streamed journal events. Reports are in `.mj/agents/` (untracked).
 - [x] (2026-12-03) User decisions: rsync for native files, unless every harness's latest version is append-only, in which case our own append-offset sync is acceptable (possibly after upgrading the Grok pin); sync at turn end, at mid-turn commits and at suspend.
-- [ ] Per-harness native write patterns (latest versions) and the final choice between rsync and append-offset.
+- [x] (2026-12-03) Per-harness native write patterns checked; not all append-only, so rsync, as a pinned managed binary (Decision Log).
 - [ ] Milestone 0, prototypes: a journal rebuilt from streamed events recovers a worker; per-harness tolerance of a live-copied native session.
 - [ ] Milestone 1: live Git capture.
-- [ ] Milestone 2: the session mirror, the worker's checkpoint view, sync transport and triggers.
+- [ ] Milestone 2: the session mirror, the worker's sync staging, managed rsync transport and triggers.
 - [ ] Milestone 3: restore from the mirror as crash recovery (Resume and Move).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the old live-incompatible capture path is removed; removed hosts count as gone.
 - [ ] Milestone 5: keep directory to S3 on EC2 targets (managed default bucket and instance role, overrides), and the spot interruption trigger.
@@ -65,6 +65,14 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Evidence: bytes-and-transfer reconnaissance.
 
 
+- Observation: not every harness only appends to its native session files:
+  - Grok's public source atomically replaces a potentially large `chat_history.jsonl`. That source predates the current 1.0.100 binary, so the latest behavior is unproven.
+  - OpenCode (`opencode.db`) and Antigravity use SQLite and need the existing online backup.
+  - DSH appends, but truncates on failed writes and during crash repair.
+  - Claude and Antigravity capture arbitrary files under their session subtrees.
+  Pinned and latest versions: Claude 2.1.326 and 2.1.336, Codex 0.170.0 and 0.173.0, Grok 1.0.89 and 1.0.100, Kimi 2.6.3 and 2.9.0, OpenCode 2.2.7 and 2.4.4, DSH bridge 0.8.2 (runtime 0.2.2-rc.5), Antigravity 1.5.16 and 1.5.23, Muse 1.4.25-R9361.1 (latest unknown). MiniMax mcode has no pin yet.
+  Evidence: per-harness reconnaissance, `.mj/agents/a47b44d81ba72c740cc432508df48de1/native-investigation.md`; `mj-checkpoint/src/checkpoint/native_scan.rs` around lines 548–563, 588–667, 812–891.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume, recovery after target loss and bundle export all use it. No separate snapshot path exists.
@@ -87,9 +95,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: user ruling ("turn end + commit + suspend; commits will usually be mid-turn"). Agents commit through tool calls, so a post-tool-call ref check catches commits without filesystem watching.
   Date/Author: 2026-12-03, user and plan author.
 
-- Decision (pending the per-harness check): native files are transferred with rsync, unless the latest version of every harness writes its session files append-only or by atomic replace. In that case the worker's own append-offset sync is used, after any needed pin upgrades (Grok in particular).
-  Rationale: user ruling. rsync handles in-place rewrites but needs a compatible binary on every target and an exec wrapper per transport. Append-offset needs nothing new on targets.
-  Date/Author: 2026-12-03, user.
+- Decision: native files, the worker's relay snapshot and generated artifacts (SQLite backups, the Git delta) are transferred with rsync. Mjolnir ships its own pinned, statically linked rsync as a managed binary: Linux x86_64 and aarch64 (musl) staged to targets alongside the worker binary, and the matching host build for the daemon (Linux, macOS). It is never the target's system rsync. The daemon runs the rsync client; the target side runs `rsync --server` through the session's existing exec transport (local process, `podman exec -i`, or SSH over mj's multiplexed connection) via an `--rsh` helper. Each new mirror generation is built with `--link-dest` against the previous one, so unchanged files are hard links and changed files are delta-transferred against their previous version.
+  Rationale: the user chose rsync unless every harness was append-only, and Grok, SQLite stores and DSH truncation rule that out. rsync's block delta handles atomic replacement and rewrites, where an append offset would resend whole files. A managed pinned binary avoids depending on what each target ships (rsync is not present everywhere, and macOS ships openrsync, whose interoperability is unverified), consistent with how harnesses are installed.
+  Date/Author: 2026-12-03, user and plan author.
 
 
 - Decision: on EC2 targets, the keep directory is synced to S3 by the instance itself, not by the daemon. It is pushed at the same triggers as the checkpoint sync, and a replacement or restore destination pulls it. Sync is file-granular ("upload what changed", as `aws s3 sync` does), because keep files are mostly written once. Keep data is not versioned with checkpoint generations: restore takes the latest. Checkpoints stay solely in the daemon's mirror.
@@ -115,35 +123,165 @@ Not started.
 
 ## Context and Orientation
 
-(To be completed when the transfer decision is final.)
+Terms used in this plan.
+
+A target is where a session runs (`mj-targets`, `mj-core/src/targets.rs`): local, Podman container, or SSH (bare hosts and EC2 hosts created by `mj ec2`, `mj-cli/src/ec2.rs`). The worker root is the per-session directory on the target where the worker keeps its files, including the relay. The harness home is the per-session directory where the harness keeps its native session files. Each harness's native file selection is defined in `mj-core/src/config/harness.rs` (around lines 1435–1445) and `mj-checkpoint/src/checkpoint/native_scan.rs`. SQLite stores are copied with SQLite's online backup there (around lines 812–867), and credentials are excluded by selection.
+
+Relay and journal: the worker records every session event in an append-only journal. The active file is JSONL, and older segments are sealed as gzip and pruned once acknowledged (`mj-worker/src/relay/journal.rs`). It also keeps a relay snapshot, which recovery reads before folding the later journal tail (`mj-worker/src/relay.rs` around lines 961–965 and 1218–1249). The daemon receives the journal as ordered event pages (`mj-worker/src/relay/replay.rs` around lines 389–443) and applies them to its projection in `StandaloneSession::apply_event_page` (`mj-session-runtime/src/session_manager/standalone.rs` around lines 810–822 and 1107–1141). A turn's end is visible there as a newly projected `HarnessTurnSettled` or `CommandCompleted { outcome: Prompt { .. } }`, the predicate the project-memory sync trigger already uses.
+
+Crash recovery: on start, the worker opens its relay (`DurableRelay`). Opening truncates an incomplete final journal record, folds the tail after the snapshot, and interrupts in-flight commands. The projection then settles them on `SessionRestarted` (`mj-transcript/src/projection/observation.rs` around lines 891–933), and the harness reopens its native session through ACP resume or load (`mj-worker/src/acp/session.rs` around lines 537–650).
+
+Today's checkpoint: `suspend_session_controlled_with_manager` in `mj-controller/src/controller/lifecycle.rs` stops borrowed children and the worker's processes. The latched checkpoint in `mj-controller/src/controller/checkpoint/latched.rs` freezes dispatch with a relay barrier and builds an archive (`mj-checkpoint/src/checkpoint/capture.rs`): an origin-relative Git delta (`mj-checkpoint/src/snapshot.rs`), the canonical session from the daemon's projection plus worker-owned state, native files, attachments, reports, project memory and the Codex goal database (`mj-worker/src/checkpoint/codex_goal.rs`). The archive is then downloaded and installed. Resume restores archives in `mj-controller/src/controller/resume.rs` and `mj-checkpoint/src/checkpoint/restore.rs`.
+
+Store: SQLite through `mj-store`; migrations live in `mj-store/src/database/schema.rs`, and the revision constant is in `mj-store/src/database.rs`.
+
+Shelved work worth reusing, on local branch `commit-snapshots`:
+- the serialized per-owner sync coordinator with coalescing and the shared turn-settled predicate (`mj-daemon/src/daemon/commit_snapshot.rs` and `mj-session-runtime` changes in commit 505ea7067)
+- the live, non-mutating Git capture with ls-remote exclusions, tracked-only stash rebuild and `CaptureGit` (commits a894fe2b8 and 31d6fa7d4)
+- interrupted-turn settlement through projection transitions (8632213cf)
+- the removed-host classification (0db5f4e78)
+Read them for technique; don't cherry-pick wholesale, since their storage model is superseded.
 
 
 ## Plan of Work
 
-(Draft; to be completed when the transfer decision is final.)
+Milestone 0, prototypes (de-risking; each has a promote-or-discard criterion).
 
-Milestone 0, prototypes. First, rebuild a journal from the relay events the daemon received for a real recorded session, pair it with the worker's snapshot, and recover a worker from it in a test, showing that the chain and digest checks pass. Second, for each harness, copy its native session files while a turn is running, then resume the harness from the copy in an isolated instance, and record which harnesses tolerate it.
+Prototype A, the journal from the stream. In `mj-worker` tests, drive a relay through a recorded session, including mailbox acceptance, a hook lease and a command ledger entry. Collect the event pages exactly as `replay.rs` serves them. Re-serialize them with the journal writer into a fresh worker root, together with a relay snapshot the worker wrote at an earlier ordinal, and open `DurableRelay` on the result. Promote if the recovered state equals the original's at the same ordinal and attach passes its ordinal and digest checks. If typed events don't round-trip byte-compatibly, change the plan so that the mirror journal is synced by rsync from the worker's journal files instead, which are append-only and sealed segments, so rsync handles them well.
 
-Milestone 1, live Git capture. Capture the origin delta with tracked working state through a private index while the agent keeps running. Pin refs, read a stable index, and retry on transient inconsistencies or locks. Record an in-progress merge or rebase without aborting it. Never save untracked files; suspend keeps its warning.
+Prototype B, per-harness tolerance of a live copy. Add `tests/e2e/live_checkpoint_native_copy.py`, in the style of `tests/e2e/claude_stripped_credentials.py`. For each harness with a login available on the test host, it starts a session in an isolated instance, copies the selected native files mid-turn (SQLite through online backup), kills the harness and worker, puts the copy in place, restarts, and checks that the conversation resumes through ACP load. Record per harness: tolerated, tolerated after the copy order is fixed, or needs special handling. Harnesses that fail get a handling decision in the Decision Log before Milestone 3.
 
-Milestone 2, the session mirror and sync:
+Milestone 1, live Git capture. In `mj-checkpoint/src/snapshot.rs`, add a live capture mode of the origin-delta capture that never stops processes, never asks for consent and never aborts anything:
+- **Runner:** wrap the runner in `CaptureGit`, which disables gc, maintenance and optional locks.
+- **One cut:** pin refs once, then capture tracked working state through the existing private-index stash-create path, which leaves the real index untouched.
+- **Consistency check:** after capture, verify that HEAD and the pinned refs are unchanged. If they changed, or a lock was held, this sync skips the Git part and reports it. The next trigger tries again, so there is no retry loop.
+- **Operation in progress:** record HEAD and refs only, with a notice.
+- **Never saved:** untracked files.
+- **Exclusions:** computed with ls-remote and no fetch, falling back to the existing `origin_exclusions` policy with a stale notice.
+- **Stash entries:** rebuilt as tracked-only commits.
+Suspend keeps its untracked-file warning and abort consent as teardown steps, run before its final sync.
 
-- **Mirror:** a per-session directory under the daemon's data directory, holding the relay snapshot and journal, native files, launch state and the Git delta. A manifest written last and atomically defines each generation, and unchanged files are hard-linked from the previous generation.
-- **Checkpoint view:** the worker builds it with hard links and the SQLite online backup, so the copy is taken from stable inodes.
-- **Transport:** rsync or append-offset, depending on the pending decision.
-- **Triggers:** turn end, the post-tool-call ref check, and suspend.
+Milestone 2, the session mirror and sync. The daemon owns one mirror per session under its data directory, `session-mirrors/<session-id>/`:
+- `journal/`: appended by the daemon itself.
+- `generations/<n>/`: each holds `relay/snapshot`, `native/<harness-home-relative paths>`, `launch/` (the launch record, the Codex goal database backup, attachments, reports, project memory) and `git/` (the metadata JSON and pack), plus `manifest.json`.
+- `current`: a pointer file replaced atomically when a generation is published.
+- **Publishing a generation, which is what a checkpoint now is:** rsync into `generations/<n+1>` with `--link-dest=../<n>`, verify, write `manifest.json` (file list with sizes and hashes, the snapshot's relay ordinal, the Git notices, the trigger), fsync, then replace `current`.
+- **Retention:** the current generation and the previous one. Journal records older than the oldest retained generation's snapshot ordinal are pruned.
 
-Milestone 3, restore from the mirror as crash recovery, for Resume onto another target and for Move. The daemon's projection never runs ahead of the mirrored journal, because the mirror journal is appended in the same step that applies each page.
+Journal mirroring (if Prototype A is promoted): in `apply_event_page`, append the page's records in journal format to the mirror journal and flush them before persisting the daemon's frontier, so the mirror journal is never behind the projection.
+
+Worker sync staging: a new relay request, `PrepareSync`, is handled off the relay lock, like deferred Attach. The worker writes into `<worker root>/sync-staging/` a fresh relay snapshot (taken under its own relay lock, without pausing dispatch), SQLite online backups of the selected native databases, the Codex goal database backup, launch-state copies, and the live Git capture (the latter only when the session owns its checkout; borrowed children skip Git). It returns a file list: staging-relative paths plus harness-home-relative paths of the selected append-only and replaced native files, which rsync reads live. After publishing, the daemon sends `ReleaseSync`, and the worker clears the staging directory.
+
+Transport: the managed rsync (Decision Log). Add the binary to the worker staging assets and to the daemon's install. Add an `mj internal-rsh` helper that the rsync client runs as `--rsh`. Given the session, it opens the same exec transport that worker commands use and runs the target's managed rsync in `--server` mode. Find the existing transport (local process, `podman exec -i`, SSH with mj's multiplexed connection options) in `mj-targets` and reuse it.
+
+Triggers: one daemon-owned task per session serializes syncs, holds no upgrade admission (it's restartable), and coalesces triggers that arrive during a sync into one rerun. It fires on:
+- **Turn end:** the shared turn-settled predicate.
+- **Commit:** the worker checks HEAD and refs after each completed tool call and reports a change. The report is protocol-gated, so older daemons never see it.
+- **Worker attach.**
+- **Suspend:** the final sync.
+- **The spot interruption notice** (Milestone 5).
+Relay protocol: the next version after the current one adds `PrepareSync` and `ReleaseSync` plus the ref-change report, gated so that older workers are never asked.
+
+Milestone 3, restore from the mirror as crash recovery. When Resume, Move or recovery restores a session whose latest checkpoint is a mirror generation:
+- **Provision:** set up the destination as today.
+- **Push the files:** rsync the generation's relay snapshot plus the mirror journal tail from the snapshot's ordinal into the destination worker root, the native files into the harness home, and the launch state into place.
+- **Git:** restore the checkout with the existing `restore_workspace_snapshot`, which clones origin and applies the delta, working state included.
+- **Start:** start the worker, which opens its relay through ordinary recovery. The daemon reattaches; because the mirror journal is never behind the projection, the frontiers agree.
+- **Conversation:** same harness and profile continues the native conversation. A cross-harness or cross-profile Move keeps today's canonical handoff summary.
+- **What doesn't apply:** archive checks that existed because checkpoints used to be quiesced (Idle execution, no streaming items). In-flight work is settled by recovery's own `SessionRestarted` handling.
+- **Legacy archives:** sessions whose latest checkpoint is a legacy archive keep the existing restore path unchanged.
 
 Milestone 4, switch over:
+- **Suspend:** stop processes as today, run the teardown consents, close the relay, run the final sync (exact, since everything has stopped), record the generation as the session's checkpoint, then tear down. No archive is packed.
+- **Move:** sync the source, then restore the generation on the destination.
+- **Bundle export:** reads the mirror.
+- **Removed:** the quiesced capture machinery that nothing uses any more (the checkpoint relay barrier holds for capture, staging and prestage, archive packing for suspend). Keep everything legacy restore needs.
+- **Removed hosts:** a host removed from mj's configuration counts as gone (port 0db5f4e78 from the shelved branch).
+- **Store:** a migration adds `session_mirrors` (`session_id` as the primary key with cascade, current generation, manifest JSON last) and makes the session's checkpoint reference either a legacy archive or a mirror generation. An older daemon would treat a mirror-only session as having no checkpoint and could mark it Lost, so this is classified breaking: it raises the minimum compatible revision in the same transaction.
 
-- Suspend becomes stop processes, final sync, then teardown, and Move uses the mirror.
-- Legacy checkpoint archives remain restorable.
-- The quiesced capture path and its staging are removed.
-- Hosts removed from mj's configuration count as gone: reuse commit 0db5f4e78 from the shelved branch.
+Milestone 5, keep directory on EC2:
+- **Configuration:** add `keep_bucket` and `instance_profile` to the EC2 target configuration and `mj ec2`.
+- **Default resources:** on first use, idempotently create the default bucket `mj-keep-<account-id>-<region>` (public access blocked, default encryption, an abort-incomplete-multipart lifecycle rule, versioning off), and the `mj-ec2-instance` role and instance profile with a policy limited to that bucket and prefix. Attach the profile to launched instances.
+- **Sync:** at each sync trigger, the worker runs `aws s3 sync <keep dir> s3://<bucket>/<prefix>/<session-id>/ --delete` using the instance profile's credentials. Install AWS CLI v2 at instance bootstrap if the AMI lacks it. On restore to an EC2 target, it syncs back down.
+- **Destroy:** deletes the session's prefix.
+- **Spot notice:** the worker polls IMDSv2 `/latest/meta-data/spot/instance-action` every 5 seconds, the interval AWS documents for interruption notices, and on a notice triggers the final sync of the checkpoint and the keep directory.
+- **Overrides:** `keep_bucket = "s3://bucket/prefix"`, `keep_bucket = "off"`, and `instance_profile = "<existing>"`, which creates nothing.
 
-Milestone 5, the keep directory on EC2. In `mj-cli/src/ec2.rs` and the EC2 target configuration, add `keep_bucket` and `instance_profile`. Create the default bucket and the instance role and profile idempotently on first use, and attach the profile when launching instances. The worker pushes the keep directory at the sync triggers and pulls it on restore. Destroy deletes the session's prefix. The worker watches the spot interruption notice and runs a final sync when it arrives.
+Milestone 6, end-to-end. Run the Purpose scenario in the isolated instance `live-ckpt`. On an EC2 test instance, simulate an interruption notice (AWS FIS's "send spot instance interruptions" action, or a stubbed metadata endpoint) and confirm that the final sync happens and that a replacement instance restores the session and its keep directory.
 
-Milestone 6, end-to-end as in Purpose, plus a simulated interruption notice on an EC2 test instance.
+
+## Concrete Steps
+
+All commands run from the repository root on the dev profile, outside the sandbox. Per milestone, run that milestone's targeted tests (`cargo test -p <package> <filter>`, confirming non-zero counts) and `cargo clippy -p <packages> --all-targets -- -D warnings`. Cargo package names are prefixed `brokk-`, for example `brokk-mj-worker-runtime` for `mj-worker/`. The relay protocol change also needs `cargo test -p brokk-mj-core relay::protocol`, and the session-detail or wire changes need the web unit and deterministic Playwright suites (`tests/e2e/web`). End-to-end runs use `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID target/debug/mj --instance live-ckpt …` and finish with `… daemon stop`.
+
+
+## Validation and Acceptance
+
+Milestone 0:
+- **Prototype A** passes when a journal rebuilt from served pages plus an earlier worker snapshot recovers to the same state as the original and attaches cleanly.
+- **Prototype B** produces a per-harness tolerance table.
+
+Milestone 1, with real Git and a running writer:
+- Live capture never changes refs, the index or the worktree.
+- It restores HEAD, refs, stash entries and tracked edits.
+- If HEAD moves mid-capture, the Git part is skipped and reported.
+- An in-progress rebase is recorded without being aborted.
+
+Milestone 2:
+- A turn's sync transfers about the turn's new bytes: measure with rsync's `--stats` on a session holding a large native file.
+- Syncs coalesce: overlapping triggers produce one rerun, never two concurrent syncs.
+- A torn sync never replaces `current`.
+- The mirror journal is never behind the persisted frontier. Test this by crashing between the append and the frontier write.
+
+Milestone 3:
+- With the container confirmed absent, Resume onto local continues the native conversation.
+- `git log` and `git diff` show the committed and uncommitted work.
+- An interrupted turn is settled by recovery.
+- A legacy-archive session still resumes.
+
+Milestone 4:
+- Suspend finishes without packing an archive, and resume continues.
+- The migration upgrade test passes, and an older daemon refuses the store, as a breaking change should.
+
+Milestone 5:
+- With default settings, the bucket and role are created once, and a second run creates nothing.
+- The keep directory reaches S3, and a restore brings it back.
+- `keep_bucket = "off"` and `instance_profile` overrides behave as described.
+
+Milestone 6: the scenarios in Purpose and the spot interruption pass.
+
+
+## Idempotence and Recovery
+
+Syncs are restartable: a generation is published only after it's complete and verified, and `current` moves atomically. A crash mid-sync leaves an unpublished generation directory that the next sync or a startup sweep removes. Bucket and role creation is idempotent and tagged. Sync staging on the worker is cleared on `ReleaseSync` and at worker start. The breaking migration is tested with isolated `MJ_CONFIG_DIR` and `MJ_DATA_DIR`, as AGENTS.md requires.
+
+
+## Artifacts and Notes
+
+To be filled with the Prototype B table, rsync `--stats` excerpts and the end-to-end transcripts.
+
+
+## Interfaces and Dependencies
+
+New dependencies:
+- **Managed rsync binary:** a pinned static build. Record its version and checksum in the harness-install style asset manifest under `mj-harness-install/assets/`.
+- **AWS CLI v2 on EC2 instances.**
+No new Rust crates are expected for S3, because the worker shells out to `aws`. Use the shared subprocess helpers.
+
+Relay (`mj-core/src/relay/protocol.rs`):
+- `PrepareSync`, answered with `{ staging_dir, files: Vec<SyncFile>, git: Option<GitCaptureSummary>, relay_snapshot_ordinal }`
+- `ReleaseSync`
+- a ref-change report
+All are gated on the new protocol constant.
+
+Store (`mj-store`): `session_mirrors` with its access functions (`publish_generation`, `load_current_generation`). The session checkpoint reference becomes an enum over a legacy archive and a mirror generation.
+
+Daemon (`mj-daemon`): a sync coordinator module, the mirror layout and publication, and the rsync client invocation through `mj internal-rsh`.
+
+Worker (`mj-worker`): the `PrepareSync` and `ReleaseSync` handlers, the post-tool-call ref check, the spot-notice watcher, and the keep sync to S3 on EC2.
+
+Checkpoint (`mj-checkpoint`): the live capture mode in `snapshot.rs`, and restore from a mirror generation in `checkpoint/restore.rs`.
 
 Revision note (2026-12-03): added the EC2 spot goal, the keep directory in S3 (managed default bucket and instance profile, overrides), and the interruption-notice trigger, at the user's direction.
+
+Revision note (2026-12-03, transfer): the harness check ruled out append-only everywhere, so rsync was chosen as a pinned managed binary; completed Context, Plan of Work, Validation and Interfaces.
