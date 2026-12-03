@@ -428,3 +428,107 @@ printf '%s\n' "$FAKE_INFO"
 		t.Fatalf("%v", err)
 	}
 }
+
+// The SSH removal is one command, and each step still runs only if the one
+// before it succeeded: a container that is not this session's is refused
+// before any volume or cache is touched, and the failure names the step.
+func TestAnSshPodmanCleanupRunsInOneCommandAndStopsAtARefusedContainer(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	workspace := name + "-workspace"
+	temporary := name + "-tmp"
+	ssh := testSSH()
+	locator := &core.TargetsTargetLocator{
+		Kind:             core.TargetsTargetLocatorSshPodman,
+		SSH:              &ssh,
+		ContainerID:      name,
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorVolume, Name: workspace},
+	}
+	plan, err := podmanCleanupPlan(locator, testSession, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Commands) != 1 || plan.Commands[0].Program != "ssh" {
+		t.Fatalf("%+v", plan.Commands)
+	}
+	// The remote command line, run from the host's home as SSH runs it.
+	line := `cd "$HOME" && ` + plan.Commands[0].Args[len(plan.Commands[0].Args)-1]
+	remote := core.NewCommandSpec("sh", []string{"-c", line})
+
+	for _, c := range []struct {
+		owner   string
+		refused bool
+	}{{testSession, false}, {"someone-else", true}} {
+		environment := fakeSSHPodmanEnvironment(t)
+		home := filepath.Join(environment, "home")
+		state := filepath.Join(home, "fake-podman")
+		if err := os.WriteFile(filepath.Join(state, "container"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(state, "volumes"), []byte(workspace+"\n"+temporary+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cache := filepath.Join(home, ".cache/mjolnir/git/sessions/"+testSession)
+		mkdirAll(t, cache)
+
+		output := executeWithFakeDocker(t, environment, &remote,
+			environmentVariable{"FAKE_SESSION", c.owner}, environmentVariable{"FAKE_TMP_VOLUME", temporary})
+		invocations := fakePodmanInvocations(environment)
+		removed := func(prefix string) int {
+			return slices.IndexFunc(invocations, func(line string) bool { return strings.HasPrefix(line, prefix) })
+		}
+		if c.refused {
+			_, err := core.CheckedCommandOutput(&plan.Commands[0], output)
+			if err == nil || !strings.Contains(err.Error(), "remove exact stopped Podman session container failed with status 2") ||
+				!strings.Contains(err.Error(), "refusing to operate on a Podman container") {
+				t.Fatalf("%v", err)
+			}
+			if removed("volume rm") >= 0 {
+				t.Fatalf("%q", invocations)
+			}
+			if _, err := os.Stat(filepath.Join(state, "container")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(cache); err != nil {
+				t.Fatalf("the Git cache survives a refused removal: %v", err)
+			}
+			volumes, err := os.ReadFile(filepath.Join(state, "volumes"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(volumes) != workspace+"\n"+temporary+"\n" {
+				t.Fatalf("%q", volumes)
+			}
+		} else {
+			if _, err := core.CheckedCommandOutput(&plan.Commands[0], output); err != nil {
+				t.Fatal(err)
+			}
+			container := removed("rm --force --ignore")
+			if container < 0 {
+				t.Fatalf("container not removed: %q", invocations)
+			}
+			var volumeRemovals []int
+			for index, line := range invocations {
+				if strings.HasPrefix(line, "volume rm") {
+					volumeRemovals = append(volumeRemovals, index)
+				}
+			}
+			if len(volumeRemovals) != 2 {
+				t.Fatalf("%q", invocations)
+			}
+			for _, index := range volumeRemovals {
+				if index <= container {
+					t.Fatalf("a volume went before the container: %q", invocations)
+				}
+			}
+			if !strings.HasSuffix(invocations[volumeRemovals[0]], workspace) || !strings.HasSuffix(invocations[volumeRemovals[1]], temporary) {
+				t.Fatalf("%q", invocations)
+			}
+			if _, err := os.Stat(filepath.Join(state, "container")); !os.IsNotExist(err) {
+				t.Fatalf("the container remains: %v", err)
+			}
+			if _, err := os.Stat(cache); !os.IsNotExist(err) {
+				t.Fatalf("the cache remains: %v", err)
+			}
+		}
+	}
+}

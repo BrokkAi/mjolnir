@@ -1112,7 +1112,7 @@ func TestPodmanQuiesceAndRemoveSucceedWhenDeadExecConmonCausesStopTimeout(t *tes
 		t.Fatalf("%d %s", running.Status, running.Stdout)
 	}
 
-	cleanup, err := podmanCleanupPlan(locator, session)
+	cleanup, err := podmanCleanupPlan(locator, session, false)
 	if err != nil {
 		t.Fatal(err)
 	}

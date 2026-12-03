@@ -63,15 +63,12 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 	}
 	sessionProfileHome := ".local/share/hel/profiles/" + sessionID
 	if locator.Kind == core.TargetsTargetLocatorLocalPodman || locator.Kind == core.TargetsTargetLocatorSshPodman {
-		plan, err := podmanCleanupPlan(locator, sessionID)
+		plan, err := podmanCleanupPlan(locator, sessionID, removeSharedCache)
 		if err != nil {
 			return WorkerControlPlan{}, err
 		}
 		var commands []ControlCommand
 		for _, command := range plan.Commands {
-			if !removeSharedCache && command.Stage != nil && command.Stage.Kind == core.ProvisionStageCleaningCache {
-				continue
-			}
 			commands = append(commands, ControlCommandFromCommandSpec(command))
 		}
 		return NewWorkerControlPlan(plan.Description, commands, locator, sessionID)
@@ -400,7 +397,12 @@ else
 fi
 `
 
-func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string) (core.CommandPlan, error) {
+// podmanCleanupPlan removes a stopped Podman session's container and
+// storage, in that order. Over SSH the steps run as one script, so a host far
+// from the daemon costs one round trip instead of four; a step that fails
+// stops the script before the next one, and the error names the step. A
+// local engine runs each step as its own command.
+func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, removeSharedCache bool) (core.CommandPlan, error) {
 	var ssh *core.SshTarget
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalPodman:
@@ -421,18 +423,11 @@ case $status in
     *) echo 'could not determine whether the Podman session container was removed' >&2; exit 1 ;;
 esac
 `
-	atHost := func(args []string) core.CommandSpec {
-		if ssh != nil {
-			return core.SSHCommandOwned(core.SshTrafficClassControl, ssh, args)
-		}
-		return core.NewCommandSpec(args[0], args[1:])
-	}
-	commands := []core.CommandSpec{
-		atHost([]string{"sh", "-c", removeContainerScript, "mj-remove-container", containerID, sessionID}).
-			WithPurpose("remove exact stopped Podman session container").
-			WithStage(core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer}).
-			WithWarnOnStderr(),
-	}
+	steps := []podmanCleanupStep{{
+		purpose: "remove exact stopped Podman session container",
+		stage:   core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer},
+		argv:    []string{"sh", "-c", removeContainerScript, "mj-remove-container", containerID, sessionID},
+	}}
 	removingStorage := core.ProvisionStage{Kind: core.ProvisionStageRemovingStorage}
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
@@ -450,10 +445,11 @@ elif ! podman info >/dev/null 2>&1; then
     exit 1
 fi
 `
-		commands = append(commands,
-			atHost([]string{"sh", "-c", script, "mj-remove-volume", workspaceStorage.Name, sessionID}).
-				WithPurpose("remove exact Podman session workspace volume").
-				WithStage(removingStorage))
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove exact Podman session workspace volume",
+			stage:   removingStorage,
+			argv:    []string{"sh", "-c", script, "mj-remove-volume", workspaceStorage.Name, sessionID},
+		})
 	case core.TargetsPodmanWorkspaceLocatorHostPath:
 		helper := core.JoinRemoteCommand(workspaceStorage.Helper)
 		script := strings.ReplaceAll(`set -eu
@@ -469,25 +465,60 @@ esac
     exit 1
 }
 `, "{helper}", helper)
-		commands = append(commands,
-			atHost([]string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource}).
-				WithPurpose("remove exact helper-managed Podman session workspace").
-				WithStage(removingStorage))
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove exact helper-managed Podman session workspace",
+			stage:   removingStorage,
+			argv:    []string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource},
+		})
 	}
 	temporaryVolume := ContainerTemporaryVolumeName(containerID)
 	temporaryCleanup := fmt.Sprintf("set -eu\nengine=podman\ntemporary_volume=$1\nsession=$2\n%s\nremove_temporary_volume\n", temporaryVolumeFunctions)
-	commands = append(commands,
-		atHost([]string{"sh", "-c", temporaryCleanup, "mj-remove-temporary-volume", temporaryVolume, sessionID}).
-			WithPurpose("remove exact Podman session temporary volume").
-			WithStage(removingStorage),
-		atHost([]string{"rm", "-rf", "--", ".cache/mjolnir/git/sessions/" + sessionID}).
-			WithPurpose("remove Podman session Git cache snapshot").
-			WithStage(core.ProvisionStage{Kind: core.ProvisionStageCleaningCache}),
-	)
+	steps = append(steps, podmanCleanupStep{
+		purpose: "remove exact Podman session temporary volume",
+		stage:   removingStorage,
+		argv:    []string{"sh", "-c", temporaryCleanup, "mj-remove-temporary-volume", temporaryVolume, sessionID},
+	})
+	if removeSharedCache {
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove Podman session Git cache snapshot",
+			stage:   core.ProvisionStage{Kind: core.ProvisionStageCleaningCache},
+			argv:    []string{"rm", "-rf", "--", ".cache/mjolnir/git/sessions/" + sessionID},
+		})
+	}
+	var commands []core.CommandSpec
+	if ssh != nil {
+		scripted := make([]core.CommandStep, 0, len(steps))
+		for _, step := range steps {
+			scripted = append(scripted, core.NewCommandStep(step.purpose, step.argv))
+		}
+		commands = []core.CommandSpec{
+			core.SSHCommandOwned(core.SshTrafficClassControl, ssh, core.StepScript(scripted)).
+				WithPurpose("clean up stopped Podman session container and storage").
+				WithStage(core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer}).
+				WithWarnOnStderr(),
+		}
+	} else {
+		for index, step := range steps {
+			command := core.NewCommandSpec(step.argv[0], step.argv[1:]).WithPurpose(step.purpose).WithStage(step.stage)
+			// Only the container's removal reports warnings on success.
+			if index == 0 {
+				command = command.WithWarnOnStderr()
+			}
+			commands = append(commands, command)
+		}
+	}
 	return core.CommandPlan{
 		Description: "clean up stopped Mjolnir session " + sessionID,
 		Commands:    commands,
 	}, nil
+}
+
+// podmanCleanupStep is one removal in podmanCleanupPlan, in the order it must
+// run.
+type podmanCleanupStep struct {
+	purpose string
+	stage   core.ProvisionStage
+	argv    []string
 }
 
 // CleanupTargetIsConfirmedAbsent confirms that a container is absent after

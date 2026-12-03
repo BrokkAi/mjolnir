@@ -125,7 +125,7 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 		}
 		return found, true
 	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare:
-		for _, identity := range ec2IdentityFiles(locator.SSH) {
+		for _, identity := range SSHIdentityFiles(locator.SSH) {
 			if found, ok := ec2RecordForIdentity(identity, recordsRoot); ok {
 				return found, true
 			}
@@ -134,9 +134,9 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 	return Ec2InstanceRef{}, false
 }
 
-// ec2IdentityFiles is the identity files named by `-i <path>` or `-i<path>`
+// SSHIdentityFiles is the identity files named by `-i <path>` or `-i<path>`
 // in ssh's arguments.
-func ec2IdentityFiles(ssh *SshTarget) []string {
+func SSHIdentityFiles(ssh *SshTarget) []string {
 	if ssh == nil {
 		return nil
 	}

@@ -283,15 +283,17 @@ func TestPodmanCleanupIgnoresAnAlreadyAbsentContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Over SSH the whole removal is one command; its script holds every step.
 	scripts = remote.Scripts()
-	if !strings.Contains(lastArg(&scripts[0]), "podman rm --force --ignore") {
-		t.Fatal(lastArg(&scripts[0]))
+	if len(scripts) != 1 {
+		t.Fatalf("%d commands", len(scripts))
 	}
-	if scripts[2].Purpose != "remove Podman session Git cache snapshot" {
-		t.Fatal(scripts[2].Purpose)
+	script := lastArg(&scripts[0])
+	if !strings.Contains(script, "podman rm --force --ignore") {
+		t.Fatal(script)
 	}
-	if !strings.Contains(lastArg(&scripts[2]), testSession) {
-		t.Fatal(lastArg(&scripts[2]))
+	if !strings.Contains(script, ".cache/mjolnir/git/sessions/"+testSession) {
+		t.Fatal(script)
 	}
 }
 
