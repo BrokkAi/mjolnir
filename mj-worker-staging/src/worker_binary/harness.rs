@@ -1,3 +1,4 @@
+use super::install::copy_profile_entry_within;
 use super::*;
 use mj_core::targets::SshTrafficClass;
 
@@ -343,6 +344,11 @@ fn stage_layered_skills(
                 continue;
             }
             let excluded: Vec<_> = owned.iter().map(|name| root.join(name)).collect();
+            let mut entered = std::collections::HashSet::new();
+            entered.insert(
+                std::fs::canonicalize(root)
+                    .with_context(|| format!("resolve skills directory {}", root.display()))?,
+            );
             for child in std::fs::read_dir(root)
                 .with_context(|| format!("list skills directory {}", root.display()))?
             {
@@ -357,9 +363,10 @@ fn stage_layered_skills(
                 if owned.contains(&name_text) || (shared && overridden.contains(name_text)) {
                     continue;
                 }
-                copy_profile_entry_except(
+                copy_profile_entry_within(
                     &child.path(),
                     &destination.join(dir).join(name),
+                    &entered,
                     &excluded,
                 )?;
             }

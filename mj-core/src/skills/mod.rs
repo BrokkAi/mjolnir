@@ -455,7 +455,7 @@ pub fn harness_overridden_skill_names(
     harness_root: &Path,
 ) -> Result<std::collections::BTreeSet<String>> {
     let mut names = std::collections::BTreeSet::new();
-    if !harness_root.exists() {
+    if !harness_root.is_dir() {
         return Ok(names);
     }
     for child in std::fs::read_dir(harness_root)
@@ -501,12 +501,12 @@ fn collect_files_from_sources(
             None => Default::default(),
         };
         if *dir == "skills"
-            && let Some(root) = sources.shared_dir.as_ref().filter(|p| p.exists())
+            && let Some(root) = sources.shared_dir.as_ref().filter(|p| p.is_dir())
         {
             collect_tree(root, dir, &mut entries, walk, &[], Some(&overridden))
                 .with_context(|| format!("collect skills from {}", root.display()))?;
         }
-        if let Some(root) = harness_root.as_ref().filter(|p| p.exists()) {
+        if let Some(root) = harness_root.as_ref().filter(|p| p.is_dir()) {
             collect_tree(root, dir, &mut entries, walk, &[], None)
                 .with_context(|| format!("collect skills from {}", root.display()))?;
         }
@@ -1787,6 +1787,53 @@ mod tests {
         )
         .unwrap();
         assert!(archive.entries().is_empty());
+    }
+
+    #[test]
+    fn non_directory_skill_roots_leave_the_other_layer_available() {
+        for shared_is_file in [true, false] {
+            for symlink in [false, true] {
+                if symlink && !cfg!(unix) {
+                    continue;
+                }
+                let root = tempfile::tempdir().unwrap();
+                let shared = root.path().join("shared");
+                let home = root.path().join("home");
+                std::fs::create_dir_all(&home).unwrap();
+                let (file_root, valid_root, expected) = if shared_is_file {
+                    (shared.clone(), home.join("skills"), "skills/harness/file")
+                } else {
+                    (home.join("skills"), shared.clone(), "skills/shared/file")
+                };
+                let valid_path = if shared_is_file {
+                    valid_root.join("harness/file")
+                } else {
+                    valid_root.join("shared/file")
+                };
+                std::fs::create_dir_all(valid_path.parent().unwrap()).unwrap();
+                std::fs::write(valid_path, b"valid").unwrap();
+                if symlink {
+                    #[cfg(unix)]
+                    {
+                        let target = root.path().join("file-target");
+                        std::fs::write(&target, b"not a directory").unwrap();
+                        std::os::unix::fs::symlink(target, &file_root).unwrap();
+                    }
+                } else {
+                    std::fs::write(&file_root, b"not a directory").unwrap();
+                }
+                let sources = SkillSources::layered(shared, home);
+                let archive = session_skills_from_sources(
+                    HarnessKind::Claude,
+                    &sources,
+                    SkillsArchiveFormat::Gzip,
+                    SkillsScope::Isolated,
+                )
+                .unwrap();
+                assert_eq!(archive.entries().len(), 1);
+                assert_eq!(archive.entries()[0].path, expected);
+            }
+        }
     }
 
     #[test]

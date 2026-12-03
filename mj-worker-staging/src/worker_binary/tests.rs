@@ -8006,3 +8006,95 @@ fn layered_staging_preserves_executable_scripts_and_large_override() {
     let installed = mj_core::skills::collect_skills(profile.kind, &staged).unwrap();
     assert_eq!(installed, expected);
 }
+
+#[cfg(unix)]
+#[test]
+fn layered_skills_cycle_stops_at_source_root() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    for shared_layer in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let home = root.path().join("home");
+        let staged = root.path().join("staged");
+        let layer = if shared_layer {
+            shared.clone()
+        } else {
+            home.join("skills")
+        };
+        std::fs::create_dir_all(layer.join("first")).unwrap();
+        std::fs::create_dir_all(layer.join("sibling")).unwrap();
+        std::fs::write(layer.join("first/file"), b"first").unwrap();
+        std::fs::write(layer.join("sibling/file"), b"sibling").unwrap();
+        std::os::unix::fs::symlink(&layer, layer.join("first/back")).unwrap();
+        let profile = mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Claude,
+            root.path().join("secondary"),
+        );
+        let sources = SkillSources::layered(&shared, &home);
+        stage_profile(&profile, &sources, &staged).unwrap();
+        assert!(!staged.join("skills/first/back/sibling").exists());
+        let expected = mj_core::skills::session_skills_from_sources(
+            profile.kind,
+            &sources,
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        assert_eq!(
+            mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn staging_and_sync_skip_non_directory_skill_roots() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    for shared_is_file in [true, false] {
+        for symlink in [false, true] {
+            if symlink && !cfg!(unix) {
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let shared = root.path().join("shared");
+            let home = root.path().join("home");
+            let staged = root.path().join("staged");
+            std::fs::create_dir_all(&home).unwrap();
+            let (file_root, valid_root) = if shared_is_file {
+                (shared.clone(), home.join("skills"))
+            } else {
+                (home.join("skills"), shared.clone())
+            };
+            std::fs::create_dir_all(valid_root.join("skill")).unwrap();
+            std::fs::write(valid_root.join("skill/file"), b"valid").unwrap();
+            if symlink {
+                #[cfg(unix)]
+                {
+                    let target = root.path().join("file-target");
+                    std::fs::write(&target, b"not a directory").unwrap();
+                    std::os::unix::fs::symlink(target, &file_root).unwrap();
+                }
+            } else {
+                std::fs::write(&file_root, b"not a directory").unwrap();
+            }
+            let profile = mj_core::config::HarnessProfile::new(
+                mj_core::config::HarnessKind::Claude,
+                root.path().join("secondary"),
+            );
+            let sources = SkillSources::layered(shared, home);
+            stage_profile(&profile, &sources, &staged).unwrap();
+            let expected = mj_core::skills::session_skills_from_sources(
+                profile.kind,
+                &sources,
+                SkillsArchiveFormat::Gzip,
+                SkillsScope::Isolated,
+            )
+            .unwrap();
+            assert_eq!(expected.entries().len(), 1);
+            assert_eq!(
+                mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+                expected
+            );
+        }
+    }
+}
