@@ -34,6 +34,11 @@ pub const TURN_INTERRUPTED_ITEM_PREFIX: &str = "system:turn-interrupted:";
 /// Marks the point where the harness resumed work with no prompt in flight.
 pub const HARNESS_TURN_TEXT: &str = "Agent continued on its own";
 pub const HARNESS_TURN_ITEM_PREFIX: &str = "harness-turn:";
+/// The row listing one mailbox delivery's events other than messages, keyed
+/// by this prefix and an event key. Sessions projected before delivery rows
+/// existed keep one accumulated row under `system:mailbox:external-events`,
+/// so the two can never share an identity.
+pub const MAILBOX_EVENTS_ITEM_PREFIX: &str = "system:mailbox:delivered:";
 /// User replies within an existing turn, rather than prompts that start one.
 pub const ELICITATION_REPLY_ITEM_PREFIX: &str = "elicitation-reply:";
 
@@ -736,6 +741,34 @@ impl TranscriptItem {
     /// scope of a plan update both key on the newest of these.
     pub fn is_turn_start(&self) -> bool {
         self.is_user_prompt() || self.stable_id.starts_with(HARNESS_TURN_ITEM_PREFIX)
+    }
+
+    /// The marker for a turn the harness started on its own.
+    pub fn is_harness_turn_marker(&self) -> bool {
+        self.stable_id.starts_with(HARNESS_TURN_ITEM_PREFIX)
+    }
+
+    /// The marker of a turn that a mailbox wake started.
+    pub fn is_mailbox_wake_marker(&self) -> bool {
+        self.stable_id
+            .strip_prefix(HARNESS_TURN_ITEM_PREFIX)
+            .is_some_and(crate::continuation::carries_mailbox_wake)
+    }
+
+    /// A row showing mail the agent received: a message, or a delivery's
+    /// other events.
+    pub fn is_mailbox_delivery(&self) -> bool {
+        matches!(self.body, TranscriptBody::Message { .. })
+            || self.stable_id.starts_with(MAILBOX_EVENTS_ITEM_PREFIX)
+    }
+
+    /// A tool call that compacted the agent's context.
+    pub fn is_context_compaction(&self) -> bool {
+        let TranscriptBody::Tool { call, .. } = &self.body else {
+            return false;
+        };
+        call.decode()
+            .is_ok_and(|call| crate::acp::tool_call_is_context_compaction(&call))
     }
 
     pub fn is_nonempty_agent_message(&self) -> bool {
