@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // claudeMCPParseRadix is Rust's `u32::from_str_radix`: an optional `+` and
@@ -129,6 +131,40 @@ func claudeMCPLines(text string) []string {
 	return lines
 }
 
+// claudeMCPFindClosingTag is the index just past the first `</hidden>`
+// (any ASCII case, ASCII whitespace before `>`), -1 when there is none. It
+// scans in place.
+func claudeMCPFindClosingTag(rest, hidden string) int {
+	pos := 0
+	for {
+		relative := strings.Index(rest[pos:], "</")
+		if relative < 0 {
+			return -1
+		}
+		name := pos + relative + 2
+		if name+len(hidden) <= len(rest) && strings.EqualFold(rest[name:name+len(hidden)], hidden) &&
+			claudeMCPIsASCIIOnly(rest[name:name+len(hidden)]) {
+			end := name + len(hidden)
+			for end < len(rest) && claudeMCPIsASCIISpace(rest[end]) {
+				end++
+			}
+			if end < len(rest) && rest[end] == '>' {
+				return end + 1
+			}
+		}
+		pos = name
+	}
+}
+
+func claudeMCPIsASCIIOnly(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func claudeMCPConvert(html string, markdown bool) string {
 	var out strings.Builder
 	rest := html
@@ -137,23 +173,7 @@ func claudeMCPConvert(html string, markdown bool) string {
 	pre := false
 	for rest != "" {
 		if skip != nil {
-			lower := claudeMCPASCIILower(rest)
-			closing := "</" + *skip
-			end := -1
-			for from := 0; ; {
-				found := strings.Index(lower[from:], closing)
-				if found < 0 {
-					break
-				}
-				at := from + found
-				after := lower[at+len(closing):]
-				trimmed := strings.TrimLeft(after, " \t\n\f\r")
-				if strings.HasPrefix(trimmed, ">") {
-					end = at + len(closing) + len(after) - len(trimmed) + 1
-					break
-				}
-				from = at + len(closing)
-			}
+			end := claudeMCPFindClosingTag(rest, *skip)
 			if end < 0 {
 				rest = ""
 			} else {
@@ -364,7 +384,7 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw := strings.ToValidUTF8(string(body), "�")
+	raw := core.LossyUTF8(body)
 	leading := claudeMCPASCIILower(strings.TrimLeftFunc(raw, unicode.IsSpace))
 	html := strings.Contains(contentType, "html") || strings.HasPrefix(leading, "<!doctype") || strings.HasPrefix(leading, "<html")
 	content := raw

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,6 +24,36 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// startClaudeMCPService starts a service with its own cron file lock (Rust's
+// test-only start_claude_mcp_service).
+func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
+	return startClaudeMCPServiceWithCronIO(workerRoot, cwd, environment, harness, relay, dispatchWake, &sync.Mutex{})
+}
+
+func TestClaudeMcpMonitorUtf8ChunksPreserveIncompleteTail(t *testing.T) {
+	emoji := []byte("😀")
+	batch := append([]byte("prefix "), emoji[:2]...)
+	first, ok := claudeMCPTakeUTF8Chunk(&batch, false)
+	if !ok || first != "prefix " {
+		t.Fatalf("%q", first)
+	}
+	if _, ok := claudeMCPTakeUTF8Chunk(&batch, false); ok {
+		t.Fatal("an incomplete tail was taken")
+	}
+	batch = append(batch, emoji[2:]...)
+	if rest, ok := claudeMCPTakeUTF8Chunk(&batch, false); !ok || first+rest != "prefix 😀" {
+		t.Fatalf("%q", rest)
+	}
+	batch = append(batch, 0xff, 0xf0, 0x9f)
+	if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, false); !ok || chunk != "\uFFFD" {
+		t.Fatalf("%q", chunk)
+	}
+	batch = append(batch, 0x98, 0x80)
+	if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, true); !ok || chunk != "😀" {
+		t.Fatalf("%q", chunk)
+	}
+}
 
 func claudeMCPTestRPC(t *testing.T, path, tool string, arguments any) map[string]any {
 	t.Helper()

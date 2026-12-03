@@ -232,6 +232,11 @@ func claudeMCPCronPersist(s *claudeMCPService, jobs map[string]*claudeMCPJob) er
 			durable = append(durable, job)
 		}
 	}
+	s.cronIO.Lock()
+	defer s.cronIO.Unlock()
+	if s.ctx.Err() != nil {
+		return nil
+	}
 	bytes, err := json.Marshal(durable)
 	if err != nil {
 		return err
@@ -262,17 +267,17 @@ func claudeMCPCronArm(s *claudeMCPService, job *claudeMCPJob) {
 				return
 			case <-timer.C:
 			}
-			if func() bool {
+			stop, retry := func() (bool, bool) {
 				s.jobsMu.Lock()
 				defer s.jobsMu.Unlock()
 				if _, ok := s.jobs[job.ID]; !ok {
-					return true
+					return true, false
 				}
 				now := time.Now().UnixMilli()
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
-				if !expired {
-					s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
-						fmt.Sprintf("[mj-claude cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt))
+				if !expired && !s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
+					fmt.Sprintf("[mj-claude cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
+					return false, true
 				}
 				var next time.Time
 				hasNext := false
@@ -291,9 +296,22 @@ func claudeMCPCronArm(s *claudeMCPService, job *claudeMCPJob) {
 					}
 				}
 				_, kept := s.jobs[job.ID]
-				return !kept
-			}() {
+				return !kept, false
+			}()
+			if stop {
 				return
+			}
+			if retry {
+				backoff := time.NewTimer(5 * time.Second)
+				select {
+				case <-ctx.Done():
+					backoff.Stop()
+					return
+				case <-job.cancelContext.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
 			}
 		}
 	}()
@@ -373,6 +391,10 @@ func claudeMCPCronDelete(s *claudeMCPService, id string) (any, error) {
 }
 
 func claudeMCPCronReload(s *claudeMCPService) error {
+	s.jobsMu.Lock()
+	defer s.jobsMu.Unlock()
+	s.cronIO.Lock()
+	defer s.cronIO.Unlock()
 	bytes, err := os.ReadFile(filepath.Join(s.root, "claude-cron.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -387,21 +409,11 @@ func claudeMCPCronReload(s *claudeMCPService) error {
 	if loaded == nil && strings.TrimSpace(string(bytes)) == "null" {
 		return errors.New("invalid type: null, expected a sequence")
 	}
-	s.jobsMu.Lock()
-	defer s.jobsMu.Unlock()
 	for _, job := range loaded {
-		schedule, err := claudeMCPParseSchedule(job.Cron)
-		if err != nil {
+		if _, err := claudeMCPParseSchedule(job.Cron); err != nil {
 			return err
 		}
 		job.cancelContext, job.cancel = context.WithCancel(context.Background())
-		if job.Recurring && job.NextFireAtMs < time.Now().UnixMilli() {
-			next, ok := schedule.nextFireAfter(time.Now())
-			if !ok {
-				return errors.New("cron has no matching date")
-			}
-			job.NextFireAtMs = next.UnixMilli()
-		}
 		s.jobs[job.ID] = job.clone()
 		claudeMCPCronArm(s, job)
 	}

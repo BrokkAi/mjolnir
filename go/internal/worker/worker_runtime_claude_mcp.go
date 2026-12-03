@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -125,10 +124,13 @@ type claudeMCPService struct {
 	monitors   map[string]*claudeMCPMonitor
 	jobsMu     sync.Mutex
 	jobs       map[string]*claudeMCPJob
-	wakeupMu   sync.Mutex
-	wakeup     *claudeMCPTask
-	cronMu     sync.Mutex
-	cronTasks  []context.CancelFunc
+	// cronIO serializes claude-cron.json reads and writes across service
+	// generations; the controller owns it.
+	cronIO    *sync.Mutex
+	wakeupMu  sync.Mutex
+	wakeup    *claudeMCPTask
+	cronMu    sync.Mutex
+	cronTasks []context.CancelFunc
 }
 
 func (s *claudeMCPService) environmentSnapshot() map[string]string {
@@ -147,14 +149,17 @@ func (s *claudeMCPService) deliverWake(key, text string) {
 	s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
 }
 
-func (s *claudeMCPService) deliverWakeWithKey(key, text string) {
+// deliverWakeWithKey reports whether the wake was delivered.
+func (s *claudeMCPService) deliverWakeWithKey(key, text string) bool {
 	guard := s.relay.Lock()
 	err := guard.DeliverAgentWake(core.ClaudeMCPServer, key, text)
 	guard.Unlock()
 	if err != nil {
 		slog.Error("utility wake delivery failed", "error", err)
+		return false
 	}
 	_ = s.dispatch.trySend()
+	return true
 }
 
 func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRequest) (any, error) {
@@ -263,10 +268,11 @@ type ClaudeMCPController struct {
 	dispatch *dispatchWakeChannel
 	mu       sync.Mutex
 	service  *ClaudeMCPShutdownGuard
+	cronIO   *sync.Mutex
 }
 
 func newClaudeMCPController(root, cwd string, relay *RelayCell, dispatch *dispatchWakeChannel) *ClaudeMCPController {
-	return &ClaudeMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
+	return &ClaudeMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch, cronIO: &sync.Mutex{}}
 }
 
 // reconcile starts, updates or stops the service for harness; it reports
@@ -283,7 +289,7 @@ func (c *ClaudeMCPController) reconcile(harness core.HarnessKind, environment ma
 		c.service.updateRuntime(harness, environment)
 		return true, nil
 	}
-	service, err := startClaudeMCPService(c.root, c.cwd, environment, harness, c.relay, c.dispatch)
+	service, err := startClaudeMCPServiceWithCronIO(c.root, c.cwd, environment, harness, c.relay, c.dispatch, c.cronIO)
 	if err != nil {
 		return false, err
 	}
@@ -335,13 +341,6 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 	g.once.Do(func() {
 		s := g.service
 		s.cancel()
-		s.monitorsMu.Lock()
-		for _, monitor := range s.monitors {
-			monitor.cancel()
-			claudeMCPKill(monitor.pgid, syscall.SIGTERM)
-			claudeMCPKill(monitor.pgid, syscall.SIGKILL)
-		}
-		s.monitorsMu.Unlock()
 		s.wakeupMu.Lock()
 		if task := s.wakeup; task != nil {
 			s.wakeup = nil
@@ -361,8 +360,9 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 	})
 }
 
-// startClaudeMCPService binds the worker's utility socket and serves it.
-func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
+// startClaudeMCPServiceWithCronIO binds the worker's utility socket and
+// serves it; cronIO is the worker-owned cross-generation cron file lock.
+func startClaudeMCPServiceWithCronIO(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel, cronIO *sync.Mutex) (*ClaudeMCPShutdownGuard, error) {
 	path := filepath.Join(workerRoot, ClaudeMCPSocket)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -387,6 +387,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 		cancel:      cancel,
 		monitors:    map[string]*claudeMCPMonitor{},
 		jobs:        map[string]*claudeMCPJob{},
+		cronIO:      cronIO,
 	}
 	guard := &ClaudeMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
 	go func() {
