@@ -445,7 +445,7 @@ type SuspendBlocker struct {
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is.
 func (b *SuspendBlocker) Title() string {
-	switch b.Kind {
+	switch kind := b.NormalizedKind(); kind {
 	case "untracked":
 		return "Untracked items"
 	case "operation_in_progress":
@@ -466,13 +466,50 @@ func (b *SuspendBlocker) Title() string {
 		return "Untracked submodule registration"
 	case "tracked_keep_files":
 		return "Tracked .mj/keep files"
+	default:
+		return kind
 	}
-	return b.Kind
 }
 
 // IsAutoFixable says whether Mjolnir can repair the blocker itself.
 func (b *SuspendBlocker) IsAutoFixable() bool {
-	return b.Kind == "hidden_tracked_edits" || b.Kind == "unrepresented_git_state"
+	kind := b.NormalizedKind()
+	return kind == "hidden_tracked_edits" || kind == "unrepresented_git_state"
+}
+
+// NormalizedKind is the snake_case kind code, also for a legacy Rust Debug
+// `SnapshotRefused` string emitted by an older remote worker.
+func (b *SuspendBlocker) NormalizedKind() string {
+	raw := b.Kind
+	prefix := raw
+	if end := strings.IndexFunc(raw, func(c rune) bool {
+		return !(c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'))
+	}); end >= 0 {
+		prefix = raw[:end]
+	}
+	switch prefix {
+	case "Untracked", "untracked":
+		return "untracked"
+	case "OperationInProgress", "operation_in_progress":
+		return "operation_in_progress"
+	case "DirtySubmodule", "dirty_submodule":
+		return "dirty_submodule"
+	case "MissingManagedOrigin", "missing_managed_origin":
+		return "missing_managed_origin"
+	case "OriginRemovedByTeardown", "origin_removed_by_teardown":
+		return "origin_removed_by_teardown"
+	case "UnrepresentedGitState", "unrepresented_git_state":
+		return "unrepresented_git_state"
+	case "HiddenTrackedEdits", "hidden_tracked_edits":
+		return "hidden_tracked_edits"
+	case "IntentToAdd", "intent_to_add":
+		return "intent_to_add"
+	case "UntrackedSubmoduleRegistration", "untracked_submodule_registration":
+		return "untracked_submodule_registration"
+	case "TrackedKeepFiles", "tracked_keep_files":
+		return "tracked_keep_files"
+	}
+	return raw
 }
 
 // HasAutoFixableBlockers says whether any blocker can be repaired by
