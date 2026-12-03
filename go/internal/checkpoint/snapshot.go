@@ -5450,7 +5450,8 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 				return SafeBlockerResolution{}, err
 			}
 			if output.Status != 0 {
-				return SafeBlockerResolution{}, gitFailure("move external worktree inside clone", &output)
+				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, gitFailure("move external worktree inside clone", &output)))
+				continue
 			}
 			result.MovedWorktrees = append(result.MovedWorktrees, MovedWorktree{From: tree.Path, To: destination})
 		}

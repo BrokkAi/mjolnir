@@ -907,6 +907,14 @@ func (r *ResolveSuspendBlockersResponse) UnmarshalJSON(data []byte) error {
 
 // Summary is the one-line report of a remediation.
 func (r *ResolveSuspendBlockersResponse) Summary() string {
-	return fmt.Sprintf("Cleared flags on %d paths; moved %d worktrees; skipped %d worktrees.",
+	text := fmt.Sprintf("Cleared flags on %d paths; moved %d worktrees; skipped %d worktrees.",
 		len(r.ClearedHiddenPaths), len(r.MovedWorktrees), len(r.SkippedWorktrees))
+	if len(r.MovedWorktrees) > 0 {
+		moves := make([]string, len(r.MovedWorktrees))
+		for i, moved := range r.MovedWorktrees {
+			moves[i] = moved.From + " -> " + moved.To
+		}
+		text += " Moved: " + strings.Join(moves, ", ") + "."
+	}
+	return text
 }
