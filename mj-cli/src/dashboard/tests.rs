@@ -2047,23 +2047,24 @@ async fn workspace_draft_recovery_rejects_unmergeable_input_before_staging_retir
     assert!(cache.start("session", true).is_none());
 }
 
-/// The daemon's remembered per-profile Oracle choice must reach the new-session
+/// The daemon's remembered provider Oracle choice must reach the new-session
 /// draft from the startup snapshot and from every later runtime update.
 #[test]
 fn remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updates() {
     // The wizard draft reads exactly this accessor's data (`State::last_oracle_choices`).
-    let draft_oracle = |state: &State| state.last_oracle_choice_for("codex-1");
+    let key = mj_core::config::QuotaProvider::OpenAI
+        .launch_preference_key()
+        .unwrap();
+    let draft_oracle = |state: &State| state.last_oracle_choice_for("codex-2", Some(&key));
     let mut daemon_state = State::default();
-    daemon_state
-        .last_oracle_choices
-        .insert("codex-1".into(), false);
+    daemon_state.last_oracle_choices.insert(key.clone(), false);
     // The feed's wire shape keeps one key per preference.
     let wire = serde_json::to_value(mj_client::runtime_feed::RuntimeMetadata {
         launch_preferences: daemon_state.launch_preferences(),
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(wire["last_oracle_choices"]["codex-1"], false);
+    assert_eq!(wire["last_oracle_choices"][key.as_str()], false);
     assert!(wire["last_subagent_policies"].is_object());
     let metadata: mj_client::runtime_feed::RuntimeMetadata = serde_json::from_value(wire).unwrap();
 
@@ -2097,7 +2098,7 @@ fn remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updat
     let mut update = daemon_state.launch_preferences();
     update
         .last_subagent_policies
-        .insert("codex-1".into(), mj_core::subagent::SubagentPolicy::None);
+        .insert(key.clone(), mj_core::subagent::SubagentPolicy::None);
     assert!(state.apply_launch_preferences(update.clone()));
     assert!(!draft_oracle(&state));
     assert!(!state.apply_launch_preferences(update.clone()), "unchanged");

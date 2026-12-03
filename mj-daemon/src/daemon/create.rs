@@ -649,16 +649,26 @@ impl RuntimeState {
         tracing::info!(profile_id = %request.profile_id, target_id = %request.target_template_id,
             "session launch admission started");
         let parent = request.profile_id.clone();
-        let (config, kind) = blocking(move || {
+        let use_remembered_policy = request.remember_launch_choices && request.subagents.is_none();
+        let (config, kind, remembered) = blocking(move || {
             let controller = Controller::load()?;
-            let kind = controller.config.named_profile(&parent)?.kind;
-            Ok((controller.config, kind))
+            let profile = controller.config.named_profile(&parent)?;
+            let kind = profile.kind;
+            let remembered = if use_remembered_policy && kind.supports_delegation_tools() {
+                let key = profile.quota_provider().launch_preference_key();
+                controller
+                    .state
+                    .remembered_subagent_policy_for(&parent, key.as_deref())
+            } else {
+                None
+            };
+            Ok((controller.config, kind, remembered))
         })
         .await?;
-        let implicit_mjolnir = request.subagents.is_none()
-            && matches!(delegation_default, CreateDelegationDefault::Mjolnir);
+        let explicit_policy = request.subagents.is_some();
         let policy = request
             .subagents
+            .or_else(|| remembered.as_ref().map(|policy| policy.as_choice_for(kind)))
             .unwrap_or_else(|| match delegation_default {
                 CreateDelegationDefault::Mjolnir => SubagentPolicy::Mjolnir {
                     orchestrators: false,
@@ -682,7 +692,8 @@ impl RuntimeState {
             .await;
         let (policy, delegation_notice) = match validation {
             Err(error)
-                if implicit_mjolnir
+                if !explicit_policy
+                    && policy.uses_mjolnir()
                     && let Some(refusal) = mj_core::refusal::Refusal::of(&error)
                     && refusal.code() == Some(mj_core::subagent::CHOICE_UNAVAILABLE_CODE) =>
             {
@@ -724,7 +735,8 @@ impl RuntimeState {
             .await?;
         // Discovery is restartable preparation, not admitted lifecycle work.
         let _upgrade_work = mj_controller::upgrade::activity_unless_draining("session admission")?;
-        let skip_remembering_subagent_policy = delegation_notice.is_some();
+        let skip_remembering_subagent_policy = delegation_notice.is_some()
+            || remembered.as_ref().is_some_and(|choice| choice != &policy);
         let path_control = control.clone();
         let remember_launch_choices = request.remember_launch_choices;
         let preferences_owner = self.clone();
@@ -1393,6 +1405,8 @@ mod delegation_replay_tests {
         let mut config = Config::default();
         for (name, harness) in [
             ("codex", HarnessKind::Codex),
+            ("codex-second", HarnessKind::Codex),
+            ("codex-proxy", HarnessKind::Codex),
             ("dsh", HarnessKind::Dsh),
             ("kimi", HarnessKind::Kimi),
         ] {
@@ -1404,6 +1418,13 @@ mod delegation_replay_tests {
                 ),
             );
         }
+        let proxy_home = &config.profiles["codex-proxy"].home;
+        std::fs::create_dir_all(proxy_home).unwrap();
+        std::fs::write(
+            proxy_home.join("config.toml"),
+            "model_provider = 'proxy'\n[model_providers.proxy]\nbase_url = 'https://proxy.example.invalid/v1'\nenv_key = 'TEST_PROXY_API_KEY'\nwire_api = 'responses'\n",
+        )
+        .unwrap();
         config
             .targets
             .insert("localhost".into(), TargetTemplate::LocalBare);
@@ -1515,6 +1536,30 @@ mod delegation_replay_tests {
                 None,
                 Some(SubagentPolicy::None),
             ),
+            (
+                "codex-second",
+                Some("available-model"),
+                None,
+                SubagentPolicy::None,
+                None,
+                Some(SubagentPolicy::None),
+            ),
+            (
+                "codex-proxy",
+                Some("available-model"),
+                None,
+                SubagentPolicy::Mjolnir {
+                    orchestrators: false,
+                    straightforward: None,
+                    subtle: None,
+                },
+                None,
+                Some(SubagentPolicy::Mjolnir {
+                    orchestrators: false,
+                    straightforward: None,
+                    subtle: None,
+                }),
+            ),
         ];
         for (profile, model, supplied, effective, fallback, remembered) in cases {
             config.subagents.straightforward = model
@@ -1527,12 +1572,12 @@ mod delegation_replay_tests {
             config.save().unwrap();
             let (publish, publication) = tokio::sync::oneshot::channel();
             let control = LifecycleControl::default();
+            let mut launch = request(profile, supplied, true);
+            if matches!(profile, "codex-second" | "codex-proxy") {
+                launch.oracle = None;
+            }
             let (registered, _, notice) = runtime
-                .start_create_session_controlled(
-                    request(profile, supplied, true),
-                    control.clone(),
-                    publication,
-                )
+                .start_create_session_controlled(launch, control.clone(), publication)
                 .await
                 .unwrap();
             let state = mj_controller::database::load_state().unwrap();
@@ -1541,11 +1586,16 @@ mod delegation_replay_tests {
                 state.sessions[&registered.session.id].subagents.as_ref(),
                 Some(&effective)
             );
+            let key = config.profiles[profile]
+                .quota_provider()
+                .launch_preference_key()
+                .unwrap();
+            assert_eq!(state.last_subagent_policies.get(&key), remembered.as_ref());
+            assert_eq!(registered.session.oracle, profile == "codex-proxy");
             assert_eq!(
-                state.last_subagent_policies.get(profile),
-                remembered.as_ref()
+                state.last_oracle_choices.get(&key),
+                Some(&registered.session.oracle)
             );
-            assert_eq!(state.last_oracle_choices.get(profile), Some(&false));
             if let Some((mode, reason)) = fallback {
                 let notice = notice.expect("an implicit fallback reports its mode and reason");
                 assert!(notice.contains(&format!("mode {mode}")), "{notice}");
@@ -1681,6 +1731,9 @@ mod delegation_replay_tests {
             )
         });
         let path = GoPreferences::path();
+        let key = config.profiles["codex"]
+            .quota_provider()
+            .launch_preference_key();
         let mut stale_candidate = None;
         for remember in [false, true, false] {
             let before = std::fs::read(&path).ok();
@@ -1691,7 +1744,8 @@ mod delegation_replay_tests {
                 .recent_launch;
             let policy_before = mj_controller::database::load_state()
                 .unwrap()
-                .last_subagent_policy_for("codex");
+                .remembered_subagent_policy_for("codex", key.as_deref())
+                .unwrap_or_default();
             let request = mj_client::daemon::CreateSessionRequest {
                 oracle: None,
                 oracle_choice: None,
@@ -1748,7 +1802,8 @@ mod delegation_replay_tests {
                 assert_eq!(
                     mj_controller::database::load_state()
                         .unwrap()
-                        .last_subagent_policy_for("codex"),
+                        .remembered_subagent_policy_for("codex", key.as_deref())
+                        .unwrap_or_default(),
                     SubagentPolicy::Native
                 );
                 assert_eq!(
@@ -1772,7 +1827,8 @@ mod delegation_replay_tests {
                 assert_eq!(
                     mj_controller::database::load_state()
                         .unwrap()
-                        .last_subagent_policy_for("codex"),
+                        .remembered_subagent_policy_for("codex", key.as_deref())
+                        .unwrap_or_default(),
                     policy_before
                 );
             }
@@ -1792,7 +1848,7 @@ mod delegation_replay_tests {
         // publication has not observed a registered create yet.
         let mut pending = stale_candidate.unwrap();
         pending.id = "77777777777777777777777777777777".into();
-        mj_controller::database::save_new_session(&pending, None, false, false).unwrap();
+        mj_controller::database::save_new_session(&pending, None, None, false).unwrap();
         let stale = crate::daemon::tests::test_runtime_state();
         assert!(
             !stale

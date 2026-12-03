@@ -34,16 +34,17 @@ pub fn save_session(session: &SessionRecord) -> Result<()> {
 pub fn save_new_session(
     session: &SessionRecord,
     container_size: Option<(String, HostContainerSize)>,
-    remember_launch_choices: bool,
+    preference_key: Option<&str>,
     remember_container_size: bool,
 ) -> Result<()> {
     save_new_session_with_preferences(
         session,
         container_size,
         NewSessionPreferences {
-            remember_launch_choices,
+            remember_launch_choices: preference_key.is_some(),
             remember_container_size,
-            remember_subagent_policy: remember_launch_choices,
+            remember_subagent_policy: preference_key.is_some(),
+            preference_key: preference_key.map(str::to_owned),
         },
     )
 }
@@ -52,6 +53,7 @@ pub struct NewSessionPreferences {
     pub remember_launch_choices: bool,
     pub remember_container_size: bool,
     pub remember_subagent_policy: bool,
+    pub preference_key: Option<String>,
 }
 
 pub fn save_new_session_with_preferences(
@@ -86,6 +88,7 @@ pub(super) fn save_new_session_to(
             remember_launch_choices,
             remember_container_size,
             remember_subagent_policy: remember_launch_choices,
+            preference_key: remember_launch_choices.then(|| session.last_profile.clone()),
         },
     )
 }
@@ -100,6 +103,7 @@ fn save_new_session_with_preferences_to(
         remember_launch_choices,
         remember_container_size,
         remember_subagent_policy,
+        preference_key,
     } = preferences;
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -114,14 +118,14 @@ fn save_new_session_with_preferences_to(
         write_host_container_size(&tx, &host, size)?;
     }
     let policy = session.subagents.clone().unwrap_or_default();
-    if remember_subagent_policy && policy.updates_remembered_choice(session.harness_kind) {
-        save_subagent_preference(&tx, &session.last_profile, policy)?;
-    }
-    if remember_launch_choices {
+    if let Some(key) = preference_key {
+        if remember_subagent_policy && policy.updates_remembered_choice(session.harness_kind) {
+            save_subagent_preference(&tx, &key, policy)?;
+        }
         tx.execute(
             "INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
              ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled",
-            params![session.last_profile, session.oracle],
+            params![key, session.oracle],
         )?;
     }
     tx.commit()?;
@@ -130,13 +134,13 @@ fn save_new_session_with_preferences_to(
 
 fn save_subagent_preference(
     tx: &Transaction<'_>,
-    profile: &str,
+    key: &str,
     policy: mj_core::subagent::SubagentPolicy,
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
          ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy",
-        params![profile, serde_json::to_string(&policy)?],
+        params![key, serde_json::to_string(&policy)?],
     )?;
     Ok(())
 }

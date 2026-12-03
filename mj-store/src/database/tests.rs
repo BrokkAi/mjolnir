@@ -8722,14 +8722,14 @@ fn committed_profile_preferences_track_insert_overwrite_rename_rollback_and_dele
 
     let mut first = session("profile-choice-one", "project");
     first.subagents = Some(SubagentPolicy::None);
-    save_new_session(&first, None, true, false).unwrap();
+    save_new_session(&first, None, Some("codex"), false).unwrap();
     assert_eq!(
         committed().state.last_subagent_policies.get("codex"),
         Some(&SubagentPolicy::None)
     );
     let mut second = session("profile-choice-two", "project");
     second.subagents = Some(SubagentPolicy::Native);
-    save_new_session(&second, None, true, false).unwrap();
+    save_new_session(&second, None, Some("codex"), false).unwrap();
     assert_eq!(
         committed().state.last_subagent_policies.get("codex"),
         Some(&SubagentPolicy::Native)

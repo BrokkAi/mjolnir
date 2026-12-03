@@ -1226,8 +1226,14 @@ impl Controller {
         let now = now();
         let subagents = subagents
             .unwrap_or_else(|| mj_core::subagent::SubagentPolicy::default_for(profile.kind));
+        let provider_key = (remember_launch_choices || oracle.is_none())
+            .then(|| profile.quota_provider().launch_preference_key())
+            .flatten();
         let mut oracle_enabled = oracle.unwrap_or_else(|| {
-            oracle_choice.is_some() || self.state.last_oracle_choice_for(profile_id)
+            oracle_choice.is_some()
+                || self
+                    .state
+                    .last_oracle_choice_for(profile_id, provider_key.as_deref())
         });
         let mut oracle_notice = None;
         // Only an explicit request is turned off here; an implicit one keeps
@@ -1313,18 +1319,17 @@ impl Controller {
                 remember_launch_choices,
                 remember_container_size,
                 remember_subagent_policy,
+                preference_key: provider_key.clone().filter(|_| remember_launch_choices),
             },
         )?;
         let policy = record.subagents.clone().unwrap_or_default();
-        if remember_subagent_policy && policy.updates_remembered_choice(record.harness_kind) {
-            self.state
-                .last_subagent_policies
-                .insert(profile_id.to_owned(), policy);
-        }
-        if remember_launch_choices {
-            self.state
-                .last_oracle_choices
-                .insert(profile_id.to_owned(), record.oracle);
+        if let Some(key) = provider_key.filter(|_| remember_launch_choices) {
+            if remember_subagent_policy && policy.updates_remembered_choice(record.harness_kind) {
+                self.state
+                    .last_subagent_policies
+                    .insert(key.clone(), policy);
+            }
+            self.state.last_oracle_choices.insert(key, record.oracle);
         }
         self.state.environment_owners.insert(id.clone(), id.clone());
         self.state.sessions.insert(id.clone(), record);

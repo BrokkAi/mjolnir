@@ -2005,7 +2005,7 @@ mod tests {
                 worker_root: "/workers/0123456789abcdef0123456789abcdef".into(),
             },
         );
-        crate::database::save_new_session(&record, None, false, false).unwrap();
+        crate::database::save_new_session(&record, None, None, false).unwrap();
         assert!(!adoption_unfinished(&record, "local-bare").unwrap());
 
         let intent = crate::database::load_session_create_intents()

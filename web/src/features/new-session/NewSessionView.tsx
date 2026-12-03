@@ -64,6 +64,10 @@ function providerLabel(provider: QuotaProvider): string {
   return provider;
 }
 
+function ownEntry<T>(values: Record<string, T> | undefined, key: string): T | undefined {
+  return values && Object.hasOwn(values, key) ? values[key] : undefined;
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -201,7 +205,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [subagentOptionsLoading, setSubagentOptionsLoading] = useState(false);
   const [subagentOptionsError, setSubagentOptionsError] = useState('');
 
-  const [oracleEnabled, setOracleEnabled] = useState(false);
+  const [oracleEdit, setOracleEdit] = useState<{ scope: string; enabled: boolean } | null>(null);
   const [oracleModel, setOracleModel] = useState('');
   const [oracleEffort, setOracleEffort] = useState('');
   const [reviewMode, setReviewMode] = useState<ReviewMode>('inherit');
@@ -617,11 +621,25 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     profileCapabilities?.choices.status === 'ready' ? profileCapabilities.choices.value : null;
   const oracleModels = capabilityChoices?.models ?? [];
   const oracleEfforts = capabilityChoices?.efforts ?? [];
+  const provider = autoProvider ?? ownEntry(providers, profileId);
+  // The preference maps share a namespace with legacy profile IDs.
+  const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
+  const oracleScope = providerKey || profileId;
+  const oracleOverride = oracleEdit?.scope === oracleScope ? oracleEdit.enabled : null;
+  const rememberedOracle =
+    ownEntry(meta?.last_oracle_choices, providerKey) ??
+    ownEntry(meta?.last_oracle_choices, profileId);
+  const rememberedDelegation =
+    ownEntry(meta?.last_subagent_policies, providerKey) ??
+    ownEntry(meta?.last_subagent_policies, profileId) ??
+    meta?.last_subagent_policies?.[''];
   const oracleApplicable = Boolean(
-    meta?.oracle_configured ||
-      viewerTarget?.oracle_configured ||
-      Object.hasOwn(meta?.last_oracle_choices ?? {}, profileId),
+    meta?.oracle_configured || viewerTarget?.oracle_configured || rememberedOracle !== undefined,
   );
+  const oracleEnabled = oracleOverride ?? rememberedOracle ?? false;
+  // A concrete account with no saved choice keeps the web form's opt-in.
+  // Auto (Primary) resolves its provider at launch.
+  const oracleSelection = oracleOverride ?? (provider && rememberedOracle === undefined ? false : undefined);
 
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
@@ -805,7 +823,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     if (subagentPolicy) action.subagents = subagentPolicy;
-    if (oracleApplicable) action.oracle = oracleEnabled;
+    if (oracleApplicable && oracleSelection !== undefined) action.oracle = oracleSelection;
     if (oracleEnabled && oracleModel) {
       action.oracle_choice = {
         model: oracleModel,
@@ -852,6 +870,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     subagentPolicy,
     oracleApplicable,
     oracleEnabled,
+    oracleSelection,
     oracleModel,
     oracleEffort,
     reviewMode,
@@ -1300,7 +1319,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 onChange={event => setDelegationMode(event.target.value as DelegationMode)}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
-                <option value="default">Use the profile default</option>
+                <option value="default">
+                  {rememberedDelegation ? `Use saved choice (${rememberedDelegation.mode})` : 'Use the launch default'}
+                </option>
                 <option value="native">Native</option>
                 <option value="mjolnir">Mjolnir</option>
                 <option value="none">None</option>
@@ -1367,7 +1388,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               <input
                 type="checkbox"
                 checked={oracleEnabled}
-                onChange={event => setOracleEnabled(event.target.checked)}
+                onChange={event => setOracleEdit({ scope: oracleScope, enabled: event.target.checked })}
               />
               Enable the oracle tool
             </label>

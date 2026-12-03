@@ -1724,9 +1724,12 @@ fn new_session_profile_step_groups_by_provider_with_predicted_profiles() {
         subtle: None,
     };
     let mut state = State::default();
-    state
-        .last_subagent_policies
-        .insert("codex-1".into(), remembered.clone());
+    state.last_subagent_policies.insert(
+        mj_core::config::QuotaProvider::OpenAI
+            .launch_preference_key()
+            .unwrap(),
+        remembered.clone(),
+    );
     state
         .last_subagent_policies
         .insert("claude-1".into(), mj_core::subagent::SubagentPolicy::None);

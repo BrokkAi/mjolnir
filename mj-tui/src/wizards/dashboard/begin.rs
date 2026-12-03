@@ -137,13 +137,12 @@ impl DashboardState {
             ProfileChoice::AutoPrimary => "",
             ProfileChoice::Profile(id) => id.as_str(),
         };
-        let remembered = self.state.remembered_subagent_policy_for(profile_id);
         let mut delegation = subagents::SubagentDraft::default();
-        delegation.refresh_create(
+        delegation.refresh_create_from_state(
             profile_id,
+            NewWizard::provider_for_profile(self, profile_id),
             &self.config,
-            remembered.as_ref(),
-            self.state.last_oracle_choice_for(profile_id),
+            &self.state,
         );
         let expanded_providers = self.new_wizard_expanded_providers.clone();
         self.mode = Mode::New(NewWizard {

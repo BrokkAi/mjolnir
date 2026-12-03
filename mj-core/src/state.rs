@@ -2741,7 +2741,7 @@ pub struct OperatorPresence {
     pub revision: u64,
 }
 
-/// The per-profile choices a new session starts from. The runtime feed flattens
+/// The remembered choices a new session starts from. The runtime feed flattens
 /// this into its metadata and [`State`] holds the same fields; every copy
 /// between them goes through [`State::launch_preferences`] and
 /// [`State::apply_launch_preferences`], whose exhaustive destructuring makes a
@@ -2754,7 +2754,7 @@ pub struct LaunchPreferences {
         deserialize_with = "crate::subagent::deserialize_policy_map"
     )]
     pub last_subagent_policies: BTreeMap<String, crate::subagent::SubagentPolicy>,
-    /// The most recent Oracle choice for each profile.
+    /// Oracle choices keyed by provider, with legacy profile keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_oracle_choices: BTreeMap<String, bool>,
 }
@@ -2770,7 +2770,7 @@ pub struct State {
         deserialize_with = "crate::subagent::deserialize_policy_map"
     )]
     pub last_subagent_policies: BTreeMap<String, crate::subagent::SubagentPolicy>,
-    /// The most recent Oracle choice for each profile.
+    /// Oracle choices keyed by provider, with legacy profile keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub last_oracle_choices: BTreeMap<String, bool>,
     pub version: u32,
@@ -2811,17 +2811,19 @@ impl State {
     /// The remembered choice for a profile, falling back to the legacy global
     /// choice and then the default when that profile has no saved choice.
     pub fn last_subagent_policy_for(&self, profile_id: &str) -> crate::subagent::SubagentPolicy {
-        self.remembered_subagent_policy_for(profile_id)
+        self.remembered_subagent_policy_for(profile_id, None)
             .unwrap_or_default()
     }
 
-    /// The saved profile choice or the legacy global choice.
+    /// A saved provider choice, then a legacy profile or global choice.
     pub fn remembered_subagent_policy_for(
         &self,
         profile_id: &str,
+        provider_key: Option<&str>,
     ) -> Option<crate::subagent::SubagentPolicy> {
-        self.last_subagent_policies
-            .get(profile_id)
+        provider_key
+            .and_then(|key| self.last_subagent_policies.get(key))
+            .or_else(|| self.last_subagent_policies.get(profile_id))
             .or_else(|| self.last_subagent_policies.get(""))
             .cloned()
     }
@@ -2854,10 +2856,11 @@ impl State {
         changed
     }
 
-    /// The remembered Oracle choice for a profile; enabled when it has none.
-    pub fn last_oracle_choice_for(&self, profile_id: &str) -> bool {
-        self.last_oracle_choices
-            .get(profile_id)
+    /// Oracle is enabled when neither the provider nor the legacy profile has a saved choice.
+    pub fn last_oracle_choice_for(&self, profile_id: &str, provider_key: Option<&str>) -> bool {
+        provider_key
+            .and_then(|key| self.last_oracle_choices.get(key))
+            .or_else(|| self.last_oracle_choices.get(profile_id))
             .copied()
             .unwrap_or(true)
     }

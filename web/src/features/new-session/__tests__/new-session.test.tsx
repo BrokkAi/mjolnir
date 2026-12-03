@@ -135,6 +135,13 @@ describe('new session wizard', () => {
       bundles: [LAUNCH_OPTIONS.bundles[0], { id: 'z-recent', primary_repository: 'needle', repositories: [{ id: 'repo', github: 'owner/thing', destination: '/special' }] }],
     };
     useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, recent: { ...liveRow('recent'), bundle_id: 'z-recent', last_activity_at_ms: 123 } } }));
+    useSessionStore.setState(state => ({
+      meta: state.meta && {
+        ...state.meta,
+        last_oracle_choices: { 'provider:"Anthropic"': false, 'provider:"OpenAI"': true, p2: true },
+        last_subagent_policies: { 'provider:"Anthropic"': { mode: 'none' } },
+      },
+    }));
     mockFetch({
       '/api/v1/options': () => jsonResponse(options),
       '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', p2: 'Anthropic', p3: 'OpenAI' } }),
@@ -177,12 +184,18 @@ describe('new session wizard', () => {
     fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
     await waitFor(() => expect(calls).toHaveLength(2));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p2' });
+    expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeChecked();
     releaseOld(jsonResponse('p1'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Auto (Anthropic) → p2' })).toBeInTheDocument());
     expect(calls[1]).toEqual({ provider: 'Anthropic', profile_id: null, target_template_id: 't2' });
     await waitFor(() => expect(preflights).toContainEqual(expect.objectContaining({ profile_id: 'p2', target_id: 't2' })));
     fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
     expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeChecked();
+    expect(screen.getByRole('option', { name: 'Use saved choice (none)' })).toHaveProperty('selected', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand OpenAI accounts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'p3 (codex)' }));
+    expect(screen.getByRole('checkbox', { name: 'Enable the oracle tool' })).toBeChecked();
   });
 
   it('reports a provider lookup failure, permits manual selection, and retries the lookup', async () => {

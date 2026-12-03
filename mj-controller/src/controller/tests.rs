@@ -966,7 +966,11 @@ fn registration_turns_unavailable_explicit_oracle_off_with_a_notice() {
     assert!(implicit.oracle_notice.is_none());
     assert!(crate::database::load_state().unwrap().sessions[&implicit.id].oracle);
     assert_eq!(
-        controller.state.last_oracle_choices.get("codex"),
+        controller.state.last_oracle_choices.get(
+            &mj_core::config::QuotaProvider::OpenAI
+                .launch_preference_key()
+                .unwrap()
+        ),
         Some(&true)
     );
     let mut no_model = launch_options(Vec::new());
@@ -1649,24 +1653,22 @@ fn configuration_id_rename_rewrites_durable_session_references() {
     let session_id = controller
         .register_session_with_resources("codex", "project", "podman", "rename references", options)
         .unwrap();
-    assert_eq!(
-        controller.state.last_subagent_policy_for("codex"),
-        SubagentPolicy::Native
-    );
+    let key = mj_core::config::QuotaProvider::OpenAI
+        .launch_preference_key()
+        .unwrap();
     assert!(controller.state.sessions[&session_id].oracle);
-    assert!(controller.state.last_oracle_choice_for("codex"));
+    assert!(controller.state.last_oracle_choice_for("codex", Some(&key)));
 
     controller
         .rename_profile_id("codex", "codex-renamed")
         .unwrap();
+    let state = crate::database::load_state().unwrap();
+    assert_eq!(state.last_oracle_choices.get(&key), Some(&true));
     assert_eq!(
-        controller.state.last_oracle_choices.get("codex-renamed"),
-        Some(&true)
-    );
-    assert_eq!(
-        controller.state.last_subagent_policies.get("codex-renamed"),
+        state.last_subagent_policies.get(&key),
         Some(&SubagentPolicy::Native)
     );
+    assert!(!state.last_oracle_choices.contains_key("codex-renamed"));
     assert!(
         !controller
             .state
