@@ -5,6 +5,23 @@ use super::*;
 use crate::targets::unwrapped_remote_line;
 
 #[test]
+fn native_worker_beside_controller_takes_precedence_over_stale_isolated_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let sibling = target.join("debug/mj-worker");
+    let stale = target.join("worker/debug/mj-worker");
+    for file in [&sibling, &stale] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"worker").unwrap();
+    }
+    let controller = target.join("debug/mj");
+    assert_eq!(
+        select_native_worker(&controller, |path| path.is_file()),
+        Some((sibling, "native worker beside mj"))
+    );
+}
+
+#[test]
 fn local_workers_in_the_daemon_image_use_managed_harnesses_and_seed_environment() {
     const CHILD: &str = "MJ_TEST_DAEMON_IMAGE_RUNTIME";
     if std::env::var_os(CHILD).is_none() {

@@ -90,5 +90,7 @@ test('the reported artifact supports a custom target directory and profile', () 
     const result = f.run(['--target-dir', path.join(f.root, 'custom artifacts'), '--profile', 'dev', '--', '--version']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(f.marker)).args, ['--version']);
+    assert.ok(existsSync(path.join(f.root, 'custom artifacts/debug/mj-worker')));
+    assert.ok(existsSync(path.join(f.root, 'custom artifacts/worker/x86_64-unknown-linux-musl/debug/mj-worker')));
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
