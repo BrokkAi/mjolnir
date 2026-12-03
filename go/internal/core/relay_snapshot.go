@@ -109,6 +109,19 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 	return nil, false
 }
 
+// RelayCommandAcceptsPromptContext reports whether a prompt may receive
+// hidden mailbox and quota context.
+func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
+	prompt, ok := RelayCommandPromptBlocks(command)
+	if !ok {
+		return false
+	}
+	if _, _, isContext := ContextCommandOf(prompt); isContext {
+		return false
+	}
+	return !PromptRequestsCompaction(prompt) && !PromptIsSlashCommand(prompt)
+}
+
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
 	case RelayCommandDismissQuestion:
@@ -1271,11 +1284,12 @@ type ClaimedSteeringPrompt struct {
 }
 
 type ClaimedRelayCommand struct {
-	CommandID           string                 `json:"command_id"`
-	AcceptedOrdinal     uint64                 `json:"accepted_ordinal"`
-	Command             RelayCommand           `json:"command"`
-	HiddenPromptContext *string                `json:"hidden_prompt_context,omitempty"`
-	SteeringPrompt      *ClaimedSteeringPrompt `json:"steering_prompt,omitempty"`
+	CommandID             string                   `json:"command_id"`
+	AcceptedOrdinal       uint64                   `json:"accepted_ordinal"`
+	Command               RelayCommand             `json:"command"`
+	HiddenPromptContext   *string                  `json:"hidden_prompt_context,omitempty"`
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	SteeringPrompt        *ClaimedSteeringPrompt   `json:"steering_prompt,omitempty"`
 }
 
 // UnmarshalJSON decodes Command through its variant table.
@@ -1779,8 +1793,14 @@ type RelaySnapshot struct {
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
-	MailboxPromptContexts map[string]string          `json:"mailbox_prompt_contexts,omitempty"`
-	ActiveUserShells      map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
+	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
+	// Input owned by quota-stopped turns, awaiting the next eligible prompt.
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	// Retained input claimed by a started prompt, until it completes.
+	QuotaPromptContexts map[string][]acpschema.ContentBlock `json:"quota_prompt_contexts,omitempty"`
+	// Prompt and shell context frozen at turn start.
+	FrozenPromptContexts map[string]string          `json:"frozen_prompt_contexts,omitempty"`
+	ActiveUserShells     map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
 	// Ignored. Protocol 26 workers persisted a Move seal here; the field
 	// stays so their stores still open after an upgrade.
 	CommandLedgerSeal             *string            `json:"command_ledger_seal,omitempty"`

@@ -139,6 +139,7 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 		PendingEvents:      pendingEvents,
 		DeliveredEventKeys: maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
 		PromptContexts:     maps.Clone(r.snapshot.MailboxPromptContexts),
+		QuotaInput:         core.CanonicalQuotaInput{},
 	}
 	// The answer travels in one relay frame, which the relay snapshot that
 	// holds these fields may exceed. Refuse with an answer rather than a

@@ -377,6 +377,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "read_queued_command"
 	case RelayRequestReadCheckpointMailbox:
 		return "read_checkpoint_mailbox"
+	case RelayRequestReadCheckpointQuotaInput:
+		return "read_checkpoint_quota_input"
 	case RelayRequestReadCheckpointNativeUse:
 		return "read_checkpoint_native_use"
 	case RelayRequestBeginLiveBaseline:
@@ -550,6 +552,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayCommandRetentionProtocol
 	case RelayRequestReadCheckpointMailbox:
 		return RelayCheckpointMailboxProtocol
+	case RelayRequestReadCheckpointQuotaInput:
+		return RelayCheckpointQuotaInputProtocol
 	case RelayRequestReadCheckpointNativeUse:
 		return RelayNativeUseEvidenceProtocol
 	case RelayRequestHoldInPlaceMoveDispatch, RelayRequestDiscardHeldMoveCommands, RelayRequestSubmitFront,
@@ -1670,6 +1674,22 @@ func (v RelayRequestReadCheckpointMailbox) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_checkpoint_mailbox", plain(v))
 }
 
+// RelayRequestReadCheckpointQuotaInput pages quota-interrupted input
+// serialized as UTF-8 JSON at the checkpoint cut.
+type RelayRequestReadCheckpointQuotaInput struct {
+	BarrierCommandID string      `json:"barrier_command_id"`
+	Cut              RelayCursor `json:"cut"`
+	Offset           uint64      `json:"offset"`
+}
+
+func (RelayRequestReadCheckpointQuotaInput) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReadCheckpointQuotaInput.
+func (v RelayRequestReadCheckpointQuotaInput) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestReadCheckpointQuotaInput
+	return relayAdjacentJSON("method", "params", "read_checkpoint_quota_input", plain(v))
+}
+
 // RelayRequestReadCheckpointNativeUse asks for the worker-owned
 // native-session-use evidence at the cut of a ready checkpoint barrier.
 // Refused unless that barrier is ready at exactly Cut and nothing has been
@@ -2450,6 +2470,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"read_queued_command":             relayRequiredVariant[RelayRequestReadQueuedCommand, RelayRequest](),
 	"read_pending_elicitation":        relayRequiredVariant[RelayRequestReadPendingElicitation, RelayRequest](),
 	"read_checkpoint_mailbox":         relayRequiredVariant[RelayRequestReadCheckpointMailbox, RelayRequest](),
+	"read_checkpoint_quota_input":     relayRequiredVariant[RelayRequestReadCheckpointQuotaInput, RelayRequest](),
 	"update_command_retention":        relayRequiredVariant[RelayRequestUpdateCommandRetention, RelayRequest](),
 	"status":                          relayRequiredVariant[RelayRequestStatus, RelayRequest](),
 	"drain_mailbox":                   relayRequiredVariant[RelayRequestDrainMailbox, RelayRequest](),
@@ -2992,6 +3013,22 @@ func (RelayResponsePayloadCheckpointMailbox) isRelayResponsePayload() {}
 func (v RelayResponsePayloadCheckpointMailbox) MarshalJSON() ([]byte, error) {
 	type plain RelayResponsePayloadCheckpointMailbox
 	return relayAdjacentJSON("type", "data", "checkpoint_mailbox", plain(v))
+}
+
+// RelayResponsePayloadCheckpointQuotaInput is one UTF-8 page of the
+// quota-interrupted input at a checkpoint cut (protocol 96); NextOffset is
+// nil on the last page.
+type RelayResponsePayloadCheckpointQuotaInput struct {
+	Page       string  `json:"page"`
+	NextOffset *uint64 `json:"next_offset"`
+}
+
+func (RelayResponsePayloadCheckpointQuotaInput) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadCheckpointQuotaInput.
+func (v RelayResponsePayloadCheckpointQuotaInput) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadCheckpointQuotaInput
+	return relayAdjacentJSON("type", "data", "checkpoint_quota_input", plain(v))
 }
 
 // RelayResponsePayloadCheckpointNativeUse is the native-session-use evidence
@@ -3545,21 +3582,28 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 		err := json.Unmarshal(body, &v.State)
 		return v, err
 	},
-	"in_place_move_dispatch_held":              relayVariant[RelayResponsePayloadInPlaceMoveDispatchHeld, RelayResponsePayload](false),
-	"held_move_commands_discarded":             relayVariant[RelayResponsePayloadHeldMoveCommandsDiscarded, RelayResponsePayload](false),
-	"in_place_move_dispatch_released":          relayVariant[RelayResponsePayloadInPlaceMoveDispatchReleased, RelayResponsePayload](false),
-	"harness_restarted_in_place":               relayVariant[RelayResponsePayloadHarnessRestartedInPlace, RelayResponsePayload](false),
-	"checkpoint_native_use":                    relayVariant[RelayResponsePayloadCheckpointNativeUse, RelayResponsePayload](false),
-	"guardian_requests":                        relayVariant[RelayResponsePayloadGuardianRequests, RelayResponsePayload](false),
-	"guardian_request_completed":               relayVariant[RelayResponsePayloadGuardianRequestCompleted, RelayResponsePayload](false),
-	"review_repositories":                      relayVariant[RelayResponsePayloadReviewRepositories, RelayResponsePayload](false),
-	"live_baseline_waiting":                    relayVariant[RelayResponsePayloadLiveBaselineWaiting, RelayResponsePayload](false),
-	"live_baseline_started":                    relayVariant[RelayResponsePayloadLiveBaselineStarted, RelayResponsePayload](false),
-	"live_baseline_page":                       relayVariant[RelayResponsePayloadLiveBaselinePage, RelayResponsePayload](false),
-	"live_baseline_aborted":                    relayVariant[RelayResponsePayloadLiveBaselineAborted, RelayResponsePayload](false),
-	"queued_command":                           relayVariant[RelayResponsePayloadQueuedCommand, RelayResponsePayload](false),
-	"pending_elicitation":                      relayVariant[RelayResponsePayloadPendingElicitation, RelayResponsePayload](false),
-	"checkpoint_mailbox":                       relayVariant[RelayResponsePayloadCheckpointMailbox, RelayResponsePayload](false),
+	"in_place_move_dispatch_held":     relayVariant[RelayResponsePayloadInPlaceMoveDispatchHeld, RelayResponsePayload](false),
+	"held_move_commands_discarded":    relayVariant[RelayResponsePayloadHeldMoveCommandsDiscarded, RelayResponsePayload](false),
+	"in_place_move_dispatch_released": relayVariant[RelayResponsePayloadInPlaceMoveDispatchReleased, RelayResponsePayload](false),
+	"harness_restarted_in_place":      relayVariant[RelayResponsePayloadHarnessRestartedInPlace, RelayResponsePayload](false),
+	"checkpoint_native_use":           relayVariant[RelayResponsePayloadCheckpointNativeUse, RelayResponsePayload](false),
+	"guardian_requests":               relayVariant[RelayResponsePayloadGuardianRequests, RelayResponsePayload](false),
+	"guardian_request_completed":      relayVariant[RelayResponsePayloadGuardianRequestCompleted, RelayResponsePayload](false),
+	"review_repositories":             relayVariant[RelayResponsePayloadReviewRepositories, RelayResponsePayload](false),
+	"live_baseline_waiting":           relayVariant[RelayResponsePayloadLiveBaselineWaiting, RelayResponsePayload](false),
+	"live_baseline_started":           relayVariant[RelayResponsePayloadLiveBaselineStarted, RelayResponsePayload](false),
+	"live_baseline_page":              relayVariant[RelayResponsePayloadLiveBaselinePage, RelayResponsePayload](false),
+	"live_baseline_aborted":           relayVariant[RelayResponsePayloadLiveBaselineAborted, RelayResponsePayload](false),
+	"queued_command":                  relayVariant[RelayResponsePayloadQueuedCommand, RelayResponsePayload](false),
+	"pending_elicitation":             relayVariant[RelayResponsePayloadPendingElicitation, RelayResponsePayload](false),
+	"checkpoint_mailbox":              relayVariant[RelayResponsePayloadCheckpointMailbox, RelayResponsePayload](false),
+	"checkpoint_quota_input": func(body json.RawMessage) (RelayResponsePayload, error) {
+		// serde requires `page`; `next_offset` is an Option.
+		if err := relayRequireKeys(body, reflect.TypeFor[RelayResponsePayloadCheckpointQuotaInput](), "page"); err != nil {
+			return nil, err
+		}
+		return relayVariant[RelayResponsePayloadCheckpointQuotaInput, RelayResponsePayload](false)(body)
+	},
 	"mailbox_drained":                          relayVariant[RelayResponsePayloadMailboxDrained, RelayResponsePayload](false),
 	"mailbox_acknowledged":                     relayVariant[RelayResponsePayloadMailboxAcknowledged, RelayResponsePayload](false),
 	"attachment_present":                       relayVariant[RelayResponsePayloadAttachmentPresent, RelayResponsePayload](false),

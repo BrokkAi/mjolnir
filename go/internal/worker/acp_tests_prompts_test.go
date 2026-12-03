@@ -240,6 +240,16 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 		t.Fatalf("warning %v, want %q", warning, want)
 	}
 
+	// Claude JSON-RPC errors use the same trusted provider diagnostic.
+	claude := acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{
+		"message": "Your usage limit has been reached", "code": "usage_limit",
+	})
+	claudeDiagnostic := core.TurnDiagnosticFromACP(claude)
+	stopReason, _ = promptErrorOutcome(core.HarnessKindClaude, claude, &claudeDiagnostic, "")
+	if stopReason != core.QuotaStopReason {
+		t.Fatalf("stop reason %q", stopReason)
+	}
+
 	// Another Codex error names its kind when it has no sentence of its own.
 	bare := acpTestsRPCError(rpcCodeInternalError, "Internal error", map[string]any{"codexErrorInfo": "responseStreamDisconnected"})
 	bareDiagnostic := core.TurnDiagnosticFromACP(bare)

@@ -2091,6 +2091,11 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		if claimed.HiddenPromptContext != nil {
 			prompt = slices.Insert(prompt, 0, hiddenContextBlock(*claimed.HiddenPromptContext))
 		}
+		if len(claimed.QuotaInterruptedInput) > 0 {
+			retained := []acpschema.ContentBlock{relayTextBlock(core.QuotaReplayNote)}
+			retained = append(retained, claimed.QuotaInterruptedInput...)
+			prompt = append(retained, prompt...)
+		}
 		return CommandRequestPrompt{RequestID: requestID, Prompt: prompt}
 	case core.RelayCommandSetConfig:
 		return CommandRequestSetConfig{RequestID: requestID, Key: command.Key, Value: command.Value}

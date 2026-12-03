@@ -945,6 +945,36 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.PendingMailboxEvents = mailbox.PendingEvents
 		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
 		snapshot.MailboxPromptContexts = mailbox.PromptContexts
+		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
+			if values == nil {
+				return nil, nil
+			}
+			decoded := make([]acpschema.ContentBlock, 0, len(values))
+			for _, value := range values {
+				var block acpschema.ContentBlock
+				if err := json.Unmarshal(value, &block); err != nil {
+					return nil, err
+				}
+				decoded = append(decoded, block)
+			}
+			return decoded, nil
+		}
+		pending, err := blocks(mailbox.QuotaInput.Pending)
+		if err != nil {
+			return core.RelaySnapshot{}, err
+		}
+		snapshot.QuotaInterruptedInput = pending
+		snapshot.FrozenPromptContexts = mailbox.QuotaInput.FrozenPromptContexts
+		if mailbox.QuotaInput.Claimed != nil {
+			snapshot.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Claimed))
+			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed)) {
+				claimed, err := blocks(mailbox.QuotaInput.Claimed[id])
+				if err != nil {
+					return core.RelaySnapshot{}, err
+				}
+				snapshot.QuotaPromptContexts[id] = claimed
+			}
+		}
 	}
 	return snapshot, nil
 }

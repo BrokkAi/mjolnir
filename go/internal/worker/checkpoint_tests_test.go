@@ -384,14 +384,24 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	// does after a worker restart.
 	spec, _ := checkpointTestsFixture(t, temp)
 	claimed := "claimed mail for the queued prompt"
+	textBlockValue := func(text string) json.RawMessage {
+		encoded, err := json.Marshal(relayTextBlock(text))
+		checkpointTestsMust(t, err)
+		return encoded
+	}
 	archived := mailbox
+	archived.QuotaInput = core.CanonicalQuotaInput{
+		FrozenPromptContexts: map[string]string{"queued-1": "frozen handoff"},
+		Pending:              []json.RawMessage{textBlockValue("newer quota input")},
+		Claimed:              map[string][]json.RawMessage{"queued-1": {textBlockValue("older quota input")}},
+	}
 	archived.PromptContexts = map[string]string{"queued-1": claimed}
 	spec.CanonicalSession.Mailbox = &archived
 	_, err = checkpoint.ExportCheckpoint(&spec)
 	checkpointTestsMust(t, err)
 	verified, err := checkpoint.ReadArchiveVerified(spec.OutputPath)
 	checkpointTestsMust(t, err)
-	if verified.Manifest.SchemaVersion != core.ArchiveSchemaVersionMailbox {
+	if verified.Manifest.SchemaVersion != core.ArchiveSchemaVersionQuotaInput {
 		t.Fatalf("schema = %d", verified.Manifest.SchemaVersion)
 	}
 	restore := func(name string, queuePolicy checkpoint.QueueRestorePolicy) *DurableRelay {
@@ -433,7 +443,14 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	expectKeys(restored, "first", "second")
 	started, err := restored.ClaimPendingCommands(true)
 	checkpointTestsMust(t, err)
-	if started[0].CommandID != "queued-1" || !strings.Contains(hiddenContext(started[0]), claimed) {
+	if started[0].CommandID != "queued-1" {
+		t.Fatalf("started %+v", started[0])
+	}
+	if got, want := checkpointTestsJSON(t, started[0].QuotaInterruptedInput),
+		checkpointTestsJSON(t, []acpschema.ContentBlock{relayTextBlock("older quota input"), relayTextBlock("newer quota input")}); got != want {
+		t.Fatalf("quota input = %s, want %s", got, want)
+	}
+	if !strings.Contains(hiddenContext(started[0]), claimed) || !strings.Contains(hiddenContext(started[0]), "frozen handoff") {
 		t.Fatalf("started %+v", started[0])
 	}
 	submitRelay(restored, "retry-first", deliver(checkpointTestsParentMail("first", false)))
@@ -450,7 +467,7 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	submitRelay(deferred, "queued-1", prompt("next"))
 	started, err = deferred.ClaimPendingCommands(true)
 	checkpointTestsMust(t, err)
-	if !strings.Contains(hiddenContext(started[0]), claimed) {
+	if !strings.Contains(hiddenContext(started[0]), claimed) || !strings.Contains(hiddenContext(started[0]), "frozen handoff") {
 		t.Fatalf("started %+v", started[0])
 	}
 	for _, event := range pending {
